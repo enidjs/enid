@@ -187,6 +187,9 @@ try {
   await assert.rejects(storeB.publish(pA, "production", v1, v2), /has no production environment/);
   await assert.rejects(storeB.changeSetsSince(pA, v2), /is not in project/);
   await assert.rejects(storeB.listNodes(pA, v2, ["page"]), /is not in project/);
+  await assert.rejects(storeB.isFrozen(pA), /was not found/);
+  await assert.rejects(storeB.setFrozen(pA, true), /was not found/);
+  assert.equal(await store.isFrozen(pA), false, "another organization cannot freeze this project");
   await assert.rejects(storeB.bootstrap(pA), /was not found/);
   const vB0 = await storeB.bootstrap(pB);
   const current = await store.getPublishedVersion(pA, "production");
@@ -205,6 +208,20 @@ try {
   assert.equal((await store.listVersions(pA, 500)).find((h) => h.id === v2)?.intent, "test change");
   assert.deepEqual(await storeB.listVersions(pA, 10), [], "another organization sees no history");
   ok("listVersions returns the project's versions newest first, with intents, for its own organization only");
+
+  /* ---------- freeze switch (M2-5, T-18, I3) ---------- */
+  await store.setFrozen(pA, true);
+  assert.equal(await store.isFrozen(pA), true);
+  const live = await store.getPublishedVersion(pA, "production");
+  const other = live === v1 ? v2 : v1;
+  assert.equal(await store.publish(pA, "production", other, live), false, "a frozen project refuses publish");
+  assert.equal(await store.getPublishedVersion(pA, "production"), live);
+  await store.setFrozen(pA, false);
+  assert.equal(await store.isFrozen(pA), false);
+  assert.equal(await store.publish(pA, "production", other, live), true, "unfrozen, it publishes again");
+  assert.equal(await store.publish(pA, "production", live as string, other), true);
+  await assert.rejects(store.isFrozen(randomUUID()), /was not found/);
+  ok("the freeze switch is stored on the project; while it is on, publish is refused at the database (I3)");
 
   /* ---------- cost ledger ---------- */
   await store.recordCost({ projectId: pA, scope: "agent:core.seo", kind: "compute_ms", quantity: 250, costUsd: 0.00025 });

@@ -21,6 +21,7 @@ import {
   type Operation,
   type PolicyContext,
   type PolicyContextProvider,
+  type ProjectControl,
   type StorageAdapter,
   type VersionId,
 } from "@enid/core";
@@ -32,7 +33,7 @@ interface Version {
   seq: number;
 }
 
-export class MemoryStore implements StorageAdapter, ChangeSetStore, GraphScanner {
+export class MemoryStore implements StorageAdapter, ChangeSetStore, GraphScanner, ProjectControl {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
   readonly sets = new Map<Id, ChangeSetRecord>();
@@ -64,6 +65,15 @@ export class MemoryStore implements StorageAdapter, ChangeSetStore, GraphScanner
   async readNode(project: Id, version: VersionId, nodeId: Id) {
     const n = this.version(project, version).graph.get(nodeId);
     return n ? { type: n.type, data: n.data } : null;
+  }
+
+  async isFrozen(project: Id) {
+    return this.frozen.has(project);
+  }
+
+  async setFrozen(project: Id, frozen: boolean) {
+    if (frozen) this.frozen.add(project);
+    else this.frozen.delete(project);
   }
 
   async listNodes(project: Id, version: VersionId, types: readonly NodeType[]) {

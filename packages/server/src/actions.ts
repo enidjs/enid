@@ -15,7 +15,16 @@
  * An action that changes the app does it by proposing a change set; it gets no graph access here.
  */
 import { z } from "zod";
-import { decide, type ActionDef, type ActorRef, type AuditEvent, type Classification, type PolicyContextProvider } from "@enid/core";
+import {
+  decide,
+  type ActionDef,
+  type ActorRef,
+  type AuditEvent,
+  type Classification,
+  type PolicyContextProvider,
+  type ProjectControl,
+} from "@enid/core";
+import { frozenAware } from "./policy";
 
 export class ActionError extends Error {
   override name = "ActionError";
@@ -73,6 +82,8 @@ export interface ActionRunnerDeps {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each action has its own types
   actions: readonly ActionDef<any, any>[];
   policy: PolicyContextProvider;
+  /** The freeze switch, read on every call. */
+  control: ProjectControl;
   idempotency: IdempotencyStore;
   audit: (event: AuditEvent) => Promise<void>;
   now?: () => Date;
@@ -113,6 +124,7 @@ export function actionRunner(deps: ActionRunnerDeps) {
     byId.set(a.id, a);
   }
   const now = deps.now ?? (() => new Date());
+  const policy = frozenAware(deps.policy, deps.control);
 
   async function call(actionId: string, input: unknown, actor: ActorRef, idempotencyKey: string): Promise<ActionResult> {
     const action = byId.get(actionId);
@@ -133,7 +145,7 @@ export function actionRunner(deps: ActionRunnerDeps) {
       };
     }
 
-    const ctx = await deps.policy.policyContext(deps.projectId, actor, NO_CLASSIFICATION);
+    const ctx = await policy.policyContext(deps.projectId, actor, NO_CLASSIFICATION);
     const d = ctx ? decide({ ...ctx, capability: action.requires }) : { decision: "deny" as const, reason: "unknown_actor" };
     const inputHash = await sha256(canonical(parsed.data));
     const audit = (decision: AuditEvent["decision"], reason: string) =>
@@ -206,6 +218,8 @@ export interface ActionRouterDeps {
   authenticate: (request: Request) => Promise<ActorRef | null>;
   /** The action's exposure; only "anonymous" actions may be called without an actor. */
   exposure: (actionId: string) => string | undefined;
+  /** Step-up hook: where the caller re-authenticates. Sent with "step_up_required" refusals. */
+  stepUpUrl?: (request: Request) => string | null;
 }
 
 /** The HTTP surface: POST /_enid/actions/<id> with {"input": ...} and an Idempotency-Key header. */
@@ -241,6 +255,7 @@ export function actionRouter(runner: ActionRunner, deps: ActionRouterDeps) {
       request.headers.get("idempotency-key") ?? "",
     );
     if (result.ok) return json(200, { output: result.output }, result.replayed ? { "Idempotent-Replayed": "true" } : {});
-    return json(result.status, { error: result.error, ...(result.reason ? { reason: result.reason } : {}) });
+    const stepUp = result.reason === "step_up_required" ? (deps.stepUpUrl?.(request) ?? null) : null;
+    return json(result.status, { error: result.error, ...(result.reason ? { reason: result.reason } : {}), ...(stepUp ? { stepUp } : {}) });
   };
 }

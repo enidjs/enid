@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import { defineAction, type AuditEvent } from "@enid/core";
 import { ActionError, actionRouter, actionRunner, memoryIdempotencyStore, MAX_ACTION_BODY } from "../src/index";
-import { Directory } from "./memory";
+import { Directory, MemoryStore } from "./memory";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void> | void) => {
@@ -51,6 +51,7 @@ function setup() {
     projectId: "site",
     actions: [refer, lookup],
     policy: dir,
+    control: new MemoryStore(),
     idempotency: memoryIdempotencyStore(),
     audit: async (e) => void audit.push(e),
   });
@@ -62,7 +63,13 @@ const lead = { name: "ada", email: "ada@example.com" };
 /* ---------------- the runner ---------------- */
 
 await test("actions must have valid, unique ids and object input schemas", () => {
-  const base = { projectId: "p", policy: new Directory(), idempotency: memoryIdempotencyStore(), audit: async () => undefined };
+  const base = {
+    projectId: "p",
+    policy: new Directory(),
+    control: new MemoryStore(),
+    idempotency: memoryIdempotencyStore(),
+    audit: async () => undefined,
+  };
   assert.throws(() => actionRunner({ ...base, actions: [{ ...refer, id: "Leads.Refer" }] }), /lowercase/);
   assert.throws(() => actionRunner({ ...base, actions: [refer, refer] }), /defined twice/);
   assert.throws(() => actionRunner({ ...base, actions: [{ ...refer, input: z.string() } as never] }), /z\.object/);
@@ -166,6 +173,7 @@ await test("a second call with the same key while the first runs is told to retr
     projectId: "p",
     actions: [refer],
     policy: dir,
+    control: new MemoryStore(),
     idempotency: memoryIdempotencyStore(),
     audit: async () => undefined,
   });

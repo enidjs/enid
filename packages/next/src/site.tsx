@@ -23,6 +23,14 @@
  * Actions. POST /_enid/actions/<id> runs an action through the shared runner (validation, decide(),
  * idempotency, audit); see @enid/server actions.ts.
  *
+ * Freeze. GET /_enid/freeze reads the kill switch; POST /_enid/freeze {"frozen": true | false}
+ * flips it through the freeze service (decide() for policy.manage; unfreezing needs step-up).
+ *
+ * Session security (BUILD_PLAN M2-5; threats T-06, T-18). Every POST under /_enid passes the
+ * cross-site check first (@enid/server csrf.ts: Sec-Fetch-Site, Origin, and the per-session token
+ * the proxy issues), so a new mutation route is covered without opting in. A refusal for
+ * "step_up_required" carries the AuthAdapter's stepUpUrl, so the caller can re-authenticate.
+ *
  * Purge. purge(nodeIds) expires the Enid cache tags of the nodes a publish touched, for app data
  * cached with those tags, and warms the configured paths after the response.
  */
@@ -44,12 +52,14 @@ import { compileTree, renderPlan, type Plan, type SitePolicy } from "@enid/react
 import {
   actionRouter,
   ChangeSetError,
+  checkCrossSite,
   normalizePath,
   PolicyDeniedError,
   resolveInVersion,
   type ActionRouterDeps,
   type ActionRunner,
   type Environment,
+  type FreezeService,
   type VersionService,
 } from "@enid/server";
 
@@ -78,6 +88,10 @@ export interface EnidSiteConfig {
   versions?: VersionService;
   /** Actions served at POST /_enid/actions/<id>. The caller comes from `auth` unless authenticate is given. */
   actions?: Omit<ActionRouterDeps, "authenticate"> & Partial<Pick<ActionRouterDeps, "authenticate">> & { runner: ActionRunner };
+  /** The kill switch at GET and POST /_enid/freeze, for signed-in callers. */
+  freeze?: FreezeService;
+  /** Other origins whose pages may call the mutation routes from a browser. Default: this site only. */
+  allowedOrigins?: readonly string[];
 }
 
 /** The cache tag for one node. Tags are at most 256 characters (Next.js cacheTag). */
@@ -145,6 +159,17 @@ export function createEnidSite(config: EnidSiteConfig) {
   }
 
   const json = (status: number, body: unknown) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+  /** A policy refusal; one that needs a recent sign-in says where to get it. */
+  const denied = (e: PolicyDeniedError, request: Request) => {
+    const stepUp = e.reason === "step_up_required" ? (config.auth?.stepUpUrl?.(request) ?? null) : null;
+    return json(403, { error: e.message, reason: e.reason, ...(stepUp ? { stepUp } : {}) });
+  };
+  /** A JSON object body with exactly the allowed keys, or null. */
+  const strictBody = async (request: Request, keys: readonly string[]): Promise<Record<string, unknown> | null> => {
+    const body: unknown = await request.json().catch(() => null);
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
+    return Object.keys(body).every((k) => keys.includes(k)) ? (body as Record<string, unknown>) : null;
+  };
 
   /** Handlers mounted under /_enid (app/%5Fenid/[...path]/route.ts). */
   async function GET(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
@@ -161,7 +186,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       try {
         return json(200, { versions: await config.versions.history(config.projectId, session.actor) });
       } catch (e) {
-        if (e instanceof PolicyDeniedError) return json(403, { error: e.message, reason: e.reason });
+        if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
       }
     }
@@ -177,8 +202,20 @@ export function createEnidSite(config: EnidSiteConfig) {
       try {
         return json(200, await config.versions.check(config.projectId, version ? { version: version.data } : { env }, session.actor));
       } catch (e) {
-        if (e instanceof PolicyDeniedError) return json(403, { error: e.message, reason: e.reason });
+        if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof ChangeSetError) return json(404, { error: e.message });
+        throw e;
+      }
+    }
+
+    if (route === "freeze") {
+      const session = config.freeze ? await config.auth?.authenticate(request) : null;
+      if (!config.freeze || !session)
+        return json(session === null && config.freeze ? 401 : 404, { error: "Sign in to see whether the project is frozen." });
+      try {
+        return json(200, await config.freeze.status(config.projectId, session.actor));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
       }
     }
@@ -221,7 +258,8 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   const authenticate =
     config.actions?.authenticate ?? (async (request: Request) => (await config.auth?.authenticate(request))?.actor ?? null);
-  const handleAction = config.actions ? actionRouter(config.actions.runner, { ...config.actions, authenticate }) : null;
+  const stepUpUrl = config.actions?.stepUpUrl ?? ((request: Request) => config.auth?.stepUpUrl?.(request) ?? null);
+  const handleAction = config.actions ? actionRouter(config.actions.runner, { ...config.actions, authenticate, stepUpUrl }) : null;
   /** Preview, by default: a signed-in owner, admin, or editor. */
   const mayPreview =
     config.authorizePreview ??
@@ -229,14 +267,16 @@ export function createEnidSite(config: EnidSiteConfig) {
       ? async (request: Request) => ["owner", "admin", "editor"].includes((await config.auth?.authenticate(request))?.actor.role ?? "")
       : undefined);
 
-  /** POST handlers under /_enid: actions at /_enid/actions/<id>. */
+  /** POST handlers under /_enid. Every one passes the cross-site check first. */
   async function POST(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
+    const crossSite = checkCrossSite(request, { allowedOrigins: config.allowedOrigins ?? [] });
+    if (!crossSite.ok) return json(403, { error: crossSite.message, reason: crossSite.reason });
     const [first, id, ...rest] = (await context.params).path ?? [];
     if (first === "actions" && id && rest.length === 0 && handleAction) return handleAction(request, id);
     if (first === "rollback" && !id && config.versions) {
       const session = await config.auth?.authenticate(request);
       if (!session) return json(401, { error: "Sign in to roll back." });
-      const body = (await request.json().catch(() => null)) as { version?: unknown; env?: unknown } | null;
+      const body = await strictBody(request, ["version", "env"]);
       const env = body?.env ?? "production";
       if (typeof body?.version !== "string" || (env !== "production" && env !== "staging")) {
         return json(400, { error: 'Send {"version": "<version id>", "env": "production" | "staging"}.' });
@@ -244,9 +284,22 @@ export function createEnidSite(config: EnidSiteConfig) {
       try {
         return json(200, await config.versions.rollback(config.projectId, env, body.version, session.actor));
       } catch (e) {
-        if (e instanceof PolicyDeniedError) return json(403, { error: e.message, reason: e.reason });
+        if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof ChangeSetError)
           return json(e.code === "rollback.busy" || e.code === "version.drift" ? 409 : 400, { error: e.message, code: e.code });
+        throw e;
+      }
+    }
+    if (first === "freeze" && !id && config.freeze) {
+      const session = await config.auth?.authenticate(request);
+      if (!session) return json(401, { error: "Sign in to freeze or unfreeze the project." });
+      const body = await strictBody(request, ["frozen"]);
+      if (typeof body?.frozen !== "boolean")
+        return json(400, { error: 'Send {"frozen": true} to freeze the project, or {"frozen": false} to unfreeze it.' });
+      try {
+        return json(200, await config.freeze.set(config.projectId, body.frozen, session.actor));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
       }
     }

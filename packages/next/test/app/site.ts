@@ -21,7 +21,15 @@ import {
   type PolicyContextProvider,
   type Role,
 } from "@enid/core";
-import { actionRunner, changeSetService, memoryIdempotencyStore, ROLE_CAPABILITIES, versionService } from "@enid/server";
+import {
+  actionRunner,
+  changeSetService,
+  freezeService,
+  memoryIdempotencyStore,
+  readCookie,
+  ROLE_CAPABILITIES,
+  versionService,
+} from "@enid/server";
 import { compileTree, PRIMITIVES, type SitePolicy } from "@enid/react";
 import { MemoryStore } from "../../../server/test/memory";
 import { OTHER, STRINGS } from "../../../react/test/corpus";
@@ -180,17 +188,18 @@ const g = globalThis as { __enidTestStore?: MemoryStore };
 const store = (g.__enidTestStore ??= seed());
 
 /** Test users. The AuthAdapter below maps the x-test-user header to one of them. */
-const PEOPLE: Record<string, Role> = { olive: "owner", eddie: "editor", vic: "viewer" };
-const BY_HEADER: Record<string, string> = { owner: "olive", editor: "eddie", viewer: "vic" };
+const PEOPLE: Record<string, Role> = { olive: "owner", oscar: "owner", eddie: "editor", vic: "viewer" };
+/** oscar is an owner whose sign-in is not recent: no step-up. */
+const BY_HEADER: Record<string, string> = { owner: "olive", "owner-stale": "oscar", editor: "eddie", viewer: "vic" };
 const policy: PolicyContextProvider = {
   async policyContext(_project, actor) {
     if (actor.id === "anonymous") return { actor: { ...actor }, granted: ["graph.read"] };
     const role = actor.type === "user" ? PEOPLE[actor.id] : undefined;
     if (!role) return null;
-    return { actor: { ...actor, role }, granted: [...ROLE_CAPABILITIES[role]], stepUp: role === "owner" };
+    return { actor: { ...actor, role }, granted: [...ROLE_CAPABILITIES[role]], stepUp: actor.id === "olive" };
   },
 };
-const changes = changeSetService({ storage: store, changeSets: store, policy, registry });
+const changes = changeSetService({ storage: store, changeSets: store, control: store, policy, registry });
 
 const echo = defineAction({
   id: "site.echo",
@@ -221,21 +230,25 @@ export const site = createEnidSite({
   storage: store,
   registry,
   policy: sitePolicy,
-  // Test only: an AuthAdapter trusting a header. A real app maps its verified session (SPEC §12);
-  // devAuth refuses to run here because next start is production.
+  // Test only: an AuthAdapter trusting a header, or a test_user cookie standing in for a browser
+  // session (the ambient credential the cross-site checks protect). A real app maps its verified
+  // session (SPEC §12); devAuth refuses to run here because next start is production.
   auth: {
     authenticate: async (request) => {
-      const id = BY_HEADER[request.headers.get("x-test-user") ?? ""];
+      const id = BY_HEADER[request.headers.get("x-test-user") ?? readCookie(request, "test_user") ?? ""];
       const role = id ? PEOPLE[id] : undefined;
       return id && role ? { actor: { type: "user", id, role } } : null;
     },
+    stepUpUrl: () => "/sign-in?step-up=1",
   },
+  freeze: freezeService({ control: store, policy, audit: (event) => store.appendAudit(event) }),
   versions: versionService({ storage: store, history: store, policy, registry }),
   actions: {
     runner: actionRunner({
       projectId: PROJECT,
       actions: [echo, publishHeadline],
       policy,
+      control: store,
       idempotency: memoryIdempotencyStore(),
       audit: (event) => store.appendAudit(event),
     }),

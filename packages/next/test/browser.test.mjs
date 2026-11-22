@@ -7,6 +7,8 @@
  *   the CSP stopped it. Handlers are provoked by dispatching events on every element.
  * A1.1 and A1.2: edit, publish, and see it live in under 10 s; roll back and see the old page in
  *   under 60 s, through the real /_enid handlers.
+ * A2.5: a page on another origin cannot change the site with the victim's session, through any
+ *   mutation route; the site's own page can, by echoing its per-session token.
  *
  * Run: next build test/app && node test/browser.test.mjs
  * Needs the browser once: npx playwright install chromium
@@ -14,6 +16,7 @@
 /* global window, document, Event -- used only inside page.evaluate callbacks, which run in the browser */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -43,6 +46,7 @@ const post = (path, body, headers = {}) =>
   fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
 
 let browser;
+let attacker;
 try {
   for (let i = 0; ; i++) {
     try {
@@ -204,10 +208,72 @@ try {
   assert.deepEqual(after.versions.find((v) => v.id === "v-published")?.liveIn, ["production"]);
   ok(`A1.2: an owner rolls back and the old page is visible in the browser in ${rollbackMs.toFixed(0)} ms (limit 60 s)`);
 
+  /* ---------------- A2.5: cross-site requests in a real browser ---------------- */
+
+  // The victim is signed in. SameSite=None takes the first defence away, so the Origin and token
+  // checks must hold on their own.
+  const { hostname } = new URL(base);
+  await context.addCookies([{ name: "test_user", value: "owner", domain: hostname, path: "/", sameSite: "None", secure: true }]);
+  await page.goto(`${base}/`);
+  const own = await page.evaluate(async () => {
+    const token = document.cookie.match(/(?:^|; )__Host-enid-csrf=([^;]+)/)?.[1] ?? "";
+    const res = await fetch("/_enid/freeze", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-enid-csrf": token },
+      body: JSON.stringify({ frozen: true }),
+    });
+    return { status: res.status, body: await res.json(), token: token.length };
+  });
+  assert.equal(own.token, 43, "the proxy issued the per-session token to the browser");
+  assert.equal(own.status, 200, `the site's own page may freeze with its session: ${JSON.stringify(own.body)}`);
+  const unfreeze = await post("/_enid/freeze", { frozen: false }, as("owner"));
+  assert.equal(unfreeze.status, 200);
+
+  // An attacker's page on another site (localhost, against the site's 127.0.0.1) fires every
+  // mutation route with the victim's cookies: as fetch, then as a form post.
+  const attackerHtml = `<!doctype html><body><script>
+    const target = ${JSON.stringify(base)};
+    const routes = [
+      ["/_enid/freeze", { frozen: true }],
+      ["/_enid/rollback", { version: "v-draft", env: "production" }],
+      ["/_enid/actions/site.publish-headline", { input: { text: "Pwned" } }],
+      ["/_enid/actions/site.echo", { input: { message: "x" } }],
+    ];
+    window.done = Promise.all(routes.map(([path, body]) => fetch(target + path, {
+      method: "POST", mode: "no-cors", credentials: "include",
+      headers: { "content-type": "text/plain" },
+      body: JSON.stringify(body),
+    }).catch(() => null)));
+    const form = document.createElement("form");
+    form.method = "POST"; form.action = target + "/_enid/freeze"; form.enctype = "text/plain";
+    const field = document.createElement("input");
+    field.name = '{"frozen":true,"x":"'; field.value = '"}';
+    form.append(field); document.body.append(form);
+    window.done.then(() => form.submit());
+  </script></body>`;
+  attacker = createServer((_req, res) => res.writeHead(200, { "content-type": "text/html" }).end(attackerHtml));
+  await new Promise((r) => attacker.listen(0, "127.0.0.1", r));
+  const evil = `http://localhost:${attacker.address().port}`;
+  const refusals = [];
+  page.on("response", (r) => {
+    if (r.url().startsWith(`${base}/_enid/`) && r.request().method() === "POST") refusals.push(r.status());
+  });
+  await page.goto(`${evil}/`);
+  await page.waitForURL(`${base}/_enid/freeze`, { timeout: 10_000 });
+  await sleep(200);
+  assert.ok(refusals.length >= 5 && refusals.every((s) => s === 403), `every cross-site POST was refused: ${refusals.join(", ")}`);
+  assert.equal((await page.textContent("body")).includes("cross_site"), true, "the form post was refused as cross-site");
+  const state = await (await fetch(`${base}/_enid/freeze`, { headers: as("viewer") })).json();
+  assert.deepEqual(state, { frozen: false }, "the project is not frozen");
+  await page.goto(`${base}/`);
+  assert.equal(await headline(), "Welcome to Enid", "the headline is unchanged");
+  ok(`A2.5: an attacker page fired ${refusals.length} cross-site POSTs with the victim's session; all refused, nothing changed`);
+
   assert.deepEqual(dialogs, []);
   assert.deepEqual(pageErrors, []);
 } finally {
   await browser?.close();
+  attacker?.close();
   server.kill("SIGTERM");
   rmSync(new URL("app/.next", import.meta.url), { recursive: true, force: true });
 }

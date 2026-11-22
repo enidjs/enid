@@ -68,7 +68,7 @@ interface World {
 async function world(): Promise<World> {
   const store = new MemoryStore();
   const dir = new Directory();
-  const svc = changeSetService({ storage: store, changeSets: store, policy: dir, registry });
+  const svc = changeSetService({ storage: store, changeSets: store, control: store, policy: dir, registry });
   const w: World = {
     store,
     dir,

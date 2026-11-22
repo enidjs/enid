@@ -33,6 +33,7 @@ import {
   type NodeType,
   type PolicyContext,
   type PolicyContextProvider,
+  type ProjectControl,
   type PolicyDecision,
   type Registry,
   type StorageAdapter,
@@ -42,6 +43,7 @@ import {
   validateTree,
   type Instance,
 } from "@enid/core";
+import { frozenAware } from "./policy";
 
 export class ChangeSetError extends Error {
   override name = "ChangeSetError";
@@ -92,6 +94,8 @@ export interface ChangeSetServiceDeps {
   storage: StorageAdapter;
   changeSets: ChangeSetStore;
   policy: PolicyContextProvider;
+  /** The freeze switch, read on every decision. */
+  control: ProjectControl;
   /** The components the host provides. Every page or component tree a change touches is checked against it. */
   registry: Registry;
   /** Compare-and-swap attempts before publish reports busy (SPEC §5.4 step 5). */
@@ -144,7 +148,8 @@ type Validation =
   { ok: true; classification: Classification; types: Set<NodeType> } | { ok: false; findings: Finding[]; types: Set<NodeType> };
 
 export function changeSetService(deps: ChangeSetServiceDeps) {
-  const { storage, changeSets, policy, registry } = deps;
+  const { storage, changeSets, registry } = deps;
+  const policy = frozenAware(deps.policy, deps.control);
   const attempts = deps.maxPublishAttempts ?? 3;
   const now = deps.now ?? (() => new Date());
 

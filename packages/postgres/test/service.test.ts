@@ -52,6 +52,7 @@ people.set(actorKey(editor), { actor: { ...editor, role: "editor" }, granted: ["
 const svc = changeSetService({
   storage: store,
   changeSets: store,
+  control: store,
   policy: { policyContext: async (_p, actor) => people.get(actorKey(actor)) ?? null },
   registry: createRegistry([
     defineComponent({

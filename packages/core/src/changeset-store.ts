@@ -146,3 +146,13 @@ export interface GraphScanner {
    */
   listNodes(projectId: Id, version: VersionId, types: readonly NodeType[]): Promise<{ id: Id; type: NodeType; data: JsonObject }[]>;
 }
+
+/**
+ * The project's kill switch (BUILD_PLAN M2-5; SPEC §9; threat T-18). Every
+ * service reads it on every decision, so a freeze takes effect on the next call, on every surface.
+ */
+export interface ProjectControl {
+  /** Whether the project is frozen. Throws if the project is not visible to this tenant. */
+  isFrozen(projectId: Id): Promise<boolean>;
+  setFrozen(projectId: Id, frozen: boolean): Promise<void>;
+}

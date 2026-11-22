@@ -27,7 +27,7 @@ async function world() {
   dir.add({ type: "agent", id: "core.seo" }, { granted: ["pages.write", "publish"], autonomy: "L1" });
   dir.add({ type: "agent", id: "core.copy" }, { granted: ["pages.write", "publish"], autonomy: "L3" });
   store.bootstrap(P);
-  const svc = changeSetService({ storage: store, changeSets: store, policy: dir, registry });
+  const svc = changeSetService({ storage: store, changeSets: store, control: store, policy: dir, registry });
   const seed = await svc.propose(
     {
       projectId: P,

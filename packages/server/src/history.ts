@@ -23,6 +23,7 @@ import {
   type HostManifest,
   type Id,
   type PolicyContextProvider,
+  type ProjectControl,
   type Registry,
   type StorageAdapter,
   type VersionEntry,
@@ -30,13 +31,14 @@ import {
   type VersionId,
 } from "@enid/core";
 import { PolicyDeniedError, ChangeSetError, type Environment } from "./changesets";
+import { frozenAware } from "./policy";
 
 const NO_CLASSIFICATION: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
 const ENVIRONMENTS: Environment[] = ["production", "staging"];
 
 export interface VersionServiceDeps {
-  /** Storage that can also read a whole version, for the drift check. */
-  storage: StorageAdapter & GraphScanner;
+  /** Storage that can also read a whole version (the drift check) and the freeze switch. */
+  storage: StorageAdapter & GraphScanner & ProjectControl;
   history: VersionHistory;
   /** What this deployment provides. Versions are checked against it before they are served. */
   registry: Registry;
@@ -59,6 +61,7 @@ export interface CheckResult {
 
 export function versionService(deps: VersionServiceDeps) {
   const now = deps.now ?? (() => new Date());
+  const policy = frozenAware(deps.policy, deps.storage);
 
   /** Every component tree in the version, checked against this host. Throws if the version is not in the project. */
   async function drift(projectId: Id, version: VersionId): Promise<Finding[]> {
@@ -72,7 +75,7 @@ export function versionService(deps: VersionServiceDeps) {
   }
 
   async function authorize(projectId: Id, by: ActorRef, capability: "graph.read" | "rollback") {
-    const ctx = await deps.policy.policyContext(projectId, by, NO_CLASSIFICATION);
+    const ctx = await policy.policyContext(projectId, by, NO_CLASSIFICATION);
     const d = ctx ? decide({ ...ctx, capability }) : { decision: "deny" as const, reason: "unknown_actor" };
     return { ctx, d };
   }

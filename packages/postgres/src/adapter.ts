@@ -32,6 +32,7 @@ import {
   type ChangeSetStore,
   type ChangeSetUpdate,
   type GraphScanner,
+  type ProjectControl,
   type NewChangeSet,
   type StorageAdapter,
   type VersionEntry,
@@ -115,7 +116,7 @@ const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   createdAt: r.created_at,
 });
 
-export interface PostgresStorageAdapter extends StorageAdapter, ChangeSetStore, VersionHistory, CostLedger, GraphScanner {
+export interface PostgresStorageAdapter extends StorageAdapter, ChangeSetStore, VersionHistory, CostLedger, GraphScanner, ProjectControl {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -339,6 +340,26 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
           ],
         ),
       );
+    },
+
+    /* ---------- ProjectControl ---------- */
+
+    async isFrozen(projectId) {
+      const project = uuid("projectId", projectId);
+      const row = await run(
+        async (tx) => (await tx.query<{ frozen: boolean }>(`select frozen from projects where id = $1`, [project])).rows[0],
+      );
+      if (!row) throw new StorageError(`Project ${project} was not found. Check the project id.`);
+      return row.frozen;
+    },
+
+    async setFrozen(projectId, frozen) {
+      const project = uuid("projectId", projectId);
+      if (typeof frozen !== "boolean") throw new StorageError("frozen must be true or false.");
+      const updated = await run(
+        async (tx) => (await tx.query(`update projects set frozen = $2 where id = $1 returning id`, [project, frozen])).rows.length,
+      );
+      if (!updated) throw new StorageError(`Project ${project} was not found. Check the project id.`);
     },
 
     /* ---------- GraphScanner ---------- */

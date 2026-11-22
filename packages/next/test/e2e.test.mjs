@@ -153,6 +153,77 @@ try {
   assert.equal((await driftRollback.json()).code, "version.drift");
   assert.match(await (await get("/")).text(), /Welcome to Enid/, "production still serves the published version");
   ok("A2.6: a version referencing a missing component fails the check, preview, and rollback; it is never rendered");
+
+  /* Session security (M2-5, A2.5): the proxy issues the per-session token; mutations check it. */
+  const issued = home.headers.getSetCookie().find((c) => c.startsWith("__Host-enid-csrf="));
+  assert.ok(issued, "a page response sets the per-session token");
+  assert.match(issued, /^__Host-enid-csrf=[A-Za-z0-9_-]{43}; Path=\/; Secure; SameSite=strict$/i);
+  const csrf = issued.split(";")[0].split("=")[1];
+  const again = await get("/", { cookie: `__Host-enid-csrf=${csrf}` });
+  assert.ok(!again.headers.getSetCookie().some((c) => c.startsWith("__Host-enid-csrf=")), "an existing token is kept");
+
+  const mutations = [
+    ["/_enid/actions/site.echo", { input: { message: "hi" } }],
+    ["/_enid/actions/site.publish-headline", { input: { text: "Pwned" } }],
+    ["/_enid/rollback", { version: "v-draft", env: "production" }],
+    ["/_enid/freeze", { frozen: true }],
+    ["/_enid/not-a-route", {}],
+  ];
+  const send = (path, body, headers) =>
+    fetch(base + path, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": `csrf-${Math.random().toString(36).slice(2)}-key`, ...headers },
+      body: JSON.stringify(body),
+    });
+  const session = `test_user=owner; __Host-enid-csrf=${csrf}`;
+  const attacks = {
+    "cross-site form or fetch": { cookie: session, origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+    "old browser, foreign Origin": { cookie: session, origin: "https://evil.example" },
+    "sibling subdomain": { cookie: session, origin: "https://blog.127.0.0.1.example", "sec-fetch-site": "same-site" },
+    "no Origin": { cookie: session },
+    "same origin, no token": { cookie: "test_user=owner", origin: base, "sec-fetch-site": "same-origin" },
+    "same origin, wrong token": { cookie: session, origin: base, "sec-fetch-site": "same-origin", "x-enid-csrf": "A".repeat(43) },
+  };
+  for (const [path, body] of mutations) {
+    for (const [name, headers] of Object.entries(attacks)) {
+      const res = await send(path, body, headers);
+      assert.equal(res.status, 403, `${name} -> POST ${path}`);
+      assert.match((await res.json()).reason, /^(cross_site|origin_mismatch|origin_missing|csrf_token)$/);
+    }
+  }
+  assert.match(await (await get("/")).text(), /Welcome to Enid/, "no attack changed the site");
+  assert.deepEqual(await (await get("/_enid/freeze", { "x-test-user": "viewer" })).json(), { frozen: false });
+  const fromOurPage = { cookie: session, origin: base, "sec-fetch-site": "same-origin", "x-enid-csrf": csrf };
+  const echoed = await send("/_enid/actions/site.echo", { input: { message: "ok" } }, fromOurPage);
+  assert.equal(echoed.status, 200, `the site's own page, with the token echoed, gets through: ${await echoed.clone().text()}`);
+  ok(
+    `A2.5: ${mutations.length * Object.keys(attacks).length} cross-site requests on every mutation route are refused; the site's own page passes`,
+  );
+
+  /* Freeze (M2-5, A2.7 for the API) and the step-up hook. */
+  const as = (who) => ({ "x-test-user": who });
+  assert.equal((await send("/_enid/freeze", { frozen: true }, as("editor"))).status, 403, "an editor may not freeze");
+  assert.equal((await send("/_enid/freeze", { frozen: true, extra: 1 }, as("owner"))).status, 400, "unknown keys are refused");
+  const frozen = await send("/_enid/freeze", { frozen: true }, as("owner-stale"));
+  assert.deepEqual(await frozen.json(), { frozen: true, changed: true }, "freezing needs no step-up");
+  const edit = await send("/_enid/actions/site.publish-headline", { input: { text: "While frozen" } }, as("editor"));
+  assert.equal(edit.status, 403);
+  assert.equal((await edit.json()).reason, "project_frozen");
+  const frozenRollback = await send("/_enid/rollback", { version: "v-draft", env: "production" }, as("owner"));
+  assert.equal(frozenRollback.status, 403);
+  assert.equal((await frozenRollback.json()).reason, "project_frozen");
+  assert.deepEqual(await (await get("/_enid/freeze", as("viewer"))).json(), { frozen: true });
+  assert.match(await (await get("/")).text(), /Welcome to Enid/, "the site still serves while frozen");
+  const stale = await send("/_enid/freeze", { frozen: false }, as("owner-stale"));
+  assert.equal(stale.status, 403);
+  const staleBody = await stale.json();
+  assert.equal(staleBody.reason, "step_up_required");
+  assert.equal(staleBody.stepUp, "/sign-in?step-up=1", "the refusal says where to re-authenticate");
+  assert.deepEqual(await (await send("/_enid/freeze", { frozen: false }, as("owner"))).json(), { frozen: false, changed: true });
+  assert.equal((await send("/_enid/actions/site.publish-headline", { input: { text: "Welcome to Enid" } }, as("editor"))).status, 200);
+  ok(
+    "A2.7: a frozen project refuses edits and rollback through the API while it keeps serving; unfreezing needs step-up and says where to get it",
+  );
 } finally {
   server.kill("SIGTERM");
   // Leave no build output behind for linters and formatters to trip over.

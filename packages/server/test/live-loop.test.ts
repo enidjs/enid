@@ -24,7 +24,7 @@ async function world() {
   const dir = new Directory();
   const owner = dir.add({ type: "user", id: "owner" }, { role: "owner", granted: ["pages.write", "publish"], stepUp: true });
   store.bootstrap(P);
-  const svc = changeSetService({ storage: store, changeSets: store, policy: dir, registry });
+  const svc = changeSetService({ storage: store, changeSets: store, control: store, policy: dir, registry });
   const ship = async (ops: Operation[]) => {
     const r = await svc.propose({ projectId: P, intent: "test", ops }, owner);
     return r.status === "approved" ? svc.publish(P, r.id, "production") : r;

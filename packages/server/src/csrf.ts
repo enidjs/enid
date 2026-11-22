@@ -1,0 +1,106 @@
+/**
+ * Cross-site request protection for mutation routes (BUILD_PLAN M2-5; threat T-06; acceptance A2.5).
+ *
+ * Three layers, all required for a browser request that can carry ambient credentials:
+ * 1. SameSite cookies. Enid's own cookies are SameSite (this token is Strict); the host's session
+ *    cookie should be Lax or Strict.
+ * 2. Origin. A browser request to a mutation route must come from this site: Sec-Fetch-Site, when
+ *    sent, must be "same-origin", and Origin must be this site's origin (or one the host lists).
+ * 3. A per-session token. The proxy gives each browser session a random token in a
+ *    __Host-enid-csrf cookie (Secure, Path=/, SameSite=Strict, so no subdomain can plant one).
+ *    The site's own script echoes it in the X-Enid-CSRF header; another site can neither read the
+ *    cookie nor set the header. A request that carries cookies must carry a matching header.
+ *
+ * A request with no cookies, no Origin, and no Sec-Fetch-Site is not from a browser and carries no
+ * ambient credentials (the CLI and MCP use bearer tokens); it is left to authentication.
+ * Safe methods (GET, HEAD, OPTIONS) must not change state and are not checked.
+ */
+import { readCookie } from "./auth";
+
+export const CSRF_COOKIE = "__Host-enid-csrf";
+export const CSRF_HEADER = "x-enid-csrf";
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+const TOKEN = /^[A-Za-z0-9_-]{43}$/;
+
+export interface CrossSiteOptions {
+  /** Other origins allowed to call mutation routes from a browser, e.g. "https://admin.example.com". */
+  allowedOrigins?: readonly string[];
+}
+
+export type CrossSiteResult = { ok: true } | { ok: false; reason: string; message: string };
+
+/** 32 random bytes, base64url: the per-session token. */
+export function newCsrfToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+/** Compares two strings in time that depends only on their length. */
+function sameToken(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/**
+ * The host the browser addressed: X-Forwarded-Host behind a proxy, else Host, else the URL's.
+ * A cross-site page cannot set any of these (custom headers need a CORS preflight Enid never grants).
+ */
+function addressedHost(request: Request): string {
+  const forwarded = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  return forwarded || request.headers.get("host") || new URL(request.url).host;
+}
+
+function originAllowed(origin: string, request: Request, allowed: readonly string[]): boolean {
+  if (allowed.includes(origin)) return true;
+  let o: URL;
+  try {
+    o = new URL(origin);
+  } catch {
+    return false; // includes "null"
+  }
+  if (o.host !== addressedHost(request)) return false;
+  // https always; plain http only when the server itself is on http (development).
+  return o.protocol === "https:" || (o.protocol === "http:" && new URL(request.url).protocol === "http:");
+}
+
+/** Whether a request may reach a mutation route. Run it before authentication. */
+export function checkCrossSite(request: Request, options: CrossSiteOptions = {}): CrossSiteResult {
+  if (SAFE_METHODS.has(request.method.toUpperCase())) return { ok: true };
+  const cookies = request.headers.get("cookie");
+  const origin = request.headers.get("origin");
+  const site = request.headers.get("sec-fetch-site");
+  if (cookies === null && origin === null && site === null) return { ok: true };
+
+  const refuse = (reason: string, message: string): CrossSiteResult => ({ ok: false, reason, message });
+  if (site !== null && site !== "same-origin") {
+    return refuse(
+      "cross_site",
+      `This request came from another site (Sec-Fetch-Site: ${site}). Mutation routes accept requests from this site's own pages; from elsewhere, use a bearer token (the CLI or MCP).`,
+    );
+  }
+  if (origin === null) {
+    return refuse("origin_missing", "This browser request has no Origin header. Send mutations with fetch() from this site's own pages.");
+  }
+  if (!originAllowed(origin, request, options.allowedOrigins ?? [])) {
+    return refuse(
+      "origin_mismatch",
+      `Requests from ${origin.slice(0, 100)} may not change this site. Call from this site's own pages, or add the origin to allowedOrigins.`,
+    );
+  }
+  if (cookies !== null) {
+    const cookie = readCookie(request, CSRF_COOKIE) ?? "";
+    const header = request.headers.get(CSRF_HEADER) ?? "";
+    if (!TOKEN.test(cookie) || !sameToken(cookie, header)) {
+      return refuse(
+        "csrf_token",
+        `Send the value of the ${CSRF_COOKIE} cookie in the ${CSRF_HEADER} header. The cookie is set on any page of this site; load one first if it is missing.`,
+      );
+    }
+  }
+  return { ok: true };
+}

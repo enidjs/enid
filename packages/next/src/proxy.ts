@@ -9,9 +9,14 @@
  *   export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
  *
  * (Next.js requires the matcher to be a static constant in the app's own file.)
+ *
+ * It also gives each browser session its cross-site token (BUILD_PLAN M2-5; threat T-06): a
+ * __Host-enid-csrf cookie, Secure and SameSite=Strict, readable by the site's own script, which
+ * echoes it in the X-Enid-CSRF header on mutations. Secure cookies work on http://localhost.
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { contentSecurityPolicy, createNonce } from "@enid/react";
+import { CSRF_COOKIE, newCsrfToken } from "@enid/server";
 
 export interface EnidProxyOptions {
   /** The site's image hosts; the same list the renderer enforces (SitePolicy.imageHosts). */
@@ -34,6 +39,9 @@ export function enidProxy(options: EnidProxyOptions = {}) {
     requestHeaders.set("Content-Security-Policy", csp);
     const response = NextResponse.next({ request: { headers: requestHeaders } });
     response.headers.set("Content-Security-Policy", csp);
+    if (!request.cookies.get(CSRF_COOKIE)) {
+      response.cookies.set(CSRF_COOKIE, newCsrfToken(), { path: "/", secure: true, sameSite: "strict" });
+    }
     return response;
   };
 }

@@ -146,6 +146,7 @@ Mounted by the adapter under one prefix:
 | `/_enid/api/change-sets/*` | `propose`, `validate`, `approve`, `reject`, `publish` | Owner session or scoped token |
 | `POST /_enid/api/rollback` | Roll back to a version; refused if the version fails the check | Owner session or scoped token |
 | `GET /_enid/api/check` | Check a version against this deployment's components (drift); `enid check --json` | Owner session or scoped token |
+| `GET, POST /_enid/api/freeze` | Read or flip the kill switch; unfreezing needs step-up; `enid freeze \| unfreeze` | Owner session or scoped token |
 | `POST /_enid/api/actions/:id` | Call an action | Owner session or scoped token |
 | `/_enid/preview/:changeSetId/*` | Preview render; `noindex`; authenticated | Owner |
 | `/_enid/mcp` | Operator MCP server: full action set under policy | Authenticated operator |
@@ -410,7 +411,8 @@ Agent visits are recorded (`agent_visits`): tier, surface, question, whether it 
 - `withEnid(nextConfig)` and one catch-all route. Existing routes are untouched; a team adopts route by route.
 - The Next.js project is a thin, stable host. It supplies the runtime, the adapter, and coded components. Routes left as ordinary Next.js code keep the normal deploy cycle.
 - The adapter implements `HostAdapter` (purge, warm), mounts the `server` handlers, and provides preview.
-- The framework does not own authentication. An `AuthAdapter` maps the host's session to an `Actor` with a role. Default implementations cover the common providers.
+- The framework does not own authentication. An `AuthAdapter` maps the host's session to an `Actor` with a role. Default implementations cover the common providers. Its optional `stepUpUrl` is the step-up hook: refusals for `step_up_required` carry it, so a UI or the CLI can send the user to re-authenticate.
+- Every mutation route checks cross-site requests before anything else: a browser request must be same-origin (Sec-Fetch-Site and Origin) and, when it carries cookies, must echo the per-session token the proxy issues in the `__Host-enid-csrf` cookie as the `X-Enid-CSRF` header. The CLI and MCP use bearer tokens instead.
 - The adapter boundary is the mitigation for platform risk. A second adapter is built only when a real user needs one.
 
 ---

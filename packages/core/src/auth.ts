@@ -24,6 +24,12 @@ export interface AuthAdapter {
    * session; never from a header or field the client can set freely.
    */
   authenticate(request: RequestHeaders): Promise<Session | null>;
+  /**
+   * Step-up hook (BUILD_PLAN M2-5): where this request's user re-authenticates when a change needs
+   * a recent sign-in. Responses refused with "step_up_required" carry it, so a UI or the CLI can
+   * send the user there and retry. Return a same-site path or the host's sign-in URL.
+   */
+  stepUpUrl?(request: RequestHeaders): string | null;
 }
 
 /** How recent a sign-in must be to count as step-up for sensitive changes. */
