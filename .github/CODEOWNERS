@@ -24,6 +24,8 @@
 # The renderer and its Content-Security-Policy (T-05); the rich-text sanitizer is in core
 /packages/react/src/render.tsx       @AntonioKOD
 /packages/react/src/csp.ts           @AntonioKOD
+/packages/next/src/proxy.ts          @AntonioKOD
+/packages/next/src/site.tsx          @AntonioKOD
 
 # The rules themselves, and what enforces them
 /AGENTS.md                           @AntonioKOD

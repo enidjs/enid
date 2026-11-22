@@ -1,0 +1,34 @@
+{
+  "name": "@enid/next",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./config": {
+      "types": "./src/config.d.ts",
+      "default": "./src/config.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test:e2e": "NEXT_TELEMETRY_DISABLED=1 next build test/app && node test/e2e.test.mjs"
+  },
+  "dependencies": {
+    "@enid/core": "workspace:*",
+    "@enid/react": "workspace:*",
+    "@enid/server": "workspace:*"
+  },
+  "peerDependencies": {
+    "next": "^16.4.0",
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "next": "^16.4.5",
+    "react": "^19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

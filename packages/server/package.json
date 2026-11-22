@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx test/changesets.test.ts"
+    "test": "tsx test/changesets.test.ts && tsx test/site.test.ts"
   },
   "dependencies": {
     "@enid/core": "workspace:*",

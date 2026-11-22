@@ -1,0 +1,162 @@
+/**
+ * createEnidSite: the catch-all page, its metadata, the /_enid handlers, preview, and purge
+ * (BUILD_PLAN M1-6; SPEC §5.6).
+ *
+ * Rendering. Each request reads one version id at its start (the published one, or the preview
+ * version) and resolves everything else from that id, so a response never mixes versions (A1.7).
+ * Pages are rendered per request: a nonce-based CSP requires dynamic rendering (Next.js
+ * guides/content-security-policy.md). The compiled render plan is cached in memory per
+ * version and page; versions never change, so it never needs purging.
+ *
+ * Preview. GET /_enid/preview?version=<id>&path=/x turns on draft mode for an authorized request
+ * and remembers the version in a cookie; pages then render that version, uncached and noindex.
+ * Deny by default: without authorizePreview, every preview request is refused.
+ *
+ * Purge. purge(nodeIds) expires the Enid cache tags of the nodes a publish touched, for app data
+ * cached with those tags, and warms the configured paths after the response.
+ */
+import { Fragment, type ReactNode } from "react";
+import { cookies, draftMode } from "next/headers";
+import { notFound } from "next/navigation";
+import { after, connection } from "next/server";
+import { revalidateTag } from "next/cache";
+import { VersionId, type Registry, type StorageAdapter } from "@enid/core";
+import { compileTree, renderPlan, type Plan, type SitePolicy } from "@enid/react";
+import { normalizePath, resolveInVersion, type Environment } from "@enid/server";
+
+export const PREVIEW_COOKIE = "enid_preview_version";
+const SLOT_ORDER = ["header", "main", "footer"];
+const PLAN_CACHE_LIMIT = 500;
+
+export interface EnidSiteConfig {
+  projectId: string;
+  /** The project's storage, or a function returning it (for lazy connection). */
+  storage: StorageAdapter | (() => StorageAdapter | Promise<StorageAdapter>);
+  registry: Registry;
+  policy: SitePolicy;
+  /** The environment this deployment serves. Default "production". */
+  env?: Environment;
+  /** Whether this request may preview unpublished versions. Without it, preview is refused. */
+  authorizePreview?: (request: Request) => boolean | Promise<boolean>;
+  /** Paths requested after a purge, so the first visitor after a publish does not wait. */
+  warmPaths?: readonly string[];
+}
+
+/** The cache tag for one node. Tags are at most 256 characters (Next.js cacheTag). */
+export const nodeTag = (projectId: string, nodeId: string) => `enid:${projectId}:${nodeId}`.slice(0, 256);
+
+export function createEnidSite(config: EnidSiteConfig) {
+  const env = config.env ?? "production";
+  const getStorage = async () => (typeof config.storage === "function" ? await config.storage() : config.storage);
+  const plans = new Map<string, Plan>();
+
+  function planFor(version: string, pageId: string, slots: Parameters<typeof compileTree>[1]): Plan {
+    const key = `${version}:${pageId}`;
+    const cached = plans.get(key);
+    if (cached) return cached;
+    const compiled = compileTree(config.registry, slots, config.policy, pageId);
+    if (!compiled.ok) {
+      // Validation at proposal should make this unreachable; refuse rather than render part of a page.
+      throw new Error(`Page ${pageId} in version ${version} did not validate: ${compiled.findings[0]?.message ?? "unknown"}`);
+    }
+    if (plans.size >= PLAN_CACHE_LIMIT) plans.delete(plans.keys().next().value as string);
+    plans.set(key, compiled.plan);
+    return compiled.plan;
+  }
+
+  /** One version for the whole request: the preview version in draft mode, else the published one. */
+  async function load(slug: string[] | undefined) {
+    await connection();
+    const storage = await getStorage();
+    const path = `/${(slug ?? []).join("/")}`;
+    const draft = await draftMode();
+    const preview = draft.isEnabled ? (await cookies()).get(PREVIEW_COOKIE)?.value || null : null;
+    const version = preview ?? (await storage.getPublishedVersion(config.projectId, env));
+    if (!version) return null;
+    const page = await resolveInVersion(storage, config.projectId, version, path);
+    return page ? { ...page, preview: preview !== null } : null;
+  }
+
+  async function Page({ params }: { params: Promise<{ slug?: string[] }> }) {
+    const page = await load((await params).slug);
+    if (!page) notFound();
+    const slots = renderPlan(planFor(page.version, page.pageId, page.page.slots));
+    const names = [
+      ...SLOT_ORDER.filter((s) => s in slots),
+      ...Object.keys(slots)
+        .filter((s) => !SLOT_ORDER.includes(s))
+        .sort(),
+    ];
+    return (
+      <>
+        {names.map((name) => (
+          <Fragment key={name}>{slots[name] as ReactNode}</Fragment>
+        ))}
+      </>
+    );
+  }
+
+  async function generateMetadata({ params }: { params: Promise<{ slug?: string[] }> }) {
+    const page = await load((await params).slug);
+    if (!page) return {};
+    return {
+      ...(page.page.title ? { title: page.page.title } : {}),
+      ...(page.page.description ? { description: page.page.description } : {}),
+      ...(page.preview ? { robots: { index: false, follow: false } } : {}),
+    };
+  }
+
+  const json = (status: number, body: unknown) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+  /** Handlers mounted under /_enid (app/%5Fenid/[...path]/route.ts). */
+  async function GET(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
+    const route = ((await context.params).path ?? []).join("/");
+    const url = new URL(request.url);
+    const secure = url.protocol === "https:";
+
+    if (route === "health") return json(200, { ok: true });
+
+    if (route === "preview") {
+      if (!config.authorizePreview || !(await config.authorizePreview(request))) {
+        return json(403, { error: "Preview needs an authorized session. Sign in with a role that may preview, then open the link again." });
+      }
+      const version = VersionId.safeParse(url.searchParams.get("version"));
+      const target = normalizePath(url.searchParams.get("path") ?? "/");
+      if (!version.success || !target) return json(400, { error: "Pass ?version=<version id>&path=/<page path>." });
+      try {
+        await (await getStorage()).readNode(config.projectId, version.data, "route:/");
+      } catch {
+        return json(404, { error: `Version ${version.data} is not in this project.` });
+      }
+      (await draftMode()).enable();
+      // Through Next's cookie store: it rewrites raw Set-Cookie headers on Route Handler responses.
+      (await cookies()).set(PREVIEW_COOKIE, version.data, { path: "/", httpOnly: true, sameSite: "lax", secure });
+      // A normalized same-site path, never another site.
+      return new Response(null, { status: 307, headers: { Location: target, "Cache-Control": "no-store" } });
+    }
+
+    if (route === "preview/exit") {
+      (await draftMode()).disable();
+      (await cookies()).delete(PREVIEW_COOKIE);
+      return new Response(null, { status: 307, headers: { Location: "/", "Cache-Control": "no-store" } });
+    }
+
+    return json(404, { error: `No Enid handler at /_enid/${route}.` });
+  }
+
+  /**
+   * After a publish: expire the tags of the nodes it touched (call from a Route Handler or Server
+   * Function), then request the warm paths once the response is sent.
+   */
+  function purge(nodeIds: readonly string[], origin: string) {
+    for (const id of nodeIds) revalidateTag(nodeTag(config.projectId, id), { expire: 0 });
+    const paths = config.warmPaths ?? [];
+    if (paths.length) {
+      after(async () => {
+        await Promise.allSettled(paths.map((p) => fetch(new URL(p, origin), { cache: "no-store" })));
+      });
+    }
+  }
+
+  return { Page, generateMetadata, GET, purge };
+}
