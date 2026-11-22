@@ -24,6 +24,26 @@ await migrateDatabase(process.env.MIGRATION_DATABASE_URL); // the schema owner, 
 The ledger is runner state, not tenant data, so it has no `org_id`. `enid_app` has no
 privileges on it, and it has row-level security with no policy.
 
+## Storage adapter
+
+`postgresAdapter(storage, orgId)` implements core's `StorageAdapter` for one organization. Every
+method runs in its own `withTenant` transaction, so another tenant's projects are not found.
+
+- `bootstrap(projectId)` creates a project's empty first version and points `staging` and
+  `production` at it. It runs once.
+- `commit(projectId, base, changeSetId, ops)` applies the operations to the base version with
+  core's graph engine. It writes a revision only for nodes that changed, shares the rest, and
+  records the new version and the inverse operations on the change set, whose row must exist.
+  A refused commit throws `CommitRefusedError` with the engine's finding and writes nothing.
+  It does not publish.
+- `publish(projectId, env, next, expected)` is a compare-and-swap (`enid.publish`), refused on a
+  frozen project or a version from another project. Rollback is the same call.
+- `changeSetsSince(projectId, base)` lists every change set with a version committed after the
+  base, published or not, with its conflict keys. It can over-report, never miss one; callers
+  drop their own change set.
+- `trySpend(projectId, scope, amount)` charges today's and this month's budgets for the scope
+  (UTC) together or not at all. No budget means no spend.
+
 ## Tenant isolation check
 
 `checkTenancy(session)` reads the catalog and reports every way `enid_app` could reach another

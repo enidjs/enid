@@ -1,0 +1,222 @@
+/**
+ * PostgreSQL StorageAdapter (BUILD_PLAN M1-2).
+ * Needs real PostgreSQL (it runs through withTenant as the application role):
+ *   ENID_TEST_DB=postgres tsx test/adapter.test.ts   (see harness.mjs)
+ */
+import assert from "node:assert/strict";
+import { classify, conflicts, type Instance, type NodeType, type Operation } from "@enid/core";
+import { CommitRefusedError, connectAsApp, migrate, postgresAdapter, StorageError, verifyAudit } from "../src/index";
+import { openTestDb } from "./harness.mjs";
+
+const db = await openTestDb();
+if (db.engine !== "postgres") throw new Error("adapter.test.ts needs real PostgreSQL: run it with ENID_TEST_DB=postgres (pnpm test:pg).");
+console.log(`# engine: ${db.label}`);
+
+let passed = 0;
+const ok = (name: string) => {
+  passed++;
+  console.log(`ok  ${name}`);
+};
+const first = async <R>(sql: string, params: unknown[] = []) => {
+  const [row] = (await db.query(sql, params)).rows as R[];
+  assert.ok(row, `no row from: ${sql}`);
+  return row;
+};
+const count = async (from: string, params: unknown[] = []) =>
+  (await first<{ n: number }>(`select count(*)::int as n from ${from}`, params)).n;
+await migrate({
+  exec: (sql) => db.exec(sql),
+  query: async <R>(sql: string, p: readonly unknown[] = []) => (await db.query(sql, [...p])).rows as R[],
+});
+
+const A = (await first<{ id: string }>(`insert into orgs (name) values ('Org A') returning id`)).id;
+const B = (await first<{ id: string }>(`insert into orgs (name) values ('Org B') returning id`)).id;
+const pA = (await first<{ id: string }>(`insert into projects (org_id, slug, name) values ($1, 'site-a', 'A') returning id`, [A])).id;
+const pB = (await first<{ id: string }>(`insert into projects (org_id, slug, name) values ($1, 'site-b', 'B') returning id`, [B])).id;
+
+const storage = await connectAsApp({ ...(await db.createLogin("in role enid_app")), max: 4 });
+const store = postgresAdapter(storage, A);
+const storeB = postgresAdapter(storage, B);
+
+const types: Record<string, NodeType> = {};
+/** Records a change set row the way the change-set service (M1-3) will: classification computed from the ops. */
+async function propose(base: string, ops: Operation[]): Promise<{ id: string; ops: Operation[]; touched: string[] }> {
+  const c = classify(ops, (id) => types[id]);
+  for (const op of ops) if (op.op === "createNode") types[op.nodeId] = op.type;
+  const row = await storage.withTenant(
+    A,
+    async (tx) =>
+      (
+        await tx.query<{ id: string }>(
+          `insert into change_sets (org_id, project_id, base_version_id, actor_type, actor_id, intent, ops, rung, risk_class, destructive, touched)
+         values ($1, $2, $3, 'user', 'owner.a', 'test change', $4, $5, $6, $7, $8) returning id::text as id`,
+          [A, pA, base, JSON.stringify(ops), c.rung, c.riskClass, c.destructive, c.touched],
+        )
+      ).rows[0],
+  );
+  assert.ok(row);
+  return { id: row.id, ops, touched: c.touched };
+}
+const commit = (base: string, cs: { id: string; ops: Operation[] }) => store.commit(pA, base, cs.id, cs.ops);
+const box = (id: string, props: Record<string, unknown> = {}): Instance => ({ id, component: "core.box@1", props });
+const NO_SUCH = "00000000-0000-4000-8000-000000000000";
+
+try {
+  /* ---------- bootstrap ---------- */
+  const v0 = await store.bootstrap(pA);
+  assert.equal(await store.getPublishedVersion(pA, "production"), v0);
+  assert.equal(await store.getPublishedVersion(pA, "staging"), v0);
+  await assert.rejects(store.bootstrap(pA), (e: Error) => e instanceof StorageError && /runs once/.test(e.message));
+  await assert.rejects(store.getPublishedVersion(pA, "preview"), /Use "staging" or "production"/);
+  ok("bootstrap creates an empty first version and points staging and production at it, once");
+
+  /* ---------- commit ---------- */
+  const cs1 = await propose(v0, [
+    {
+      op: "createNode",
+      nodeId: "home",
+      type: "page",
+      data: { title: "Home", slots: { main: [box("hero", { tone: "warm" }), box("cta")] } },
+    },
+    { op: "createNode", nodeId: "theme", type: "theme", data: { accent: "#0a7" } },
+  ]);
+  const v1 = await commit(v0, cs1);
+  assert.deepEqual(await store.readNode(pA, v1, "theme"), { type: "theme", data: { accent: "#0a7" } });
+  assert.equal(((await store.readNode(pA, v1, "home"))?.data as { title: string }).title, "Home");
+  assert.equal(await store.readNode(pA, v0, "home"), null, "the base version is unchanged");
+  assert.equal(await store.readNode(pA, v1, "nope"), null);
+  assert.equal(await store.getPublishedVersion(pA, "production"), v0, "commit does not publish");
+  ok("commit writes a new version from the base and leaves the base untouched; it does not publish");
+
+  const revsBefore = await count(`node_revs where project_id = $1`, [pA]);
+  const cs2 = await propose(v1, [{ op: "setField", nodeId: "home", path: ["title"], value: "Welcome" }]);
+  const v2 = await commit(v1, cs2);
+  assert.equal(await count(`node_revs where project_id = $1`, [pA]), revsBefore + 1);
+  const m = await first<{ m1: Record<string, string>; m2: Record<string, string> }>(
+    `select (select manifest from versions where id = $1) as m1, (select manifest from versions where id = $2) as m2`,
+    [v1, v2],
+  );
+  assert.equal(m.m2.theme, m.m1.theme, "an unchanged node shares its revision");
+  assert.notEqual(m.m2.home, m.m1.home);
+  const recorded = await first<{ v: string; inverse_ops: Operation[] }>(
+    `select result_version_id::text as v, inverse_ops from change_sets where id = $1`,
+    [cs2.id],
+  );
+  assert.equal(recorded.v, v2);
+  assert.deepEqual(recorded.inverse_ops, [{ op: "setField", nodeId: "home", path: ["title"], value: "Home" }]);
+  ok("commit writes a revision only for the changed node, and records the version and inverse on the change set");
+
+  const csNoop = await propose(v2, [{ op: "setField", nodeId: "home", path: ["title"], value: "Welcome" }]);
+  await commit(v2, csNoop);
+  assert.equal(
+    await count(`node_revs where project_id = $1`, [pA]),
+    revsBefore + 1,
+    "setting a field to its current value writes no revision",
+  );
+  const undo = await propose(v2, recorded.inverse_ops);
+  const vUndo = await commit(v2, undo);
+  assert.deepEqual(await store.readNode(pA, vUndo, "home"), await store.readNode(pA, v1, "home"));
+  ok("an unchanged write adds no revision, and committing the recorded inverse restores the earlier node");
+
+  /* ---------- refused commits write nothing ---------- */
+  const versionsBefore = await count(`versions where project_id = $1`, [pA]);
+  const revsNow = await count(`node_revs where project_id = $1`, [pA]);
+  const csBad = await propose(v2, [{ op: "setField", nodeId: "home", path: ["title"], value: "x" }]);
+  await assert.rejects(
+    store.commit(pA, v2, csBad.id, [
+      { op: "setField", nodeId: "home", path: ["title"], value: "half applied?" },
+      { op: "removeInstance", nodeId: "home", instanceId: "ghost" },
+    ]),
+    (e: Error) => e instanceof CommitRefusedError && e.finding.code === "instance.missing" && /^Operation 2/.test(e.message),
+  );
+  await assert.rejects(store.commit(pA, v2, NO_SUCH, []), /Record the change set before committing it/);
+  await assert.rejects(store.commit(pA, NO_SUCH, csBad.id, []), /is not in project/);
+  await assert.rejects(store.commit(pA, v2, "cs-1", []), /changeSetId must be a UUID/);
+  assert.equal(await count(`versions where project_id = $1`, [pA]), versionsBefore);
+  assert.equal(await count(`node_revs where project_id = $1`, [pA]), revsNow);
+  ok("a refused commit returns the engine's finding and writes no revision and no version");
+
+  /* ---------- publish: compare-and-swap ---------- */
+  assert.equal(await store.publish(pA, "production", v1, v0), true);
+  assert.equal(await store.publish(pA, "production", v2, v0), false, "a stale expected version is refused");
+  assert.equal(await store.publish(pA, "production", v2, v1), true);
+  assert.equal(await store.getPublishedVersion(pA, "production"), v2);
+  assert.equal(await store.getPublishedVersion(pA, "staging"), v0, "environments move independently");
+  assert.equal(await store.publish(pA, "production", v1, v2), true, "rollback is the same pointer move");
+  assert.equal(await store.publish(pA, "production", v2, v1), true);
+
+  const csX = await propose(v2, [{ op: "setProp", nodeId: "home", instanceId: "hero", prop: "tone", value: "bold" }]);
+  const csY = await propose(v2, [{ op: "setProp", nodeId: "home", instanceId: "cta", prop: "label", value: "Go" }]);
+  const vX = await commit(v2, csX);
+  const vY = await commit(v2, csY);
+  const race = await Promise.all([store.publish(pA, "production", vX, v2), store.publish(pA, "production", vY, v2)]);
+  assert.equal(race.filter(Boolean).length, 1, `exactly one of two racing publishes wins: ${race}`);
+  ok("publish is a compare-and-swap: stale expectations lose, rollback is a pointer move, one of two racers wins");
+
+  /* ---------- changeSetsSince feeds conflict detection (A1.3) ---------- */
+  const since = await store.changeSetsSince(pA, v2);
+  const ids = since.map((s) => s.id);
+  for (const cs of [csNoop, undo, csX, csY]) assert.ok(ids.includes(cs.id), `${cs.id} committed after v2`);
+  assert.ok(!ids.includes(csBad.id), "a change set that never committed is not listed");
+  assert.ok(!ids.includes(cs2.id), "the change set that produced the base is not listed");
+  assert.ok(!ids.includes(cs1.id), "change sets older than the base are not listed");
+  assert.deepEqual(since.find((s) => s.id === csX.id)?.touched, csX.touched);
+  // The loser of the race rebases; it conflicts with the winner only if they touched the same thing.
+  assert.equal(conflicts(csY.touched, csX.touched), false, "edits to different instances do not conflict");
+  const csZ = await propose(v2, [{ op: "setProp", nodeId: "home", instanceId: "hero", prop: "tone", value: "cold" }]);
+  assert.equal(conflicts(csZ.touched, csX.touched), true, "edits to the same instance conflict");
+  await assert.rejects(store.changeSetsSince(pA, NO_SUCH), /is not in project/);
+  ok("changeSetsSince lists every change set committed after the base, with the keys conflicts() needs");
+
+  /* ---------- tenant isolation ---------- */
+  assert.equal(await storeB.getPublishedVersion(pA, "production"), null);
+  await assert.rejects(storeB.readNode(pA, v2, "home"), /is not in project/);
+  await assert.rejects(storeB.commit(pA, v2, csX.id, []), /is not in project/);
+  await assert.rejects(storeB.publish(pA, "production", v1, v2), /has no production environment/);
+  await assert.rejects(storeB.changeSetsSince(pA, v2), /is not in project/);
+  await assert.rejects(storeB.bootstrap(pA), /was not found/);
+  const vB0 = await storeB.bootstrap(pB);
+  const current = await store.getPublishedVersion(pA, "production");
+  assert.equal(await store.publish(pA, "production", vB0, current), false, "another tenant's version cannot be published here");
+  assert.equal(await store.getPublishedVersion(pA, "production"), current);
+  ok("another organization's adapter cannot see, commit to, or publish a project it does not own");
+
+  /* ---------- audit and budgets ---------- */
+  await store.appendAudit({ at: "", projectId: pA, actor: { type: "user", id: "owner.a" }, action: "change.publish", decision: "allow" });
+  const audit = await storage.withTenant(A, (tx) => verifyAudit(tx));
+  assert.equal(audit.ok, true);
+  assert.equal(audit.chains[A]?.entries, 1);
+  ok("appendAudit writes a verifiable entry for the adapter's organization");
+
+  await db.query(
+    `insert into budgets (org_id, project_id, scope, period, period_start, limit_usd) values
+       ($1, $2, 'project', 'month', date_trunc('month', now() at time zone 'UTC')::date, 5),
+       ($1, $2, 'project', 'day', (now() at time zone 'UTC')::date, 2),
+       ($1, $2, 'project', 'day', (now() at time zone 'UTC')::date - 1, 100)`,
+    [A, pA],
+  );
+  const spent = async () =>
+    (
+      await db.query(
+        `select period, spent_usd::float as s from budgets
+          where project_id = $1 and ((period = 'day' and period_start = (now() at time zone 'UTC')::date) or period = 'month')
+          order by period`,
+        [pA],
+      )
+    ).rows;
+  assert.equal(await store.trySpend(pA, "project", 1.5), true);
+  assert.equal(await store.trySpend(pA, "project", 1), false, "today's cap of 2 refuses");
+  assert.deepEqual(await spent(), [
+    { period: "day", s: 1.5 },
+    { period: "month", s: 1.5 },
+  ]);
+  assert.equal(await store.trySpend(pA, "agent:core.seo", 0.01), false, "no budget means no spend");
+  await assert.rejects(store.trySpend(pA, "project", -1), /non-negative/);
+  assert.equal(await storeB.trySpend(pA, "project", 0.1), false, "another organization cannot spend this project's budget");
+  ok("trySpend charges today's and this month's budgets together or not at all; no budget means no spend");
+} finally {
+  await storage.close();
+}
+
+console.log(`\n${passed} checks passed`);
+await db.close();

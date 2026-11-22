@@ -16,6 +16,7 @@
 /packages/postgres/src/migrate.ts    @AntonioKOD
 /packages/postgres/src/tenancy.ts    @AntonioKOD
 /packages/postgres/src/audit.ts      @AntonioKOD
+/packages/postgres/src/adapter.ts    @AntonioKOD
 
 # The rules themselves, and what enforces them
 /AGENTS.md                           @AntonioKOD
