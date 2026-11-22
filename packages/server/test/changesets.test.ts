@@ -1,0 +1,311 @@
+/**
+ * Change-set service (BUILD_PLAN M1-3; SPEC §5; acceptance A1.3).
+ * Run: tsx test/changesets.test.ts
+ */
+import assert from "node:assert/strict";
+import type { ActorRef, Capability, Instance, JsonObject, Operation } from "@enid/core";
+import { ChangeSetError, changeSetService, PolicyDeniedError, type ChangeSetService } from "../src/index";
+import { Directory, MemoryStore } from "./memory";
+
+let passed = 0;
+const test = async (name: string, fn: () => Promise<void>) => {
+  await fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+
+const P = "site";
+const ALL: Capability[] = [
+  "pages.write",
+  "data.write",
+  "logic.write",
+  "components.write",
+  "publish",
+  "rollback",
+  "policy.manage",
+  "agents.manage",
+  "links.manage",
+];
+const box = (id: string, props: JsonObject = {}): Instance => ({ id, component: "core.box@1", props });
+
+interface World {
+  store: MemoryStore;
+  dir: Directory;
+  svc: ChangeSetService;
+  owner: ActorRef;
+  admin: ActorRef;
+  editor: ActorRef;
+  viewer: ActorRef;
+  agentL1: ActorRef;
+  agentL3: ActorRef;
+}
+
+/** A site with one page (hero and cta in main) published by the owner. */
+async function world(): Promise<World> {
+  const store = new MemoryStore();
+  const dir = new Directory();
+  const svc = changeSetService({ storage: store, changeSets: store, policy: dir });
+  const w: World = {
+    store,
+    dir,
+    svc,
+    owner: dir.add({ type: "user", id: "owner" }, { role: "owner", granted: ALL, stepUp: true }),
+    admin: dir.add({ type: "user", id: "admin" }, { role: "admin", granted: ALL }),
+    editor: dir.add({ type: "user", id: "editor" }, { role: "editor", granted: ["pages.write", "data.write", "publish"] }),
+    viewer: dir.add({ type: "user", id: "viewer" }, { role: "viewer", granted: ["graph.read"] }),
+    agentL1: dir.add({ type: "agent", id: "core.seo" }, { granted: ["pages.write", "publish"], autonomy: "L1" }),
+    agentL3: dir.add({ type: "agent", id: "core.copy" }, { granted: ["pages.write", "publish"], autonomy: "L3" }),
+  };
+  store.bootstrap(P);
+  const seed = await svc.propose(
+    {
+      projectId: P,
+      intent: "seed",
+      ops: [
+        {
+          op: "createNode",
+          nodeId: "home",
+          type: "page",
+          data: { title: "Home", seo: { title: "Home" }, slots: { main: [box("hero", { tone: "warm" }), box("cta")] } },
+        },
+        { op: "createNode", nodeId: "theme", type: "theme", data: { accent: "#0a7" } },
+      ],
+    },
+    w.owner,
+  );
+  assert.equal(seed.status, "approved");
+  assert.equal((await svc.publish(P, seed.id, "production")).status, "published");
+  return w;
+}
+
+const live = (w: World, nodeId: string) => w.store.live(P).get(nodeId)?.data as JsonObject | undefined;
+const propose = (w: World, by: ActorRef, ops: Operation[], extra: Record<string, unknown> = {}) =>
+  w.svc.propose({ projectId: P, intent: "test", ops, ...extra }, by);
+const setProp = (instanceId: string, prop: string, value: unknown): Operation => ({
+  op: "setProp",
+  nodeId: "home",
+  instanceId,
+  prop,
+  value,
+});
+const status = (w: World, id: string) => w.store.sets.get(id)?.status;
+
+/* ---------------- lifecycle ---------------- */
+
+await test("an owner's content change is approved at proposal and publishes", async () => {
+  const w = await world();
+  const r = await propose(w, w.owner, [{ op: "setField", nodeId: "home", path: ["title"], value: "Welcome" }]);
+  assert.equal(r.status, "approved");
+  assert.deepEqual(await w.svc.publish(P, r.id, "production"), { status: "published", version: w.store.envs.get(`${P}:production`) });
+  assert.equal(live(w, "home")?.title, "Welcome");
+  assert.equal(status(w, r.id), "published");
+  assert.equal(w.store.sets.get(r.id)?.resultVersion, w.store.envs.get(`${P}:production`));
+});
+
+await test("an invalid proposal is stored as invalid with a fix instruction, and cannot be published", async () => {
+  const w = await world();
+  const r = await propose(w, w.owner, [{ op: "removeInstance", nodeId: "home", instanceId: "ghost" }]);
+  assert.equal(r.status, "invalid");
+  assert.equal(r.findings[0]?.code, "instance.missing");
+  assert.match(r.findings[0]?.message ?? "", /Use an existing instance id/);
+  await assert.rejects(
+    w.svc.publish(P, r.id, "production"),
+    (e: Error) => e instanceof ChangeSetError && /only an approved change set/.test(e.message),
+  );
+});
+
+await test("viewers and unknown actors are refused; nothing is stored, and the denial is audited", async () => {
+  const w = await world();
+  const before = w.store.sets.size;
+  await assert.rejects(
+    propose(w, w.viewer, [setProp("hero", "tone", "x")]),
+    (e: Error) => e instanceof PolicyDeniedError && e.reason === "capability_not_granted",
+  );
+  await assert.rejects(
+    propose(w, { type: "user", id: "stranger" }, [setProp("hero", "tone", "x")]),
+    (e: Error) => e instanceof PolicyDeniedError && e.reason === "unknown_actor",
+  );
+  assert.equal(w.store.sets.size, before);
+  assert.deepEqual(
+    w.store.audit.slice(-2).map((a) => [a.decision, a.reason]),
+    [
+      ["deny", "capability_not_granted"],
+      ["deny", "unknown_actor"],
+    ],
+  );
+});
+
+await test("a classification is never accepted from the author", async () => {
+  const w = await world();
+  await assert.rejects(
+    propose(w, w.owner, [setProp("hero", "tone", "x")], { riskClass: "content" }),
+    /classification is computed, never supplied/,
+  );
+  await assert.rejects(
+    propose(w, w.owner, [{ ...setProp("hero", "tone", "x"), rung: 0 } as unknown as Operation]),
+    (e: Error) => e instanceof ChangeSetError && e.code === "input.invalid",
+  );
+});
+
+/* ---------------- policy ---------------- */
+
+await test("an editor's data change waits for approval; an editor cannot approve, and an admin needs step-up", async () => {
+  const w = await world();
+  const r = await propose(w, w.editor, [{ op: "createNode", nodeId: "leads", type: "collection", data: { fields: ["name"] } }]);
+  assert.deepEqual([r.status, r.reason], ["awaiting_approval", "editor_needs_admin"]);
+  await assert.rejects(w.svc.approve(P, r.id, w.editor), (e: Error) => e instanceof PolicyDeniedError);
+  await assert.rejects(w.svc.approve(P, r.id, w.admin), (e: Error) => e instanceof PolicyDeniedError && e.reason === "step_up_required");
+  assert.equal((await w.svc.approve(P, r.id, w.owner)).status, "approved");
+  assert.equal(w.store.sets.get(r.id)?.decidedBy, "user:owner");
+  assert.equal((await w.svc.publish(P, r.id, "production")).status, "published");
+  assert.ok(live(w, "leads"));
+});
+
+await test("agents: L1 waits for approval, L3 publishes content, and design changes still wait at L3", async () => {
+  const w = await world();
+  assert.deepEqual(
+    [
+      (await propose(w, w.agentL1, [setProp("hero", "tone", "x")])).status,
+      (await propose(w, w.agentL1, [setProp("hero", "tone", "x")])).reason,
+    ],
+    ["awaiting_approval", "autonomy_propose"],
+  );
+  assert.equal((await propose(w, w.agentL3, [setProp("cta", "label", "Go")])).status, "approved");
+  const design = await propose(w, w.agentL3, [{ op: "setField", nodeId: "theme", path: ["accent"], value: "#f00" }]);
+  assert.deepEqual([design.status, design.reason], ["awaiting_approval", "autonomy_l3_limit"]);
+  await assert.rejects(
+    propose(w, w.agentL3, [{ op: "createNode", nodeId: "p", type: "policy", data: {} }]),
+    (e: Error) => e instanceof PolicyDeniedError,
+  );
+});
+
+await test("a rejected change set cannot be approved or published", async () => {
+  const w = await world();
+  const r = await propose(w, w.agentL1, [setProp("hero", "tone", "x")]);
+  await assert.rejects(w.svc.reject(P, r.id, w.viewer, "no"), (e: Error) => e instanceof PolicyDeniedError);
+  assert.equal((await w.svc.reject(P, r.id, w.owner, "off brand")).status, "rejected");
+  await assert.rejects(w.svc.approve(P, r.id, w.owner), /only a change set awaiting approval/);
+  await assert.rejects(w.svc.publish(P, r.id, "production"), /only an approved change set/);
+  assert.equal(w.store.audit.at(-1)?.reason, "off brand");
+});
+
+/* ---------------- publish algorithm (SPEC §5.4) ---------------- */
+
+await test("A1.3: a change to a different instance rebases and publishes; one to the same instance conflicts", async () => {
+  const w = await world();
+  const a = await propose(w, w.owner, [setProp("hero", "tone", "bold")]);
+  const b = await propose(w, w.owner, [setProp("cta", "label", "Go")]);
+  const c = await propose(w, w.owner, [setProp("hero", "tone", "cold")]);
+  assert.equal((await w.svc.publish(P, a.id, "production")).status, "published");
+  assert.equal((await w.svc.publish(P, b.id, "production")).status, "published");
+  const main = (live(w, "home")?.slots as unknown as Record<string, Instance[]>).main;
+  assert.deepEqual(
+    main?.map((i) => i.props),
+    [{ tone: "bold" }, { label: "Go" }],
+  );
+  assert.deepEqual(await w.svc.publish(P, c.id, "production"), { status: "conflict", with: [a.id] });
+  assert.equal(status(w, c.id), "conflict");
+  assert.match(w.store.sets.get(c.id)?.findings[0]?.message ?? "", /Propose this change again/);
+  assert.equal((main?.[0]?.props as JsonObject).tone, "bold", "the conflicting change did not overwrite");
+});
+
+await test("overlapping fields conflict; sibling fields rebase", async () => {
+  const w = await world();
+  const whole = await propose(w, w.owner, [{ op: "setField", nodeId: "home", path: ["seo"], value: { title: "New" } }]);
+  const inner = await propose(w, w.owner, [{ op: "setField", nodeId: "home", path: ["seo", "title"], value: "Other" }]);
+  const sibling = await propose(w, w.owner, [{ op: "setField", nodeId: "home", path: ["title"], value: "T" }]);
+  assert.equal((await w.svc.publish(P, whole.id, "production")).status, "published");
+  assert.equal((await w.svc.publish(P, inner.id, "production")).status, "conflict");
+  assert.equal((await w.svc.publish(P, sibling.id, "production")).status, "published");
+  assert.deepEqual(live(w, "home")?.seo, { title: "New" });
+});
+
+await test("a rebase that no longer applies becomes invalid instead of publishing", async () => {
+  const w = await world();
+  const remove = await propose(w, w.owner, [{ op: "removeInstance", nodeId: "home", instanceId: "hero" }]);
+  const addInto = await propose(w, w.owner, [
+    { op: "addInstance", nodeId: "home", parentId: "hero", slot: "content", index: 0, instance: box("text") },
+  ]);
+  assert.equal((await w.svc.publish(P, remove.id, "production")).status, "published");
+  const r = await w.svc.publish(P, addInto.id, "production");
+  assert.equal(r.status, "invalid");
+  assert.equal(r.status === "invalid" && r.findings[0]?.code, "instance.missing");
+  assert.equal(status(w, addInto.id), "invalid");
+});
+
+await test("authorization is checked again at publish with current grants", async () => {
+  const w = await world();
+  const r = await propose(w, w.owner, [setProp("hero", "tone", "late")]);
+  w.dir.add(w.owner, { role: "owner", granted: ["pages.write"], stepUp: true }); // publish revoked after proposal
+  const commits = w.store.commits;
+  assert.deepEqual(await w.svc.publish(P, r.id, "production"), { status: "awaiting_approval", reason: "capability_not_granted" });
+  assert.equal(w.store.commits, commits, "nothing was committed");
+  assert.equal(((live(w, "home")?.slots as unknown as Record<string, Instance[]>).main?.[0]?.props as JsonObject).tone, "warm");
+});
+
+await test("a frozen project refuses publish and keeps the change set approved", async () => {
+  const w = await world();
+  const r = await propose(w, w.owner, [setProp("hero", "tone", "x")]);
+  w.dir.frozen = true;
+  await assert.rejects(w.svc.publish(P, r.id, "production"), (e: Error) => e instanceof PolicyDeniedError && e.reason === "project_frozen");
+  assert.equal(status(w, r.id), "approved");
+  w.dir.frozen = false;
+  assert.equal((await w.svc.publish(P, r.id, "production")).status, "published");
+});
+
+await test("a lost compare-and-swap retries and publishes on top of the winner", async () => {
+  const w = await world();
+  const mine = await propose(w, w.owner, [setProp("hero", "tone", "mine")]);
+  const theirs = await propose(w, w.owner, [setProp("cta", "label", "theirs")]);
+  let sneaked = false;
+  w.store.beforePublish = async () => {
+    if (sneaked) return;
+    sneaked = true;
+    assert.equal((await w.svc.publish(P, theirs.id, "production")).status, "published");
+  };
+  assert.equal((await w.svc.publish(P, mine.id, "production")).status, "published");
+  const props = (live(w, "home")?.slots as unknown as Record<string, Instance[]>).main?.map((i) => i.props);
+  assert.deepEqual(props, [{ tone: "mine" }, { label: "theirs" }]);
+});
+
+await test("publish gives up after three lost swaps and leaves the change set approved", async () => {
+  const w = await world();
+  const r = await propose(w, w.owner, [setProp("hero", "tone", "x")]);
+  w.store.beforePublish = async () => {
+    // Someone else keeps moving the pointer (to an identical version with no change set).
+    const current = w.store.envs.get(`${P}:production`) as string;
+    const copy = `${current}+`;
+    const v = w.store.versions.get(current);
+    assert.ok(v);
+    w.store.versions.set(copy, { ...v, changeSetId: null, seq: 1e9 + w.store.versions.size });
+    w.store.envs.set(`${P}:production`, copy);
+  };
+  assert.deepEqual(await w.svc.publish(P, r.id, "production"), { status: "approved", busy: true });
+  assert.equal(status(w, r.id), "approved");
+});
+
+await test("one change set cannot be published twice, even by two runners at once", async () => {
+  const w = await world();
+  const r = await propose(w, w.owner, [{ op: "setField", nodeId: "home", path: ["visits"], value: 1 }]);
+  const commits = w.store.commits;
+  const results = await Promise.allSettled([w.svc.publish(P, r.id, "production"), w.svc.publish(P, r.id, "production")]);
+  assert.deepEqual(results.map((x) => x.status).sort(), ["fulfilled", "rejected"]);
+  assert.equal(w.store.commits, commits + 1, "committed exactly once");
+  assert.equal(status(w, r.id), "published");
+});
+
+await test("every decision is audited, denials included", async () => {
+  const w = await world();
+  const start = w.store.audit.length;
+  const r = await propose(w, w.editor, [{ op: "createNode", nodeId: "leads", type: "collection", data: {} }]);
+  await assert.rejects(w.svc.approve(P, r.id, w.editor));
+  await w.svc.approve(P, r.id, w.owner);
+  await w.svc.publish(P, r.id, "production");
+  assert.deepEqual(
+    w.store.audit.slice(start).map((a) => `${a.action}:${a.decision}`),
+    ["change.propose:require_approval", "change.approve:deny", "change.approve:allow", "change.publish:allow"],
+  );
+  assert.ok(w.store.audit.slice(start).every((a) => a.changeSetId === r.id));
+});
+
+console.log(`\n${passed} tests passed`);

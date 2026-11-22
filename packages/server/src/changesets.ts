@@ -1,0 +1,391 @@
+/**
+ * Change-set service (BUILD_PLAN M1-3; SPEC §5).
+ *
+ *   propose ─► structural validation + classify ─► decide ─► invalid | approved | awaiting_approval
+ *   approve / reject ─► decide for the approver
+ *   publish ─► SPEC §5.4: re-decide with current grants, rebase or conflict, commit, compare-and-swap
+ *
+ * All authorization goes through decide() (AGENTS.md rule 3); grants are fetched fresh for every
+ * decision. Every decision, including denials, writes an audit entry (R-AUDIT). The author never
+ * supplies a classification: input is parsed strictly and classification is computed (rule 5).
+ */
+import { z } from "zod";
+import {
+  actorKey,
+  applyOperations,
+  classify,
+  conflicts,
+  decide,
+  Id,
+  Operation,
+  VersionId,
+  type ActorRef,
+  type AuditEvent,
+  type Capability,
+  type ChangeSetStatus,
+  type ChangeSetStore,
+  type ChangeSetUpdate,
+  type Classification,
+  type Finding,
+  type Graph,
+  type GraphNode,
+  type JsonObject,
+  type NodeType,
+  type PolicyContext,
+  type PolicyContextProvider,
+  type PolicyDecision,
+  type StorageAdapter,
+  type StoredClassification,
+} from "@enid/core";
+
+export class ChangeSetError extends Error {
+  override name = "ChangeSetError";
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** decide() refused. reason is decide()'s reason code. */
+export class PolicyDeniedError extends ChangeSetError {
+  override name = "PolicyDeniedError";
+  constructor(readonly reason: string) {
+    super("policy.denied", `Not allowed (${reason}). Ask an owner or admin for the capability, or for approval.`);
+  }
+}
+
+export const ProposeInput = z
+  .object({
+    projectId: Id,
+    intent: z.string().min(1).max(500),
+    ops: z.array(Operation).min(1).max(500),
+    /** The version the change was made against. Defaults to production's published version. */
+    base: VersionId.optional(),
+  })
+  .strict();
+export type ProposeInput = z.infer<typeof ProposeInput>;
+
+export type Environment = "staging" | "production";
+
+export interface ProposeResult {
+  id: Id;
+  status: ChangeSetStatus;
+  findings: Finding[];
+  reason: string;
+}
+
+export type PublishResult =
+  | { status: "published"; version: VersionId }
+  | { status: "conflict"; with: Id[] }
+  | { status: "invalid"; findings: Finding[] }
+  | { status: "awaiting_approval"; reason: string }
+  | { status: "approved"; busy: true };
+
+export interface ChangeSetServiceDeps {
+  storage: StorageAdapter;
+  changeSets: ChangeSetStore;
+  policy: PolicyContextProvider;
+  /** Compare-and-swap attempts before publish reports busy (SPEC §5.4 step 5). */
+  maxPublishAttempts?: number;
+  now?: () => Date;
+}
+
+/** The write capability each node type needs (CAPABILITIES in contracts.ts). */
+const CAPABILITY_BY_TYPE: Readonly<Record<NodeType, Capability>> = {
+  route: "pages.write",
+  page: "pages.write",
+  redirect: "pages.write",
+  asset: "pages.write",
+  fact: "pages.write",
+  theme: "pages.write",
+  collection: "data.write",
+  form: "data.write",
+  tool: "data.write",
+  rule: "logic.write",
+  action: "logic.write",
+  component: "components.write",
+  module: "modules.write",
+  agent: "agents.manage",
+  policy: "policy.manage",
+  link: "links.manage",
+};
+
+/** The strictest of several decisions: deny, then require_approval, then allow. */
+function strictest(decisions: PolicyDecision[]): PolicyDecision {
+  return (
+    decisions.find((d) => d.decision === "deny") ??
+    decisions.find((d) => d.decision === "require_approval") ??
+    decisions[0] ?? { decision: "deny", reason: "no_capability" }
+  );
+}
+
+const stored = (c: Classification): StoredClassification => ({
+  rung: c.rung,
+  riskClass: c.riskClass,
+  destructive: c.destructive,
+  touched: c.touched,
+});
+const parseActorKey = (key: string): ActorRef => {
+  const i = key.indexOf(":");
+  return { type: key.slice(0, i) as ActorRef["type"], id: key.slice(i + 1) };
+};
+const NO_CLASSIFICATION: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
+
+type Validation =
+  { ok: true; classification: Classification; types: Set<NodeType> } | { ok: false; findings: Finding[]; types: Set<NodeType> };
+
+export function changeSetService(deps: ChangeSetServiceDeps) {
+  const { storage, changeSets, policy } = deps;
+  const attempts = deps.maxPublishAttempts ?? 3;
+  const now = deps.now ?? (() => new Date());
+
+  /** Applies the ops to the base version without writing anything, and classifies them. */
+  async function validate(projectId: Id, base: VersionId, ops: Operation[]): Promise<Validation> {
+    const named = [...new Set(ops.map((op) => op.nodeId))];
+    const graph = new Map<Id, GraphNode>();
+    for (const id of named) {
+      const n = await storage.readNode(projectId, base, id);
+      if (n) graph.set(id, { type: n.type, data: n.data as JsonObject });
+    }
+    const types = new Set<NodeType>([...graph.values()].map((n) => n.type));
+    for (const op of ops) if (op.op === "createNode") types.add(op.type);
+    const result = applyOperations(graph as Graph, ops);
+    if (!result.ok) return { ok: false, findings: [result.finding], types };
+    return { ok: true, classification: classify(ops, (id) => graph.get(id)?.type), types };
+  }
+
+  /** decide() for one capability, with the actor's current context. */
+  function decideFor(ctx: PolicyContext | null, capability: Capability, c: Classification): PolicyDecision {
+    if (!ctx) return { decision: "deny", reason: "unknown_actor" };
+    return decide({ ...ctx, capability, classification: c });
+  }
+
+  async function audit(
+    projectId: Id,
+    ctx: PolicyContext | null,
+    ref: ActorRef,
+    action: string,
+    d: PolicyDecision,
+    extra: Partial<AuditEvent> = {},
+  ) {
+    await storage.appendAudit({
+      at: now().toISOString(),
+      projectId,
+      actor: ctx?.actor ?? { type: ref.type, id: ref.id },
+      action,
+      decision: d.decision,
+      reason: d.reason,
+      ...extra,
+    });
+  }
+
+  async function load(projectId: Id, id: Id) {
+    const cs = await changeSets.getChangeSet(projectId, id);
+    if (!cs) throw new ChangeSetError("changeset.missing", `Change set ${id} is not in project ${projectId}. Check the id.`);
+    return cs;
+  }
+
+  return {
+    async propose(input: unknown, by: ActorRef): Promise<ProposeResult> {
+      const parsed = ProposeInput.safeParse(input);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        const detail = issue ? `${issue.path.join(".") || "(proposal)"}: ${issue.message}` : "invalid";
+        throw new ChangeSetError(
+          "input.invalid",
+          `The proposal does not match the contract (${detail}). Send only projectId, intent, ops, and base; classification is computed, never supplied.`,
+        );
+      }
+      const { projectId, intent, ops } = parsed.data;
+      const base = parsed.data.base ?? (await storage.getPublishedVersion(projectId, "production"));
+      if (!base) throw new ChangeSetError("project.empty", `Project ${projectId} has no published version. Bootstrap the project first.`);
+
+      const v = await validate(projectId, base, ops);
+      const c = v.ok ? v.classification : NO_CLASSIFICATION;
+      const ctx = await policy.policyContext(projectId, by, c);
+
+      // Proposing needs the write capability of every node type the change touches.
+      const caps = [...new Set([...v.types].map((t) => CAPABILITY_BY_TYPE[t]))];
+      const write = strictest((caps.length ? caps : (["pages.write"] as Capability[])).map((cap) => decideFor(ctx, cap, c)));
+      if (write.decision === "deny") {
+        await audit(projectId, ctx, by, "change.propose", write);
+        throw new PolicyDeniedError(write.reason);
+      }
+
+      if (!v.ok) {
+        const id = await changeSets.createChangeSet({
+          projectId,
+          baseVersion: base,
+          actor: by,
+          intent,
+          ops,
+          status: "invalid",
+          classification: stored(c),
+          findings: v.findings,
+        });
+        await audit(
+          projectId,
+          ctx,
+          by,
+          "change.propose",
+          { decision: "allow", reason: `invalid:${v.findings[0]?.code ?? "structural"}` },
+          { changeSetId: id },
+        );
+        return { id, status: "invalid", findings: v.findings, reason: "invalid" };
+      }
+
+      // Can the author publish it themselves? If not, it waits for someone who can.
+      const pub = decideFor(ctx, "publish", c);
+      const status: ChangeSetStatus = write.decision === "allow" && pub.decision === "allow" ? "approved" : "awaiting_approval";
+      const reason = write.decision !== "allow" ? write.reason : pub.reason;
+      const id = await changeSets.createChangeSet({
+        projectId,
+        baseVersion: base,
+        actor: by,
+        intent,
+        ops,
+        status,
+        classification: stored(c),
+        findings: [],
+      });
+      await audit(projectId, ctx, by, "change.propose", status === "approved" ? pub : { decision: "require_approval", reason }, {
+        changeSetId: id,
+      });
+      return { id, status, findings: [], reason };
+    },
+
+    async approve(projectId: Id, id: Id, by: ActorRef): Promise<{ status: ChangeSetStatus }> {
+      const cs = await load(projectId, id);
+      if (cs.status !== "awaiting_approval") {
+        throw new ChangeSetError(
+          "changeset.state",
+          `Change set ${id} is ${cs.status}; only a change set awaiting approval can be approved.`,
+        );
+      }
+      const v = await validate(projectId, cs.baseVersion, cs.ops);
+      if (!v.ok) {
+        await changeSets.transitionChangeSet(projectId, id, ["awaiting_approval"], "invalid", { findings: v.findings });
+        return { status: "invalid" };
+      }
+      const ctx = await policy.policyContext(projectId, by, v.classification);
+      const d = decideFor(ctx, "publish", v.classification);
+      if (d.decision !== "allow") {
+        await audit(projectId, ctx, by, "change.approve", { decision: "deny", reason: d.reason }, { changeSetId: id });
+        throw new PolicyDeniedError(d.reason);
+      }
+      if (!(await changeSets.transitionChangeSet(projectId, id, ["awaiting_approval"], "approved", { decidedBy: actorKey(by) }))) {
+        throw new ChangeSetError("changeset.state", `Change set ${id} changed while it was being approved. Reload it and try again.`);
+      }
+      await audit(projectId, ctx, by, "change.approve", d, { changeSetId: id });
+      return { status: "approved" };
+    },
+
+    async reject(projectId: Id, id: Id, by: ActorRef, reason: string): Promise<{ status: ChangeSetStatus }> {
+      const cs = await load(projectId, id);
+      const v = await validate(projectId, cs.baseVersion, cs.ops);
+      const c = v.ok ? v.classification : NO_CLASSIFICATION;
+      const ctx = await policy.policyContext(projectId, by, c);
+      const d = decideFor(ctx, "publish", c);
+      if (d.decision !== "allow") {
+        await audit(projectId, ctx, by, "change.reject", { decision: "deny", reason: d.reason }, { changeSetId: id });
+        throw new PolicyDeniedError(d.reason);
+      }
+      if (
+        !(await changeSets.transitionChangeSet(projectId, id, ["awaiting_approval", "approved"], "rejected", { decidedBy: actorKey(by) }))
+      ) {
+        throw new ChangeSetError(
+          "changeset.state",
+          `Change set ${id} is ${cs.status}; only a change set awaiting approval or approved can be rejected.`,
+        );
+      }
+      await audit(projectId, ctx, by, "change.reject", { decision: "allow", reason: reason.slice(0, 500) }, { changeSetId: id });
+      return { status: "rejected" };
+    },
+
+    /** SPEC §5.4. The change set is claimed first, so two runners cannot publish it twice. */
+    async publish(projectId: Id, id: Id, env: Environment): Promise<PublishResult> {
+      const cs = await load(projectId, id);
+      if (!(await changeSets.transitionChangeSet(projectId, id, ["approved"], "published"))) {
+        throw new ChangeSetError("changeset.state", `Change set ${id} is ${cs.status}; only an approved change set can be published.`);
+      }
+      // Claimed: every path below ends in a transition out of "published", unless the pointer moved.
+      const release = (to: ChangeSetStatus, update?: ChangeSetUpdate) =>
+        changeSets.transitionChangeSet(projectId, id, ["published"], to, update);
+      const principal = cs.decidedBy ? parseActorKey(cs.decidedBy) : cs.actor;
+      let moved = false;
+
+      try {
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+          const current = await storage.getPublishedVersion(projectId, env);
+          if (!current) {
+            await release("approved");
+            throw new ChangeSetError("project.empty", `Project ${projectId} has no ${env} version. Bootstrap the project first.`);
+          }
+
+          let base = cs.baseVersion;
+          if (base !== current) {
+            const since = (await storage.changeSetsSince(projectId, cs.baseVersion)).filter((s) => s.id !== id);
+            const clashing = since.filter((s) => conflicts(cs.classification.touched, s.touched)).map((s) => s.id);
+            if (clashing.length) {
+              const finding: Finding = {
+                level: "error",
+                step: "structural",
+                code: "conflict",
+                message: `Another change to the same part of the site was published first (${clashing.join(", ")}). Propose this change again against the current version.`,
+              };
+              await release("conflict", { findings: [finding] });
+              await audit(projectId, null, principal, "change.publish", { decision: "deny", reason: "conflict" }, { changeSetId: id });
+              return { status: "conflict", with: clashing };
+            }
+            base = current; // rebase onto what is live, then validate again
+          }
+
+          const v = await validate(projectId, base, cs.ops);
+          if (!v.ok) {
+            await release("invalid", { findings: v.findings, baseVersion: base });
+            await audit(
+              projectId,
+              null,
+              principal,
+              "change.publish",
+              { decision: "deny", reason: `invalid:${v.findings[0]?.code}` },
+              { changeSetId: id },
+            );
+            return { status: "invalid", findings: v.findings };
+          }
+
+          // Authorization is checked again with the principal's current grants (SPEC §5.4 step 2).
+          const ctx = await policy.policyContext(projectId, principal, v.classification);
+          const d = decideFor(ctx, "publish", v.classification);
+          if (d.decision !== "allow") {
+            const frozen = d.reason === "project_frozen";
+            await release(frozen ? "approved" : "awaiting_approval", { classification: stored(v.classification) });
+            await audit(projectId, ctx, principal, "change.publish", d, { changeSetId: id });
+            if (frozen) throw new PolicyDeniedError(d.reason);
+            return { status: "awaiting_approval", reason: d.reason };
+          }
+
+          const version = await storage.commit(projectId, base, id, cs.ops);
+          if (await storage.publish(projectId, env, version, current)) {
+            moved = true;
+            await release("published", { resultVersion: version, baseVersion: base, classification: stored(v.classification) });
+            await audit(projectId, ctx, principal, "change.publish", d, { changeSetId: id, versionId: version });
+            return { status: "published", version };
+          }
+          // Another publish moved the pointer first; start again from the conflict check.
+        }
+        await release("approved");
+        return { status: "approved", busy: true };
+      } catch (e) {
+        // Release a claim a failed run still holds, but never after the pointer moved: the change
+        // is live, and releasing it would let it be published a second time.
+        if (!moved) await release("approved").catch(() => undefined);
+        throw e;
+      }
+    },
+  };
+}
+
+export type ChangeSetService = ReturnType<typeof changeSetService>;

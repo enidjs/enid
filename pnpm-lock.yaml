@@ -51,9 +51,21 @@ importers:
       '@electric-sql/pglite':
         specifier: ^0.3.0
         version: 0.3.16
+      '@enid/server':
+        specifier: workspace:*
+        version: link:../server
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
+
+  packages/server:
+    dependencies:
+      '@enid/core':
+        specifier: workspace:*
+        version: link:../core
+      zod:
+        specifier: ^4.1.0
+        version: 4.6.7
 
 packages:
 

@@ -18,6 +18,9 @@
 /packages/postgres/src/audit.ts      @AntonioKOD
 /packages/postgres/src/adapter.ts    @AntonioKOD
 
+# The publish algorithm (SPEC §5.4), security-critical in AGENTS.md
+/packages/server/src/changesets.ts   @AntonioKOD
+
 # The rules themselves, and what enforces them
 /AGENTS.md                           @AntonioKOD
 /SECURITY-MODEL.md                   @AntonioKOD

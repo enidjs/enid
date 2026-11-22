@@ -1,0 +1,106 @@
+/**
+ * Interfaces the change-set service (packages/server) needs beyond StorageAdapter.
+ * Implemented outside core: packages/postgres for production, in-memory fakes for tests.
+ */
+import type {
+  Actor,
+  ActorType,
+  AutonomyLevel,
+  Capability,
+  ChangeSetStatus,
+  Classification,
+  Finding,
+  Id,
+  Operation,
+  RiskClass,
+  Rung,
+  VersionId,
+} from "./contracts";
+
+/** Who, without their grants. Grants are looked up fresh through PolicyContextProvider. */
+export interface ActorRef {
+  type: ActorType;
+  id: Id;
+}
+
+/** The classification columns a change set row stores. Computed by the platform, never by the author. */
+export interface StoredClassification {
+  rung: Rung;
+  riskClass: RiskClass;
+  destructive: boolean;
+  touched: string[];
+}
+
+export interface ChangeSetRecord {
+  id: Id;
+  projectId: Id;
+  baseVersion: VersionId;
+  actor: ActorRef;
+  intent: string;
+  ops: Operation[];
+  status: ChangeSetStatus;
+  classification: StoredClassification;
+  findings: Finding[];
+  resultVersion: VersionId | null;
+  /** The approver or rejecter, as "type:id". */
+  decidedBy: string | null;
+  createdAt: string;
+}
+
+export interface NewChangeSet {
+  projectId: Id;
+  baseVersion: VersionId;
+  actor: ActorRef;
+  intent: string;
+  ops: Operation[];
+  status: ChangeSetStatus;
+  classification: StoredClassification;
+  findings: Finding[];
+}
+
+export interface ChangeSetUpdate {
+  baseVersion?: VersionId;
+  classification?: StoredClassification;
+  findings?: Finding[];
+  resultVersion?: VersionId;
+  decidedBy?: string;
+}
+
+export interface ChangeSetStore {
+  createChangeSet(cs: NewChangeSet): Promise<Id>;
+  getChangeSet(projectId: Id, id: Id): Promise<ChangeSetRecord | null>;
+  /**
+   * Moves a change set to `to` only if its current status is one of `from`, applying `update`
+   * in the same step. Returns false, changing nothing, when the status was something else.
+   * This compare-and-set is what stops two runners from publishing one change set twice.
+   */
+  transitionChangeSet(
+    projectId: Id,
+    id: Id,
+    from: readonly ChangeSetStatus[],
+    to: ChangeSetStatus,
+    update?: ChangeSetUpdate,
+  ): Promise<boolean>;
+}
+
+/** Everything decide() needs about an actor, as of now. */
+export interface PolicyContext {
+  actor: Actor;
+  granted: Capability[];
+  autonomy?: AutonomyLevel;
+  stepUp?: boolean;
+  tainted?: boolean;
+  budgetRemainingUsd?: number;
+  projectFrozen?: boolean;
+}
+
+export interface PolicyContextProvider {
+  /**
+   * The actor's current role, grants, and autonomy for this kind of change, or null if the actor
+   * is unknown. Called at proposal, approval, and publish; never cache the answer between them
+   * (AGENTS.md rule 3).
+   */
+  policyContext(projectId: Id, actor: ActorRef, classification: Classification): Promise<PolicyContext | null>;
+}
+
+export const actorKey = (a: ActorRef): string => `${a.type}:${a.id}`;

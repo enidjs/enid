@@ -27,6 +27,11 @@ import {
   type Id,
   type JsonObject,
   type NodeType,
+  type ChangeSetRecord,
+  type ChangeSetStatus,
+  type ChangeSetStore,
+  type ChangeSetUpdate,
+  type NewChangeSet,
   type StorageAdapter,
   type VersionId,
 } from "@enid/core";
@@ -68,7 +73,44 @@ async function manifestOf(tx: Tx, projectId: string, versionId: string): Promise
   return row.manifest;
 }
 
-export interface PostgresStorageAdapter extends StorageAdapter {
+interface ChangeSetRow {
+  id: string;
+  project_id: string;
+  base_version_id: string;
+  actor_type: ChangeSetRecord["actor"]["type"];
+  actor_id: string;
+  intent: string;
+  ops: ChangeSetRecord["ops"];
+  status: ChangeSetStatus;
+  rung: ChangeSetRecord["classification"]["rung"];
+  risk_class: ChangeSetRecord["classification"]["riskClass"];
+  destructive: boolean;
+  touched: string[];
+  findings: ChangeSetRecord["findings"];
+  result_version_id: string | null;
+  decided_by: string | null;
+  created_at: string;
+}
+
+const CHANGE_SET_COLUMNS = `id::text, project_id::text, base_version_id::text, actor_type, actor_id, intent, ops, status, rung,
+  risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text`;
+
+const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
+  id: r.id,
+  projectId: r.project_id,
+  baseVersion: r.base_version_id,
+  actor: { type: r.actor_type, id: r.actor_id },
+  intent: r.intent,
+  ops: r.ops,
+  status: r.status,
+  classification: { rung: r.rung, riskClass: r.risk_class, destructive: r.destructive, touched: r.touched },
+  findings: r.findings,
+  resultVersion: r.result_version_id,
+  decidedBy: r.decided_by,
+  createdAt: r.created_at,
+});
+
+export interface PostgresStorageAdapter extends StorageAdapter, ChangeSetStore {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -269,6 +311,92 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         if (e === refused) return false;
         throw e;
       }
+    },
+
+    /* ---------- ChangeSetStore ---------- */
+
+    async createChangeSet(cs: NewChangeSet) {
+      const project = uuid("projectId", cs.projectId);
+      const base = uuid("baseVersion", cs.baseVersion);
+      return run(async (tx) => {
+        const row = (
+          await tx.query<{ id: string }>(
+            `insert into change_sets (org_id, project_id, base_version_id, actor_type, actor_id, intent, ops, rung, risk_class,
+                                      destructive, touched, status, findings)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id::text as id`,
+            [
+              tx.orgId,
+              project,
+              base,
+              cs.actor.type,
+              cs.actor.id,
+              cs.intent,
+              JSON.stringify(cs.ops),
+              cs.classification.rung,
+              cs.classification.riskClass,
+              cs.classification.destructive,
+              cs.classification.touched,
+              cs.status,
+              JSON.stringify(cs.findings),
+            ],
+          )
+        ).rows[0];
+        if (!row) throw new StorageError("The change set was not written.");
+        return row.id;
+      });
+    },
+
+    async getChangeSet(projectId, id) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return null;
+      const row = (
+        await run((tx) =>
+          tx.query<ChangeSetRow & Record<string, unknown>>(
+            `select ${CHANGE_SET_COLUMNS} from change_sets where id = $1 and project_id = $2`,
+            [id, project],
+          ),
+        )
+      ).rows[0];
+      return row ? toRecord(row) : null;
+    },
+
+    async transitionChangeSet(projectId, id, from: readonly ChangeSetStatus[], to: ChangeSetStatus, update: ChangeSetUpdate = {}) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return false;
+      const c = update.classification;
+      // One statement: the status check and the update happen together, so two callers cannot
+      // both move the same change set out of the same status.
+      const r = await run((tx) =>
+        tx.query(
+          `update change_sets
+              set status = $4,
+                  base_version_id = coalesce($5::uuid, base_version_id),
+                  rung = coalesce($6::smallint, rung),
+                  risk_class = coalesce($7::text, risk_class),
+                  destructive = coalesce($8::boolean, destructive),
+                  touched = coalesce($9::text[], touched),
+                  findings = coalesce($10::jsonb, findings),
+                  result_version_id = coalesce($11::uuid, result_version_id),
+                  decided_by = coalesce($12::text, decided_by),
+                  decided_at = case when $12::text is null then decided_at else now() end
+            where id = $1 and project_id = $2 and status = any($3::text[])`,
+          [
+            id,
+            project,
+            [...from],
+            to,
+            update.baseVersion === undefined ? null : uuid("baseVersion", update.baseVersion),
+            c?.rung ?? null,
+            c?.riskClass ?? null,
+            c?.destructive ?? null,
+            c?.touched ?? null,
+            update.findings === undefined ? null : JSON.stringify(update.findings),
+            update.resultVersion === undefined ? null : uuid("resultVersion", update.resultVersion),
+            update.decidedBy ?? null,
+          ],
+        ),
+      );
+      return r.rowCount === 1;
     },
   };
 }
