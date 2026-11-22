@@ -1,0 +1,165 @@
+/**
+ * The enid command layer against a fake site (BUILD_PLAN M2-1). End-to-end runs against a real
+ * site are in packages/next/test/e2e.test.mjs.
+ * Run: tsx test/main.test.ts
+ */
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { main, type Io } from "../src/main";
+
+let passed = 0;
+const test = async (name: string, fn: () => Promise<void>) => {
+  await fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+const TOKEN = "enid_" + "T".repeat(43);
+const NODES = [
+  { id: "home", type: "page", data: { title: "Home", slots: { main: [{ id: "h", component: "text@1", props: { text: "Hi" } }] } } },
+  { id: "route:/", type: "route", data: { page: "home" } },
+];
+
+/** A fake site: records requests and answers from a table. */
+function site(answers: Record<string, (body: unknown) => [number, unknown]>) {
+  const calls: { method: string; path: string; auth: string | null; body: unknown }[] = [];
+  const fetchFn = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({
+      method: init?.method ?? "GET",
+      path: url.pathname + url.search,
+      auth: new Headers(init?.headers).get("authorization"),
+      body,
+    });
+    const key = `${init?.method ?? "GET"} ${url.pathname}`;
+    const answer = answers[key];
+    if (!answer) return Response.json({ error: `no fake for ${key}` }, { status: 404 });
+    const [status, json] = answer(body);
+    return Response.json(json, { status });
+  }) as typeof fetch;
+  return { calls, fetchFn };
+}
+
+async function run(argv: string[], fetchFn: typeof fetch, env: Record<string, string> = {}, cwd = process.cwd()) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const io: Io = {
+    env: { ENID_URL: "https://site.example", ENID_TOKEN: TOKEN, ...env },
+    cwd,
+    out: (l) => out.push(l),
+    err: (l) => err.push(l),
+    fetch: fetchFn,
+  };
+  const code = await main(argv, io);
+  return { code, out: out.join("\n"), err: err.join("\n") };
+}
+
+await test("configuration: a site URL and a token are required; tokens go only over https or to this machine", async () => {
+  const { fetchFn, calls } = site({});
+  assert.equal((await run(["history"], fetchFn, { ENID_URL: "" })).code, 2);
+  const noToken = await run(["history"], fetchFn, { ENID_TOKEN: "" });
+  assert.deepEqual([noToken.code, /ENID_TOKEN/.test(noToken.err)], [2, true]);
+  const plain = await run(["history"], fetchFn, { ENID_URL: "http://site.example" });
+  assert.deepEqual([plain.code, /use https/.test(plain.err)], [2, true]);
+  assert.equal(calls.length, 0, "nothing was sent");
+  assert.equal((await run(["nope"], fetchFn)).code, 2);
+  assert.equal((await run(["history", "--bogus"], fetchFn)).code, 2);
+  assert.equal((await run(["--help"], fetchFn)).code, 0);
+});
+
+await test("every call carries the bearer token, which never appears in output, even on errors", async () => {
+  const { fetchFn, calls } = site({
+    "GET /_enid/api/versions": () => [401, { error: "The token has expired. Mint a new one.", reason: "invalid_token" }],
+  });
+  const r = await run(["history"], fetchFn);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /expired.*Mint a new token and set ENID_TOKEN/);
+  assert.equal(calls[0]?.auth, `Bearer ${TOKEN}`);
+  assert.ok(!r.out.includes(TOKEN) && !r.err.includes(TOKEN));
+});
+
+await test("check exits 1 on drift and prints JSON for machines", async () => {
+  const report = {
+    version: "v1",
+    ok: false,
+    findings: [{ nodeId: "home", message: 'uses "carousel@1", which is not registered' }],
+    host: { components: [] },
+  };
+  const { fetchFn, calls } = site({ "GET /_enid/api/check": () => [200, report] });
+  const human = await run(["check"], fetchFn);
+  assert.deepEqual([human.code, /does not validate/.test(human.out)], [1, true]);
+  const machine = await run(["check", "--json", "--version", "v1"], fetchFn);
+  assert.deepEqual(JSON.parse(machine.out).findings, report.findings);
+  assert.equal(calls.at(-1)?.path, "/_enid/api/check?version=v1");
+});
+
+await test("pull writes files; an unchanged push sends nothing; an edit becomes one change set against the base", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "enid-cli-"));
+  try {
+    const { fetchFn, calls } = site({
+      "GET /_enid/api/graph/nodes": () => [200, { version: "v1", nodes: NODES }],
+      "POST /_enid/api/change-sets": (body) => [201, { id: "cs1", status: "approved", findings: [], reason: "role_owner", echo: body }],
+    });
+    assert.equal((await run(["pull", "g"], fetchFn, {}, dir)).code, 0);
+    const same = await run(["push", "g", "--intent", "nothing"], fetchFn, {}, dir);
+    assert.deepEqual([same.code, /Nothing to push/.test(same.out)], [0, true]);
+    assert.equal((await run(["push", "g"], fetchFn, {}, dir)).code, 2, "push needs an intent");
+
+    const file = join(dir, "g", "page", "home.json");
+    const node = JSON.parse(await readFile(file, "utf8"));
+    node.data.slots.main[0].props.text = "Hello";
+    node.data.title = "Welcome";
+    await writeFile(file, JSON.stringify(node));
+    const pushed = await run(["push", "g", "--intent", "Warmer greeting"], fetchFn, {}, dir);
+    assert.equal(pushed.code, 0, pushed.err);
+    assert.match(pushed.out, /Change set cs1: approved\nNext: enid preview cs1/);
+    const sent = calls.at(-1)?.body as { intent: string; base: string; ops: unknown[] };
+    assert.deepEqual(sent, {
+      intent: "Warmer greeting",
+      base: "v1",
+      ops: [
+        { op: "setField", nodeId: "home", path: ["title"], value: "Welcome" },
+        { op: "setProp", nodeId: "home", instanceId: "h", prop: "text", value: "Hello" },
+      ],
+    });
+    assert.equal(
+      calls.filter((c) => c.path.startsWith("/_enid/api/graph/nodes?version=v1")).length,
+      2,
+      "push diffs against the pulled version",
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+await test("publish, freeze, rollback, and propose report outcomes and exit codes", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "enid-cli-"));
+  try {
+    const { fetchFn } = site({
+      "POST /_enid/api/change-sets/cs1/publish": () => [200, { status: "published", version: "v2" }],
+      "POST /_enid/api/change-sets/cs2/publish": () => [409, { status: "conflict", with: ["cs9"] }],
+      "POST /_enid/api/change-sets/cs3/publish": () => [403, { error: "Not allowed (project_frozen).", reason: "project_frozen" }],
+      "POST /_enid/api/freeze": (b) => [200, { frozen: (b as { frozen: boolean }).frozen, changed: true }],
+      "POST /_enid/api/rollback": () => [200, { from: "v2", to: "v1", ms: 3 }],
+      "POST /_enid/api/change-sets": () => [422, { id: "cs4", status: "invalid", findings: [{ message: "bad op" }], reason: "invalid" }],
+    });
+    assert.match((await run(["publish", "cs1"], fetchFn)).out, /version v2 is live/);
+    assert.equal((await run(["publish", "cs2"], fetchFn)).code, 1);
+    const frozen = await run(["publish", "cs3"], fetchFn);
+    assert.deepEqual([frozen.code, /project_frozen/.test(frozen.err)], [1, true]);
+    assert.equal((await run(["publish", "cs1", "--env", "test"], fetchFn)).code, 2);
+    assert.match((await run(["freeze"], fetchFn)).out, /Frozen/);
+    assert.match((await run(["unfreeze"], fetchFn)).out, /Unfrozen/);
+    assert.match((await run(["rollback", "v1"], fetchFn)).out, /from v2 to v1/);
+    await writeFile(join(dir, "ops.json"), JSON.stringify([{ op: "deleteNode", nodeId: "x" }]));
+    assert.equal((await run(["propose", "ops.json"], fetchFn, {}, dir)).code, 2, "an intent is required");
+    const invalid = await run(["propose", "ops.json", "--intent", "remove x"], fetchFn, {}, dir);
+    assert.deepEqual([invalid.code, /invalid\n {2}bad op/.test(invalid.out)], [1, true]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+console.log(`\n${passed} tests passed`);

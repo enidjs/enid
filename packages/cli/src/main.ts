@@ -1,0 +1,349 @@
+/**
+ * The enid CLI (BUILD_PLAN M2-1; SPEC "CLI"). A thin client of the operator API: every command
+ * is one or two calls to /_enid/api, authorized by an operator token, through the same services,
+ * decide(), and audit as the browser and MCP. Nothing here decides anything.
+ *
+ * Configuration comes from the environment:
+ *   ENID_URL    the site, e.g. https://site.example (or --url)
+ *   ENID_TOKEN  an operator token. Never a flag, so it stays out of shell history and process
+ *               lists; never printed; sent only over https, or http to this machine.
+ *
+ * Exit codes: 0 done; 1 refused, failed, or found problems; 2 usage or configuration error.
+ */
+import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { diffGraphs, GRAPH_LIMITS, type Graph, type GraphNode } from "@enid/core";
+import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
+
+export interface Io {
+  env: Readonly<Record<string, string | undefined>>;
+  cwd: string;
+  out: (line: string) => void;
+  err: (line: string) => void;
+  fetch?: typeof fetch;
+}
+
+const USAGE = `Usage: enid <command> [options]
+
+Read the graph
+  graph inspect <node id> [--version <v>]     one node
+  graph query [--type <type>]... [--version <v>]
+  graph diff <from version> <to version>      the operations between two versions
+  history [--limit <n>]                        versions, newest first
+  check [--version <v>] [--json]               does a version validate against this deployment?
+
+Change it
+  propose <file.json> [--intent "..."]         file: [ops] or {"intent", "ops"}
+  pull [dir] [--version <v>]                   write the graph to files (default dir: graph)
+  push [dir] --intent "..."                    turn file edits into one change set
+  approve <change set>  |  reject <change set> --reason "..."
+  preview <change set>                         prints a preview link (open it signed in)
+  publish <change set> [--env production|staging]
+  rollback <version> [--env production|staging]
+  freeze  |  unfreeze                          the kill switch
+
+Develop
+  dev [-- <next dev options>]                  run the app with next dev
+
+Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.`;
+
+class Exit extends Error {
+  constructor(
+    readonly code: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+const usage = (message: string) => new Exit(2, `${message}\n\n${USAGE}`);
+
+type Json = Record<string, unknown>;
+
+function client(io: Io, urlFlag: string | undefined) {
+  const raw = urlFlag ?? io.env.ENID_URL;
+  if (!raw) throw new Exit(2, "Set ENID_URL to your site's address (e.g. https://site.example), or pass --url.");
+  let site: URL;
+  try {
+    site = new URL(raw);
+  } catch {
+    throw new Exit(2, `ENID_URL "${raw}" is not a URL. Use e.g. https://site.example.`);
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(site.hostname);
+  if (site.protocol !== "https:" && !(site.protocol === "http:" && local))
+    throw new Exit(2, `Refusing to send a token to ${site.origin}: use https (plain http only for this machine).`);
+  const token = io.env.ENID_TOKEN;
+  if (!token) throw new Exit(2, `Set ENID_TOKEN to an operator token. Mint one while signed in: POST ${site.origin}/_enid/api/tokens.`);
+  const doFetch = io.fetch ?? fetch;
+  const origin = site.origin;
+
+  async function call(method: "GET" | "POST", path: string, body?: unknown): Promise<Json> {
+    let res: Response;
+    try {
+      res = await doFetch(`${origin}/_enid/api/${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: "application/json",
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    } catch (e) {
+      throw new Exit(1, `Could not reach ${origin} (${(e as Error).message}). Check ENID_URL and that the site is running.`);
+    }
+    const text = await res.text();
+    let parsed: Json;
+    try {
+      parsed = text ? (JSON.parse(text) as Json) : {};
+    } catch {
+      throw new Exit(1, `${origin} answered ${res.status} with something other than JSON. Is ENID_URL an Enid site?`);
+    }
+    if (res.ok || res.status === 409 || res.status === 422) return { ...parsed, httpStatus: res.status };
+    const reason = typeof parsed.reason === "string" ? ` (${parsed.reason})` : "";
+    const hint = res.status === 401 ? " Mint a new token and set ENID_TOKEN." : "";
+    throw new Exit(1, `${typeof parsed.error === "string" ? parsed.error : `HTTP ${res.status}`}${reason}${hint}`);
+  }
+  return { call, origin };
+}
+
+const asGraph = (nodes: readonly SnapshotNode[]): Graph => new Map(nodes.map((n) => [n.id, { type: n.type, data: n.data } as GraphNode]));
+const q = (params: Record<string, string | string[] | undefined>) => {
+  const s = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) for (const one of Array.isArray(v) ? v : v === undefined ? [] : [v]) s.append(k, one);
+  const str = s.toString();
+  return str ? `?${str}` : "";
+};
+
+export async function main(argv: readonly string[], io: Io): Promise<number> {
+  const dashdash = argv.indexOf("--");
+  const passthrough = dashdash >= 0 ? argv.slice(dashdash + 1) : [];
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: [...(dashdash >= 0 ? argv.slice(0, dashdash) : argv)],
+      allowPositionals: true,
+      strict: true,
+      options: {
+        url: { type: "string" },
+        json: { type: "boolean" },
+        version: { type: "string" },
+        env: { type: "string" },
+        intent: { type: "string" },
+        reason: { type: "string" },
+        type: { type: "string", multiple: true },
+        limit: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
+    });
+  } catch (e) {
+    io.err(usage((e as Error).message).message);
+    return 2;
+  }
+  const {
+    values: o,
+    positionals: [command, ...args],
+  } = parsed;
+  const print = (human: string, data: unknown) => io.out(o.json ? JSON.stringify(data, null, 2) : human);
+  const envFlag = () => {
+    if (o.env !== undefined && o.env !== "production" && o.env !== "staging") throw usage('--env must be "production" or "staging".');
+    return o.env;
+  };
+  const need = (value: string | undefined, what: string) => {
+    if (!value) throw usage(`Missing ${what}.`);
+    return value;
+  };
+
+  try {
+    if (!command || o.help || command === "help") {
+      io.out(USAGE);
+      return command || o.help ? 0 : 2;
+    }
+
+    if (command === "dev") {
+      const bin = resolve(io.cwd, "node_modules/.bin/next");
+      io.out("Starting next dev. Operator MCP: <site>/_enid/mcp (Authorization: Bearer <operator token>).");
+      return await new Promise<number>((done) => {
+        const child = spawn(bin, ["dev", ...passthrough], { cwd: io.cwd, stdio: "inherit", env: { ...io.env } as NodeJS.ProcessEnv });
+        child.on("error", (e) => {
+          io.err(`Could not start next dev (${e.message}). Run enid dev from the app's directory, with next installed.`);
+          done(2);
+        });
+        child.on("exit", (code) => done(code ?? 1));
+      });
+    }
+
+    const api = client(io, o.url);
+
+    switch (command) {
+      case "graph": {
+        const [sub, a, b] = args;
+        if (sub === "inspect") {
+          const r = await api.call("GET", `graph/node${q({ id: need(a, "the node id"), version: o.version })}`);
+          io.out(JSON.stringify(o.json ? r : r.node, null, 2));
+          return 0;
+        }
+        if (sub === "query") {
+          const r = await api.call("GET", `graph/nodes${q({ type: o.type, version: o.version })}`);
+          const nodes = (r.nodes as SnapshotNode[]) ?? [];
+          print([`version ${String(r.version)}`, ...nodes.map((n) => `${n.type}\t${n.id}`)].join("\n"), r);
+          return 0;
+        }
+        if (sub === "diff") {
+          const r = await api.call("GET", `graph/diff${q({ from: need(a, "the from version"), to: need(b, "the to version") })}`);
+          const ops = (r.ops as { op: string; nodeId: string; instanceId?: string }[]) ?? [];
+          print(
+            [`${ops.length} operations`, ...ops.map((op) => `${op.op}\t${op.nodeId}${op.instanceId ? `#${op.instanceId}` : ""}`)].join(
+              "\n",
+            ),
+            r,
+          );
+          return 0;
+        }
+        throw usage("Use graph inspect, graph query, or graph diff.");
+      }
+
+      case "history": {
+        const r = await api.call("GET", `versions`);
+        const limit = o.limit === undefined ? 20 : Number(o.limit);
+        if (!Number.isInteger(limit) || limit < 1) throw usage("--limit must be a whole number from 1.");
+        const versions = ((r.versions as Json[]) ?? []).slice(0, limit);
+        print(
+          versions
+            .map((v) => `${String(v.id)}\t${String(v.createdAt)}\t${(v.liveIn as string[]).join(",") || "-"}\t${String(v.intent ?? "")}`)
+            .join("\n"),
+          versions,
+        );
+        return 0;
+      }
+
+      case "check": {
+        const r = await api.call("GET", `check${q({ version: o.version })}`);
+        const findings = (r.findings as { nodeId?: string; message: string }[]) ?? [];
+        print(
+          r.ok
+            ? `Version ${String(r.version)} validates against this deployment.`
+            : [
+                `Version ${String(r.version)} does not validate against this deployment:`,
+                ...findings.map((f) => `  ${f.nodeId ?? "?"}: ${f.message}`),
+              ].join("\n"),
+          r,
+        );
+        return r.ok ? 0 : 1;
+      }
+
+      case "propose": {
+        const file = need(args[0], "the operations file");
+        let content: unknown;
+        try {
+          content = JSON.parse(await readFile(resolve(io.cwd, file), "utf8"));
+        } catch (e) {
+          throw new Exit(2, `Could not read ${file} as JSON (${(e as Error).message}).`);
+        }
+        const body = Array.isArray(content) ? { ops: content } : (content as Json);
+        const intent = o.intent ?? body.intent;
+        if (typeof intent !== "string" || !intent.trim())
+          throw usage('Say what the change is for: --intent "..." or "intent" in the file.');
+        return report(await api.call("POST", "change-sets", { intent, ops: body.ops }));
+      }
+
+      case "pull": {
+        const dir = resolve(io.cwd, args[0] ?? "graph");
+        const r = await api.call("GET", `graph/nodes${q({ version: o.version })}`);
+        const n = await writeSnapshot(dir, String(r.version), r.nodes as SnapshotNode[]);
+        print(`Pulled ${n} nodes of version ${String(r.version)} into ${dir}.`, { version: r.version, nodes: n, dir });
+        return 0;
+      }
+
+      case "push": {
+        const dir = resolve(io.cwd, args[0] ?? "graph");
+        if (!o.intent?.trim()) throw usage('Say what the change is for: --intent "...".');
+        const local = await readSnapshot(dir);
+        const base = await api.call("GET", `graph/nodes${q({ version: local.base })}`);
+        const ops = diffGraphs(asGraph(base.nodes as SnapshotNode[]), local.graph);
+        if (!ops.length) {
+          print(`Nothing to push: ${dir} matches version ${local.base}.`, { ops: [] });
+          return 0;
+        }
+        if (ops.length > GRAPH_LIMITS.maxOps)
+          throw new Exit(
+            1,
+            `The edits need ${ops.length} operations; a change set holds at most ${GRAPH_LIMITS.maxOps}. Push them in smaller steps.`,
+          );
+        return report(await api.call("POST", "change-sets", { intent: o.intent, ops, base: local.base }));
+      }
+
+      case "approve":
+        return report(await api.call("POST", `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/approve`, {}));
+
+      case "reject":
+        return report(
+          await api.call("POST", `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/reject`, {
+            reason: need(o.reason, '--reason "..."'),
+          }),
+        );
+
+      case "preview": {
+        const r = await api.call("POST", `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/preview`, {});
+        print(
+          `${api.origin}${String(r.url)}\nOpen it in a browser where you are signed in. Version ${String(r.version)} is not published.`,
+          r,
+        );
+        return 0;
+      }
+
+      case "publish": {
+        const env = envFlag();
+        const r = await api.call(
+          "POST",
+          `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/publish`,
+          env ? { env } : {},
+        );
+        print(r.status === "published" ? `Published: version ${String(r.version)} is live.` : `Not published: ${JSON.stringify(r)}`, r);
+        return r.status === "published" ? 0 : 1;
+      }
+
+      case "rollback": {
+        const env = envFlag();
+        const r = await api.call("POST", "rollback", { version: need(args[0], "the version"), ...(env ? { env } : {}) });
+        print(`Rolled back from ${String(r.from)} to ${String(r.to)} in ${String(r.ms)} ms.`, r);
+        return 0;
+      }
+
+      case "freeze":
+      case "unfreeze": {
+        const r = await api.call("POST", "freeze", { frozen: command === "freeze" });
+        print(`${r.frozen ? "Frozen: every write is refused" : "Unfrozen: writes are allowed"}${r.changed ? "." : " (no change)."}`, r);
+        return 0;
+      }
+
+      default:
+        throw usage(`Unknown command "${command}".`);
+    }
+  } catch (e) {
+    if (e instanceof Exit) {
+      io.err(e.message);
+      return e.code;
+    }
+    if (e instanceof SnapshotError) {
+      io.err(e.message);
+      return 2;
+    }
+    io.err(`Unexpected error: ${(e as Error).message}`);
+    return 1;
+  }
+
+  /** A change set's outcome; non-zero unless it is approved or done. */
+  function report(r: Json): number {
+    const findings = (r.findings as { message: string }[] | undefined) ?? [];
+    const lines = [
+      `Change set ${String(r.id ?? "")}: ${String(r.status)}${r.status !== "approved" && r.reason && r.reason !== r.status ? ` (${String(r.reason)})` : ""}`,
+    ];
+    for (const f of findings) lines.push(`  ${f.message}`);
+    if (r.status === "approved") lines.push(`Next: enid preview ${String(r.id)}, then enid publish ${String(r.id)}.`);
+    if (r.status === "awaiting_approval") lines.push("Someone who may publish it must approve it: enid approve <id>.");
+    print(lines.join("\n"), r);
+    return r.status === "invalid" || r.status === "conflict" ? 1 : 0;
+  }
+}

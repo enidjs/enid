@@ -27,6 +27,7 @@ import {
   actionRunner,
   changeSetService,
   freezeService,
+  graphService,
   memoryIdempotencyStore,
   readCookie,
   ROLE_CAPABILITIES,
@@ -254,6 +255,8 @@ export const site = createEnidSite({
   freeze: freezeService({ control: store, policy, audit }),
   tokens: tokenService({ tokens: store, policy, control: store, audience: AUDIENCE, audit }),
   versions: versionService({ storage: store, history: store, policy, registry }),
+  changeSets: changes,
+  graph: graphService({ storage: store, policy, control: store }),
   actions: {
     runner: actionRunner({
       projectId: PROJECT,

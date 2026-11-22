@@ -7,17 +7,21 @@ import assert from "node:assert/strict";
 import { z } from "zod";
 import {
   CAPABILITIES,
+  classify,
   createRegistry,
   decide,
   defineAction,
   type ActorRef,
   type Capability,
   type Classification,
+  type Operation,
   type PolicyContext,
 } from "@enid/core";
 import {
   actionRunner,
+  changeSetService,
   freezeService,
+  graphService,
   memoryIdempotencyStore,
   PolicyDeniedError,
   TokenError,
@@ -86,6 +90,37 @@ const expected = async (ref: ActorRef, capability: Capability, frozen = false) =
   return ctx ? decide({ ...ctx, capability, projectFrozen: frozen }).decision === "allow" : false;
 };
 
+// The operator API (M2-1): reading the graph and change sets, preview, and publishing as the caller.
+// One approved change set per cell, proposed by the system, so each cell decides for its caller.
+const changes = changeSetService({ storage: store, changeSets: store, control: store, policy: dir, registry: createRegistry([]) });
+const graph = graphService({ storage: store, policy: dir, control: store });
+const systemRef: ActorRef = { type: "system", id: "watch" };
+const seed = await changes.propose(
+  { projectId: P, intent: "seed", ops: [{ op: "createNode", nodeId: "f", type: "fact", data: { v: 0 } }] },
+  systemRef,
+);
+assert.equal((await changes.publish(P, seed.id, "production")).status, "published");
+const editOps = (n: number): Operation[] => [{ op: "setField", nodeId: "f", path: ["v"], value: n }];
+const editClass = classify(editOps(1), () => "fact");
+const pending = new Map<string, string>();
+let n = 0;
+for (const frozen of [false, true]) {
+  for (const ref of [...actors.map((a) => a.ref), unknown]) {
+    const r = await changes.propose({ projectId: P, intent: "cell", ops: editOps(++n) }, systemRef);
+    assert.equal(r.status, "approved");
+    pending.set(`${frozen}:${ref.type}:${ref.id}`, r.id);
+  }
+}
+const decides = async (ref: ActorRef, capability: Capability, frozen: boolean) => {
+  const ctx = await dir.policyContext(P, ref);
+  return ctx ? decide({ ...ctx, capability, classification: editClass, projectFrozen: frozen }).decision : "deny";
+};
+const refused = (p: Promise<unknown>) =>
+  p.then(
+    () => true,
+    (e) => (e instanceof PolicyDeniedError ? false : Promise.reject(e)),
+  );
+
 let cells = 0;
 let keyN = 0;
 for (const frozen of [false, true]) {
@@ -131,7 +166,24 @@ for (const frozen of [false, true]) {
       const may = ref.type === "user" && (await expected(ref, scope, frozen));
       assert.equal(minted, may, `${ref.type}:${ref.id} minting a ${scope} token (frozen: ${frozen})`);
     }
-    cells += 7;
+    const csId = pending.get(`${frozen}:${ref.type}:${ref.id}`) as string;
+    assert.equal(await refused(graph.nodes(P, ref)), await expected(ref, "graph.read", frozen), `${ref.type}:${ref.id} reading the graph`);
+    assert.equal(
+      await refused(changes.get(P, csId, ref)),
+      await expected(ref, "graph.read", frozen),
+      `${ref.type}:${ref.id} reading a change set`,
+    );
+    assert.equal(
+      await refused(changes.preview(P, csId, ref)),
+      (await decides(ref, "pages.write", frozen)) !== "deny",
+      `${ref.type}:${ref.id} previewing a change set (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await refused(changes.publishAs(P, csId, "production", ref)),
+      (await decides(ref, "publish", frozen)) === "allow",
+      `${ref.type}:${ref.id} publishing a change set (frozen: ${frozen})`,
+    );
+    cells += 11;
   }
 }
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);

@@ -174,7 +174,7 @@ try {
   assert.equal(await headline(), "Welcome to Enid");
 
   const edit = (text, who) =>
-    post("/_enid/actions/site.publish-headline", { input: { text } }, who ? { ...as(who), "idempotency-key": keyFor(who) } : {});
+    post("/_enid/api/actions/site.publish-headline", { input: { text } }, who ? { ...as(who), "idempotency-key": keyFor(who) } : {});
   assert.equal((await edit("Nope", "viewer")).status, 403, "a viewer may not edit");
   assert.equal((await edit("Nope")).status, 401, "anonymous may not edit");
 
@@ -186,16 +186,16 @@ try {
   const editMs = await seeLive("Hello from the browser test", editStart, 10_000);
   ok(`A1.1: an editor's edit is published and visible in the browser in ${editMs.toFixed(0)} ms (limit 10 s)`);
 
-  const history = await fetch(`${base}/_enid/versions`, { headers: as("owner") });
+  const history = await fetch(`${base}/_enid/api/versions`, { headers: as("owner") });
   assert.equal(history.status, 200);
   const { versions } = await history.json();
   assert.equal(versions[0].id, publishBody.output.version, "newest first");
   assert.deepEqual(versions[0].liveIn, ["production"]);
   assert.equal(versions[0].intent, "Change the home headline");
   assert.ok(versions.some((v) => v.id === "v-published" && v.liveIn.length === 0));
-  assert.equal((await fetch(`${base}/_enid/versions`)).status, 401, "history needs a session");
+  assert.equal((await fetch(`${base}/_enid/api/versions`)).status, 401, "history needs a session");
 
-  const rollback = (who) => post("/_enid/rollback", { version: "v-published", env: "production" }, as(who));
+  const rollback = (who) => post("/_enid/api/rollback", { version: "v-published", env: "production" }, as(who));
   assert.equal((await rollback("editor")).status, 403, "an editor may not roll back");
   const rollbackStart = performance.now();
   const rolled = await rollback("owner");
@@ -204,7 +204,7 @@ try {
   assert.equal(rolledBody.from, publishBody.output.version);
   assert.equal(rolledBody.to, "v-published");
   const rollbackMs = await seeLive("Welcome to Enid", rollbackStart, 60_000);
-  const after = await (await fetch(`${base}/_enid/versions`, { headers: as("owner") })).json();
+  const after = await (await fetch(`${base}/_enid/api/versions`, { headers: as("owner") })).json();
   assert.deepEqual(after.versions.find((v) => v.id === "v-published")?.liveIn, ["production"]);
   ok(`A1.2: an owner rolls back and the old page is visible in the browser in ${rollbackMs.toFixed(0)} ms (limit 60 s)`);
 
@@ -217,7 +217,7 @@ try {
   await page.goto(`${base}/`);
   const own = await page.evaluate(async () => {
     const token = document.cookie.match(/(?:^|; )__Host-enid-csrf=([^;]+)/)?.[1] ?? "";
-    const res = await fetch("/_enid/freeze", {
+    const res = await fetch("/_enid/api/freeze", {
       method: "POST",
       headers: { "content-type": "application/json", "x-enid-csrf": token },
       body: JSON.stringify({ frozen: true }),
@@ -226,7 +226,7 @@ try {
   });
   assert.equal(own.token, 43, "the proxy issued the per-session token to the browser");
   assert.equal(own.status, 200, `the site's own page may freeze with its session: ${JSON.stringify(own.body)}`);
-  const unfreeze = await post("/_enid/freeze", { frozen: false }, as("owner"));
+  const unfreeze = await post("/_enid/api/freeze", { frozen: false }, as("owner"));
   assert.equal(unfreeze.status, 200);
 
   // An attacker's page on another site (localhost, against the site's 127.0.0.1) fires every
@@ -234,10 +234,10 @@ try {
   const attackerHtml = `<!doctype html><body><script>
     const target = ${JSON.stringify(base)};
     const routes = [
-      ["/_enid/freeze", { frozen: true }],
-      ["/_enid/rollback", { version: "v-draft", env: "production" }],
-      ["/_enid/actions/site.publish-headline", { input: { text: "Pwned" } }],
-      ["/_enid/actions/site.echo", { input: { message: "x" } }],
+      ["/_enid/api/freeze", { frozen: true }],
+      ["/_enid/api/rollback", { version: "v-draft", env: "production" }],
+      ["/_enid/api/actions/site.publish-headline", { input: { text: "Pwned" } }],
+      ["/_enid/api/actions/site.echo", { input: { message: "x" } }],
     ];
     window.done = Promise.all(routes.map(([path, body]) => fetch(target + path, {
       method: "POST", mode: "no-cors", credentials: "include",
@@ -245,7 +245,7 @@ try {
       body: JSON.stringify(body),
     }).catch(() => null)));
     const form = document.createElement("form");
-    form.method = "POST"; form.action = target + "/_enid/freeze"; form.enctype = "text/plain";
+    form.method = "POST"; form.action = target + "/_enid/api/freeze"; form.enctype = "text/plain";
     const field = document.createElement("input");
     field.name = '{"frozen":true,"x":"'; field.value = '"}';
     form.append(field); document.body.append(form);
@@ -259,11 +259,11 @@ try {
     if (r.url().startsWith(`${base}/_enid/`) && r.request().method() === "POST") refusals.push(r.status());
   });
   await page.goto(`${evil}/`);
-  await page.waitForURL(`${base}/_enid/freeze`, { timeout: 10_000 });
+  await page.waitForURL(`${base}/_enid/api/freeze`, { timeout: 10_000 });
   await sleep(200);
   assert.ok(refusals.length >= 5 && refusals.every((s) => s === 403), `every cross-site POST was refused: ${refusals.join(", ")}`);
   assert.equal((await page.textContent("body")).includes("cross_site"), true, "the form post was refused as cross-site");
-  const state = await (await fetch(`${base}/_enid/freeze`, { headers: as("viewer") })).json();
+  const state = await (await fetch(`${base}/_enid/api/freeze`, { headers: as("viewer") })).json();
   assert.deepEqual(state, { frozen: false }, "the project is not frozen");
   await page.goto(`${base}/`);
   assert.equal(await headline(), "Welcome to Enid", "the headline is unchanged");

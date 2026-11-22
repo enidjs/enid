@@ -24,7 +24,7 @@
 import { z } from "zod";
 import type { ActorRef, Id } from "@enid/core";
 import type { ActionRunner } from "./actions";
-import { ChangeSetError, PolicyDeniedError, type Environment } from "./changesets";
+import { ChangeSetError, PolicyDeniedError, type ChangeSetService, type Environment } from "./changesets";
 import { originAllowed } from "./csrf";
 import type { FreezeService } from "./freeze";
 import type { VersionService } from "./history";
@@ -309,6 +309,7 @@ export interface OperatorToolsDeps {
   versions?: VersionService;
   freeze?: FreezeService;
   runner?: ActionRunner;
+  changeSets?: ChangeSetService;
 }
 
 /** The operator endpoint's tools: the platform's own operations and every action. */
@@ -386,6 +387,61 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
         async call(args, caller) {
           if (typeof args.frozen !== "boolean") return toolError('Send {"frozen": true} or {"frozen": false}.');
           return ok(await freeze.set(P, args.frozen, caller));
+        },
+      },
+    );
+  }
+  const { changeSets } = deps;
+  if (changeSets) {
+    const id = { type: "string", minLength: 1, maxLength: 128 };
+    tools.push(
+      {
+        name: "enid.propose",
+        title: "Propose a change",
+        description:
+          "Propose a change set: an intent and a list of graph operations (createNode, deleteNode, setField, addInstance, removeInstance, moveInstance, setProp). It is validated, classified, and authorized; the result says whether it is approved, awaiting approval, or invalid.",
+        inputSchema: {
+          type: "object",
+          properties: { intent: { type: "string", minLength: 1, maxLength: 500 }, ops: { type: "array", minItems: 1 }, base: id },
+          required: ["intent", "ops"],
+          additionalProperties: false,
+        },
+        annotations: { destructiveHint: false, openWorldHint: false },
+        async call(args, caller) {
+          const r = await changeSets.propose(
+            { projectId: P, intent: args.intent, ops: args.ops, ...(args.base ? { base: args.base } : {}) },
+            caller,
+          );
+          return r.status === "invalid" ? { ...ok({ ...r }), isError: true } : ok({ ...r });
+        },
+      },
+      {
+        name: "enid.preview",
+        title: "Preview a change set",
+        description: "Commit an open change set to an unpublished version and return its preview path.",
+        inputSchema: { type: "object", properties: { changeSet: id }, required: ["changeSet"], additionalProperties: false },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+        async call(args, caller) {
+          const { version } = await changeSets.preview(P, String(args.changeSet), caller);
+          return ok({ version, path: `/_enid/preview?version=${encodeURIComponent(version)}&path=/` });
+        },
+      },
+      {
+        name: "enid.publish",
+        title: "Publish a change set",
+        description: "Publish an approved change set to an environment (default production). Refused while the project is frozen.",
+        inputSchema: {
+          type: "object",
+          properties: { changeSet: id, env: { enum: ["production", "staging"] } },
+          required: ["changeSet"],
+          additionalProperties: false,
+        },
+        annotations: { destructiveHint: true, openWorldHint: false },
+        async call(args, caller) {
+          const env = args.env ?? deps.env;
+          if (env !== "production" && env !== "staging") return toolError('env must be "production" or "staging".');
+          const r = await changeSets.publishAs(P, String(args.changeSet), env, caller);
+          return r.status === "published" ? ok({ ...r }) : { ...ok({ ...r }), isError: true };
         },
       },
     );

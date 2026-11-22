@@ -23,6 +23,7 @@ import {
   type AuditEvent,
   type Capability,
   type ChangeSetStatus,
+  type ChangeSetRecord,
   type ChangeSetStore,
   type ChangeSetUpdate,
   type Classification,
@@ -283,6 +284,63 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         changeSetId: id,
       });
       return { id, status, findings: [], reason };
+    },
+
+    /** A change set, for anyone who may read the graph. */
+    async get(projectId: Id, id: Id, by: ActorRef): Promise<ChangeSetRecord> {
+      const ctx = await policy.policyContext(projectId, by, NO_CLASSIFICATION);
+      const d = decideFor(ctx, "graph.read", NO_CLASSIFICATION);
+      if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
+      return load(projectId, id);
+    },
+
+    /**
+     * Commits an open change set to an unpublished version for preview (enid preview). Needs what
+     * proposing it needs; nothing is published, and the version appears in the history with the
+     * change set's intent.
+     */
+    async preview(projectId: Id, id: Id, by: ActorRef): Promise<{ version: VersionId }> {
+      const cs = await load(projectId, id);
+      if (!["approved", "awaiting_approval"].includes(cs.status)) {
+        throw new ChangeSetError("changeset.state", `Change set ${id} is ${cs.status}; only an open change set can be previewed.`);
+      }
+      const v = await validate(projectId, cs.baseVersion, cs.ops);
+      if (!v.ok)
+        throw new ChangeSetError("changeset.invalid", `Change set ${id} no longer validates: ${v.findings[0]?.message ?? "invalid"}`);
+      const ctx = await policy.policyContext(projectId, by, v.classification);
+      const caps = [...new Set([...v.types].map((t) => CAPABILITY_BY_TYPE[t]))];
+      const write = strictest((caps.length ? caps : (["pages.write"] as Capability[])).map((cap) => decideFor(ctx, cap, v.classification)));
+      if (write.decision === "deny") {
+        await audit(projectId, ctx, by, "change.preview", write, { changeSetId: id });
+        throw new PolicyDeniedError(write.reason);
+      }
+      const version = await storage.commit(projectId, cs.baseVersion, id, cs.ops);
+      await audit(
+        projectId,
+        ctx,
+        by,
+        "change.preview",
+        { decision: "allow", reason: write.reason },
+        { changeSetId: id, versionId: version },
+      );
+      return { version };
+    },
+
+    /**
+     * Publish on request of a caller (the operator API, the CLI, MCP): the caller must be allowed to
+     * publish this change now, and publish then decides again for the change's principal.
+     */
+    async publishAs(projectId: Id, id: Id, env: Environment, by: ActorRef): Promise<PublishResult> {
+      const cs = await load(projectId, id);
+      const v = await validate(projectId, cs.baseVersion, cs.ops);
+      const c: Classification = v.ok ? v.classification : { ...cs.classification, routing: true };
+      const ctx = await policy.policyContext(projectId, by, c);
+      const d = decideFor(ctx, "publish", c);
+      if (d.decision !== "allow") {
+        await audit(projectId, ctx, by, "change.publish", d, { changeSetId: id });
+        throw new PolicyDeniedError(d.reason);
+      }
+      return this.publish(projectId, id, env);
     },
 
     async approve(projectId: Id, id: Id, by: ActorRef): Promise<{ status: ChangeSetStatus }> {

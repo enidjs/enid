@@ -33,6 +33,15 @@ importers:
         specifier: ^8.73.0
         version: 8.73.0(eslint@10.15.0)(typescript@5.9.3)
 
+  packages/cli:
+    dependencies:
+      '@enid/core':
+        specifier: workspace:*
+        version: link:../core
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+
   packages/core:
     dependencies:
       zod:

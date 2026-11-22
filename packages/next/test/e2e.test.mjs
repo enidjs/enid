@@ -4,8 +4,10 @@
  * Run: next build test/app && node test/e2e.test.mjs
  */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const { fetch, setTimeout } = globalThis; // Node 24 web globals
@@ -82,7 +84,7 @@ try {
   ok("handlers are mounted under /_enid, uncached and noindex");
 
   const call = (key) =>
-    fetch(`${base}/_enid/actions/site.echo`, {
+    fetch(`${base}/_enid/api/actions/site.echo`, {
       method: "POST",
       headers: { "content-type": "application/json", "idempotency-key": key },
       body: JSON.stringify({ input: { message: "hi" } }),
@@ -92,7 +94,7 @@ try {
   assert.deepEqual(await first.json(), { output: { echoed: "hi" } });
   assert.equal((await call("e2e-key-0000-0001")).headers.get("idempotent-replayed"), "true");
   assert.equal((await call("short")).status, 400);
-  ok("POST /_enid/actions/<id> runs an action through the shared runner, with idempotent replay");
+  ok("POST /_enid/api/actions/<id> runs an action through the shared runner, with idempotent replay");
 
   const who = { "x-test-user": "editor" };
   assert.equal((await get("/_enid/preview?version=v-draft&path=/")).status, 403, "preview is denied without a session");
@@ -127,24 +129,24 @@ try {
   ok("in preview the whole request reads the draft version, noindex; others still see the published one; exit clears it");
 
   /* Drift (M2-6, A2.6): v-drift uses carousel@1, which this deployment does not provide. */
-  assert.equal((await get("/_enid/check")).status, 401, "check needs a session");
-  const live = await get("/_enid/check", { "x-test-user": "viewer" });
+  assert.equal((await get("/_enid/api/check")).status, 401, "check needs a session");
+  const live = await get("/_enid/api/check", { "x-test-user": "viewer" });
   assert.equal(live.status, 200);
   const liveBody = await live.json();
   assert.deepEqual([liveBody.version, liveBody.ok, liveBody.findings], ["v-published", true, []]);
   assert.ok(liveBody.host.components.includes("text@1"), "the host manifest lists the registered components");
-  const drift = await (await get("/_enid/check?version=v-drift", { "x-test-user": "viewer" })).json();
+  const drift = await (await get("/_enid/api/check?version=v-drift", { "x-test-user": "viewer" })).json();
   assert.equal(drift.ok, false);
   assert.deepEqual(
     drift.findings.map((f) => [f.nodeId, f.instanceId, f.code]),
     [["home", "c", "component.unknown"]],
   );
-  assert.equal((await get("/_enid/check?version=v-nope", { "x-test-user": "viewer" })).status, 404);
-  assert.equal((await get("/_enid/check?version=", { "x-test-user": "viewer" })).status, 400);
+  assert.equal((await get("/_enid/api/check?version=v-nope", { "x-test-user": "viewer" })).status, 404);
+  assert.equal((await get("/_enid/api/check?version=", { "x-test-user": "viewer" })).status, 400);
   const driftPreview = await get("/_enid/preview?version=v-drift&path=/", who);
   assert.equal(driftPreview.status, 409, "preview refuses a version that does not validate here");
   assert.equal((await driftPreview.json()).findings[0]?.code, "component.unknown");
-  const driftRollback = await fetch(`${base}/_enid/rollback`, {
+  const driftRollback = await fetch(`${base}/_enid/api/rollback`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-test-user": "owner" },
     body: JSON.stringify({ version: "v-drift", env: "production" }),
@@ -163,10 +165,10 @@ try {
   assert.ok(!again.headers.getSetCookie().some((c) => c.startsWith("__Host-enid-csrf=")), "an existing token is kept");
 
   const mutations = [
-    ["/_enid/actions/site.echo", { input: { message: "hi" } }],
-    ["/_enid/actions/site.publish-headline", { input: { text: "Pwned" } }],
-    ["/_enid/rollback", { version: "v-draft", env: "production" }],
-    ["/_enid/freeze", { frozen: true }],
+    ["/_enid/api/actions/site.echo", { input: { message: "hi" } }],
+    ["/_enid/api/actions/site.publish-headline", { input: { text: "Pwned" } }],
+    ["/_enid/api/rollback", { version: "v-draft", env: "production" }],
+    ["/_enid/api/freeze", { frozen: true }],
     ["/_enid/not-a-route", {}],
   ];
   const send = (path, body, headers) =>
@@ -192,9 +194,9 @@ try {
     }
   }
   assert.match(await (await get("/")).text(), /Welcome to Enid/, "no attack changed the site");
-  assert.deepEqual(await (await get("/_enid/freeze", { "x-test-user": "viewer" })).json(), { frozen: false });
+  assert.deepEqual(await (await get("/_enid/api/freeze", { "x-test-user": "viewer" })).json(), { frozen: false });
   const fromOurPage = { cookie: session, origin: base, "sec-fetch-site": "same-origin", "x-enid-csrf": csrf };
-  const echoed = await send("/_enid/actions/site.echo", { input: { message: "ok" } }, fromOurPage);
+  const echoed = await send("/_enid/api/actions/site.echo", { input: { message: "ok" } }, fromOurPage);
   assert.equal(echoed.status, 200, `the site's own page, with the token echoed, gets through: ${await echoed.clone().text()}`);
   ok(
     `A2.5: ${mutations.length * Object.keys(attacks).length} cross-site requests on every mutation route are refused; the site's own page passes`,
@@ -202,64 +204,68 @@ try {
 
   /* Freeze (M2-5, A2.7 for the API) and the step-up hook. */
   const as = (who) => ({ "x-test-user": who });
-  assert.equal((await send("/_enid/freeze", { frozen: true }, as("editor"))).status, 403, "an editor may not freeze");
-  assert.equal((await send("/_enid/freeze", { frozen: true, extra: 1 }, as("owner"))).status, 400, "unknown keys are refused");
-  const frozen = await send("/_enid/freeze", { frozen: true }, as("owner-stale"));
+  assert.equal((await send("/_enid/api/freeze", { frozen: true }, as("editor"))).status, 403, "an editor may not freeze");
+  assert.equal((await send("/_enid/api/freeze", { frozen: true, extra: 1 }, as("owner"))).status, 400, "unknown keys are refused");
+  const frozen = await send("/_enid/api/freeze", { frozen: true }, as("owner-stale"));
   assert.deepEqual(await frozen.json(), { frozen: true, changed: true }, "freezing needs no step-up");
-  const edit = await send("/_enid/actions/site.publish-headline", { input: { text: "While frozen" } }, as("editor"));
+  const edit = await send("/_enid/api/actions/site.publish-headline", { input: { text: "While frozen" } }, as("editor"));
   assert.equal(edit.status, 403);
   assert.equal((await edit.json()).reason, "project_frozen");
-  const frozenRollback = await send("/_enid/rollback", { version: "v-draft", env: "production" }, as("owner"));
+  const frozenRollback = await send("/_enid/api/rollback", { version: "v-draft", env: "production" }, as("owner"));
   assert.equal(frozenRollback.status, 403);
   assert.equal((await frozenRollback.json()).reason, "project_frozen");
-  assert.deepEqual(await (await get("/_enid/freeze", as("viewer"))).json(), { frozen: true });
+  assert.deepEqual(await (await get("/_enid/api/freeze", as("viewer"))).json(), { frozen: true });
   assert.match(await (await get("/")).text(), /Welcome to Enid/, "the site still serves while frozen");
-  const stale = await send("/_enid/freeze", { frozen: false }, as("owner-stale"));
+  const stale = await send("/_enid/api/freeze", { frozen: false }, as("owner-stale"));
   assert.equal(stale.status, 403);
   const staleBody = await stale.json();
   assert.equal(staleBody.reason, "step_up_required");
   assert.equal(staleBody.stepUp, "/sign-in?step-up=1", "the refusal says where to re-authenticate");
-  assert.deepEqual(await (await send("/_enid/freeze", { frozen: false }, as("owner"))).json(), { frozen: false, changed: true });
-  assert.equal((await send("/_enid/actions/site.publish-headline", { input: { text: "Welcome to Enid" } }, as("editor"))).status, 200);
+  assert.deepEqual(await (await send("/_enid/api/freeze", { frozen: false }, as("owner"))).json(), { frozen: false, changed: true });
+  assert.equal((await send("/_enid/api/actions/site.publish-headline", { input: { text: "Welcome to Enid" } }, as("editor"))).status, 200);
   ok(
     "A2.7: a frozen project refuses edits and rollback through the API while it keeps serving; unfreezing needs step-up and says where to get it",
   );
 
   /* Operator tokens and MCP (M2-4, A2.4, T-07). */
   const bearer = (token) => ({ authorization: `Bearer ${token}` });
-  const mint = await send("/_enid/tokens", { scopes: ["graph.read", "policy.manage"], label: "e2e", ttlSeconds: 600 }, as("owner"));
+  const mint = await send("/_enid/api/tokens", { scopes: ["graph.read", "policy.manage"], label: "e2e", ttlSeconds: 600 }, as("owner"));
   assert.equal(mint.status, 201);
   const minted = await mint.json();
   assert.match(minted.token, /^enid_[A-Za-z0-9_-]{43}$/);
   assert.deepEqual([minted.scopes, minted.audience, minted.projectId], [["graph.read", "policy.manage"], base, "test-site"]);
   const tok = bearer(minted.token);
-  assert.equal((await send("/_enid/tokens", { scopes: ["pages.write"] }, as("viewer"))).status, 403, "a viewer cannot delegate a write");
-  assert.equal((await send("/_enid/tokens", { scopes: ["graph.read"], audience: "x" }, as("owner"))).status, 400, "strict input");
-  assert.equal((await send("/_enid/tokens", { scopes: ["graph.read"] }, tok)).status, 403, "a token cannot mint a token");
-  const mine = await (await get("/_enid/tokens", as("owner"))).json();
+  assert.equal(
+    (await send("/_enid/api/tokens", { scopes: ["pages.write"] }, as("viewer"))).status,
+    403,
+    "a viewer cannot delegate a write",
+  );
+  assert.equal((await send("/_enid/api/tokens", { scopes: ["graph.read"], audience: "x" }, as("owner"))).status, 400, "strict input");
+  assert.equal((await send("/_enid/api/tokens", { scopes: ["graph.read"] }, tok)).status, 403, "a token cannot mint a token");
+  const mine = await (await get("/_enid/api/tokens", as("owner"))).json();
   assert.ok(mine.tokens.some((t) => t.id === minted.id) && !JSON.stringify(mine).includes(minted.token), "listed without the token");
 
-  assert.equal((await get("/_enid/versions", tok)).status, 200, "a token works on the operator API");
-  assert.deepEqual(await (await get("/_enid/freeze", tok)).json(), { frozen: false });
-  const badToken = await get("/_enid/versions", bearer("enid_" + "A".repeat(43)));
+  assert.equal((await get("/_enid/api/versions", tok)).status, 200, "a token works on the operator API");
+  assert.deepEqual(await (await get("/_enid/api/freeze", tok)).json(), { frozen: false });
+  const badToken = await get("/_enid/api/versions", bearer("enid_" + "A".repeat(43)));
   assert.equal(badToken.status, 401);
   const challenge = badToken.headers.get("www-authenticate") ?? "";
   assert.match(challenge, /^Bearer /);
   assert.match(challenge, new RegExp(`resource_metadata="${base}/.well-known/oauth-protected-resource/_enid/mcp"`));
   assert.match(challenge, /error="invalid_token"/);
-  assert.equal((await get(`/_enid/versions?access_token=${minted.token}`)).status, 401, "never read from the URL");
-  const echoWithBadToken = await send("/_enid/actions/site.echo", { input: { message: "x" } }, bearer("nope"));
+  assert.equal((await get(`/_enid/api/versions?access_token=${minted.token}`)).status, 401, "never read from the URL");
+  const echoWithBadToken = await send("/_enid/api/actions/site.echo", { input: { message: "x" } }, bearer("nope"));
   assert.equal(echoWithBadToken.status, 401, "a bad token is refused, never downgraded to anonymous");
-  assert.equal((await send("/_enid/rollback", { version: "v-draft" }, tok)).status, 403, "the token has no rollback scope");
+  assert.equal((await send("/_enid/api/rollback", { version: "v-draft" }, tok)).status, 403, "the token has no rollback scope");
 
   // A2.4: a token for one project is refused by another project on the same deployment.
-  const other = await get("/other-enid/versions", tok);
+  const other = await get("/other-enid/api/versions", tok);
   assert.equal(other.status, 401);
   assert.match(other.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
   assert.match((await other.json()).error, /another project/);
-  const otherMint = await (await send("/other-enid/tokens", { scopes: ["graph.read"] }, as("owner"))).json();
-  assert.equal((await get("/_enid/versions", bearer(otherMint.token))).status, 401, "and the other way round");
-  assert.equal((await get("/other-enid/versions", bearer(otherMint.token))).status, 200);
+  const otherMint = await (await send("/other-enid/api/tokens", { scopes: ["graph.read"] }, as("owner"))).json();
+  assert.equal((await get("/_enid/api/versions", bearer(otherMint.token))).status, 401, "and the other way round");
+  assert.equal((await get("/other-enid/api/versions", bearer(otherMint.token))).status, 200);
   ok("operator tokens: minted by a session within its grants, used as Bearer, refused when bad, from a URL, or on another project");
 
   const prm = await get("/.well-known/oauth-protected-resource/_enid/mcp");
@@ -332,13 +338,109 @@ try {
   assert.equal((await get("/_enid/mcp")).status, 405);
   ok("A2.4: the operator MCP needs a token and offers platform tools under its scopes; the public MCP lists only anonymous actions");
 
-  const revoked = await send("/_enid/tokens/revoke", { id: minted.id }, as("owner"));
+  const revoked = await send("/_enid/api/tokens/revoke", { id: minted.id }, as("owner"));
   assert.deepEqual(await revoked.json(), { revoked: true });
-  const afterRevoke = await get("/_enid/versions", tok);
+  const afterRevoke = await get("/_enid/api/versions", tok);
   assert.equal(afterRevoke.status, 401);
   assert.match((await afterRevoke.json()).error, /revoked/);
   assert.equal((await rpc("/_enid/mcp", "tools/list", {}, tok)).status, 401);
   ok("a revoked token stops working on the API and on MCP at once");
+
+  /* The enid CLI against this site (M2-1), and A2.7 through the API, the CLI, and MCP. */
+  const scopes = ["graph.read", "pages.write", "publish", "rollback", "policy.manage"];
+  const cliToken = (await (await send("/_enid/api/tokens", { scopes, label: "cli" }, as("owner"))).json()).token;
+  const work = mkdtempSync(join(tmpdir(), "enid-e2e-"));
+  const cliBin = fileURLToPath(new URL("../../cli/bin/enid.mjs", import.meta.url));
+  const enid = (...args) => {
+    const r = spawnSync(process.execPath, [cliBin, ...args], {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...process.env, ENID_URL: base, ENID_TOKEN: cliToken },
+    });
+    assert.ok(!`${r.stdout}${r.stderr}`.includes(cliToken), "the CLI never prints the token");
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  };
+  try {
+    const query = enid("graph", "query", "--type", "page");
+    assert.equal(query.code, 0, query.err);
+    assert.match(query.out, /^page\thome$/m);
+    assert.match(enid("graph", "inspect", "route:/").out, /"page": "home"/);
+    assert.equal(enid("pull", "g").code, 0);
+    const homeFile = join(work, "g", "page", "home.json");
+    const home = JSON.parse(readFileSync(homeFile, "utf8"));
+    const findInstance = (list, id) => {
+      for (const i of list ?? []) {
+        if (i.id === id) return i;
+        for (const kids of Object.values(i.slots ?? {})) {
+          const hit = findInstance(kids, id);
+          if (hit) return hit;
+        }
+      }
+      return undefined;
+    };
+    findInstance(home.data.slots.main, "h").props.text = "From the CLI";
+    writeFileSync(homeFile, JSON.stringify(home, null, 2));
+
+    const pushed = enid("push", "g", "--intent", "Headline from the CLI");
+    assert.equal(pushed.code, 0, pushed.err);
+    const csId = /Change set (\S+): approved/.exec(pushed.out)?.[1];
+    assert.ok(csId, pushed.out);
+    const preview = enid("preview", csId);
+    assert.equal(preview.code, 0, preview.err);
+    const previewUrl = new URL(preview.out.split("\n")[0]);
+    assert.equal(
+      (await get(previewUrl.pathname + previewUrl.search, as("editor"))).status,
+      307,
+      "the preview link works for a signed-in editor",
+    );
+    assert.match(await (await get("/")).text(), /Welcome to Enid/, "previewing published nothing");
+    const published = enid("publish", csId);
+    assert.equal(published.code, 0, published.err);
+    assert.match(await (await get("/")).text(), /From the CLI/);
+    assert.match(enid("history").out, /Headline from the CLI/);
+    const check = enid("check", "--json");
+    assert.deepEqual([check.code, JSON.parse(check.out).ok], [0, true]);
+    assert.equal(enid("check", "--version", "v-drift").code, 1, "check exits 1 on drift");
+    const versions = (await (await get("/_enid/api/versions", as("owner"))).json()).versions;
+    const diff = enid("graph", "diff", "v-published", versions[0].id); // the newest two are this change set's preview and its publish
+    assert.match(diff.out, /setProp\thome#h/);
+    ok("enid CLI: query, inspect, pull, edit, push, preview, publish, history, check, and diff against a live site");
+
+    // A2.7: a frozen project refuses publish through the API, the CLI, and MCP.
+    findInstance(home.data.slots.main, "h").props.text = "While frozen";
+    writeFileSync(homeFile, JSON.stringify(home, null, 2));
+    assert.equal(enid("pull", "g2").code, 0);
+    const g2File = join(work, "g2", "page", "home.json");
+    const g2 = JSON.parse(readFileSync(g2File, "utf8"));
+    findInstance(g2.data.slots.main, "h").props.text = "While frozen";
+    writeFileSync(g2File, JSON.stringify(g2, null, 2));
+    const pending = /Change set (\S+): approved/.exec(enid("push", "g2", "--intent", "Before the freeze").out)?.[1];
+    assert.ok(pending);
+    assert.equal(enid("freeze").code, 0);
+    const cliPublish = enid("publish", pending);
+    assert.deepEqual([cliPublish.code, /project_frozen/.test(cliPublish.err)], [1, true]);
+    const apiPublish = await send(`/_enid/api/change-sets/${pending}/publish`, {}, bearer(cliToken));
+    assert.deepEqual([apiPublish.status, (await apiPublish.json()).reason], [403, "project_frozen"]);
+    const mcpPublish = await (
+      await rpc("/_enid/mcp", "tools/call", { name: "enid.publish", arguments: { changeSet: pending } }, bearer(cliToken))
+    ).json();
+    assert.equal(mcpPublish.result.isError, true);
+    assert.match(mcpPublish.result.content[0].text, /project_frozen/);
+    assert.equal(enid("push", "g", "--intent", "During the freeze").code, 1, "nothing new can be proposed either");
+    assert.match(await (await get("/")).text(), /From the CLI/, "nothing was published");
+    assert.match(enid("unfreeze").err, /step_up_required/, "a token cannot unfreeze");
+    assert.deepEqual(await (await send("/_enid/api/freeze", { frozen: false }, as("owner"))).json(), { frozen: false, changed: true });
+    assert.equal(enid("publish", pending).code, 0, "after the freeze, the approved change publishes");
+    assert.match(await (await get("/")).text(), /While frozen/);
+    ok("A2.7: a frozen project refuses publish through the API, the CLI, and MCP; it publishes once unfrozen");
+
+    const rolled = enid("rollback", versions[0].id);
+    assert.equal(rolled.code, 0, rolled.err);
+    assert.match(await (await get("/")).text(), /From the CLI/);
+    ok("enid rollback restores an earlier version");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
 } finally {
   server.kill("SIGTERM");
   // Leave no build output behind for linters and formatters to trip over.

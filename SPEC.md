@@ -142,8 +142,8 @@ Mounted by the adapter under one prefix:
 |---|---|---|
 | `app/[[...page]]/page.tsx` | Renders published page trees | Visitors |
 | `POST /_enid/forms/:id` | Form submission | Visitors |
-| `/_enid/api/graph/*` | `inspect`, `query`, `diff` | Owner session or scoped token |
-| `/_enid/api/change-sets/*` | `propose`, `validate`, `approve`, `reject`, `publish` | Owner session or scoped token |
+| `/_enid/api/graph/*` | `GET nodes[?type=&version=]` (query), `GET node?id=` (inspect), `GET diff?from=&to=` (the operations between two versions) | Owner session or scoped token |
+| `/_enid/api/change-sets/*` | `POST` (propose; validated on proposal), `GET <id>`, `POST <id>/approve \| reject \| preview \| publish`. Preview commits an unpublished version; publish checks the caller may publish, then decides again for the change's principal | Owner session or scoped token |
 | `POST /_enid/api/rollback` | Roll back to a version; refused if the version fails the check | Owner session or scoped token |
 | `GET /_enid/api/check` | Check a version against this deployment's components (drift); `enid check --json` | Owner session or scoped token |
 | `GET, POST /_enid/api/freeze` | Read or flip the kill switch; unfreezing needs step-up; `enid freeze \| unfreeze` | Owner session or scoped token |
@@ -442,11 +442,12 @@ my-site/
 |---|---|
 | `enid dev` | Host dev server, inline executor, operator MCP endpoint, graph explorer |
 | `enid graph inspect \| query \| diff` | Read the graph |
-| `enid propose \| preview \| publish \| rollback` | Change-set lifecycle |
+| `enid propose \| approve \| reject \| preview \| publish \| rollback \| history` | Change-set lifecycle |
 | `enid pull \| push` | Snapshot the graph to files; turn file edits into a change set |
 | `enid agent run <name> --dry-run` | Show intended actions and cost without applying |
 | `enid eval` | Run golden tasks; fail on regression |
 | `enid check --json` | Machine-readable diagnostics for coding agents and CI |
+| (configuration) | `ENID_URL` (or `--url`) and `ENID_TOKEN`, an operator token: never a flag, never printed, sent only over https or to this machine. Exit codes: 0 done, 1 refused or problems found, 2 usage or configuration |
 | `enid link request \| list \| revoke` | Manage links |
 | `enid freeze \| unfreeze` | Kill switch |
 | `enid worker` | Run the executor as a process |
