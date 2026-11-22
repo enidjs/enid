@@ -117,6 +117,20 @@ export class MemoryStore implements StorageAdapter, ChangeSetStore {
     return true;
   }
 
+  async listVersions(project: Id, limit: number) {
+    return [...this.versions.entries()]
+      .filter(([, v]) => v.project === project)
+      .sort(([, a], [, b]) => b.seq - a.seq)
+      .slice(0, limit)
+      .map(([id, v]) => ({
+        id,
+        parent: null,
+        changeSetId: v.changeSetId,
+        intent: v.changeSetId ? (this.sets.get(v.changeSetId)?.intent ?? null) : null,
+        createdAt: new Date(v.seq * 1000).toISOString(),
+      }));
+  }
+
   /** The graph production is serving. */
   live(project: Id): Graph {
     const v = this.envs.get(`${project}:production`);

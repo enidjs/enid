@@ -104,3 +104,34 @@ export interface PolicyContextProvider {
 }
 
 export const actorKey = (a: ActorRef): string => `${a.type}:${a.id}`;
+
+/** One version of a project, for history and rollback (BUILD_PLAN M1-9). */
+export interface VersionEntry {
+  id: VersionId;
+  parent: VersionId | null;
+  changeSetId: Id | null;
+  /** The intent of the change set that made this version, if any. */
+  intent: string | null;
+  createdAt: string;
+}
+
+export interface VersionHistory {
+  /** The project's versions, newest first. */
+  listVersions(projectId: Id, limit: number): Promise<VersionEntry[]>;
+}
+
+/** One cost entry (BUILD_PLAN M1-12). Kinds match the cost_ledger table in 0001_core.sql. */
+export interface CostEntry {
+  projectId: Id;
+  /** What the cost is charged to: "project", "agent:<id>", "ask-endpoint", "link:<id>". */
+  scope: string;
+  kind: "tokens_in" | "tokens_out" | "compute_ms" | "browser_s" | "storage" | "egress" | "third_party";
+  quantity: number;
+  costUsd: number;
+  runId?: Id;
+}
+
+export interface CostLedger {
+  /** Appends one entry; the ledger is append-only. */
+  recordCost(entry: CostEntry): Promise<void>;
+}

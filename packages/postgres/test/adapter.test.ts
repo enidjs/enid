@@ -181,6 +181,28 @@ try {
   assert.equal(await store.getPublishedVersion(pA, "production"), current);
   ok("another organization's adapter cannot see, commit to, or publish a project it does not own");
 
+  /* ---------- version history ---------- */
+  const history = await store.listVersions(pA, 3);
+  assert.equal(history.length, 3);
+  assert.ok(
+    history.every((h, i) => i === 0 || (history[i - 1]?.createdAt ?? "") >= h.createdAt),
+    "newest first",
+  );
+  assert.equal((await store.listVersions(pA, 500)).at(-1)?.id, v0, "the genesis version is the oldest");
+  assert.equal((await store.listVersions(pA, 500)).find((h) => h.id === v2)?.intent, "test change");
+  assert.deepEqual(await storeB.listVersions(pA, 10), [], "another organization sees no history");
+  ok("listVersions returns the project's versions newest first, with intents, for its own organization only");
+
+  /* ---------- cost ledger ---------- */
+  await store.recordCost({ projectId: pA, scope: "agent:core.seo", kind: "compute_ms", quantity: 250, costUsd: 0.00025 });
+  await assert.rejects(store.recordCost({ projectId: pA, scope: "x", kind: "compute_ms", quantity: -1, costUsd: 0 }), /non-negative/);
+  assert.deepEqual(
+    await first(`select scope, kind, quantity::float as q, cost_usd::float as usd from cost_ledger where project_id = $1`, [pA]),
+    { scope: "agent:core.seo", kind: "compute_ms", q: 250, usd: 0.00025 },
+  );
+  await assert.rejects(db.query(`update cost_ledger set cost_usd = 0`), /append-only/);
+  ok("recordCost appends a cost entry for the organization; the ledger stays append-only");
+
   /* ---------- audit and budgets ---------- */
   await store.appendAudit({ at: "", projectId: pA, actor: { type: "user", id: "owner.a" }, action: "change.publish", decision: "allow" });
   const audit = await storage.withTenant(A, (tx) => verifyAudit(tx));

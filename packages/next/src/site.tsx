@@ -13,6 +13,9 @@
  * Deny by default: without authorizePreview or auth, every preview request is refused; with auth,
  * a signed-in owner, admin, or editor may preview.
  *
+ * History and rollback. GET /_enid/versions and POST /_enid/rollback {"version", "env"} for
+ * signed-in callers, through the version service (decide() for graph.read and rollback).
+ *
  * Actions. POST /_enid/actions/<id> runs an action through the shared runner (validation, decide(),
  * idempotency, audit); see @enid/server actions.ts.
  *
@@ -26,7 +29,17 @@ import { after, connection } from "next/server";
 import { revalidateTag } from "next/cache";
 import { VersionId, type AuthAdapter, type Registry, type StorageAdapter } from "@enid/core";
 import { compileTree, renderPlan, type Plan, type SitePolicy } from "@enid/react";
-import { actionRouter, normalizePath, resolveInVersion, type ActionRouterDeps, type ActionRunner, type Environment } from "@enid/server";
+import {
+  actionRouter,
+  ChangeSetError,
+  normalizePath,
+  PolicyDeniedError,
+  resolveInVersion,
+  type ActionRouterDeps,
+  type ActionRunner,
+  type Environment,
+  type VersionService,
+} from "@enid/server";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
 const SLOT_ORDER = ["header", "main", "footer"];
@@ -46,6 +59,8 @@ export interface EnidSiteConfig {
   warmPaths?: readonly string[];
   /** Maps the host's session to an actor (SPEC §12). Used by actions and, by default, preview. */
   auth?: AuthAdapter;
+  /** Version history (GET /_enid/versions) and rollback (POST /_enid/rollback), for signed-in callers. */
+  versions?: VersionService;
   /** Actions served at POST /_enid/actions/<id>. The caller comes from `auth` unless authenticate is given. */
   actions?: Omit<ActionRouterDeps, "authenticate"> & Partial<Pick<ActionRouterDeps, "authenticate">> & { runner: ActionRunner };
 }
@@ -124,6 +139,18 @@ export function createEnidSite(config: EnidSiteConfig) {
 
     if (route === "health") return json(200, { ok: true });
 
+    if (route === "versions") {
+      const session = config.versions ? await config.auth?.authenticate(request) : null;
+      if (!config.versions || !session)
+        return json(session === null && config.versions ? 401 : 404, { error: "Sign in to see the version history." });
+      try {
+        return json(200, { versions: await config.versions.history(config.projectId, session.actor) });
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return json(403, { error: e.message, reason: e.reason });
+        throw e;
+      }
+    }
+
     if (route === "preview") {
       if (!mayPreview || !(await mayPreview(request))) {
         return json(403, { error: "Preview needs an authorized session. Sign in with a role that may preview, then open the link again." });
@@ -166,6 +193,22 @@ export function createEnidSite(config: EnidSiteConfig) {
   async function POST(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
     const [first, id, ...rest] = (await context.params).path ?? [];
     if (first === "actions" && id && rest.length === 0 && handleAction) return handleAction(request, id);
+    if (first === "rollback" && !id && config.versions) {
+      const session = await config.auth?.authenticate(request);
+      if (!session) return json(401, { error: "Sign in to roll back." });
+      const body = (await request.json().catch(() => null)) as { version?: unknown; env?: unknown } | null;
+      const env = body?.env ?? "production";
+      if (typeof body?.version !== "string" || (env !== "production" && env !== "staging")) {
+        return json(400, { error: 'Send {"version": "<version id>", "env": "production" | "staging"}.' });
+      }
+      try {
+        return json(200, await config.versions.rollback(config.projectId, env, body.version, session.actor));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return json(403, { error: e.message, reason: e.reason });
+        if (e instanceof ChangeSetError) return json(e.code === "rollback.busy" ? 409 : 400, { error: e.message });
+        throw e;
+      }
+    }
     return json(404, { error: "No Enid handler here. Actions are at POST /_enid/actions/<action id>." });
   }
 

@@ -33,6 +33,10 @@ import {
   type ChangeSetUpdate,
   type NewChangeSet,
   type StorageAdapter,
+  type VersionEntry,
+  type VersionHistory,
+  type CostEntry,
+  type CostLedger,
   type VersionId,
 } from "@enid/core";
 import { appendAudit } from "./audit";
@@ -110,7 +114,7 @@ const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   createdAt: r.created_at,
 });
 
-export interface PostgresStorageAdapter extends StorageAdapter, ChangeSetStore {
+export interface PostgresStorageAdapter extends StorageAdapter, ChangeSetStore, VersionHistory, CostLedger {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -311,6 +315,52 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         if (e === refused) return false;
         throw e;
       }
+    },
+
+    /* ---------- CostLedger ---------- */
+
+    async recordCost(entry: CostEntry) {
+      const project = uuid("projectId", entry.projectId);
+      if (!Number.isFinite(entry.quantity) || entry.quantity < 0 || !Number.isFinite(entry.costUsd) || entry.costUsd < 0) {
+        throw new StorageError("recordCost: quantity and costUsd must be non-negative numbers.");
+      }
+      await run((tx) =>
+        tx.query(
+          `insert into cost_ledger (org_id, project_id, run_id, scope, kind, quantity, cost_usd) values ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            tx.orgId,
+            project,
+            entry.runId === undefined ? null : uuid("runId", entry.runId),
+            entry.scope,
+            entry.kind,
+            entry.quantity,
+            entry.costUsd,
+          ],
+        ),
+      );
+    },
+
+    /* ---------- VersionHistory ---------- */
+
+    async listVersions(projectId, limit) {
+      const project = uuid("projectId", projectId);
+      const rows = await run((tx) =>
+        tx.query<{ id: string; parent: string | null; change_set_id: string | null; intent: string | null; created_at: string }>(
+          `select v.id::text, v.parent_id::text as parent, v.change_set_id::text, cs.intent, v.created_at::text
+             from versions v left join change_sets cs on cs.id = v.change_set_id
+            where v.project_id = $1
+            order by v.created_at desc, v.id
+            limit $2`,
+          [project, Math.min(Math.max(Math.trunc(limit), 1), 200)],
+        ),
+      );
+      return rows.rows.map((r): VersionEntry => ({
+        id: r.id,
+        parent: r.parent,
+        changeSetId: r.change_set_id,
+        intent: r.intent,
+        createdAt: r.created_at,
+      }));
     },
 
     /* ---------- ChangeSetStore ---------- */
