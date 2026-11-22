@@ -15,7 +15,16 @@ import {
   type Classification,
   type PolicyContext,
 } from "@enid/core";
-import { actionRunner, freezeService, memoryIdempotencyStore, PolicyDeniedError, versionService } from "../src/index";
+import {
+  actionRunner,
+  freezeService,
+  memoryIdempotencyStore,
+  PolicyDeniedError,
+  TokenError,
+  tokenScoped,
+  tokenService,
+  versionService,
+} from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
 const P = "site";
@@ -52,6 +61,15 @@ const runner = actionRunner({
 
 const v0 = store.bootstrap(P);
 const versions = versionService({ storage: store, history: store, policy: dir, registry: createRegistry([]) });
+// Minting a token delegates a capability: allowed for users whose grants decide() allows now.
+const tokens = tokenService({
+  tokens: store,
+  policy: tokenScoped(dir, store),
+  control: store,
+  audience: "https://site.example",
+  audit: async () => undefined,
+});
+
 // The switch flips state, so it gets a store of its own; the other cells must not see its flips.
 const switchStore = new MemoryStore();
 const freeze = freezeService({ control: switchStore, policy: dir, audit: async () => undefined });
@@ -105,7 +123,15 @@ for (const frozen of [false, true]) {
         `${ref.type}:${ref.id} ${unfreeze ? "unfreezing" : "freezing"} (frozen: ${frozen})`,
       );
     }
-    cells += 5;
+    for (const scope of ["graph.read", "pages.write"] as const) {
+      const minted = await tokens.mint(P, ref, { scopes: [scope] }).then(
+        () => true,
+        (e) => (e instanceof PolicyDeniedError || e instanceof TokenError ? false : Promise.reject(e)),
+      );
+      const may = ref.type === "user" && (await expected(ref, scope, frozen));
+      assert.equal(minted, may, `${ref.type}:${ref.id} minting a ${scope} token (frozen: ${frozen})`);
+    }
+    cells += 7;
   }
 }
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);

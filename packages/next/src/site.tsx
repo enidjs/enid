@@ -26,6 +26,14 @@
  * Freeze. GET /_enid/freeze reads the kill switch; POST /_enid/freeze {"frozen": true | false}
  * flips it through the freeze service (decide() for policy.manage; unfreezing needs step-up).
  *
+ * Operator tokens and MCP (BUILD_PLAN M2-4; threat T-07). A signed-in user mints a scoped,
+ * short-lived token at POST /_enid/tokens (list: GET /_enid/tokens; revoke: POST
+ * /_enid/tokens/revoke {"id"}). Every operator route accepts "Authorization: Bearer <token>" in
+ * place of a session; a bad token is a 401 with a WWW-Authenticate challenge, never a fallback to
+ * anonymous. POST /_enid/mcp is the operator MCP endpoint (bearer token only); POST
+ * /_enid/mcp/public is the public one (anonymous actions only). protectedResource serves the
+ * RFC 9728 metadata at /.well-known/oauth-protected-resource/_enid/mcp.
+ *
  * Session security (BUILD_PLAN M2-5; threats T-06, T-18). Every POST under /_enid passes the
  * cross-site check first (@enid/server csrf.ts: Sec-Fetch-Site, Origin, and the per-session token
  * the proxy issues), so a new mutation route is covered without opting in. A refusal for
@@ -40,8 +48,10 @@ import { notFound } from "next/navigation";
 import { after, connection } from "next/server";
 import { revalidateTag } from "next/cache";
 import {
+  CAPABILITIES,
   checkAgainstHost,
   TREE_TYPES,
+  type ActorRef,
   VersionId,
   type AuthAdapter,
   type GraphScanner,
@@ -53,6 +63,10 @@ import {
   actionRouter,
   ChangeSetError,
   checkCrossSite,
+  mcpServer,
+  operatorTools,
+  publicTools,
+  TokenError,
   normalizePath,
   PolicyDeniedError,
   resolveInVersion,
@@ -60,6 +74,7 @@ import {
   type ActionRunner,
   type Environment,
   type FreezeService,
+  type TokenService,
   type VersionService,
 } from "@enid/server";
 
@@ -92,6 +107,12 @@ export interface EnidSiteConfig {
   freeze?: FreezeService;
   /** Other origins whose pages may call the mutation routes from a browser. Default: this site only. */
   allowedOrigins?: readonly string[];
+  /**
+   * Operator tokens (BUILD_PLAN M2-4): minted at /_enid/tokens by signed-in users, accepted as
+   * "Authorization: Bearer" on the operator API and required by the operator MCP endpoint. Its
+   * audience is this deployment's resource URL, e.g. "https://site.example".
+   */
+  tokens?: TokenService;
 }
 
 /** The cache tag for one node. Tags are at most 256 characters (Next.js cacheTag). */
@@ -164,6 +185,45 @@ export function createEnidSite(config: EnidSiteConfig) {
     const stepUp = e.reason === "step_up_required" ? (config.auth?.stepUpUrl?.(request) ?? null) : null;
     return json(403, { error: e.message, reason: e.reason, ...(stepUp ? { stepUp } : {}) });
   };
+  /** Where an MCP client finds how to authenticate (RFC 9728), when tokens are configured. */
+  const metadataUrl = config.tokens ? `${config.tokens.audience}/.well-known/oauth-protected-resource/_enid/mcp` : null;
+  /** 401 with a Bearer challenge (RFC 6750; MCP authorization). */
+  const unauthorized = (message: string, error?: "invalid_token" | "invalid_request", description?: string) => {
+    const challenge = [
+      'Bearer realm="enid"',
+      ...(metadataUrl ? [`resource_metadata="${metadataUrl}"`] : []),
+      ...(error ? [`error="${error}"`] : []),
+      ...(description ? [`error_description="${description.replace(/["\\]/g, "")}"`] : []),
+    ].join(", ");
+    return Response.json(
+      { error: message, ...(error ? { reason: error } : {}) },
+      { status: 401, headers: { "Cache-Control": "no-store", "WWW-Authenticate": challenge } },
+    );
+  };
+  /**
+   * Who is calling: an operator token from the Authorization header, else the host's session.
+   * A token that does not verify is refused outright, never treated as a signed-out caller.
+   */
+  const callerFor = async (request: Request, bearerOnly = false): Promise<{ ref: ActorRef | null } | { response: Response }> => {
+    const authorization = request.headers.get("authorization");
+    if (authorization !== null) {
+      const m = /^Bearer ([A-Za-z0-9_.~+/=-]+)$/i.exec(authorization.trim());
+      if (!m?.[1] || !config.tokens) return { response: unauthorized("Send Authorization: Bearer <operator token>.", "invalid_request") };
+      const v = await config.tokens.verify(config.projectId, m[1]);
+      return v.ok ? { ref: v.principal } : { response: unauthorized(v.description, "invalid_token", v.description) };
+    }
+    if (bearerOnly) return { ref: null };
+    const session = await config.auth?.authenticate(request);
+    return { ref: session ? { type: session.actor.type, id: session.actor.id } : null };
+  };
+  /** The signed-in caller for an operator route, or the response that refuses the request. */
+  const operator = async (request: Request, enabled: boolean, message: string): Promise<ActorRef | Response> => {
+    if (!enabled) return json(404, { error: `No Enid handler here. ${message}` });
+    const who = await callerFor(request);
+    if ("response" in who) return who.response;
+    return who.ref ?? unauthorized(message);
+  };
+
   /** A JSON object body with exactly the allowed keys, or null. */
   const strictBody = async (request: Request, keys: readonly string[]): Promise<Record<string, unknown> | null> => {
     const body: unknown = await request.json().catch(() => null);
@@ -180,11 +240,10 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route === "health") return json(200, { ok: true });
 
     if (route === "versions") {
-      const session = config.versions ? await config.auth?.authenticate(request) : null;
-      if (!config.versions || !session)
-        return json(session === null && config.versions ? 401 : 404, { error: "Sign in to see the version history." });
+      const by = await operator(request, Boolean(config.versions), "Sign in to see the version history.");
+      if (by instanceof Response || !config.versions) return by as Response;
       try {
-        return json(200, { versions: await config.versions.history(config.projectId, session.actor) });
+        return json(200, { versions: await config.versions.history(config.projectId, by) });
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
@@ -192,15 +251,14 @@ export function createEnidSite(config: EnidSiteConfig) {
     }
 
     if (route === "check") {
-      const session = config.versions ? await config.auth?.authenticate(request) : null;
-      if (!config.versions || !session)
-        return json(session === null && config.versions ? 401 : 404, { error: "Sign in to check a version." });
+      const by = await operator(request, Boolean(config.versions), "Sign in to check a version.");
+      if (by instanceof Response || !config.versions) return by as Response;
       const asked = url.searchParams.get("version");
       const version = asked === null ? null : VersionId.safeParse(asked);
       if (version && !version.success)
         return json(400, { error: "Pass ?version=<version id>, or nothing to check the published version." });
       try {
-        return json(200, await config.versions.check(config.projectId, version ? { version: version.data } : { env }, session.actor));
+        return json(200, await config.versions.check(config.projectId, version ? { version: version.data } : { env }, by));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof ChangeSetError) return json(404, { error: e.message });
@@ -209,15 +267,29 @@ export function createEnidSite(config: EnidSiteConfig) {
     }
 
     if (route === "freeze") {
-      const session = config.freeze ? await config.auth?.authenticate(request) : null;
-      if (!config.freeze || !session)
-        return json(session === null && config.freeze ? 401 : 404, { error: "Sign in to see whether the project is frozen." });
+      const by = await operator(request, Boolean(config.freeze), "Sign in to see whether the project is frozen.");
+      if (by instanceof Response || !config.freeze) return by as Response;
       try {
-        return json(200, await config.freeze.status(config.projectId, session.actor));
+        return json(200, await config.freeze.status(config.projectId, by));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
       }
+    }
+
+    if (route === "tokens") {
+      const by = await operator(request, Boolean(config.tokens), "Sign in to list your operator tokens.");
+      if (by instanceof Response || !config.tokens) return by as Response;
+      try {
+        return json(200, { tokens: await config.tokens.list(config.projectId, by) });
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+
+    if (route === "mcp" || route === "mcp/public") {
+      return new Response(null, { status: 405, headers: { Allow: "POST", "Cache-Control": "no-store" } });
     }
 
     if (route === "preview") {
@@ -257,9 +329,37 @@ export function createEnidSite(config: EnidSiteConfig) {
   }
 
   const authenticate =
-    config.actions?.authenticate ?? (async (request: Request) => (await config.auth?.authenticate(request))?.actor ?? null);
+    config.actions?.authenticate ??
+    (async (request: Request) => {
+      const who = await callerFor(request);
+      return "ref" in who ? who.ref : null;
+    });
   const stepUpUrl = config.actions?.stepUpUrl ?? ((request: Request) => config.auth?.stepUpUrl?.(request) ?? null);
   const handleAction = config.actions ? actionRouter(config.actions.runner, { ...config.actions, authenticate, stepUpUrl }) : null;
+  /** The two MCP endpoints, built from separate tool lists (@enid/server mcp.ts). */
+  const operatorMcp = mcpServer({
+    name: "enid-operator",
+    version: "0.1.0",
+    cacheScope: "private",
+    instructions:
+      "Operate this Enid project: read history, check versions, roll back, freeze, and call its actions. Every call is authorized by the token's scopes and the user's current grants.",
+    tools: operatorTools({
+      projectId: config.projectId,
+      env,
+      ...(config.versions ? { versions: config.versions } : {}),
+      ...(config.freeze ? { freeze: config.freeze } : {}),
+      ...(config.actions ? { runner: config.actions.runner } : {}),
+    }),
+    allowedOrigins: config.allowedOrigins ?? [],
+  });
+  const publicMcp = mcpServer({
+    name: "enid-public",
+    version: "0.1.0",
+    cacheScope: "public",
+    tools: publicTools(config.actions?.runner, config.actions?.exposure ?? (() => undefined)),
+    allowedOrigins: config.allowedOrigins ?? [],
+  });
+
   /** Preview, by default: a signed-in owner, admin, or editor. */
   const mayPreview =
     config.authorizePreview ??
@@ -272,17 +372,51 @@ export function createEnidSite(config: EnidSiteConfig) {
     const crossSite = checkCrossSite(request, { allowedOrigins: config.allowedOrigins ?? [] });
     if (!crossSite.ok) return json(403, { error: crossSite.message, reason: crossSite.reason });
     const [first, id, ...rest] = (await context.params).path ?? [];
-    if (first === "actions" && id && rest.length === 0 && handleAction) return handleAction(request, id);
+    if (first === "actions" && id && rest.length === 0 && handleAction) {
+      // A presented token must verify; it never falls back to an anonymous call.
+      const who = await callerFor(request);
+      if ("response" in who) return who.response;
+      return handleAction(request, id);
+    }
+    if (first === "mcp" && rest.length === 0 && (id === undefined || id === "public")) {
+      if (id === "public") return publicMcp.handle(request, { type: "external-agent", id: "anonymous" });
+      if (!config.tokens)
+        return json(404, { error: "The operator MCP endpoint needs operator tokens. Configure tokens in createEnidSite." });
+      const who = await callerFor(request, true);
+      if ("response" in who) return who.response;
+      if (!who.ref)
+        return unauthorized("The operator MCP endpoint needs Authorization: Bearer <operator token>. Mint one at POST /_enid/tokens.");
+      return operatorMcp.handle(request, who.ref);
+    }
+    if (first === "tokens" && (id === undefined || (id === "revoke" && rest.length === 0))) {
+      const by = await operator(request, Boolean(config.tokens), "Sign in to manage operator tokens.");
+      if (by instanceof Response || !config.tokens) return by as Response;
+      try {
+        if (id === "revoke") {
+          const body = await strictBody(request, ["id"]);
+          if (typeof body?.id !== "string") return json(400, { error: 'Send {"id": "<token id>"}.' });
+          return json(200, await config.tokens.revoke(config.projectId, body.id, by));
+        }
+        const body: unknown = await request.json().catch(() => null);
+        const minted = await config.tokens.mint(config.projectId, by, body);
+        return json(201, { token: minted.token, ...minted.info });
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof TokenError)
+          return json(e.code === "token.missing" ? 404 : e.code === "token.from_token" ? 403 : 400, { error: e.message, code: e.code });
+        throw e;
+      }
+    }
     if (first === "rollback" && !id && config.versions) {
-      const session = await config.auth?.authenticate(request);
-      if (!session) return json(401, { error: "Sign in to roll back." });
+      const by = await operator(request, true, "Sign in to roll back.");
+      if (by instanceof Response) return by;
       const body = await strictBody(request, ["version", "env"]);
       const env = body?.env ?? "production";
       if (typeof body?.version !== "string" || (env !== "production" && env !== "staging")) {
         return json(400, { error: 'Send {"version": "<version id>", "env": "production" | "staging"}.' });
       }
       try {
-        return json(200, await config.versions.rollback(config.projectId, env, body.version, session.actor));
+        return json(200, await config.versions.rollback(config.projectId, env, body.version, by));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof ChangeSetError)
@@ -291,13 +425,13 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
     }
     if (first === "freeze" && !id && config.freeze) {
-      const session = await config.auth?.authenticate(request);
-      if (!session) return json(401, { error: "Sign in to freeze or unfreeze the project." });
+      const by = await operator(request, true, "Sign in to freeze or unfreeze the project.");
+      if (by instanceof Response) return by;
       const body = await strictBody(request, ["frozen"]);
       if (typeof body?.frozen !== "boolean")
         return json(400, { error: 'Send {"frozen": true} to freeze the project, or {"frozen": false} to unfreeze it.' });
       try {
-        return json(200, await config.freeze.set(config.projectId, body.frozen, session.actor));
+        return json(200, await config.freeze.set(config.projectId, body.frozen, by));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
@@ -320,5 +454,24 @@ export function createEnidSite(config: EnidSiteConfig) {
     }
   }
 
-  return { Page, generateMetadata, GET, POST, purge };
+  /**
+   * OAuth 2.0 Protected Resource Metadata (RFC 9728) for the operator MCP endpoint. Mount at
+   * app/.well-known/oauth-protected-resource/[...path]/route.ts. No authorization server is listed
+   * yet: tokens are minted by signed-in users at POST /_enid/tokens.
+   */
+  async function protectedResource(_request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
+    const path = ((await context.params).path ?? []).join("/");
+    if (!config.tokens || path !== "_enid/mcp") return json(404, { error: "No protected resource here." });
+    return Response.json(
+      {
+        resource: `${config.tokens.audience}/_enid/mcp`,
+        bearer_methods_supported: ["header"],
+        scopes_supported: [...CAPABILITIES],
+        resource_name: "Enid operator MCP",
+      },
+      { headers: { "Cache-Control": "public, max-age=300" } },
+    );
+  }
+
+  return { Page, generateMetadata, GET, POST, purge, protectedResource };
 }

@@ -25,7 +25,11 @@ await migrate(session);
 /* ---------- the shipped schema passes ---------- */
 const clean = await checkTenancy(session);
 assert.deepEqual(clean.violations, [], formatTenancyViolations(clean.violations));
-assert.equal(clean.tables.length, 20, `expected the 20 tenant tables of 0001_core.sql, got ${clean.tables.join(", ")}`);
+assert.equal(
+  clean.tables.length,
+  21,
+  `expected the 20 tenant tables of 0001_core.sql and operator_tokens (0003), got ${clean.tables.join(", ")}`,
+);
 ok(`all ${clean.tables.length} tables have forced row-level security and an org_id policy; nothing else reaches enid_app`);
 
 /* ---------- T-01: a cross-tenant write is refused on every table ---------- */

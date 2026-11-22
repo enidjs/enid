@@ -186,7 +186,13 @@ export function actionRunner(deps: ActionRunnerDeps) {
     try {
       const output = await action.run({
         input: parsed.data,
-        ctx: { actor: ctx?.actor ?? { ...actor }, projectId: deps.projectId, idempotencyKey, tainted: ctx?.tainted ?? false },
+        ctx: {
+          actor: ctx?.actor ?? { type: actor.type, id: actor.id },
+          principal: actor.token ? { type: actor.type, id: actor.id, token: actor.token } : { type: actor.type, id: actor.id },
+          projectId: deps.projectId,
+          idempotencyKey,
+          tainted: ctx?.tainted ?? false,
+        },
       });
       const checked = action.output ? action.output.safeParse(output) : { success: true as const, data: output };
       if (!checked.success) throw new Error(`Action "${actionId}" returned output that does not match its output schema.`);
@@ -205,7 +211,13 @@ export function actionRunner(deps: ActionRunnerDeps) {
     return result;
   }
 
-  return { call, ids: () => [...byId.keys()].sort() };
+  /** What each action is, for tool lists (MCP): id, description, exposure, and its input schema. */
+  const describe = () =>
+    [...byId.values()]
+      .sort((a, b) => (a.id < b.id ? -1 : 1))
+      .map((a) => ({ id: a.id, description: a.description, expose: a.expose ?? "private", input: a.input }));
+
+  return { call, ids: () => [...byId.keys()].sort(), describe };
 }
 
 export type ActionRunner = ReturnType<typeof actionRunner>;

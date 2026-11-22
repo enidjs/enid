@@ -87,7 +87,7 @@ for (const [org, action] of [
     ),
   );
 }
-assert.deepEqual((await migrate(session)).applied, ["0002_audit_chain.sql"]);
+assert.deepEqual((await migrate(session, [core, chainFix])).applied, ["0002_audit_chain.sql"]);
 assert.deepEqual(await rowsOf(`select org_id::text as org, chain_pos::int as pos, hash_version::int as v from audit_log order by seq`), [
   { org: A, pos: 1, v: 1 },
   { org: B, pos: 1, v: 1 },

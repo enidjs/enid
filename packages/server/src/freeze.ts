@@ -22,6 +22,7 @@ import {
   type ProjectControl,
 } from "@enid/core";
 import { PolicyDeniedError } from "./changesets";
+import { tokenGuard } from "./policy";
 
 const FREEZE: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
 const UNFREEZE: Classification = { rung: 0, riskClass: "security", destructive: false, routing: false, touched: [] };
@@ -35,11 +36,12 @@ export interface FreezeServiceDeps {
 
 export function freezeService(deps: FreezeServiceDeps) {
   const now = deps.now ?? (() => new Date());
+  const policy = tokenGuard(deps.policy);
 
   return {
     /** Whether the project is frozen. Needs graph.read. */
     async status(projectId: Id, by: ActorRef): Promise<{ frozen: boolean }> {
-      const ctx = await deps.policy.policyContext(projectId, by, FREEZE);
+      const ctx = await policy.policyContext(projectId, by, FREEZE);
       const d = ctx ? decide({ ...ctx, capability: "graph.read" }) : { decision: "deny" as const, reason: "unknown_actor" };
       if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
       return { frozen: await deps.control.isFrozen(projectId) };
@@ -48,7 +50,7 @@ export function freezeService(deps: FreezeServiceDeps) {
     /** Freezes or unfreezes the project. Returns whether anything changed. */
     async set(projectId: Id, frozen: boolean, by: ActorRef): Promise<{ frozen: boolean; changed: boolean }> {
       const classification = frozen ? FREEZE : UNFREEZE;
-      const ctx = await deps.policy.policyContext(projectId, by, classification);
+      const ctx = await policy.policyContext(projectId, by, classification);
       const d = ctx
         ? decide({ ...ctx, projectFrozen: false, capability: "policy.manage", classification })
         : { decision: "deny" as const, reason: "unknown_actor" };

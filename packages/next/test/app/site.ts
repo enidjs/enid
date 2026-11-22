@@ -7,17 +7,19 @@
  * /xss/<n> pages carry every XSS corpus payload the platform accepts, in every prop of every
  * primitive and in rich text, for the in-browser run that counts script executions (A1.5).
  * v-drift references a component this host does not provide, for the drift checks (A2.6).
+ * otherSite is a second project on the same storage, mounted at /other-enid, for the operator
+ * token checks (A2.4): a token minted for one project is refused by the other.
  */
 import { z } from "zod";
 import {
   createRegistry,
   defineAction,
   graphFrom,
-  type ActorRef,
   type Graph,
   type Instance,
   type JsonObject,
   type Operation,
+  type AuthAdapter,
   type PolicyContextProvider,
   type Role,
 } from "@enid/core";
@@ -28,6 +30,8 @@ import {
   memoryIdempotencyStore,
   readCookie,
   ROLE_CAPABILITIES,
+  tokenScoped,
+  tokenService,
   versionService,
 } from "@enid/server";
 import { compileTree, PRIMITIVES, type SitePolicy } from "@enid/react";
@@ -191,7 +195,7 @@ const store = (g.__enidTestStore ??= seed());
 const PEOPLE: Record<string, Role> = { olive: "owner", oscar: "owner", eddie: "editor", vic: "viewer" };
 /** oscar is an owner whose sign-in is not recent: no step-up. */
 const BY_HEADER: Record<string, string> = { owner: "olive", "owner-stale": "oscar", editor: "eddie", viewer: "vic" };
-const policy: PolicyContextProvider = {
+const people: PolicyContextProvider = {
   async policyContext(_project, actor) {
     if (actor.id === "anonymous") return { actor: { ...actor }, granted: ["graph.read"] };
     const role = actor.type === "user" ? PEOPLE[actor.id] : undefined;
@@ -199,6 +203,11 @@ const policy: PolicyContextProvider = {
     return { actor: { ...actor, role }, granted: [...ROLE_CAPABILITIES[role]], stepUp: actor.id === "olive" };
   },
 };
+/** Operator tokens narrow these grants to their scopes (M2-4). */
+const policy = tokenScoped(people, store);
+/** This deployment's resource URL: the e2e test passes the address it serves on. */
+const AUDIENCE = process.env.ENID_RESOURCE ?? "http://127.0.0.1";
+const audit = (event: Parameters<typeof store.appendAudit>[0]) => store.appendAudit(event);
 const changes = changeSetService({ storage: store, changeSets: store, control: store, policy, registry });
 
 const echo = defineAction({
@@ -217,31 +226,33 @@ const publishHeadline = defineAction({
   input: z.object({ text: z.string().min(1).max(200) }),
   requires: "pages.write",
   run: async ({ input, ctx }) => {
-    const by: ActorRef = { type: ctx.actor.type, id: ctx.actor.id };
     const ops: Operation[] = [{ op: "setProp", nodeId: "home", instanceId: "h", prop: "text", value: input.text }];
-    const proposed = await changes.propose({ projectId: PROJECT, intent: "Change the home headline", ops }, by);
+    const proposed = await changes.propose({ projectId: PROJECT, intent: "Change the home headline", ops }, ctx.principal);
     if (proposed.status !== "approved") return { status: proposed.status, reason: proposed.reason };
     return changes.publish(PROJECT, proposed.id, "production");
   },
 });
+
+// Test only: an AuthAdapter trusting a header, or a test_user cookie standing in for a browser
+// session (the ambient credential the cross-site checks protect). A real app maps its verified
+// session (SPEC §12); devAuth refuses to run here because next start is production.
+const auth: AuthAdapter = {
+  authenticate: async (request) => {
+    const id = BY_HEADER[request.headers.get("x-test-user") ?? readCookie(request, "test_user") ?? ""];
+    const role = id ? PEOPLE[id] : undefined;
+    return id && role ? { actor: { type: "user", id, role } } : null;
+  },
+  stepUpUrl: () => "/sign-in?step-up=1",
+};
 
 export const site = createEnidSite({
   projectId: PROJECT,
   storage: store,
   registry,
   policy: sitePolicy,
-  // Test only: an AuthAdapter trusting a header, or a test_user cookie standing in for a browser
-  // session (the ambient credential the cross-site checks protect). A real app maps its verified
-  // session (SPEC §12); devAuth refuses to run here because next start is production.
-  auth: {
-    authenticate: async (request) => {
-      const id = BY_HEADER[request.headers.get("x-test-user") ?? readCookie(request, "test_user") ?? ""];
-      const role = id ? PEOPLE[id] : undefined;
-      return id && role ? { actor: { type: "user", id, role } } : null;
-    },
-    stepUpUrl: () => "/sign-in?step-up=1",
-  },
-  freeze: freezeService({ control: store, policy, audit: (event) => store.appendAudit(event) }),
+  auth,
+  freeze: freezeService({ control: store, policy, audit }),
+  tokens: tokenService({ tokens: store, policy, control: store, audience: AUDIENCE, audit }),
   versions: versionService({ storage: store, history: store, policy, registry }),
   actions: {
     runner: actionRunner({
@@ -254,4 +265,17 @@ export const site = createEnidSite({
     }),
     exposure: (id) => (id === "site.echo" ? "anonymous" : undefined),
   },
+});
+
+/** A second project on the same storage and deployment (A2.4). */
+const OTHER_PROJECT = "other-site";
+if (!store.envs.has(`${OTHER_PROJECT}:production`)) store.bootstrap(OTHER_PROJECT);
+export const otherSite = createEnidSite({
+  projectId: OTHER_PROJECT,
+  storage: store,
+  registry,
+  policy: sitePolicy,
+  auth,
+  versions: versionService({ storage: store, history: store, policy, registry }),
+  tokens: tokenService({ tokens: store, policy, control: store, audience: AUDIENCE, audit }),
 });

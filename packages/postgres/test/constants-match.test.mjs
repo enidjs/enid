@@ -27,6 +27,13 @@ ok("migrations grant to the application role named in constants.ts");
 assert.ok(sql.includes(`current_setting('${name("dbTenantSetting")}'`));
 ok("row-level security reads the tenant setting named in constants.ts");
 
+const contracts = readFileSync(new URL("../../core/src/contracts.ts", import.meta.url), "utf8");
+const capabilities = [...(/export const CAPABILITIES = \[([^\]]*)\]/.exec(contracts)?.[1] ?? "").matchAll(/"([a-z.]+)"/g)].map((m) => m[1]);
+assert.ok(capabilities.length > 0, "contracts.ts must define CAPABILITIES");
+const tokenScopes = [...(/scopes <@ array\[([^\]]*)\]/.exec(sql)?.[1] ?? "").matchAll(/'([a-z.]+)'/g)].map((m) => m[1]);
+assert.deepEqual(tokenScopes, capabilities, "operator_tokens.scopes must allow exactly contracts.ts CAPABILITIES, in order");
+ok("operator token scopes in SQL match CAPABILITIES in contracts.ts");
+
 const packagesDir = new URL("../../", import.meta.url);
 for (const dirent of readdirSync(packagesDir, { withFileTypes: true }).filter((d) => d.isDirectory())) {
   const manifest = JSON.parse(readFileSync(new URL(`${dirent.name}/package.json`, packagesDir), "utf8"));

@@ -149,8 +149,10 @@ Mounted by the adapter under one prefix:
 | `GET, POST /_enid/api/freeze` | Read or flip the kill switch; unfreezing needs step-up; `enid freeze \| unfreeze` | Owner session or scoped token |
 | `POST /_enid/api/actions/:id` | Call an action | Owner session or scoped token |
 | `/_enid/preview/:changeSetId/*` | Preview render; `noindex`; authenticated | Owner |
-| `/_enid/mcp` | Operator MCP server: full action set under policy | Authenticated operator |
+| `/_enid/mcp` | Operator MCP server: full action set under policy. MCP 2026-07-28 and 2025-11-25 over Streamable HTTP, JSON responses | Operator token (`Authorization: Bearer`) only |
 | `/_enid/mcp/public` | Front-door MCP server: exposed actions and `ask` only | Any agent, by tier |
+| `GET, POST /_enid/tokens`, `POST /_enid/tokens/revoke` | List, mint, and revoke operator tokens: one project, one deployment (audience), scopes within the user's current grants, 24 hours at most, stored as a hash | Signed-in session (minting); session or the token's own user (revoking) |
+| `/.well-known/oauth-protected-resource/_enid/mcp` | Protected-resource metadata (RFC 9728) for the operator MCP endpoint | Public |
 | `/_enid/ask` | Natural-language question endpoint | Any agent, by tier |
 | `/_enid/a2a` | A2A endpoint for delegated tasks | Identified or linked |
 | `/_enid/links/*` | Link requests and signed app-to-app calls | Other apps |

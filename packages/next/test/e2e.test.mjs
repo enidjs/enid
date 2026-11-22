@@ -15,7 +15,7 @@ const base = `http://127.0.0.1:${port}`;
 // Through the package manager's bin shim, the way an app runs `next`.
 const server = spawn("node_modules/.bin/next", ["start", "test/app", "-p", String(port), "-H", "127.0.0.1"], {
   cwd,
-  env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1" },
+  env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1", ENID_RESOURCE: base },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let log = "";
@@ -224,6 +224,121 @@ try {
   ok(
     "A2.7: a frozen project refuses edits and rollback through the API while it keeps serving; unfreezing needs step-up and says where to get it",
   );
+
+  /* Operator tokens and MCP (M2-4, A2.4, T-07). */
+  const bearer = (token) => ({ authorization: `Bearer ${token}` });
+  const mint = await send("/_enid/tokens", { scopes: ["graph.read", "policy.manage"], label: "e2e", ttlSeconds: 600 }, as("owner"));
+  assert.equal(mint.status, 201);
+  const minted = await mint.json();
+  assert.match(minted.token, /^enid_[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual([minted.scopes, minted.audience, minted.projectId], [["graph.read", "policy.manage"], base, "test-site"]);
+  const tok = bearer(minted.token);
+  assert.equal((await send("/_enid/tokens", { scopes: ["pages.write"] }, as("viewer"))).status, 403, "a viewer cannot delegate a write");
+  assert.equal((await send("/_enid/tokens", { scopes: ["graph.read"], audience: "x" }, as("owner"))).status, 400, "strict input");
+  assert.equal((await send("/_enid/tokens", { scopes: ["graph.read"] }, tok)).status, 403, "a token cannot mint a token");
+  const mine = await (await get("/_enid/tokens", as("owner"))).json();
+  assert.ok(mine.tokens.some((t) => t.id === minted.id) && !JSON.stringify(mine).includes(minted.token), "listed without the token");
+
+  assert.equal((await get("/_enid/versions", tok)).status, 200, "a token works on the operator API");
+  assert.deepEqual(await (await get("/_enid/freeze", tok)).json(), { frozen: false });
+  const badToken = await get("/_enid/versions", bearer("enid_" + "A".repeat(43)));
+  assert.equal(badToken.status, 401);
+  const challenge = badToken.headers.get("www-authenticate") ?? "";
+  assert.match(challenge, /^Bearer /);
+  assert.match(challenge, new RegExp(`resource_metadata="${base}/.well-known/oauth-protected-resource/_enid/mcp"`));
+  assert.match(challenge, /error="invalid_token"/);
+  assert.equal((await get(`/_enid/versions?access_token=${minted.token}`)).status, 401, "never read from the URL");
+  const echoWithBadToken = await send("/_enid/actions/site.echo", { input: { message: "x" } }, bearer("nope"));
+  assert.equal(echoWithBadToken.status, 401, "a bad token is refused, never downgraded to anonymous");
+  assert.equal((await send("/_enid/rollback", { version: "v-draft" }, tok)).status, 403, "the token has no rollback scope");
+
+  // A2.4: a token for one project is refused by another project on the same deployment.
+  const other = await get("/other-enid/versions", tok);
+  assert.equal(other.status, 401);
+  assert.match(other.headers.get("www-authenticate") ?? "", /error="invalid_token"/);
+  assert.match((await other.json()).error, /another project/);
+  const otherMint = await (await send("/other-enid/tokens", { scopes: ["graph.read"] }, as("owner"))).json();
+  assert.equal((await get("/_enid/versions", bearer(otherMint.token))).status, 401, "and the other way round");
+  assert.equal((await get("/other-enid/versions", bearer(otherMint.token))).status, 200);
+  ok("operator tokens: minted by a session within its grants, used as Bearer, refused when bad, from a URL, or on another project");
+
+  const prm = await get("/.well-known/oauth-protected-resource/_enid/mcp");
+  assert.equal(prm.status, 200);
+  const metadata = await prm.json();
+  assert.equal(metadata.resource, `${base}/_enid/mcp`);
+  assert.deepEqual(metadata.bearer_methods_supported, ["header"]);
+  assert.ok(metadata.scopes_supported.includes("graph.read"));
+
+  const rpc = (path, method, params = {}, headers = {}, modern = true) =>
+    fetch(base + path, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(modern
+          ? { "mcp-protocol-version": "2026-07-28", "mcp-method": method, ...(params.name ? { "mcp-name": params.name } : {}) }
+          : {}),
+        ...headers,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 7,
+        method,
+        params: modern
+          ? {
+              _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} },
+              ...params,
+            }
+          : params,
+      }),
+    });
+  const anonymousMcp = await rpc("/_enid/mcp", "tools/list");
+  assert.equal(anonymousMcp.status, 401);
+  assert.match(anonymousMcp.headers.get("www-authenticate") ?? "", /resource_metadata=/);
+  assert.equal((await rpc("/_enid/mcp", "tools/list", {}, as("owner"))).status, 401, "a session does not open the operator endpoint");
+  const opList = await (await rpc("/_enid/mcp", "tools/list", {}, tok)).json();
+  const opNames = opList.result.tools.map((t) => t.name);
+  assert.ok(
+    ["enid.history", "enid.check", "enid.rollback", "enid.freeze", "action.site.publish-headline"].every((n) => opNames.includes(n)),
+  );
+  const status = await (await rpc("/_enid/mcp", "tools/call", { name: "enid.freeze_status", arguments: {} }, tok)).json();
+  assert.deepEqual(status.result.structuredContent, { frozen: false });
+  const rollbackTool = await (
+    await rpc("/_enid/mcp", "tools/call", { name: "enid.rollback", arguments: { version: "v-draft" } }, tok)
+  ).json();
+  assert.equal(rollbackTool.result.isError, true, "the token's scopes apply on MCP too");
+  const legacyInit = await (
+    await rpc(
+      "/_enid/mcp",
+      "initialize",
+      { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "e2e", version: "1" } },
+      tok,
+      false,
+    )
+  ).json();
+  assert.equal(legacyInit.result.protocolVersion, "2025-11-25");
+
+  const pubList = await (await rpc("/_enid/mcp/public", "tools/list")).json();
+  assert.deepEqual(
+    pubList.result.tools.map((t) => t.name),
+    ["action.site.echo"],
+  );
+  const pubCall = await (
+    await rpc("/_enid/mcp/public", "tools/call", { name: "action.site.echo", arguments: { message: "hello" } })
+  ).json();
+  assert.deepEqual(pubCall.result.structuredContent, { output: { echoed: "hello" } });
+  const pubOp = await (await rpc("/_enid/mcp/public", "tools/call", { name: "enid.freeze", arguments: { frozen: true } })).json();
+  assert.equal(pubOp.error.code, -32602, "no operator tool on the public endpoint");
+  assert.equal((await get("/_enid/mcp")).status, 405);
+  ok("A2.4: the operator MCP needs a token and offers platform tools under its scopes; the public MCP lists only anonymous actions");
+
+  const revoked = await send("/_enid/tokens/revoke", { id: minted.id }, as("owner"));
+  assert.deepEqual(await revoked.json(), { revoked: true });
+  const afterRevoke = await get("/_enid/versions", tok);
+  assert.equal(afterRevoke.status, 401);
+  assert.match((await afterRevoke.json()).error, /revoked/);
+  assert.equal((await rpc("/_enid/mcp", "tools/list", {}, tok)).status, 401);
+  ok("a revoked token stops working on the API and on MCP at once");
 } finally {
   server.kill("SIGTERM");
   // Leave no build output behind for linters and formatters to trip over.

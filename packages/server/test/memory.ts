@@ -15,6 +15,8 @@ import {
   type GraphScanner,
   type JsonObject,
   type NodeType,
+  type NewOperatorToken,
+  type OperatorToken,
   type Graph,
   type Id,
   type NewChangeSet,
@@ -22,6 +24,7 @@ import {
   type PolicyContext,
   type PolicyContextProvider,
   type ProjectControl,
+  type TokenStore,
   type StorageAdapter,
   type VersionId,
 } from "@enid/core";
@@ -33,7 +36,7 @@ interface Version {
   seq: number;
 }
 
-export class MemoryStore implements StorageAdapter, ChangeSetStore, GraphScanner, ProjectControl {
+export class MemoryStore implements StorageAdapter, ChangeSetStore, GraphScanner, ProjectControl, TokenStore {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
   readonly sets = new Map<Id, ChangeSetRecord>();
@@ -65,6 +68,61 @@ export class MemoryStore implements StorageAdapter, ChangeSetStore, GraphScanner
   async readNode(project: Id, version: VersionId, nodeId: Id) {
     const n = this.version(project, version).graph.get(nodeId);
     return n ? { type: n.type, data: n.data } : null;
+  }
+
+  readonly tokens = new Map<Id, OperatorToken & { hash: string }>();
+  /** The store's clock; tests move it to expire tokens. */
+  clock = () => new Date();
+
+  async now() {
+    return this.clock();
+  }
+
+  async createToken(t: NewOperatorToken) {
+    const created = this.clock();
+    const token = {
+      id: randomUUID(),
+      projectId: t.projectId,
+      actor: { ...t.actor },
+      scopes: [...t.scopes],
+      audience: t.audience,
+      label: t.label,
+      createdAt: created.toISOString(),
+      expiresAt: new Date(created.getTime() + Math.min(t.ttlSeconds, 86_400) * 1000).toISOString(),
+      revokedAt: null,
+    };
+    this.tokens.set(token.id, { ...token, hash: t.hash });
+    return structuredClone(token);
+  }
+
+  private view(t: (OperatorToken & { hash: string }) | undefined): OperatorToken | null {
+    if (!t) return null;
+    const copy: Partial<typeof t> = structuredClone(t);
+    delete copy.hash;
+    return copy as OperatorToken;
+  }
+
+  async findTokenByHash(hash: string) {
+    return this.view([...this.tokens.values()].find((t) => t.hash === hash));
+  }
+
+  async getToken(project: Id, id: Id) {
+    const t = this.tokens.get(id);
+    return t && t.projectId === project ? this.view(t) : null;
+  }
+
+  async listTokens(project: Id, actorId: Id) {
+    return [...this.tokens.values()]
+      .filter((t) => t.projectId === project && t.actor.id === actorId)
+      .reverse()
+      .map((t) => this.view(t) as OperatorToken);
+  }
+
+  async revokeToken(project: Id, id: Id) {
+    const t = this.tokens.get(id);
+    if (!t || t.projectId !== project || t.revokedAt) return false;
+    t.revokedAt = this.clock().toISOString();
+    return true;
   }
 
   async isFrozen(project: Id) {

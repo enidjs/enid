@@ -33,6 +33,9 @@ import {
   type ChangeSetUpdate,
   type GraphScanner,
   type ProjectControl,
+  type NewOperatorToken,
+  type OperatorToken,
+  type TokenStore,
   type NewChangeSet,
   type StorageAdapter,
   type VersionEntry,
@@ -79,12 +82,40 @@ async function manifestOf(tx: Tx, projectId: string, versionId: string): Promise
   return row.manifest;
 }
 
+interface TokenRow {
+  id: string;
+  project_id: string;
+  actor_id: string;
+  scopes: OperatorToken["scopes"];
+  audience: string;
+  label: string;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+const TOKEN_COLUMNS = `id::text, project_id::text, actor_id, scopes, audience, label,
+  to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as created_at,
+  to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at,
+  to_char(revoked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as revoked_at`;
+const toToken = (r: TokenRow): OperatorToken => ({
+  id: r.id,
+  projectId: r.project_id,
+  actor: { type: "user", id: r.actor_id },
+  scopes: r.scopes,
+  audience: r.audience,
+  label: r.label,
+  createdAt: r.created_at,
+  expiresAt: r.expires_at,
+  revokedAt: r.revoked_at,
+});
+
 interface ChangeSetRow {
   id: string;
   project_id: string;
   base_version_id: string;
   actor_type: ChangeSetRecord["actor"]["type"];
   actor_id: string;
+  actor_token_id: string | null;
   intent: string;
   ops: ChangeSetRecord["ops"];
   status: ChangeSetStatus;
@@ -98,14 +129,14 @@ interface ChangeSetRow {
   created_at: string;
 }
 
-const CHANGE_SET_COLUMNS = `id::text, project_id::text, base_version_id::text, actor_type, actor_id, intent, ops, status, rung,
+const CHANGE_SET_COLUMNS = `id::text, project_id::text, base_version_id::text, actor_type, actor_id, actor_token_id::text, intent, ops, status, rung,
   risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text`;
 
 const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   id: r.id,
   projectId: r.project_id,
   baseVersion: r.base_version_id,
-  actor: { type: r.actor_type, id: r.actor_id },
+  actor: r.actor_token_id ? { type: r.actor_type, id: r.actor_id, token: r.actor_token_id } : { type: r.actor_type, id: r.actor_id },
   intent: r.intent,
   ops: r.ops,
   status: r.status,
@@ -116,7 +147,8 @@ const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   createdAt: r.created_at,
 });
 
-export interface PostgresStorageAdapter extends StorageAdapter, ChangeSetStore, VersionHistory, CostLedger, GraphScanner, ProjectControl {
+export interface PostgresStorageAdapter
+  extends StorageAdapter, ChangeSetStore, VersionHistory, CostLedger, GraphScanner, ProjectControl, TokenStore {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -342,6 +374,86 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       );
     },
 
+    /* ---------- TokenStore ---------- */
+
+    async createToken(t: NewOperatorToken) {
+      const project = uuid("projectId", t.projectId);
+      if (!/^[0-9a-f]{64}$/.test(t.hash)) throw new StorageError("A token hash is 64 lowercase hex characters (SHA-256).");
+      if (!Number.isInteger(t.ttlSeconds) || t.ttlSeconds < 1 || t.ttlSeconds > 86_400)
+        throw new StorageError("ttlSeconds must be a whole number from 1 to 86400 (24 hours).");
+      return run(async (tx) => {
+        const row = (
+          await tx.query<TokenRow & Record<string, unknown>>(
+            `insert into operator_tokens (org_id, project_id, actor_type, actor_id, token_hash, scopes, audience, label, expires_at)
+             values ($1, $2, 'user', $3, $4, $5, $6, $7, now() + make_interval(secs => $8))
+             returning ${TOKEN_COLUMNS}`,
+            [tx.orgId, project, t.actor.id, t.hash, t.scopes, t.audience, t.label, t.ttlSeconds],
+          )
+        ).rows[0];
+        if (!row) throw new StorageError("The token was not stored. Try again.");
+        return toToken(row);
+      });
+    },
+
+    async findTokenByHash(hash) {
+      if (!/^[0-9a-f]{64}$/.test(hash)) return null;
+      const row = await run(
+        async (tx) =>
+          (await tx.query<TokenRow & Record<string, unknown>>(`select ${TOKEN_COLUMNS} from operator_tokens where token_hash = $1`, [hash]))
+            .rows[0],
+      );
+      return row ? toToken(row) : null;
+    },
+
+    async getToken(projectId, id) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return null;
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<TokenRow & Record<string, unknown>>(
+              `select ${TOKEN_COLUMNS} from operator_tokens where id = $1 and project_id = $2`,
+              [id, project],
+            )
+          ).rows[0],
+      );
+      return row ? toToken(row) : null;
+    },
+
+    async listTokens(projectId, actorId) {
+      const project = uuid("projectId", projectId);
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<TokenRow & Record<string, unknown>>(
+              `select ${TOKEN_COLUMNS} from operator_tokens where project_id = $1 and actor_id = $2 order by created_at desc limit 200`,
+              [project, actorId],
+            )
+          ).rows,
+      );
+      return rows.map(toToken);
+    },
+
+    async revokeToken(projectId, id) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return false;
+      const n = await run(
+        async (tx) =>
+          (
+            await tx.query(
+              `update operator_tokens set revoked_at = now() where id = $1 and project_id = $2 and revoked_at is null returning id`,
+              [id, project],
+            )
+          ).rows.length,
+      );
+      return n === 1;
+    },
+
+    async now() {
+      const row = await run(async (tx) => (await tx.query<{ now: string }>(`select now()::text as now`)).rows[0]);
+      return new Date(row?.now ?? Date.now());
+    },
+
     /* ---------- ProjectControl ---------- */
 
     async isFrozen(projectId) {
@@ -420,8 +532,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         const row = (
           await tx.query<{ id: string }>(
             `insert into change_sets (org_id, project_id, base_version_id, actor_type, actor_id, intent, ops, rung, risk_class,
-                                      destructive, touched, status, findings)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) returning id::text as id`,
+                                      destructive, touched, status, findings, actor_token_id)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning id::text as id`,
             [
               tx.orgId,
               project,
@@ -436,6 +548,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
               cs.classification.touched,
               cs.status,
               JSON.stringify(cs.findings),
+              cs.actor.token ? uuid("actor.token", cs.actor.token) : null,
             ],
           )
         ).rows[0];

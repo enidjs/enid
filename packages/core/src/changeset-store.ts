@@ -23,6 +23,11 @@ import type { JsonObject } from "./graph";
 export interface ActorRef {
   type: ActorType;
   id: Id;
+  /**
+   * The operator token this user is acting through, if any (BUILD_PLAN M2-4). Decisions for it
+   * use the token's scopes as well as the user's grants, and stop when the token is revoked.
+   */
+  token?: Id;
 }
 
 /** The classification columns a change set row stores. Computed by the platform, never by the author. */
@@ -105,6 +110,7 @@ export interface PolicyContextProvider {
   policyContext(projectId: Id, actor: ActorRef, classification: Classification): Promise<PolicyContext | null>;
 }
 
+/** The actor's identity; one user is the same actor with or without a token. */
 export const actorKey = (a: ActorRef): string => `${a.type}:${a.id}`;
 
 /** One version of a project, for history and rollback (BUILD_PLAN M1-9). */
@@ -155,4 +161,45 @@ export interface ProjectControl {
   /** Whether the project is frozen. Throws if the project is not visible to this tenant. */
   isFrozen(projectId: Id): Promise<boolean>;
   setFrozen(projectId: Id, frozen: boolean): Promise<void>;
+}
+
+/** An operator token as stored, without its hash (BUILD_PLAN M2-4; threat T-07). */
+export interface OperatorToken {
+  id: Id;
+  projectId: Id;
+  /** The user the token acts for. */
+  actor: { type: "user"; id: Id };
+  /** Capabilities the token may use: a subset of the user's grants when it was minted. */
+  scopes: Capability[];
+  /** The deployment the token is for (RFC 8707 resource). Checked on every use. */
+  audience: string;
+  label: string;
+  createdAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+}
+
+export interface NewOperatorToken {
+  projectId: Id;
+  actor: { type: "user"; id: Id };
+  scopes: Capability[];
+  audience: string;
+  label: string;
+  /** Lifetime in seconds, from the store's clock. At most 24 hours. */
+  ttlSeconds: number;
+  /** SHA-256 of the token, lowercase hex. The token itself is never stored. */
+  hash: string;
+}
+
+export interface TokenStore {
+  createToken(token: NewOperatorToken): Promise<OperatorToken>;
+  /** The token with this hash in the tenant, or null. */
+  findTokenByHash(hash: string): Promise<OperatorToken | null>;
+  getToken(projectId: Id, id: Id): Promise<OperatorToken | null>;
+  /** One user's tokens in a project, newest first. */
+  listTokens(projectId: Id, actorId: Id): Promise<OperatorToken[]>;
+  /** Revokes a live token. Returns false if it was already revoked or is not in the project. */
+  revokeToken(projectId: Id, id: Id): Promise<boolean>;
+  /** The store's clock, so expiry is judged by the same clock that set it. */
+  now(): Promise<Date>;
 }

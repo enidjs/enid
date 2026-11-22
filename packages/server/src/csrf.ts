@@ -55,7 +55,8 @@ function addressedHost(request: Request): string {
   return forwarded || request.headers.get("host") || new URL(request.url).host;
 }
 
-function originAllowed(origin: string, request: Request, allowed: readonly string[]): boolean {
+/** Whether an Origin header names this site (or a listed origin). Shared with the MCP endpoints. */
+export function originAllowed(origin: string, request: Request, allowed: readonly string[]): boolean {
   if (allowed.includes(origin)) return true;
   let o: URL;
   try {

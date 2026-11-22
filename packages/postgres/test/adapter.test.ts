@@ -40,6 +40,15 @@ const store = postgresAdapter(storage, A);
 const storeB = postgresAdapter(storage, B);
 
 const types: Record<string, NodeType> = {};
+const tokenBase = (projectId: string) => ({
+  projectId,
+  actor: { type: "user" as const, id: "owner.a" },
+  scopes: ["graph.read" as const],
+  audience: "https://a.example",
+  label: "",
+  ttlSeconds: 60,
+  hash: "f".repeat(64),
+});
 /** Records a change set row the way the change-set service (M1-3) will: classification computed from the ops. */
 async function propose(base: string, ops: Operation[]): Promise<{ id: string; ops: Operation[]; touched: string[] }> {
   const c = classify(ops, (id) => types[id]);
@@ -222,6 +231,82 @@ try {
   assert.equal(await store.publish(pA, "production", live as string, other), true);
   await assert.rejects(store.isFrozen(randomUUID()), /was not found/);
   ok("the freeze switch is stored on the project; while it is on, publish is refused at the database (I3)");
+
+  /* ---------- operator tokens (M2-4, T-07, A2.4) ---------- */
+  const hash = (n: number) => n.toString(16).padStart(64, "0");
+  const tok = await store.createToken({
+    projectId: pA,
+    actor: { type: "user", id: "owner.a" },
+    scopes: ["graph.read", "pages.write"],
+    audience: "https://a.example",
+    label: "laptop",
+    ttlSeconds: 3600,
+    hash: hash(1),
+  });
+  assert.deepEqual(
+    [tok.projectId, tok.actor, tok.scopes, tok.audience, tok.label, tok.revokedAt],
+    [pA, { type: "user", id: "owner.a" }, ["graph.read", "pages.write"], "https://a.example", "laptop", null],
+  );
+  const lifetime = Date.parse(tok.expiresAt) - Date.parse(tok.createdAt);
+  assert.ok(Math.abs(lifetime - 3_600_000) < 1000, `expires an hour after creation, on the database clock (${lifetime} ms)`);
+  assert.equal((await store.findTokenByHash(hash(1)))?.id, tok.id);
+  assert.equal(await store.findTokenByHash(hash(2)), null);
+  assert.equal(await store.findTokenByHash("not-a-hash"), null);
+  assert.equal((await store.getToken(pA, tok.id))?.id, tok.id);
+  assert.equal(await store.getToken(pA, "not-a-uuid"), null);
+  assert.deepEqual(
+    (await store.listTokens(pA, "owner.a")).map((t) => t.id),
+    [tok.id],
+  );
+  assert.deepEqual(await store.listTokens(pA, "someone.else"), []);
+  assert.equal(await count(`operator_tokens where token_hash = $1`, [hash(1)]), 1, "only the hash is stored");
+  await assert.rejects(store.createToken({ ...tokenBase(pA), ttlSeconds: 86_401 }), /1 to 86400/);
+  await assert.rejects(store.createToken({ ...tokenBase(pA), hash: "x" }), /64 lowercase hex/);
+  await assert.rejects(store.createToken({ ...tokenBase(pA), scopes: ["sudo" as never] }), /check constraint|violates/);
+
+  /* another organization sees nothing and can revoke nothing */
+  assert.equal(await storeB.findTokenByHash(hash(1)), null);
+  assert.equal(await storeB.getToken(pA, tok.id), null);
+  assert.equal(await storeB.revokeToken(pA, tok.id), false);
+  assert.deepEqual(await storeB.listTokens(pA, "owner.a"), []);
+
+  /* a change set proposed through a token keeps it, so publish decides with its scopes */
+  const csTok = await store.createChangeSet({
+    projectId: pA,
+    baseVersion: v2,
+    actor: { type: "user", id: "owner.a", token: tok.id },
+    intent: "through a token",
+    ops: [],
+    status: "proposed",
+    classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
+    findings: [],
+  });
+  assert.deepEqual((await store.getChangeSet(pA, csTok))?.actor, { type: "user", id: "owner.a", token: tok.id });
+
+  /* revocation happens once; nothing else about a token changes */
+  assert.equal(await store.revokeToken(pA, tok.id), true);
+  assert.ok((await store.getToken(pA, tok.id))?.revokedAt);
+  assert.equal(await store.revokeToken(pA, tok.id), false, "already revoked");
+  await assert.rejects(db.query(`update operator_tokens set revoked_at = null where id = $1`, [tok.id]), /already revoked/);
+  const liveToken = await store.createToken({ ...tokenBase(pA), hash: hash(3) });
+  await assert.rejects(
+    db.query(`update operator_tokens set scopes = '{policy.manage}' where id = $1`, [liveToken.id]),
+    /only by revocation/,
+  );
+  await assert.rejects(
+    db.query(`update operator_tokens set expires_at = expires_at + interval '1 day' where id = $1`, [liveToken.id]),
+    /only by revocation/,
+  );
+  await assert.rejects(db.query(`delete from operator_tokens where id = $1`, [liveToken.id]), /append-only|not allowed|forbid|cannot/i);
+  await assert.rejects(
+    db.query(
+      `insert into operator_tokens (org_id, project_id, actor_type, actor_id, token_hash, scopes, audience, expires_at)
+       values ($1, $2, 'user', 'x', $3, '{graph.read}', 'a', now() + interval '25 hours')`,
+      [A, pA, hash(4)],
+    ),
+    /operator_tokens_lifetime/,
+  );
+  ok("operator tokens: stored by hash, at most 24 hours on the database clock, per tenant, revoked once and otherwise immutable");
 
   /* ---------- cost ledger ---------- */
   await store.recordCost({ projectId: pA, scope: "agent:core.seo", kind: "compute_ms", quantity: 250, costUsd: 0.00025 });

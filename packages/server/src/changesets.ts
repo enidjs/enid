@@ -138,9 +138,16 @@ const stored = (c: Classification): StoredClassification => ({
   destructive: c.destructive,
   touched: c.touched,
 });
+/**
+ * The approver as stored in decidedBy: "type:id", with "#token" when they acted through an operator
+ * token ("#" is not allowed in ids), so publish decides again with that token's scopes.
+ */
+const principalKey = (a: ActorRef): string => `${actorKey(a)}${a.token ? `#${a.token}` : ""}`;
 const parseActorKey = (key: string): ActorRef => {
-  const i = key.indexOf(":");
-  return { type: key.slice(0, i) as ActorRef["type"], id: key.slice(i + 1) };
+  const [identity = "", token] = key.split("#");
+  const i = identity.indexOf(":");
+  const ref = { type: identity.slice(0, i) as ActorRef["type"], id: identity.slice(i + 1) };
+  return token ? { ...ref, token } : ref;
 };
 const NO_CLASSIFICATION: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
 
@@ -297,7 +304,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         await audit(projectId, ctx, by, "change.approve", { decision: "deny", reason: d.reason }, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);
       }
-      if (!(await changeSets.transitionChangeSet(projectId, id, ["awaiting_approval"], "approved", { decidedBy: actorKey(by) }))) {
+      if (!(await changeSets.transitionChangeSet(projectId, id, ["awaiting_approval"], "approved", { decidedBy: principalKey(by) }))) {
         throw new ChangeSetError("changeset.state", `Change set ${id} changed while it was being approved. Reload it and try again.`);
       }
       await audit(projectId, ctx, by, "change.approve", d, { changeSetId: id });
@@ -315,7 +322,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         throw new PolicyDeniedError(d.reason);
       }
       if (
-        !(await changeSets.transitionChangeSet(projectId, id, ["awaiting_approval", "approved"], "rejected", { decidedBy: actorKey(by) }))
+        !(await changeSets.transitionChangeSet(projectId, id, ["awaiting_approval", "approved"], "rejected", {
+          decidedBy: principalKey(by),
+        }))
       ) {
         throw new ChangeSetError(
           "changeset.state",
