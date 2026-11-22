@@ -1,0 +1,135 @@
+/**
+ * Migration runner tests (BUILD_PLAN M0-4).
+ * Run: tsx test/migrate.test.ts                        embedded engine (PGlite)
+ *      ENID_TEST_DB=postgres tsx test/migrate.test.ts  real PostgreSQL (see harness.mjs)
+ */
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pg from "pg";
+import { loadMigrations, migrate, parseMigration, MigrationError, type MigrationSession } from "../src/migrate";
+import { openTestDb } from "./harness.mjs";
+
+const db = await openTestDb();
+console.log(`# engine: ${db.label}`);
+
+let passed = 0;
+const ok = (name: string) => {
+  passed++;
+  console.log(`ok  ${name}`);
+};
+const asSession = (q: {
+  exec(sql: string): Promise<unknown>;
+  query(sql: string, params?: unknown[]): Promise<{ rows: unknown[] }>;
+}): MigrationSession => ({
+  exec: (sql) => q.exec(sql),
+  query: async <R>(sql: string, params: readonly unknown[] = []) => (await q.query(sql, [...params])).rows as R[],
+});
+const session = asSession(db);
+const one = async <R>(sql: string, params: unknown[] = []) => (await db.query(sql, params)).rows[0] as R;
+const ledger = async () => (await db.query("select version, name, checksum from enid.schema_migrations order by version")).rows;
+const exists = async (rel: string) => (await one<{ e: boolean }>("select to_regclass($1) is not null as e", [rel])).e;
+const rejects = (p: Promise<unknown>, pattern: RegExp) =>
+  assert.rejects(p, (e: Error) => e instanceof MigrationError && pattern.test(e.message));
+
+const shipped = loadMigrations();
+assert.deepEqual(
+  shipped.map((m) => m.file),
+  ["0001_core.sql", "0002_audit_chain.sql"],
+);
+const core = shipped[0];
+assert.ok(core);
+// The runner's behaviour does not depend on which files ship, so these checks start from 0001 alone.
+// Every other database test applies all of them.
+const files = [core];
+
+/* ---------- applying ---------- */
+if (db.engine === "postgres") {
+  const other = new pg.Client(db.adminConfig);
+  await other.connect();
+  const [a, b] = await Promise.all([
+    migrate(session, files),
+    migrate(asSession({ exec: (s) => other.query(s), query: (s, p) => other.query(s, p) }), files),
+  ]);
+  await other.end();
+  assert.deepEqual([...a.applied, ...b.applied], ["0001_core.sql"]);
+  ok("two runners started together apply 0001 exactly once");
+} else {
+  assert.deepEqual((await migrate(session, files)).applied, ["0001_core.sql"]);
+  ok("a fresh database gets 0001");
+}
+assert.deepEqual(await ledger(), [{ version: 1, name: "core", checksum: core.checksum }]);
+assert.ok(await exists("public.projects"));
+ok("the ledger records version, name, and checksum, and the schema exists");
+
+assert.deepEqual(await migrate(session, files), { applied: [], version: 1 });
+ok("running again applies nothing");
+
+const priv = await one<{ any: boolean; rls: boolean }>(
+  `select has_table_privilege('enid_app', 'enid.schema_migrations', 'select, insert, update, delete, truncate') as any,
+          (select relrowsecurity from pg_class where oid = 'enid.schema_migrations'::regclass) as rls`,
+);
+assert.deepEqual(priv, { any: false, rls: true });
+ok("enid_app has no privileges on the ledger, and it has row-level security");
+
+assert.equal((await one<{ n: number }>("select count(*)::int as n from pg_locks where locktype = 'advisory'")).n, 0);
+ok("the advisory lock is released after a run");
+
+/* ---------- applied migrations are immutable ---------- */
+await rejects(migrate(session, [parseMigration("0001_core.sql", core.sql + "\n-- an edit\n")]), /changed after it was applied/);
+ok("an edited applied migration is refused");
+
+assert.deepEqual((await migrate(session, [parseMigration("0001_core.sql", core.sql.replace(/\n/g, "\r\n"))])).applied, []);
+ok("CRLF line endings are not an edit");
+
+/* ---------- numbering ---------- */
+await rejects(migrate(session, [core, parseMigration("0003_skip.sql", "select 1")]), /Expected migration 0002 but found 0003_skip\.sql/);
+await rejects(migrate(session, [core, parseMigration("0001_again.sql", "select 1")]), /Expected migration 0002/);
+await rejects(migrate(session, []), /No migrations found/);
+assert.equal((await ledger()).length, 1);
+ok("gaps, duplicates, and an empty folder are refused before anything runs");
+
+for (const bad of ["2_forms.sql", "0002-forms.sql", "0002_Add_Forms.sql", "0002_.sql"]) {
+  assert.throws(
+    () => parseMigration(bad, ""),
+    (e: Error) => e instanceof MigrationError && /NNNN_name\.sql/.test(e.message),
+    bad,
+  );
+}
+const dir = mkdtempSync(join(tmpdir(), "enid-migrations-"));
+try {
+  writeFileSync(join(dir, "0001_core.sql"), "select 1");
+  writeFileSync(join(dir, "notes.txt"), "ignored");
+  assert.deepEqual(
+    loadMigrations(dir).map((m) => m.file),
+    ["0001_core.sql"],
+  );
+  writeFileSync(join(dir, "0002 forms.sql"), "select 1");
+  assert.throws(() => loadMigrations(dir), /0002 forms\.sql does not match/);
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+ok("file names must be NNNN_name.sql; other files are ignored");
+
+/* ---------- failure ---------- */
+await rejects(
+  migrate(session, [core, parseMigration("0002_broken.sql", "create table enid_probe (org_id uuid); select * from no_such_table;")]),
+  /0002_broken\.sql failed and was rolled back: .*no_such_table/,
+);
+assert.equal(await exists("public.enid_probe"), false);
+assert.equal((await ledger()).length, 1);
+assert.equal((await one<{ n: number }>("select count(*)::int as n from pg_locks where locktype = 'advisory'")).n, 0);
+ok("a failing migration is rolled back, not recorded, and releases the lock");
+
+/* ---------- next migration, and a database ahead of the build ---------- */
+assert.deepEqual((await migrate(session, [core, parseMigration("0002_probe.sql", "create table enid_probe (org_id uuid);")])).applied, [
+  "0002_probe.sql",
+]);
+ok("the next migration applies on top");
+
+await rejects(migrate(session, [core]), /has migration 0002_probe, which this build does not include/);
+ok("a database ahead of the build is refused");
+
+console.log(`\n${passed} checks passed`);
+await db.close();

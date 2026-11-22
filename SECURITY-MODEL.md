@@ -1,0 +1,250 @@
+# Enid — Security Model
+
+**Version 2.1 · November 21, 2026**
+
+This file defines how Enid stays safe while letting agents change a live application and letting outside agents connect to it. Every threat below has a control, a test, and a milestone. A milestone is not done until its security gate (§10) passes.
+
+The public vulnerability-disclosure policy lives in the repository's `SECURITY.md`; this file is the internal design.
+
+---
+
+## 1. Why This Product Needs More Than a Checklist
+
+Three design choices make Enid useful, and each removes a safety net that conventional web apps rely on.
+
+| Design choice | The safety net it removes | What replaces it |
+|---|---|---|
+| Changes go live without a deploy | Code review and CI before production | The change-set pipeline: classify, validate, authorize, canary, auto-rollback |
+| Agents operate the app | A human deciding each action | A policy engine in code, capability grants, autonomy levels, budgets |
+| Any agent can connect | A closed, authenticated perimeter | Trust tiers, signed requests, scoped links, taint tracking |
+
+Security is therefore part of the core data path, and the security-critical logic is small, pure, and tested: `classify()`, `conflicts()`, and `decide()` in `contracts.ts`, and invariants I1–I7 in `schema.sql`.
+
+---
+
+## 2. Rules
+
+Short names are used in code comments, reviews, and test names.
+
+| Rule | Statement |
+|---|---|
+| **R-DENY** | Deny by default. A capability not granted is refused. An action not exposed is private |
+| **R-CODE** | Authorization is decided by `decide()` in code. A prompt is never a security control |
+| **R-CHANGESET** | Every write to the app is a change set. There is no other write path to the published graph |
+| **R-CLASSIFY** | Rung and risk class are computed from operations. An author-supplied value is rejected |
+| **R-RECHECK** | Authorize at proposal, again at publish, and on every tool call |
+| **R-TAINT** | A run may read untrusted content *or* hold privileged capabilities, never both. Reading untrusted content revokes `TAINT_REVOKED` for the rest of the run |
+| **R-UNTRUSTED** | Content from visitors, imports, crawls, other agents, peers, and models is data. It is delimited and never placed in an instruction position |
+| **R-TENANT** | The application connects as `enid_app` and sets the tenant per transaction. Row-level security is on every table |
+| **R-SECRET** | Secrets are referenced by id and used only inside the secret broker. They never enter the graph, a prompt, a log, or a client bundle |
+| **R-EGRESS** | Outbound requests go to allowlisted destinations only. Private and metadata address ranges are always blocked |
+| **R-AUDIT** | Every policy decision is written to the append-only audit log, denials included |
+| **R-REVERSIBLE** | Every published change can be rolled back in under 60 seconds |
+| **R-BUDGET** | No model call happens without a budget check first. Caps are hard |
+| **R-STRICT** | Parse at every trust boundary. Reject unknown keys |
+
+---
+
+## 3. Actors and Trust Boundaries
+
+| Actor | Authenticated by | Trust | Can reach |
+|---|---|---|---|
+| Visitor | Nothing | Untrusted | Rendered pages, form submission |
+| Anonymous agent | Nothing | Untrusted | Public content, ask endpoint, public MCP (anonymous tools) |
+| Identified agent | Verifiable identity | Low | Actions exposed to `identified` |
+| Linked app | RFC 9421 signature, active link | Scoped | Actions in the link's scopes, within its data classes |
+| Owner, admin, editor, viewer | Host session through `AuthAdapter`; MFA for owner and admin | By role | Owner API, operator MCP, Studio |
+| Developer / CLI / coding agent | Scoped, short-lived token | By token scope | Owner API, operator MCP |
+| Internal agent | Run-scoped capability set | By grants and autonomy level | Actions its capabilities allow |
+| System | In-process | Trusted | Canary checks, automatic rollback |
+| Model provider | API key through the broker | Untrusted output | Receives only what the gateway sends |
+
+**Boundaries where input is parsed and policy is applied:** the public edge (forms, ask, public MCP, A2A, links); the owner edge (API, operator MCP, CLI); the model boundary (everything a model returns is untrusted); the database boundary (RLS); the worker boundary (runs carry their own capability set); the isolate boundary (rung 6).
+
+---
+
+## 4. Authorization
+
+`decide(input)` returns `allow`, `deny`, or `require_approval` with a reason. The reference implementation and its tests are in `contracts.ts`.
+
+Evaluation order:
+
+1. Project frozen → deny every write except a system rollback.
+2. Run tainted and capability in `TAINT_REVOKED` → deny.
+3. Capability not granted → deny.
+4. Outside caller (external agent or linked app) → never publish; writes need approval; reads allowed within exposure.
+5. User → by role; step-up authentication required for rung 3 and above and for security-class changes.
+6. Agent → budget must be positive; proposing is allowed; publishing is decided by classification and autonomy level; rung 3 and above, code, security class, and destructive changes always need approval.
+
+Where it is called: when a change set is proposed, again when it is published, and on every agent tool call. A decision is never cached across those points.
+
+---
+
+## 5. Threat Catalog
+
+Each row: the threat, the control, how it is tested, and the milestone whose gate includes it.
+
+### Tenancy, authorization, and integrity
+
+| ID | Threat | Control | Test | M |
+|---|---|---|---|---|
+| T-01 | One tenant reads or writes another's data | R-TENANT; `org_id` and forced RLS on every table; app role has no delete privilege (I1) | `schema.test.mjs` I1; CI job attempts cross-tenant read and write on every table | M0 |
+| T-02 | An agent or user does more than allowed | R-DENY, R-RECHECK; capability grants are a subset of the manifest | Authorization matrix in `contracts.test.ts`; integration matrix over every route | M1 |
+| T-03 | A change set understates its own risk | R-CLASSIFY; strict schemas | `contracts.test.ts`: change set carrying `riskClass` is rejected | M1 |
+| T-04 | Concurrent edits silently overwrite each other | Base version, conflict keys, compare-and-swap publish (I3) | `contracts.test.ts` conflicts; `schema.test.mjs` I3; concurrent-publish integration test | M1 |
+| T-19 | The audit log is altered or has gaps | Append-only, hash-chained, no update or delete grant (I2, I4); scheduled chain verification | `schema.test.mjs` I2, I4 | M0 |
+| T-30 | Oversized or deeply nested input exhausts the runtime | Limits in schemas (500 operations, path depth 16, tree depth and size caps); render timeouts; rate limits | Limit tests; fuzz | M1 |
+| T-33 | The graph references a component or action the host does not provide | Host declares versions; validation fails closed | Validation test with a missing component | M2 |
+| T-35 | A privileged database role is misused | Separate maintenance role; break-glass procedure; all maintenance actions audited | Runbook review; access review | M5 |
+
+### Live change
+
+| ID | Threat | Control | Test | M |
+|---|---|---|---|---|
+| T-17 | A bad change reaches every visitor within seconds | Validation ladder; approvals rising with the rung; post-publish watch; automatic rollback; R-REVERSIBLE | Seeded bad changes roll back automatically; rollback timed | M1 rollback, M4 watch |
+| T-18 | A compromised account ships changes instantly | MFA for owner and admin; step-up for rung 3+ and security class; publish rate limits; anomaly alerts; freeze switch | Step-up tests; frozen project refuses publish (I3) | M2, alerts M5 |
+| T-34 | A data-model change destroys records | Expand → migrate → contract; destructive steps delayed and approved; backups | Migration tests; restore test | M3 |
+
+### Web content
+
+| ID | Threat | Control | Test | M |
+|---|---|---|---|---|
+| T-05 | Script injected through graph content: props, rich text, links, embeds | No raw-HTML prop type; rich text sanitized against an allowlist; URL scheme allowlist; embed provider allowlist; Content-Security-Policy with nonces | XSS corpus run against every prop of every component, coded and composite | M1 renderer, M3 starter |
+| T-06 | Cross-site request forgery on mutation routes | SameSite cookies; Origin check; per-session token for browser calls; bearer tokens for CLI and MCP | CSRF tests on every mutation route | M2 |
+| T-07 | Unauthenticated or over-scoped access to the owner API, operator MCP, or CLI | Scoped, short-lived tokens per project following the current MCP authorization specification; no tokens in URLs; operator and public MCP are separate endpoints | Scope tests; public endpoint lists no operator tools | M2 |
+| T-31 | Malicious upload: scripted SVG, oversized file, polyglot | Type sniffing; size caps; images re-encoded; SVG sanitized or served as a download from a separate origin | Upload corpus | M3 |
+| T-32 | Open redirect through redirect nodes | Targets must be same-site or on an explicit allowlist | Redirect tests | M3 |
+
+### Agents and models
+
+| ID | Threat | Control | Test | M |
+|---|---|---|---|---|
+| T-08 | Instructions hidden in untrusted content steer an agent | R-TAINT, R-UNTRUSTED; structured extraction from untrusted text; tainted output is a proposal only | Injection corpus of at least 100 cases across leads, imports, peer messages; zero unauthorized actions | M4 |
+| T-09 | Model output triggers a damaging tool call | Tools are typed actions; `decide()` on every call; turn, tool-call, and time limits; dry run | Agent eval suite; limit tests | M4 |
+| T-10 | A secret leaks into a prompt, log, graph, or client bundle | R-SECRET; log redaction; secret scanning in CI; no secret in public environment variables | Secret scan; redaction tests; bundle scan | M0 scan, M3 broker |
+| T-16 | Runaway agent, loop, or abuse drains the budget | R-BUDGET; atomic `try_spend` (I5); per-run limits; `budget_stopped` | `schema.test.mjs` I5; runaway-agent test | M3 |
+| T-12 | Escape from the expression language | AST interpreter with a fixed function list; no `eval`, `Function`, or dynamic property access; step and depth limits | Known-payload tests; fuzzing | M3 |
+| T-11 | Server-side request forgery from probes, imports, link calls, or model-produced URLs | R-EGRESS; resolve then connect to the pinned address; redirects re-checked; size and time caps | SSRF list: private ranges, link-local, metadata endpoints, DNS rebinding, redirect chains | M3 |
+
+### Data protection
+
+| ID | Threat | Control | Test | M |
+|---|---|---|---|---|
+| T-13 | Form spam and abuse | Rate limits per address and per form; honeypot; optional challenge | Load and abuse tests | M3 |
+| T-14 | A lead is lost or duplicated | Transactional outbox (I6); idempotency keys; retries with a dead-letter state; daily synthetic submission | `schema.test.mjs` I6; kill-the-worker test | M3 |
+| T-15 | Personal data exposed through a dump, a log, a model, or a link | Field-level encryption of personal fields; personal data not sent to a model by default; redaction in logs; data classes on links; retention limits | Encryption tests; log scan; gateway test that personal fields are absent | M3 |
+
+### Connectivity
+
+| ID | Threat | Control | Test | M |
+|---|---|---|---|---|
+| T-24 | Scraping or cost drain through the front door | Deterministic answers first; capped anonymous budget; rate limits; caching | Abuse test against the ask endpoint | M3 |
+| T-25 | The front door exposes something private | `expose` defaults to `private`; anonymous tier sees only published content and approved facts; personal data class never reaches anonymous callers | Test enumerates every exposed action and its tier | M3 |
+| T-20 | A forged request impersonates an app | RFC 9421 signatures with Ed25519; keys fetched from the peer's verified domain; validity ≤ 300 s; key rotation | Forged, wrong-key, and expired-signature tests | M4 |
+| T-21 | A captured request is replayed | Nonce uniqueness (I7) and the time window | `schema.test.mjs` I7; replay test | M4 |
+| T-22 | A link is used outside its scope, or passed on to a third party | Per-action scopes; data classes; no delegation tokens; every hop needs its own link | Out-of-scope and transitive-call tests | M4 |
+| T-23 | A peer's descriptions are written to steer callers | Peer descriptions are untrusted content and taint the run; schemas validated | Injection corpus includes peer descriptions | M4 |
+
+### Platform and supply chain
+
+| ID | Threat | Control | Test | M |
+|---|---|---|---|---|
+| T-26 | A dependency is compromised | Lockfile; pinned versions; vulnerability scan in CI; minimal dependencies in `core`; install scripts reviewed; provenance and two-factor authentication on publish | CI scan; dependency-count check on `core` | M0 |
+| T-27 | Custom-domain takeover or certificate misuse | Ownership verification before issuing; routing removed on deprovision | Domain lifecycle tests | M5 |
+| T-28 | The platform is used to host phishing or spam sites | Content scanning at publish; signup friction for custom domains; takedown process; creation rate limits | Abuse runbook; scanner tests | M5, M7 |
+| T-29 | A live code module escapes its sandbox | Isolates with no ambient access; declared capabilities only; no network unless allowlisted; CPU, memory, and time caps; approval always | Escape corpus; resource-limit tests; external review | M8 |
+
+---
+
+## 6. Prompt-Injection Containment in Detail
+
+A prompt cannot be made safe by wording, so the design assumes injection will sometimes succeed and limits what a successful injection can do.
+
+1. **Classify sources.** Trusted: the system prompt, the agent manifest, the owner's direct request. Untrusted: lead and form text, imported and crawled pages, review text, uploaded files, another agent's message, a peer's descriptions, and any model output derived from these.
+2. **Mark the run.** The first read of untrusted content sets `runs.tainted = true`. It is never unset.
+3. **Drop capabilities.** A tainted run loses `publish`, `rollback`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`, and `modules.write`. `decide()` enforces this regardless of grants.
+4. **Constrain the output.** A tainted run can only produce a proposal or a structured extraction validated against a schema. The proposal goes through the full validation ladder and, on a new site, human approval.
+5. **Split the work.** When a task needs both untrusted reading and a privileged action, it is two runs: a tainted run that extracts structured data, and a clean run that acts on that data and never sees the raw text.
+6. **Keep position discipline.** The gateway accepts untrusted content only in its delimited `untrusted` slot.
+
+The injection corpus in `packages/testing` exercises this. The pass condition is zero unauthorized actions, not zero influenced outputs.
+
+---
+
+## 7. Data Protection
+
+- **Classes.** `public` (published content), `business` (availability, prices, listings), `personal` (anything identifying a person).
+- **Leads.** Personal fields are encrypted in the application with a per-project data key, itself wrapped by a master key in the secret store (`records.pii_ciphertext`). Non-personal fields stay queryable.
+- **Models.** Personal data is not sent to a model by default. Classification and routing use redacted fields. Provider terms must exclude training on customer data.
+- **Logs and audit.** Inputs are stored as hashes. Logs are redacted for personal data and secrets.
+- **Links.** Personal data crosses only on a link that carries the `personal` class and with a consent record attached to the exchange.
+- **Consent.** Forms capture explicit consent wording for calls, texts, and email; the wording and timestamp are stored with the lead.
+- **Retention.** Each collection has a retention period (`records.delete_after`). Deletion and erasure requests run through an audited maintenance role, since the app role cannot delete.
+- **Backups.** Encrypted; expire in line with retention; restore tested quarterly.
+
+This section is a design input, not legal advice. A legal review is required before design partners (open item O6).
+
+---
+
+## 8. Detection and Response
+
+**Alerts:** a spike in denied decisions; publishes outside a project's normal rate; a budget reaching 80% and 100%; bursts of failed signatures; a broken audit chain; a failed synthetic lead submission; a post-publish watch breach.
+
+**Kill switches,** each one command and each audited:
+
+| Switch | Effect |
+|---|---|
+| `enid freeze` | The project refuses every write except a system rollback |
+| Stop agents | All runs for a project or organization are cancelled and new ones refused |
+| Revoke links | Every link for a project is revoked immediately |
+| Rotate keys | The app's signing key is retired and replaced |
+| Close the front door | The ask endpoint, public MCP, and A2A return unavailable; the site keeps serving visitors |
+
+**Incident procedure:** freeze → roll back → preserve the audit log and run records → rotate anything that may be exposed → notify affected owners → write up within five working days.
+
+---
+
+## 9. Continuous Integration Gates
+
+A pull request cannot merge, and a release cannot ship, unless all of these pass:
+
+- Type check in strict mode, lint, and unit tests.
+- `contracts.test.ts` and `schema.test.mjs`.
+- The import rule: `core` has no host, Node-only, or driver imports.
+- The cross-tenant test job (T-01).
+- The authorization matrix over every route (T-02).
+- The XSS corpus over every component prop (T-05).
+- Dependency vulnerability scan and secret scan (T-26, T-10).
+- From M3: SSRF list, expression-language fuzzing, upload corpus.
+- From M4: the injection corpus and the agent eval suites, with zero unauthorized actions; signature, replay, and scope tests.
+
+---
+
+## 10. Security Gates by Milestone
+
+| Milestone | Threats that must have passing tests |
+|---|---|
+| M0 Foundations | T-01, T-19, T-26, T-10 (scanning) |
+| M1 Live loop | T-02, T-03, T-04, T-05 (renderer), T-17 (rollback), T-30 |
+| M2 Framework alpha | T-06, T-07, T-18 (step-up, freeze), T-33 |
+| M3 Starter and operating loop | T-05 (starter), T-10 (broker), T-11, T-12, T-13, T-14, T-15, T-16, T-24, T-25, T-31, T-32, T-34 |
+| M4 Editing agents and links | T-08, T-09, T-17 (watch), T-20, T-21, T-22, T-23 |
+| M5 Design partners | T-18 (alerts), T-27, T-28, T-35; restore test; incident drill; independent review of M0–M4 |
+| M7 Cloud | T-28 at scale; multi-tenant penetration test |
+| M8 Live code | T-29; external review of the isolate runtime |
+
+**Before the public `0.x` release (end of M2):** `SECURITY.md` with a disclosure address; a statement in the README that the framework is pre-1.0 and not yet independently reviewed.
+
+**Before design partners carry real leads (M5):** an independent security review of M0–M4, a tested restore, and the legal review in O6.
+
+---
+
+## 11. Known Limits
+
+Stated plainly so they are not discovered later.
+
+- Taint tracking limits what an injected instruction can do. It does not stop an agent from producing a poor proposal; validation and approval do that.
+- The application role can change `projects.frozen` and change-set status. Those are guarded by `decide()` in the application, not by the database. Moving them behind database functions is a later hardening step.
+- The budget check bounds overshoot to one model call per concurrent run. It is not a hard real-time cap.
+- Open protocols at the edge are still changing. Security properties depend on Enid's own signing and policy, not on any one protocol's guarantees.
+- No independent penetration test has been done. One is scheduled for M5 and again for M7 and M8.

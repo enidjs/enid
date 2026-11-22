@@ -1,0 +1,75 @@
+// @ts-check
+import js from "@eslint/js";
+import tseslint from "typescript-eslint";
+
+/** AGENTS.md rule 1: packages/core is host-agnostic. */
+const CORE_FORBIDDEN = [
+  { group: ["next", "next/*"], message: "core is host-agnostic: put Next.js code in packages/next." },
+  { group: ["react-dom", "react-dom/*"], message: "core is host-agnostic: put rendering code in packages/react." },
+  { group: ["node:*"], message: "core runs on any host: no Node-only modules. Pass what you need in through an adapter interface." },
+  {
+    group: ["pg", "pg/*", "postgres", "@electric-sql/*", "@neondatabase/*", "kysely", "drizzle-orm", "drizzle-orm/*"],
+    message: "core has no storage driver: use the StorageAdapter interface.",
+  },
+];
+const NODE_BUILTINS = ["fs", "path", "os", "crypto", "http", "https", "net", "child_process", "worker_threads", "url", "stream", "buffer"];
+
+/**
+ * BUILD_PLAN M0-5 / AGENTS.md rule 7: no queries outside withTenant.
+ * Only packages/postgres/src/connect.ts may open a database connection; everything else gets a
+ * transaction from withTenant(orgId, fn). Tests may use drivers to set up databases.
+ * (core has its own, stricter list below, which takes precedence for core files.)
+ */
+// Anchored regex: a gitignore-style "postgres" pattern would also match "@enid/postgres".
+const DB_DRIVERS = String.raw`^(pg|pg-[^/]+|postgres|kysely|drizzle-orm|mysql2?|better-sqlite3|@vercel/postgres)(/.*)?$|^@(electric-sql|neondatabase|prisma)/`;
+
+export default tseslint.config(
+  { ignores: ["**/node_modules/**", "**/dist/**", "**/.turbo/**"] },
+  js.configs.recommended,
+  ...tseslint.configs.strict,
+  {
+    files: ["packages/**/*.{ts,tsx,mts,cts,js,mjs,cjs}", "apps/**/*.{ts,tsx,mts,cts,js,mjs,cjs}"],
+    ignores: ["packages/postgres/src/connect.ts", "**/test/**", "**/*.test.ts", "**/*.test.mjs"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: DB_DRIVERS,
+              message:
+                "Only packages/postgres/src/connect.ts opens database connections. Run queries through withTenant(orgId, fn) from @enid/postgres.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["packages/core/src/**/*.ts"],
+    ignores: ["packages/core/src/**/*.test.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: CORE_FORBIDDEN,
+          paths: NODE_BUILTINS.map((name) => ({ name, message: "core runs on any host: no Node-only modules." })),
+        },
+      ],
+      // AGENTS.md rule 13.
+      "no-eval": "error",
+      "no-new-func": "error",
+      "no-implied-eval": "error",
+    },
+  },
+  {
+    // contracts.ts is security-critical (AGENTS.md) and kept identical to the reviewed draft.
+    // Its two `\-` escapes in character classes are harmless; remove them in a reviewed PR.
+    files: ["packages/core/src/contracts.ts"],
+    rules: { "no-useless-escape": "off" },
+  },
+  {
+    files: ["**/*.mjs", "**/*.js"],
+    languageOptions: { globals: { console: "readonly", URL: "readonly", process: "readonly" } },
+  },
+);

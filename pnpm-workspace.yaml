@@ -1,0 +1,7 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+
+# Install scripts are off by default (T-26). Each allowed one is reviewed and listed here.
+allowBuilds:
+  esbuild: true # postinstall only verifies the platform binary; needed by tsx

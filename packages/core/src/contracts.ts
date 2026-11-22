@@ -1,0 +1,610 @@
+/**
+ * Enid core contracts — draft 0.1
+ *
+ * Location: packages/core/src/contracts.ts
+ *
+ * Rules for this file (enforced in CI, see AGENTS.md):
+ *   - Host-agnostic. No imports from next, react-dom, node:*, or any storage driver.
+ *   - Every externally visible shape has a Zod schema. Parse at every trust boundary.
+ *   - Unknown keys are rejected (.strict()). Strict over lenient.
+ *
+ * The reference implementations at the bottom (classify, conflicts, decide) are small on
+ * purpose: they are the security-critical logic, and they are covered by contracts.test.ts.
+ */
+import { z } from "zod";
+
+/* ------------------------------------------------------------------------------------------ */
+/* Identifiers                                                                                */
+/* ------------------------------------------------------------------------------------------ */
+
+/** Stable id for nodes, instances, actions, agents. Never positional. */
+export const Id = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:\-/]*$/);
+export type Id = z.infer<typeof Id>;
+
+export const VersionId = z.string().min(1).max(64);
+export type VersionId = z.infer<typeof VersionId>;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Actors and trust                                                                           */
+/* ------------------------------------------------------------------------------------------ */
+
+export const Role = z.enum(["owner", "admin", "editor", "viewer"]);
+export type Role = z.infer<typeof Role>;
+
+/** Who is acting. "app" is another application calling over a link. */
+export const ActorType = z.enum(["user", "agent", "external-agent", "app", "system"]);
+export type ActorType = z.infer<typeof ActorType>;
+
+/** Trust tier of a caller arriving from outside the app. */
+export const TrustTier = z.enum(["anonymous", "identified", "linked"]);
+export type TrustTier = z.infer<typeof TrustTier>;
+
+export const Actor = z
+  .object({
+    type: ActorType,
+    id: Id,
+    role: Role.optional(), // users only
+    tier: TrustTier.optional(), // external-agent and app only
+    runId: Id.optional(), // agents only: the run this action belongs to
+  })
+  .strict();
+export type Actor = z.infer<typeof Actor>;
+
+/** Who may call an action from outside the app. Default is "private". */
+export const Exposure = z.enum(["private", "anonymous", "identified", "linked"]);
+export type Exposure = z.infer<typeof Exposure>;
+
+/** Autonomy an agent has earned for a class of change. Starts at L1 on a new site. */
+export const AutonomyLevel = z.enum(["L0", "L1", "L2", "L3"]);
+export type AutonomyLevel = z.infer<typeof AutonomyLevel>;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Capabilities                                                                               */
+/* ------------------------------------------------------------------------------------------ */
+
+export const CAPABILITIES = [
+  "graph.read",
+  "pages.write",
+  "data.read",
+  "data.write",
+  "leads.read",
+  "logic.write",
+  "components.write",
+  "modules.write",
+  "publish",
+  "rollback",
+  "analytics.read",
+  "net.fetch",
+  "secrets.use",
+  "links.manage",
+  "agents.manage",
+  "policy.manage",
+] as const;
+export const Capability = z.enum(CAPABILITIES);
+export type Capability = z.infer<typeof Capability>;
+
+/**
+ * Capabilities a run loses the moment it reads untrusted content
+ * (lead text, imported pages, another agent's message, crawled sites).
+ * See SECURITY-MODEL.md, rule R-TAINT.
+ */
+export const TAINT_REVOKED: ReadonlySet<Capability> = new Set<Capability>([
+  "publish",
+  "rollback",
+  "net.fetch",
+  "secrets.use",
+  "links.manage",
+  "agents.manage",
+  "policy.manage",
+  "modules.write",
+]);
+
+/* ------------------------------------------------------------------------------------------ */
+/* Graph                                                                                      */
+/* ------------------------------------------------------------------------------------------ */
+
+export const NodeType = z.enum([
+  "route",
+  "page",
+  "redirect",
+  "asset",
+  "fact",
+  "theme",
+  "collection",
+  "form",
+  "tool",
+  "rule",
+  "action", // declarative action composed from existing actions
+  "component", // composite component: a tree of primitives stored as data
+  "module", // code module loaded into an isolate (rung 6)
+  "agent",
+  "policy",
+  "link",
+]);
+export type NodeType = z.infer<typeof NodeType>;
+
+/** One component instance inside a page or composite tree. */
+export interface Instance {
+  id: Id;
+  component: string; // "marketing.hero@1"
+  props: Record<string, unknown>;
+  slots?: Record<string, Instance[]>;
+}
+export const Instance: z.ZodType<Instance> = z.lazy(() =>
+  z
+    .object({
+      id: Id,
+      component: z.string().regex(/^[a-z0-9][a-z0-9.\-]*@\d+$/),
+      props: z.record(z.string(), z.unknown()),
+      slots: z.record(z.string(), z.array(Instance)).optional(),
+    })
+    .strict(),
+);
+
+/* ------------------------------------------------------------------------------------------ */
+/* Operations and change sets                                                                 */
+/* ------------------------------------------------------------------------------------------ */
+
+const JsonPath = z.array(z.union([z.string().min(1).max(128), z.number().int().nonnegative()])).max(16);
+
+export const Operation = z.discriminatedUnion("op", [
+  z.object({ op: z.literal("createNode"), nodeId: Id, type: NodeType, data: z.record(z.string(), z.unknown()) }).strict(),
+  z.object({ op: z.literal("deleteNode"), nodeId: Id }).strict(),
+  z.object({ op: z.literal("setField"), nodeId: Id, path: JsonPath, value: z.unknown() }).strict(),
+  z
+    .object({
+      op: z.literal("addInstance"),
+      nodeId: Id,
+      parentId: Id.nullable(),
+      slot: z.string().min(1).max(64),
+      index: z.number().int().nonnegative(),
+      instance: Instance,
+    })
+    .strict(),
+  z.object({ op: z.literal("removeInstance"), nodeId: Id, instanceId: Id }).strict(),
+  z
+    .object({
+      op: z.literal("moveInstance"),
+      nodeId: Id,
+      instanceId: Id,
+      parentId: Id.nullable(),
+      slot: z.string().min(1).max(64),
+      index: z.number().int().nonnegative(),
+    })
+    .strict(),
+  z.object({ op: z.literal("setProp"), nodeId: Id, instanceId: Id, prop: z.string().min(1).max(128), value: z.unknown() }).strict(),
+]);
+export type Operation = z.infer<typeof Operation>;
+
+/** Rung of the live ladder. 7 (the host) is never a change set; it is a deploy. */
+export const Rung = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6)]);
+export type Rung = z.infer<typeof Rung>;
+
+export const RiskClass = z.enum(["content", "structure", "data", "logic", "code", "security"]);
+export type RiskClass = z.infer<typeof RiskClass>;
+
+export const ChangeSetStatus = z.enum([
+  "proposed",
+  "validated",
+  "invalid",
+  "awaiting_approval",
+  "approved",
+  "rejected",
+  "published",
+  "rolled_back",
+  "conflict",
+]);
+export type ChangeSetStatus = z.infer<typeof ChangeSetStatus>;
+
+export const ChangeSet = z
+  .object({
+    id: Id,
+    projectId: Id,
+    baseVersion: VersionId,
+    actor: Actor,
+    intent: z.string().min(1).max(500),
+    ops: z.array(Operation).min(1).max(500),
+    status: ChangeSetStatus,
+    createdAt: z.string(),
+  })
+  .strict();
+export type ChangeSet = z.infer<typeof ChangeSet>;
+
+/** Computed by the platform from the operations. Never supplied by the author. */
+export interface Classification {
+  rung: Rung;
+  riskClass: RiskClass;
+  destructive: boolean;
+  routing: boolean; // creates or deletes a page, route, or redirect
+  touched: string[]; // conflict keys
+}
+
+export const Finding = z
+  .object({
+    level: z.enum(["error", "warning"]),
+    step: z.enum(["structural", "quality", "policy", "model_review"]),
+    code: z.string(),
+    message: z.string(), // written as a fix instruction
+    nodeId: Id.optional(),
+    instanceId: Id.optional(),
+  })
+  .strict();
+export type Finding = z.infer<typeof Finding>;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Components, actions, agents                                                                */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface ComponentDef<P> {
+  id: string; // "marketing.hero"
+  version: number;
+  props: z.ZodType<P>;
+  /** Returns a renderable node. Typed as unknown so core stays free of React. */
+  render: (props: P) => unknown;
+  migrate?: (fromVersion: number, props: unknown) => P;
+}
+export const defineComponent = <P>(def: ComponentDef<P>): ComponentDef<P> => def;
+
+export interface ActionContext {
+  actor: Actor;
+  projectId: Id;
+  idempotencyKey: string;
+  /** True once this run has read untrusted content. */
+  tainted: boolean;
+}
+
+export interface ActionDef<I, O> {
+  id: string; // "leads.refer"
+  description: string;
+  input: z.ZodType<I>;
+  output?: z.ZodType<O>;
+  /** Capability the caller must hold. */
+  requires: Capability;
+  /** Default "private". Anything else publishes the action at the front door. */
+  expose?: Exposure;
+  /** Shared vocabulary name, e.g. "network/lead@1". */
+  schema?: string;
+  /** Data classes this action may return or accept across a link. */
+  dataClasses?: DataClass[];
+  run: (args: { input: I; ctx: ActionContext }) => Promise<O> | O;
+}
+export const defineAction = <I, O>(def: ActionDef<I, O>): ActionDef<I, O> => def;
+
+export const Trigger = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("manual") }).strict(),
+  z.object({ type: z.literal("schedule"), cron: z.string().min(9).max(64) }).strict(),
+  z.object({ type: z.literal("event"), name: z.string().min(1).max(128) }).strict(),
+  z.object({ type: z.literal("threshold"), metric: z.string(), op: z.enum(["gt", "lt"]), value: z.number() }).strict(),
+]);
+export type Trigger = z.infer<typeof Trigger>;
+
+export const AgentManifest = z
+  .object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9.\-]*$/),
+    version: z.string().regex(/^\d+\.\d+\.\d+$/),
+    description: z.string().min(1).max(500),
+    triggers: z.array(Trigger).min(1),
+    capabilities: z.array(Capability).min(1),
+    autonomy: z.object({ start: AutonomyLevel, max: AutonomyLevel }).strict(),
+    limits: z
+      .object({
+        maxTurns: z.number().int().positive().max(100),
+        maxToolCalls: z.number().int().positive().max(500),
+        maxSeconds: z.number().int().positive().max(3600),
+        maxConcurrency: z.number().int().positive().max(10),
+      })
+      .strict(),
+    /** Egress allowlist. Empty means no outbound network. */
+    egress: z.array(z.string()).max(50),
+  })
+  .strict();
+export type AgentManifest = z.infer<typeof AgentManifest>;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Connectivity                                                                               */
+/* ------------------------------------------------------------------------------------------ */
+
+export const DataClass = z.enum(["public", "business", "personal"]);
+export type DataClass = z.infer<typeof DataClass>;
+
+export const LinkGrant = z
+  .object({
+    id: Id,
+    peer: z.string().min(1).max(255), // verified domain of the other app
+    peerKeyId: z.string().min(1).max(128),
+    scopes: z.array(z.string().min(1)).min(1).max(50), // action ids the peer may call
+    dataClasses: z.array(DataClass).min(1),
+    expiresAt: z.string(),
+    status: z.enum(["requested", "active", "revoked", "expired"]),
+  })
+  .strict();
+export type LinkGrant = z.infer<typeof LinkGrant>;
+
+/** What the verifier extracts from an RFC 9421 signed request before policy runs. */
+export const VerifiedRequest = z
+  .object({
+    keyId: z.string(),
+    peer: z.string(),
+    created: z.number().int(),
+    expires: z.number().int(),
+    nonce: z.string().min(16).max(128),
+    action: z.string(),
+    bodyDigestOk: z.literal(true),
+  })
+  .strict();
+export type VerifiedRequest = z.infer<typeof VerifiedRequest>;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Audit and cost                                                                             */
+/* ------------------------------------------------------------------------------------------ */
+
+export const AuditEvent = z
+  .object({
+    at: z.string(),
+    projectId: Id,
+    actor: Actor,
+    action: z.string(),
+    target: z.string().optional(),
+    decision: z.enum(["allow", "deny", "require_approval"]),
+    reason: z.string().optional(),
+    changeSetId: Id.optional(),
+    versionId: VersionId.optional(),
+    runId: Id.optional(),
+    inputHash: z.string().optional(), // hash only; never raw input
+    costUsd: z.number().nonnegative().optional(),
+  })
+  .strict();
+export type AuditEvent = z.infer<typeof AuditEvent>;
+
+/** Cheapest reliable execution tier. 0–2 never call a model. */
+export const CostTier = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4)]);
+export type CostTier = z.infer<typeof CostTier>;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Adapter interfaces (implemented outside core)                                              */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface StorageAdapter {
+  getPublishedVersion(projectId: Id, env: string): Promise<VersionId | null>;
+  readNode(projectId: Id, version: VersionId, nodeId: Id): Promise<{ type: NodeType; data: unknown } | null>;
+  /** Writes node revisions and a new immutable version. Does not publish. */
+  commit(projectId: Id, base: VersionId, changeSetId: Id, ops: Operation[]): Promise<VersionId>;
+  /** Compare-and-swap. Returns false if the pointer moved or the project is frozen. */
+  publish(projectId: Id, env: string, next: VersionId, expectedCurrent: VersionId | null): Promise<boolean>;
+  changeSetsSince(projectId: Id, base: VersionId): Promise<{ id: Id; touched: string[] }[]>;
+  appendAudit(event: AuditEvent): Promise<void>;
+  /** Atomic. Returns false when the spend would exceed the hard cap. */
+  trySpend(projectId: Id, scope: string, amountUsd: number): Promise<boolean>;
+}
+
+export interface HostAdapter {
+  purgeTags(tags: string[]): Promise<void>;
+  warm(paths: string[]): Promise<void>;
+}
+
+export interface SecretBroker {
+  /** The secret value exists only inside fn. It must never be returned, logged, or sent to a model. */
+  use<T>(ref: string, fn: (value: string) => Promise<T>): Promise<T>;
+}
+
+export interface ModelGateway {
+  complete(req: {
+    tier: 3 | 4;
+    system: string;
+    /** Untrusted content goes here, delimited, never in system. */
+    untrusted?: string[];
+    input: string;
+    maxOutputTokens: number;
+    budgetScope: string;
+  }): Promise<{ text: string; tokensIn: number; tokensOut: number; costUsd: number }>;
+}
+
+export interface Executor {
+  enqueue(run: { agentInstallId: Id; trigger: Trigger; idempotencyKey: string }): Promise<void>;
+  /** Runs whatever is due. Called by a worker, a cron tick, or the dev server. */
+  runDue(now: Date): Promise<number>;
+}
+
+/** Rung 6. Code never runs in the host process. */
+export interface ModuleRuntime {
+  load(moduleHash: string, capabilities: Capability[]): Promise<{ invoke(name: string, input: unknown): Promise<unknown> }>;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Reference implementations                                                                  */
+/* ------------------------------------------------------------------------------------------ */
+
+const RUNG_BY_TYPE: Record<NodeType, Rung> = {
+  asset: 0,
+  fact: 0,
+  page: 0, // field and prop edits; tree edits are raised to 1 below
+  route: 1,
+  redirect: 1,
+  theme: 2,
+  collection: 3,
+  form: 3,
+  tool: 3,
+  rule: 4,
+  action: 4,
+  component: 5,
+  module: 6,
+  agent: 4,
+  policy: 4,
+  link: 4,
+};
+
+const RISK_ORDER: RiskClass[] = ["content", "structure", "data", "logic", "code", "security"];
+const SECURITY_TYPES: ReadonlySet<NodeType> = new Set<NodeType>(["agent", "policy", "link"]);
+const ROUTING_TYPES: ReadonlySet<NodeType> = new Set<NodeType>(["page", "route", "redirect"]);
+
+function riskOf(type: NodeType, rung: Rung): RiskClass {
+  if (SECURITY_TYPES.has(type)) return "security";
+  if (rung === 6) return "code";
+  if (rung >= 4) return "logic";
+  if (rung === 3) return "data";
+  if (rung >= 1) return "structure";
+  return "content";
+}
+
+/**
+ * Classify a change set from its operations.
+ * typeOf resolves the type of an existing node; createNode carries its own type.
+ * Throws if an operation targets a node whose type cannot be resolved.
+ */
+export function classify(ops: Operation[], typeOf: (nodeId: Id) => NodeType | undefined): Classification {
+  let rung: Rung = 0;
+  let risk: RiskClass = "content";
+  let destructive = false;
+  let routing = false;
+  const touched = new Set<string>();
+  const created = new Map<Id, NodeType>();
+
+  for (const op of ops) {
+    const type = op.op === "createNode" ? op.type : (created.get(op.nodeId) ?? typeOf(op.nodeId));
+    if (!type) throw new Error(`Unknown node "${op.nodeId}". Create it first or fix the id.`);
+    if (op.op === "createNode") created.set(op.nodeId, op.type);
+
+    let r: Rung = RUNG_BY_TYPE[type];
+    const treeEdit = op.op === "addInstance" || op.op === "removeInstance" || op.op === "moveInstance";
+    if (type === "page" && (treeEdit || op.op === "createNode" || op.op === "deleteNode")) r = 1;
+
+    if (op.op === "deleteNode") destructive = true;
+    if ((op.op === "createNode" || op.op === "deleteNode") && ROUTING_TYPES.has(type)) routing = true;
+
+    switch (op.op) {
+      case "createNode":
+      case "deleteNode":
+        touched.add(op.nodeId);
+        break;
+      case "setField":
+        touched.add(`${op.nodeId}#field:${op.path.join(".")}`);
+        break;
+      case "setProp":
+        touched.add(`${op.nodeId}#${op.instanceId}`);
+        break;
+      case "removeInstance":
+        touched.add(`${op.nodeId}#${op.instanceId}`);
+        break;
+      case "addInstance":
+        touched.add(`${op.nodeId}#${op.instance.id}`);
+        touched.add(`${op.nodeId}#children:${op.parentId ?? "root"}:${op.slot}`);
+        break;
+      case "moveInstance":
+        touched.add(`${op.nodeId}#${op.instanceId}`);
+        touched.add(`${op.nodeId}#children:${op.parentId ?? "root"}:${op.slot}`);
+        break;
+    }
+
+    if (r > rung) rung = r;
+    const k = riskOf(type, r);
+    if (RISK_ORDER.indexOf(k) > RISK_ORDER.indexOf(risk)) risk = k;
+  }
+  return { rung, riskClass: risk, destructive, routing, touched: [...touched].sort() };
+}
+
+/** True when two sets of conflict keys overlap. A whole-node key conflicts with any key inside that node. */
+export function conflicts(a: readonly string[], b: readonly string[]): boolean {
+  const nodeOf = (k: string) => k.split("#", 1)[0] as string;
+  const bSet = new Set(b);
+  const bWhole = new Set(b.filter((k) => !k.includes("#")));
+  const bNodes = new Set(b.map(nodeOf));
+  for (const k of a) {
+    if (bSet.has(k)) return true;
+    if (!k.includes("#") && bNodes.has(k)) return true; // a touches the whole node
+    if (k.includes("#") && bWhole.has(nodeOf(k))) return true; // b touches the whole node
+  }
+  return false;
+}
+
+export interface PolicyInput {
+  actor: Actor;
+  /** Capabilities granted to this actor for this project. */
+  granted: readonly Capability[];
+  capability: Capability;
+  classification?: Classification; // present for publish decisions
+  autonomy?: AutonomyLevel; // agents: level for this change class
+  lowRisk?: boolean; // metadata, alt text, broken-link and internal-link fixes
+  tainted?: boolean;
+  budgetRemainingUsd?: number;
+  stepUp?: boolean; // user re-authenticated recently
+  projectFrozen?: boolean;
+}
+
+export interface PolicyDecision {
+  decision: "allow" | "deny" | "require_approval";
+  reason: string;
+}
+
+const WRITE_CAPS: ReadonlySet<Capability> = new Set<Capability>([
+  "pages.write",
+  "data.write",
+  "logic.write",
+  "components.write",
+  "modules.write",
+  "publish",
+  "rollback",
+  "links.manage",
+  "agents.manage",
+  "policy.manage",
+]);
+
+/**
+ * Default policy. Deny by default; every allow has a stated reason.
+ * This runs in code, outside any model, before and during execution.
+ */
+export function decide(i: PolicyInput): PolicyDecision {
+  const deny = (reason: string): PolicyDecision => ({ decision: "deny", reason });
+  const allow = (reason: string): PolicyDecision => ({ decision: "allow", reason });
+  const approval = (reason: string): PolicyDecision => ({ decision: "require_approval", reason });
+  const isWrite = WRITE_CAPS.has(i.capability);
+  const c = i.classification;
+
+  if (i.projectFrozen && isWrite && !(i.actor.type === "system" && i.capability === "rollback")) return deny("project_frozen");
+  if (i.tainted && TAINT_REVOKED.has(i.capability)) return deny("tainted_run");
+  if (i.actor.type === "system") return allow("system");
+  if (!i.granted.includes(i.capability)) return deny("capability_not_granted");
+
+  if (i.actor.type === "external-agent" || i.actor.type === "app") {
+    // Outside callers reach the app only through exposed actions; they never publish.
+    if (i.capability === "publish" || i.capability === "rollback" || TAINT_REVOKED.has(i.capability)) return deny("external_actor");
+    if (isWrite) return approval("external_write");
+    return allow("exposed_read");
+  }
+
+  if (i.actor.type === "user") {
+    const role = i.actor.role;
+    if (!role || role === "viewer") return isWrite ? deny("role_viewer") : allow("role_read");
+    if (!isWrite) return allow("role_read");
+    const rung = c?.rung ?? 0;
+    const sensitive = c?.riskClass === "security" || c?.riskClass === "code" || rung >= 3;
+    if (role === "editor") {
+      if (c?.riskClass === "security" || rung === 6) return deny("role_editor");
+      if (rung >= 3 || c?.destructive) return approval("editor_needs_admin");
+      return allow("role_editor");
+    }
+    if (sensitive && !i.stepUp) return deny("step_up_required");
+    return allow(`role_${role}`);
+  }
+
+  // Agents.
+  if (!isWrite) return allow("agent_read");
+  if (i.budgetRemainingUsd !== undefined && i.budgetRemainingUsd <= 0) return deny("budget_exhausted");
+  if (i.capability !== "publish") {
+    // Proposing is cheap and reviewable; publishing is the gate.
+    if (i.capability === "pages.write" || i.capability === "data.write" || i.capability === "logic.write" || i.capability === "components.write")
+      return allow("agent_propose");
+    return approval("agent_privileged");
+  }
+  if (!c) return deny("unclassified_publish");
+  if (c.riskClass === "security" || c.riskClass === "code" || c.destructive || c.rung >= 3) return approval("never_automatic");
+  switch (i.autonomy ?? "L1") {
+    case "L0":
+      return deny("autonomy_observe_only");
+    case "L1":
+      return approval("autonomy_propose");
+    case "L2":
+      return c.rung === 0 && i.lowRisk ? allow("autonomy_low_risk") : approval("autonomy_l2_limit");
+    case "L3":
+      return c.rung <= 1 && !c.routing ? allow("autonomy_content") : approval("autonomy_l3_limit");
+  }
+}

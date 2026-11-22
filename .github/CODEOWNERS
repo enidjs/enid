@@ -1,0 +1,27 @@
+# Code owners (BUILD_PLAN M0-6). A pull request that touches these paths needs an owner's review.
+# Turn on "Require review from Code Owners" in the main branch's protection rules, or this file
+# only requests reviews and does not enforce them.
+#
+# Later lines take precedence. Add each security-critical module from AGENTS.md here when it is
+# created: the publish algorithm, request signing, the egress guard, the secret broker, the
+# expression interpreter, and the rich-text sanitizer.
+
+# core: contracts, classify, conflicts, decide (AGENTS.md rules 1-5)
+/packages/core/                      @AntonioKOD
+
+# Migrations, and the code that opens connections and scopes them to a tenant (rules 7-8)
+/packages/postgres/migrations/       @AntonioKOD
+/packages/postgres/src/connect.ts    @AntonioKOD
+/packages/postgres/src/guard.ts      @AntonioKOD
+/packages/postgres/src/migrate.ts    @AntonioKOD
+/packages/postgres/src/tenancy.ts    @AntonioKOD
+/packages/postgres/src/audit.ts      @AntonioKOD
+
+# The rules themselves, and what enforces them
+/AGENTS.md                           @AntonioKOD
+/SECURITY-MODEL.md                   @AntonioKOD
+/SECURITY.md                         @AntonioKOD
+/eslint.config.js                    @AntonioKOD
+/pnpm-workspace.yaml                 @AntonioKOD
+/.github/                            @AntonioKOD
+/tools/                              @AntonioKOD

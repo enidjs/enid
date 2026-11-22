@@ -1,0 +1,24 @@
+{
+  "name": "@enid/postgres",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "test": "node test/schema.test.mjs && node test/constants-match.test.mjs && tsx test/guard.test.ts && tsx test/migrate.test.ts && tsx test/tenancy.test.ts && tsx test/audit.test.ts",
+    "test:pg": "ENID_TEST_DB=postgres node test/schema.test.mjs && ENID_TEST_DB=postgres tsx test/migrate.test.ts && ENID_TEST_DB=postgres tsx test/tenancy.test.ts && ENID_TEST_DB=postgres tsx test/storage.test.ts && ENID_TEST_DB=postgres tsx test/audit.test.ts",
+    "audit": "tsx src/audit-cli.ts"
+  },
+  "dependencies": {
+    "@enid/core": "workspace:*",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.3.0",
+    "@types/pg": "^8.23.1"
+  }
+}

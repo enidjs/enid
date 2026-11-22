@@ -1,0 +1,38 @@
+/**
+ * SQL cannot import the constants file, so this checks that migrations use the same names.
+ * Run: node test/constants-match.test.mjs
+ */
+import { readFileSync, readdirSync } from "node:fs";
+import assert from "node:assert/strict";
+
+const constants = readFileSync(new URL("../../core/src/constants.ts", import.meta.url), "utf8");
+const name = (key) => {
+  const m = constants.match(new RegExp(`${key}:\\s*"([^"]+)"`));
+  assert.ok(m, `constants.ts must define NAMES.${key}`);
+  return m[1];
+};
+const dir = new URL("../migrations/", import.meta.url);
+const sql = readdirSync(dir)
+  .filter((f) => f.endsWith(".sql"))
+  .map((f) => readFileSync(new URL(f, dir), "utf8"))
+  .join("\n");
+
+let passed = 0;
+const ok = (n) => (passed++, console.log(`ok  ${n}`));
+
+assert.ok(sql.includes(`create schema if not exists ${name("dbSchema")};`));
+ok("migrations create the schema named in constants.ts");
+assert.ok(sql.includes(`rolname = '${name("dbAppRole")}'`) && sql.includes(`to ${name("dbAppRole")}`));
+ok("migrations grant to the application role named in constants.ts");
+assert.ok(sql.includes(`current_setting('${name("dbTenantSetting")}'`));
+ok("row-level security reads the tenant setting named in constants.ts");
+
+const packagesDir = new URL("../../", import.meta.url);
+for (const dirent of readdirSync(packagesDir, { withFileTypes: true }).filter((d) => d.isDirectory())) {
+  const manifest = JSON.parse(readFileSync(new URL(`${dirent.name}/package.json`, packagesDir), "utf8"));
+  const expected = dirent.name.startsWith("create-") ? name("createApp") : `${name("packageScope")}/${dirent.name}`;
+  assert.equal(manifest.name, expected, `packages/${dirent.name}/package.json: rename the package to "${expected}" to match constants.ts`);
+}
+ok("every package name matches the scope in constants.ts");
+
+console.log(`\n${passed} checks passed`);

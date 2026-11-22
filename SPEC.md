@@ -1,0 +1,548 @@
+# Enid — Build Specification
+
+**Version 2.1 · November 21, 2026 · Status: ready to build**
+
+This is the single source of truth for what is being built. It replaces plan versions 1.0–1.4 and build specification 2.0, which used the working name AgentWeb. It states decisions, not history. The words **must**, **must not**, and **may** are requirements.
+
+| File | Purpose |
+|---|---|
+| `SPEC.md` (this file) | What the framework is and how it works |
+| `SECURITY-MODEL.md` | Trust boundaries, policy, threat catalog (T-01…T-35), security gates |
+| `BUILD_PLAN.md` | Milestones M0–M9, tasks, acceptance tests |
+| `contracts.ts` | Core types and the reference classification and policy logic (typechecked, tested) |
+| `schema.sql` | Core database schema with its invariants (applied and tested) |
+| `AGENTS.md` | Rules for coding agents working in the repository |
+
+"Enid" is the chosen name, pending domain, trademark, and GitHub-organization checks (O1). Every package name, CLI name, and URL prefix is still defined in one constants file, so a change remains one commit.
+
+---
+
+## 1. What We Are Building
+
+**Enid is an open-source framework, layered on Next.js, in which the application is live data instead of a build artifact.** You deploy the runtime once. After that the app is a typed, versioned graph that a stable runtime interprets, and a change takes effect in seconds with preview, policy, and rollback.
+
+Three properties follow from that one choice:
+
+| Property | Meaning | Section |
+|---|---|---|
+| **Live** | Content, structure, design, data models, and logic change without a build or deploy | §5, §6 |
+| **Legible** | Agents understand the app by querying its graph, not by reading source | §4 |
+| **Connectable** | Any agent can read, query, and act on the app under the owner's rules, and apps link to each other with no integration code | §11 |
+
+**AI-native** means both directions: agents can *build* on the framework correctly (typed contracts, machine-readable diagnostics, bundled docs), and agents can *operate* a deployed app safely (typed, permissioned, versioned actions).
+
+**AI-native, not AI-dependent.** Conventional code serves visitors and runs routine work. A model is called only for judgment, synthesis, or creation, under a hard budget. A model-provider outage must not affect a public site.
+
+**Enid Cloud** is the hosted operation of the framework, as a hosting platform is to Next.js. Everything Cloud does goes through the framework's public APIs.
+
+**First proof.** A lead-generation marketing site that operates itself: the reference application, the first starter template, and the first hosted product (§15).
+
+### Naming
+
+- **Enid** is the framework. The name is a human first name, usually traced to Welsh *enaid*, "soul" or "life": an app with a life of its own.
+- **Products are named plainly:** Enid Studio, Enid Cloud, Enid Network.
+- **Packages and commands:** `@enid/core`, `@enid/next`, `create-enid-app`, and the `enid` CLI.
+- **Autonomy levels carry editorial names** so an owner can read the trust level from the word (§9): Reader, Proofreader, Copy Editor, Editor. The owner is the Publisher.
+- **Edition** is the owner-facing word for a published version; rollback is "restore an edition." Code and APIs keep `version`.
+
+### Non-goals
+
+- A new bundler, router, or rendering engine.
+- A proprietary agent protocol. The edge speaks open standards.
+- A general durable-execution runtime. A minimal runner ships; heavier executors plug in.
+- A promise that nothing ever needs a deploy. Upgrading the host does.
+- E-commerce, SaaS application templates, and a public marketplace in the first twelve weeks.
+
+---
+
+## 2. Design Rules
+
+Every package and every pull request is held to these.
+
+1. **Everything is discoverable.** If the app can do it, `inspect` can describe it.
+2. **Every write is a change set.** No code path mutates the published app any other way.
+3. **Policy is code.** Permissions, approvals, and budgets are decided by `decide()` in `contracts.ts`, never by a prompt.
+4. **Deny by default.** A capability not granted is refused. An action not exposed is private.
+5. **Strict over lenient.** Unknown components, props, fields, and operations are rejected.
+6. **Errors are instructions.** Each says what was expected and how to fix it, in structured form.
+7. **Stable ids.** Nodes and instances are addressed by id, never by position.
+8. **Deterministic first.** A plain function runs before a model is considered. Routine work costs zero tokens.
+9. **Live by default.** A change that can be expressed as data ships as data.
+10. **Untrusted by default.** Anything from a visitor, an imported page, another agent, or a model is data, never instruction.
+11. **Costs are visible.** Every run records tokens, compute, and dollars.
+12. **Public APIs only.** Studio, Cloud, and the starter use the same APIs as any developer.
+
+---
+
+## 3. Architecture
+
+### 3.1 Packages
+
+```text
+packages/
+  core/               contracts, graph operations, classify, conflicts, decide,
+                      validation engine, expression language. Pure TypeScript. No host imports.
+  server/             Web-standard handlers (Request -> Response): API, forms, ask, MCP,
+                      A2A, links, tick. Depends on core and adapter interfaces only.
+  postgres/           StorageAdapter and SQL migrations (schema.sql is migration 0001).
+  react/              Primitives, page-tree renderer, defineComponent bindings.
+  next/               Host adapter: withEnid, route mounting, cache tags, preview.
+  runner/             Executor implementations: inline (dev), tick (cron), queue (later).
+  agents/             Agent SDK, ModelGateway adapter, built-in agents.
+  connect/            Identity keys, request signing and verification, links,
+                      front-door generators (agent card, catalog, llms.txt), ask.
+  cli/                The enid command.
+  create-enid-app/
+  starter-marketing/  Composite components and the marketing template.
+  testing/            Eval harness and security test corpora.
+apps/
+  docs/               Documentation site (built on the framework).
+  example-marketing/  The reference application.
+  studio/             Later (M6).
+  cloud/              Later (M7).
+```
+
+`core` **must not** import from `next`, `react-dom`, `node:*`, or any database driver. CI enforces this.
+
+### 3.2 Deployment modes
+
+| Mode | What runs | Executor | Notes |
+|---|---|---|---|
+| **Self-hosted, single app** | One Next.js app with the adapter, one Postgres | `tick` (a cron call to `/_enid/tick`) or `enid worker` | No other service required. This mode must always work |
+| **Enid Cloud** | Many projects, a control plane, shared workers | `queue` | Adds the Network (directory, identity verification, metering) and fleet learning |
+
+### 3.3 Processes and boundaries
+
+```text
+ visitors ── outside agents ── linked apps ── owners ── CLI / coding agents
+     │             │               │            │              │
+     ▼             ▼               ▼            ▼              ▼
+ ┌──────────────────────────── host process (Next.js) ──────────────────────────────┐
+ │  renderer        front door            server handlers      owner API / MCP      │
+ │  (page trees)    (ask, MCP public,     (forms, links)       (change sets,        │
+ │                   A2A, catalog)                              approvals)          │
+ │                      └────────── policy engine: decide() ──────────┘             │
+ └───────────────┬──────────────────────────┬────────────────────────┬──────────────┘
+                 ▼                          ▼                        ▼
+            Postgres (RLS)            worker / tick            secret store
+        graph, versions, audit,     agent runs, outbox,
+        records, budgets, links     probes
+                                         │
+                                         ▼
+                             model provider (ModelGateway)      isolates (rung 6, M8)
+```
+
+The public site's request path touches the renderer and Postgres (through cache) only. Agents, models, and the worker are never on it.
+
+### 3.4 Routes
+
+Mounted by the adapter under one prefix:
+
+| Route | Purpose | Caller |
+|---|---|---|
+| `app/[[...page]]/page.tsx` | Renders published page trees | Visitors |
+| `POST /_enid/forms/:id` | Form submission | Visitors |
+| `/_enid/api/graph/*` | `inspect`, `query`, `diff` | Owner session or scoped token |
+| `/_enid/api/change-sets/*` | `propose`, `validate`, `approve`, `reject`, `publish` | Owner session or scoped token |
+| `POST /_enid/api/rollback` | Roll back to a version | Owner session or scoped token |
+| `POST /_enid/api/actions/:id` | Call an action | Owner session or scoped token |
+| `/_enid/preview/:changeSetId/*` | Preview render; `noindex`; authenticated | Owner |
+| `/_enid/mcp` | Operator MCP server: full action set under policy | Authenticated operator |
+| `/_enid/mcp/public` | Front-door MCP server: exposed actions and `ask` only | Any agent, by tier |
+| `/_enid/ask` | Natural-language question endpoint | Any agent, by tier |
+| `/_enid/a2a` | A2A endpoint for delegated tasks | Identified or linked |
+| `/_enid/links/*` | Link requests and signed app-to-app calls | Other apps |
+| `/_enid/jwks.json` | This app's public keys | Public |
+| `POST /_enid/tick` | Runs due work; authenticated by a secret header | Cron |
+| `/.well-known/agent-card.json` | A2A agent card | Public |
+| `/.well-known/ai-catalog.json` | ARD catalog | Public |
+| `/llms.txt`, `/<path>.md` | Agent-readable index and page text | Public |
+
+The operator MCP and the public MCP are separate endpoints with separate tool lists, so a configuration mistake cannot expose operator tools to the public.
+
+---
+
+## 4. The Application Graph
+
+The graph is a set of typed nodes. A **version** is an immutable manifest mapping each node id to one immutable node revision. An **environment** points at one published version.
+
+| Node type | Holds | Live-ladder rung |
+|---|---|---|
+| `asset`, `fact` | Media references; sourced statements | 0 |
+| `page` | Metadata and a tree of component instances | 0 (fields, props), 1 (tree, create, delete) |
+| `route`, `redirect` | URL mapping | 1 |
+| `theme` | Design tokens | 2 |
+| `collection`, `form`, `tool` | Data models, forms, calculators | 3 |
+| `rule`, `action` | Logic as data; actions composed from existing actions | 4 |
+| `agent`, `policy`, `link` | Agent installs, policy, app-to-app grants | 4, always security class |
+| `component` | Composite component: a named tree of primitives with typed props | 5 |
+| `module` | A code module loaded into an isolate | 6 |
+
+- A page's component tree lives inside the page node's data. Each instance has a stable id, a `component@version` reference, props, and named slots.
+- Secrets never appear in the graph. Nodes reference them by id.
+- Operations: `inspect`, `query`, `diff`, `propose`, `validate`, `preview`, `publish`, `rollback`.
+- Storage: `node_revs`, `versions`, `environments` in `schema.sql`. Revisions and versions are append-only at the database level.
+- Environments: `staging` and `production`. A preview is a version rendered at an authenticated URL, not a deployment. Promotion between environments is a change set.
+
+**Git and the graph.** Code (coded components, actions, agents) lives in git. The graph is the source of truth for the app's content, structure, design, data shape, and declarative logic. `enid pull` writes a snapshot to files; `enid push` turns file edits into a change set through the normal pipeline. The host declares which component and action versions it provides, and a graph that references something missing fails validation, not rendering.
+
+---
+
+## 5. Change Sets
+
+Every edit by any actor is a change set against a known base version. Types are in `contracts.ts`.
+
+### 5.1 Lifecycle
+
+```text
+proposed ──validate──► validated ──policy──► approved ──commit + publish──► published ──► rolled_back
+    │                      │                    ▲
+    └──► invalid           └──► awaiting_approval ──► rejected
+                                                 conflict (rebase failed)
+```
+
+### 5.2 Classification
+
+The platform computes `rung`, `riskClass`, `destructive`, `routing`, and `touched` from the operations with `classify()`. The author never supplies them; a change set carrying its own risk class is rejected by schema.
+
+### 5.3 Validation ladder
+
+1. **Structural.** Schemas, component and prop validity, links resolve, assets exist, size and depth limits.
+2. **Deterministic quality.** Accessibility checks, performance budget, SEO lint, visual-regression diff, spelling, leftover template artifacts.
+3. **Policy.** Classification, facts-registry coverage for regulated statements, brand rules, consistency of repeated claims. Testimonial components accept only records from the reviews collection.
+4. **Model review, content class only.** A second model checks claims against supplied sources. Disagreement routes to approval.
+5. **Human approval** where `decide()` returns `require_approval`.
+
+Budget for steps 1–3 on rungs 0–2: under 5 seconds at p95.
+
+### 5.4 Publish algorithm
+
+1. Load the change set; require status `approved`.
+2. Call `decide()` again with the actor's current grants. Authorization is checked at proposal *and* at publish.
+3. If the base version is no longer the published one, collect the change sets published since. If `conflicts()` is true for any, set status `conflict` and return it to the author. Otherwise rebase and re-validate.
+4. `commit`: write node revisions and a new immutable version.
+5. `publish`: compare-and-swap the environment pointer. On failure, retry from step 3, at most three times.
+6. Purge cache tags for the affected nodes; warm critical routes.
+7. Write the audit entry. For agent-authored changes, start the post-publish watch.
+
+**Rollback** is the same pointer move to an earlier version, followed by a purge.
+
+**Post-publish watch.** For 15 minutes after an agent-authored publish, automated checks watch error rate, form-submission success, and the performance budget. A breach rolls back automatically, demotes that change class for the agent, and notifies the owner.
+
+**Targets.** Approval to live under 10 seconds at p95. Rollback under 60 seconds.
+
+### 5.5 Data changes
+
+- Collections and forms change by expand → migrate → contract. New fields are additive first.
+- Destructive steps wait out a retention window and always need approval.
+- Rolling back content never rolls back records.
+- A form opened before a change still submits: the previous schema and action version are accepted for a grace window.
+
+### 5.6 Rendering
+
+A request resolves its route in the published version, loads the page node, validates the tree against the registry (cached per version), and renders. Each render reads exactly one version id at its start, so a response never mixes versions. Output is cached with a tag per node; publish purges the tags of affected nodes. A page tree is compiled to a render plan once per version. Target: no measurable difference in Core Web Vitals against the same pages built statically.
+
+The host's tag-based invalidation API is used through the adapter. Confirm the exact Next.js API against the version-matched docs bundled with the installed release at implementation time; these APIs changed in Next.js 16.
+
+---
+
+## 6. The Live Ladder
+
+| Rung | What changes | How it goes live | Default for agents | Lands in |
+|---|---|---|---|---|
+| 0 | Content: copy, images, metadata, facts | Change set, pointer flip | By autonomy level | M1 |
+| 1 | Structure: sections, pages, routes, redirects | Same | By autonomy level; new pages need approval | M1 |
+| 2 | Design: theme tokens, layout rules | Same, plus visual-regression diff | Approval | M3 |
+| 3 | Data shape: collections, forms, calculators | Declarative; expand → migrate → contract | Approval, always | M3 |
+| 4 | Logic as data: rules, declarative actions | Interpreted by the runtime | Approval, always | M6 |
+| 5 | Composite components | Stored as data | Approval, always | M3 |
+| 6 | Code modules | Built in a sandbox, loaded into an isolate; no redeploy | Approval, always; never automatic | M8 |
+| 7 | The host: framework, dependencies, adapter | Conventional build and deploy | Not a change set | — |
+
+Rungs 0–5 are data and use §5.4. Rung 6 never runs in the host process. Rung 7 is the only thing that needs a deploy; the target is at most two a month, none for a product change.
+
+---
+
+## 7. Components
+
+- **`defineComponent`** registers a React component with a typed prop schema, a version, and an optional prop migration.
+- **Primitives**, always available: box, stack, grid, text, image, link, button, input, icon, plus theme tokens and data bindings.
+- **Composite components** are named, versioned trees of primitives and other components with their own typed props, stored as `component` nodes. To the editor, agents, and pages they are indistinguishable from coded components. A composite can be promoted to code under the same id and prop schema.
+- **No prop type accepts raw HTML or script.** Rich text is a structured document sanitized against an allowlist. URL props accept `https:`, `mailto:`, `tel:`, and same-site paths only. Embeds come from an allowlist of providers. (T-05)
+- An unknown component or prop is rejected at validation. It is never silently dropped.
+
+---
+
+## 8. Actions
+
+`defineAction` declares an id, a description, an input schema, the capability it requires, and optionally an exposure, a shared-vocabulary schema name, and the data classes it handles.
+
+- One definition serves every surface: React forms, agents (as tools), HTTP, the CLI, and MCP, with the same validation, policy check, and audit entry.
+- Every call carries an idempotency key. Writes are safe to retry.
+- `expose` defaults to `private`. `anonymous`, `identified`, or `linked` publishes the action at the front door for that tier and above.
+- An action that changes the app does so by proposing a change set. It cannot write the graph directly.
+- Declarative actions (rung 4) compose existing actions with conditions and mappings in the expression language. They add no new code.
+
+**Expression language.** Calculators, rules, and declarative actions use one small expression language: arithmetic, comparison, boolean logic, conditionals, and a fixed function list. It is parsed to an AST and interpreted with step and depth limits. There is no `eval`, no `Function`, and no dynamic property access. (T-12)
+
+---
+
+## 9. Policy and Autonomy
+
+All authorization goes through `decide()` (reference implementation and tests in `contracts.ts`).
+
+- **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication for rung 3 and above and for security-class changes.
+- **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
+- **Autonomy levels** per agent and per change class:
+
+| Level | Name | The agent may |
+|---|---|---|
+| L0 | Reader | Read and report |
+| L1 | Proofreader | Create change sets; every publish needs approval. **Default on a new site** |
+| L2 | Copy Editor | Auto-publish low-risk rung 0 changes: metadata, alt text, broken-link and internal-link fixes |
+| L3 | Editor | Auto-publish rung 0–1 changes that do not create or delete pages |
+
+The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names are what owners see.
+
+- **Never automatic at any level:** rung 3 and above, code, security-class nodes (agents, policy, links), and anything destructive.
+- **Promotion** is per site and per change class after 20 consecutive proposals approved without edits. **Demotion** is immediate on a rollback or a rejection marked wrong. An owner can pin a level.
+- **Outside callers** (external agents, linked apps) never publish. Their writes create records or proposals that need approval.
+- **A frozen project** refuses every write except a system rollback. Freezing is the kill switch.
+- **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, why, and a before/after preview. Only urgent items interrupt.
+
+---
+
+## 10. Agents
+
+An installed agent is a definition, state, and permissions. It is not a running process.
+
+- **Manifest** (`AgentManifest`): id, version, triggers (manual, schedule, event, threshold), requested capabilities, autonomy range, limits (turns, tool calls, seconds, concurrency), and an egress allowlist. An empty allowlist means no outbound network.
+- **Lifecycle:** observe → diagnose → plan → authorize → execute → validate → measure → retain state. Runs are idempotent, checkpointed, and resumable.
+- **Tools are actions.** An agent's tools are exactly the actions its capabilities allow, each checked by `decide()` on every call.
+- **Cost tiers.** Each task runs at the cheapest reliable tier:
+
+| Tier | Mechanism | Model call |
+|---|---|---|
+| 0 | Cached or static | No |
+| 1 | Deterministic application logic | No |
+| 2 | Rules and scheduled checks | No |
+| 3 | Small model: classify, summarize | Only when useful |
+| 4 | Advanced model: plan, debug, create | Yes |
+
+- **ModelGateway.** The only path to a model. Before each call it checks that the remaining budget covers the call's worst-case cost and refuses otherwise. After each call it records actual cost with `try_spend`. Untrusted content goes in a delimited data slot, never in the system position. Worst-case overshoot is one call per concurrent run, and concurrency is capped in the manifest.
+- **Budgets** exist per project, per agent, for the ask endpoint, and per link. They come from the plan, not from the agent author. Exhaustion stops the run with status `budget_stopped`.
+- **Taint.** A run that reads untrusted content is marked tainted and loses the capabilities in `TAINT_REVOKED` for the rest of the run. Its output is a proposal that passes the full validation ladder.
+- **Workflow compiler.** A recurring request that succeeded with a model is saved as a tested deterministic workflow; later runs use plain code and escalate only on exceptions.
+- **Evals.** Each agent has a golden task suite in `evals/`. `enid eval` runs it on every change to the agent's prompt, tools, or model. A regression, or any unauthorized-action attempt, blocks release.
+- **Agent-to-agent rules.** Typed before free-form. Inside an app, agents coordinate through events and change sets, not conversation. Exchanges have turn and budget caps on both sides. No transitive delegation.
+
+**Built-in agents**
+
+| Agent | First version | Routine cost |
+|---|---|---|
+| API Monitor | M3: synthetic form and calculator tests, endpoint probes | Zero tokens |
+| SEO Manager | M3: deterministic scanner. M4: proposals for selected fixes | Zero tokens for scans |
+| Site Manager | M4: edits pages through change sets | Tokens per requested edit |
+| Content Manager, Conversion Manager | M6 and later | Event and schedule based |
+
+---
+
+## 11. Connectivity
+
+### 11.1 The front door
+
+Generated from the graph for every app, with no developer work:
+
+| An outside agent wants to… | Artifact | Standard |
+|---|---|---|
+| Read the site | Structured data, `/llms.txt`, a Markdown version of every page | schema.org; `llms.txt` |
+| Ask a question | `/_enid/ask`, also a tool on the public MCP server | NLWeb-style ask |
+| Use a capability | `/_enid/mcp/public` listing exposed actions | MCP |
+| Delegate a task | `/.well-known/agent-card.json` and `/_enid/a2a` | A2A 1.x |
+| Find the site | `/.well-known/ai-catalog.json` | ARD (draft) |
+
+Each standard is implemented through its official SDK where one exists, behind Enid's own types. A2A and ARD are still moving; one adapter per format contains a change.
+
+**The ask endpoint** answers from published content and approved facts by retrieval, with sources, and no model call. A capped model fallback exists per plan. Target: at least 80% of answers with no model call.
+
+### 11.2 Trust tiers
+
+| Tier | Who | May | Controls |
+|---|---|---|---|
+| Anonymous | Any agent | Read public content; ask questions | Rate limits; deterministic answers first; small capped budget; never personal data |
+| Identified | An agent with a verifiable identity | Also call actions exposed to `identified` | Per-identity quotas; audit |
+| Linked | An app holding an active link | Scoped actions including writes | Scopes, data classes, expiry, audit on both sides |
+
+### 11.3 Identity and signing
+
+- Each app has an Ed25519 key pair. The private key is held by the secret store; the database holds a reference. Public keys are served at `/_enid/jwks.json` and referenced from the agent card.
+- App-to-app requests are signed with HTTP Message Signatures (RFC 9421). Covered: method, target URI, content digest, created, expires, nonce, key id. Maximum validity 300 seconds; allowed clock skew 60 seconds.
+- The receiver verifies the signature against the peer's published keys, checks the time window, and inserts the nonce. A duplicate nonce is a replay and is refused.
+- Keys rotate with an overlap period: `active` → `retiring` → `revoked`.
+
+### 11.4 Links
+
+1. Owner A requests a link to B's domain with a list of scopes (action ids) and data classes.
+2. A fetches B's agent card and keys over HTTPS and sends a signed link request.
+3. B records it as `requested` and shows B's owner the request in business language.
+4. On approval both sides hold an `active` link with scopes, data classes, and an expiry.
+5. Either side can revoke with one action. Revocation is immediate.
+
+**Three rings.** Within an app, agents coordinate through events and change sets. Within an organization, links between its own projects are approved automatically by organization policy but are still signed and scoped. Across owners, both must approve.
+
+### 11.5 Exchanges
+
+- **Typed path.** When both sides use a shared schema from the network vocabulary (lead, booking, availability, quote, listing, order, review), the call is typed, signed, and validated, with no model on either side.
+- **Negotiated path.** When schemas differ, the caller maps its intent onto the peer's descriptions with a model. A successful mapping is saved by the workflow compiler as a tested adapter. First contact may cost inference; steady state does not.
+- Every inbound call is evaluated by the receiver's `decide()` as an `app` or `external-agent` actor.
+- Personal data crosses a link only if the link carries the `personal` data class and a consent record is attached to the exchange.
+- Peer descriptions and messages are untrusted content and taint the run that reads them.
+
+### 11.6 Improving the site for agents
+
+Agent visits are recorded (`agent_visits`): tier, surface, question, whether it was answered, whether a model was used. Agent-readiness checks run as ordinary code. Gaps become proposals from the SEO and Content Managers and appear in the weekly report.
+
+---
+
+## 12. The Next.js Adapter
+
+- `withEnid(nextConfig)` and one catch-all route. Existing routes are untouched; a team adopts route by route.
+- The Next.js project is a thin, stable host. It supplies the runtime, the adapter, and coded components. Routes left as ordinary Next.js code keep the normal deploy cycle.
+- The adapter implements `HostAdapter` (purge, warm), mounts the `server` handlers, and provides preview.
+- The framework does not own authentication. An `AuthAdapter` maps the host's session to an `Actor` with a role. Default implementations cover the common providers.
+- The adapter boundary is the mitigation for platform risk. A second adapter is built only when a real user needs one.
+
+---
+
+## 13. Developer Experience
+
+```bash
+npx create-enid-app my-site --template marketing     # new project
+npx enid init                                         # existing Next.js app
+```
+
+```text
+my-site/
+├── enid.config.ts        defineApp: modules, policies, budgets
+├── app/[[...page]]/page.tsx  renders published page trees
+├── components/               defineComponent
+├── actions/                  defineAction
+├── agents/<name>/agent.ts    defineAgent
+├── collections/  tools/  facts/  evals/
+├── policy.ts
+└── AGENTS.md                 managed section for coding agents
+```
+
+| Command | Purpose |
+|---|---|
+| `enid dev` | Host dev server, inline executor, operator MCP endpoint, graph explorer |
+| `enid graph inspect \| query \| diff` | Read the graph |
+| `enid propose \| preview \| publish \| rollback` | Change-set lifecycle |
+| `enid pull \| push` | Snapshot the graph to files; turn file edits into a change set |
+| `enid agent run <name> --dry-run` | Show intended actions and cost without applying |
+| `enid eval` | Run golden tasks; fail on regression |
+| `enid check --json` | Machine-readable diagnostics for coding agents and CI |
+| `enid link request \| list \| revoke` | Manage links |
+| `enid freeze \| unfreeze` | Kill switch |
+| `enid worker` | Run the executor as a process |
+
+**Documentation for two readers.** Every page is available as Markdown with an `llms.txt` index. Version-matched docs ship in the package, and `enid init` writes a managed section into the project's `AGENTS.md`. A docs eval runs in CI: a coding agent given only the bundled docs must complete the quickstart. A failure blocks release.
+
+**Versioning.** Semantic versioning. Public from the first usable alpha as `0.x` with no stability promise. The four contracts (graph schema, action, component, agent manifest) carry their own versions; each app pins them. Upgrades ship with codemods.
+
+---
+
+## 14. Data Model
+
+`schema.sql` is the authoritative first migration. It enforces seven invariants in the database so an application bug cannot break them:
+
+| | Invariant |
+|---|---|
+| I1 | Every table carries `org_id` and has row-level security. The app role has no delete privilege |
+| I2 | Node revisions, versions, the audit log, and the cost ledger are append-only |
+| I3 | Publishing is a compare-and-swap on one pointer, refused on a frozen project |
+| I4 | The audit log is hash-chained per organization |
+| I5 | A budget cannot be overspent, and the app role cannot raise its own limit |
+| I6 | A lead and its delivery job commit in one transaction |
+| I7 | A signed cross-app request cannot be replayed |
+
+The application connects as `enid_app`, never as a superuser or table owner, and sets the tenant per transaction. The open-source framework requires only standard PostgreSQL.
+
+---
+
+## 15. The Marketing Starter
+
+The reference application and first hosted product. Built only on public APIs.
+
+- **Components:** about 15, as composites wherever possible: hero, services, steps, testimonials (records only), FAQ, calls to action, state selector, pricing, video embed, trust badges, footer.
+- **Pages:** home, service pages, programmatic state and topic pages, blog, guides, glossary, FAQ, legal.
+- **Forms:** multi-step with branching, save and resume, consent capture, anti-spam. Durable lead capture through the outbox; a daily synthetic submission per form.
+- **Calculators:** declarative, with test vectors re-run on a schedule.
+- **Facts registry:** regulated statements live as sourced facts with a reviewer and a review-by date. Pages reference facts by key. An agent cannot publish a regulated statement that is not backed by an approved fact.
+- **Programmatic page guardrails:** a combination page publishes only with a minimum number of approved facts specific to it; thin combinations are consolidated or set to `noindex`; batches are capped per week.
+- **SEO and answer-engine visibility:** metadata, canonical URLs, structured data, sitemap, redirects, `llms.txt`, agent-readiness checks.
+- **Operating loop:** API Monitor, SEO scanner, and a weekly report: checks run, problems found and fixed, changes published, leads, agent visitors, spend against budget.
+
+---
+
+## 16. Observability, Cost, and Service Levels
+
+- OpenTelemetry traces across request, run, and publish. Error tracking.
+- The cost ledger records every billable unit per run. Margin is reviewed per site.
+- The audit log records every policy decision, including denials.
+
+| Objective | Target |
+|---|---|
+| Public site availability | 99.9% monthly |
+| Lead durability | Zero acknowledged-but-lost submissions |
+| Approval to live / rollback | Under 10 s p95 / under 60 s |
+| Model-provider outage | Public sites and forms unaffected; fault-injected monthly |
+| Recovery | Recovery point ≤ 1 hour; recovery time ≤ 4 hours; restore tested quarterly |
+| Routine and idle agent runs | Zero model tokens |
+
+---
+
+## 17. Cloud (from M7)
+
+- **Control plane:** organizations, projects, billing, plan-derived budgets, domains with ownership verification.
+- **Agent Cloud:** the queue executor, scheduling, metering.
+- **Network:** directory and search across apps, identity verification, reputation, shared schemas, abuse handling.
+- **Studio:** approvals, visual editor, data manager, owner dashboard.
+- **Fleet learning:** aggregated outcomes of change types across opted-in sites in a vertical inform which improvement to try first. No personal data crosses tenants.
+- **Unit economics:** at a 70% gross-margin target, cost ceilings are $8.70 (Starter, $29), $23.70 (Growth, $79), and $59.70 (Business, $199) per site per month before payment fees. Agent and ask-endpoint budgets are derived from these.
+
+---
+
+## 18. Decisions
+
+### Locked for the build
+
+| # | Decision |
+|---|---|
+| D1 | Layer on Next.js through an adapter; `core` is host-agnostic |
+| D2 | The application is data in a versioned graph; the graph is the source of truth for content, structure, and declarative logic; code stays in git |
+| D3 | The framework runs inside the host app plus Postgres. No separate service is required for a self-hosted app |
+| D4 | TypeScript, pnpm workspaces, Turborepo, Zod for schemas |
+| D5 | PostgreSQL only. SQL migrations are authoritative. Tenant isolation by row-level security with a per-transaction tenant setting |
+| D6 | All authorization goes through `decide()`. New sites start at autonomy L1 |
+| D7 | The edge speaks open protocols only: MCP, A2A, ARD, an NLWeb-style ask endpoint. Nothing proprietary on the wire |
+| D8 | App identity is Ed25519; requests are signed with RFC 9421 |
+| D9 | The framework does not own authentication; an `AuthAdapter` maps host sessions to actors |
+| D10 | One model path, the `ModelGateway`, with budget checks before every call |
+| D11 | Executors: `inline` and `tick` first; `queue` with Cloud |
+| D12 | Visual editor: adopt an MIT-licensed editor behind own types after a spike in M6. Not in the first twelve weeks |
+| D13 | Rung 6 (live code modules) ships in M8 with the isolate work |
+| D14 | Open source under Apache-2.0, pending legal review. Public `0.x` at the end of M2 |
+| D15 | First vertical: lead-generation service businesses. The starter is a marketing site |
+| D16 | Security work is part of each milestone's exit criteria, not a later phase |
+
+### Open
+
+| # | Open item | Needed by |
+|---|---|---|
+| O1 | Confirm Enid: domain, trademark, GitHub organization; claim the npm scope | Before M2 (public release) |
+| O2 | Whether the portfolio's existing products are the first network (sites as apps, an existing MCP server as a peer) | M4 |
+| O3 | Model provider and model choices for tiers 3 and 4 | M4 |
+| O4 | Hosting target for the hosted starter | M5 |
+| O5 | Isolate runtime for rung 6, hosted and self-hosted | M8 |
+| O6 | Legal review: license, privacy terms, data processing agreement | Before M5 (design partners) |

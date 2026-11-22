@@ -1,0 +1,33 @@
+{
+  "name": "enid-monorepo",
+  "private": true,
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@11.1.3",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test && pnpm test:lint-rules && pnpm test:repo && pnpm test:supply-chain",
+    "test:security": "turbo run test:security",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test:pg": "turbo run test:pg",
+    "test:lint-rules": "node tools/lint-rules.test.mjs",
+    "test:repo": "node tools/repo-files.test.mjs",
+    "test:supply-chain": "node tools/supply-chain.test.mjs",
+    "test:secrets": "node tools/secret-scan.test.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.2",
+    "eslint": "^10.15.0",
+    "prettier": "^3.10.1",
+    "tsx": "^4.23.15",
+    "turbo": "^2.11.13",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.73.0"
+  },
+  "type": "module"
+}

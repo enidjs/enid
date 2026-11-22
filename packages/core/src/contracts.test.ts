@@ -1,0 +1,229 @@
+/**
+ * Tests for the security-critical reference logic in contracts.ts.
+ * Run: npx tsx src/contracts.test.ts
+ */
+import assert from "node:assert/strict";
+import {
+  Actor,
+  AgentManifest,
+  ChangeSet,
+  Operation,
+  classify,
+  conflicts,
+  decide,
+  type Capability,
+  type Classification,
+  type NodeType,
+} from "./contracts";
+
+let passed = 0;
+const test = (name: string, fn: () => void) => {
+  fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+
+const types: Record<string, NodeType> = { home: "page", contact: "form", theme: "theme", "policy.main": "policy", pricing: "collection" };
+const typeOf = (id: string) => types[id];
+
+/* ---------------- schema strictness ---------------- */
+
+test("operation with an unknown key is rejected", () => {
+  const r = Operation.safeParse({ op: "setProp", nodeId: "home", instanceId: "hero", prop: "headline", value: "x", extra: 1 });
+  assert.equal(r.success, false);
+});
+
+test("unknown operation is rejected", () => {
+  assert.equal(Operation.safeParse({ op: "exec", nodeId: "home", code: "rm -rf" }).success, false);
+});
+
+test("change set cannot carry its own risk class", () => {
+  const r = ChangeSet.safeParse({
+    id: "cs1",
+    projectId: "p1",
+    baseVersion: "v1",
+    actor: { type: "agent", id: "core.seo" },
+    intent: "x",
+    ops: [{ op: "setProp", nodeId: "home", instanceId: "hero", prop: "headline", value: "x" }],
+    status: "proposed",
+    createdAt: "2026-11-21T00:00:00Z",
+    riskClass: "content",
+  });
+  assert.equal(r.success, false);
+});
+
+test("ids reject path traversal and spaces", () => {
+  assert.equal(Actor.safeParse({ type: "user", id: "../etc" }).success, false);
+  assert.equal(Actor.safeParse({ type: "user", id: "a b" }).success, false);
+  assert.equal(Actor.safeParse({ type: "user", id: "<script>" }).success, false);
+  assert.equal(Actor.safeParse({ type: "user", id: "user_1" }).success, true);
+});
+
+test("agent manifest requires limits and an egress list", () => {
+  const base = {
+    id: "core.seo",
+    version: "1.0.0",
+    description: "SEO",
+    triggers: [{ type: "schedule", cron: "0 6 * * *" }],
+    capabilities: ["graph.read", "pages.write"],
+    autonomy: { start: "L1", max: "L3" },
+  };
+  assert.equal(AgentManifest.safeParse(base).success, false);
+  assert.equal(
+    AgentManifest.safeParse({ ...base, limits: { maxTurns: 10, maxToolCalls: 50, maxSeconds: 300, maxConcurrency: 1 }, egress: [] }).success,
+    true,
+  );
+});
+
+/* ---------------- classification ---------------- */
+
+test("prop edit on a page is rung 0 content", () => {
+  const c = classify([{ op: "setProp", nodeId: "home", instanceId: "hero", prop: "headline", value: "Hi" }], typeOf);
+  assert.deepEqual([c.rung, c.riskClass, c.destructive, c.routing], [0, "content", false, false]);
+});
+
+test("adding a section is rung 1 structure", () => {
+  const c = classify(
+    [{ op: "addInstance", nodeId: "home", parentId: null, slot: "main", index: 2, instance: { id: "svc", component: "marketing.services@1", props: {} } }],
+    typeOf,
+  );
+  assert.deepEqual([c.rung, c.riskClass], [1, "structure"]);
+});
+
+test("creating a page is routing", () => {
+  const c = classify([{ op: "createNode", nodeId: "about", type: "page", data: {} }], typeOf);
+  assert.deepEqual([c.rung, c.routing], [1, true]);
+});
+
+test("form change is rung 3 data; theme is rung 2", () => {
+  assert.equal(classify([{ op: "setField", nodeId: "contact", path: ["fields", 0, "label"], value: "Name" }], typeOf).rung, 3);
+  assert.equal(classify([{ op: "setField", nodeId: "theme", path: ["colors", "brand"], value: "#000" }], typeOf).rung, 2);
+});
+
+test("touching a policy node is always security class", () => {
+  const c = classify([{ op: "setField", nodeId: "policy.main", path: ["autonomy"], value: "L3" }], typeOf);
+  assert.equal(c.riskClass, "security");
+});
+
+test("highest rung and risk win in a mixed change set; delete is destructive", () => {
+  const c = classify(
+    [
+      { op: "setProp", nodeId: "home", instanceId: "hero", prop: "headline", value: "Hi" },
+      { op: "createNode", nodeId: "cmp.table", type: "component", data: {} },
+      { op: "deleteNode", nodeId: "pricing" },
+    ],
+    typeOf,
+  );
+  assert.deepEqual([c.rung, c.riskClass, c.destructive], [5, "logic", true]);
+});
+
+test("a module is rung 6 code", () => {
+  const c = classify([{ op: "createNode", nodeId: "mod.quote", type: "module", data: {} }], typeOf);
+  assert.deepEqual([c.rung, c.riskClass], [6, "code"]);
+});
+
+test("operation on an unknown node throws with a fix instruction", () => {
+  assert.throws(() => classify([{ op: "deleteNode", nodeId: "ghost" }], typeOf), /Create it first/);
+});
+
+/* ---------------- conflicts ---------------- */
+
+test("edits to different instances do not conflict", () => {
+  assert.equal(conflicts(["home#hero"], ["home#footer"]), false);
+});
+test("edits to the same instance conflict", () => {
+  assert.equal(conflicts(["home#hero"], ["home#hero"]), true);
+});
+test("deleting a page conflicts with any edit inside it, in both directions", () => {
+  assert.equal(conflicts(["home"], ["home#hero"]), true);
+  assert.equal(conflicts(["home#hero"], ["home"]), true);
+});
+test("different nodes never conflict", () => {
+  assert.equal(conflicts(["home", "home#hero"], ["about", "contact#field:fields.0"]), false);
+});
+
+/* ---------------- policy ---------------- */
+
+const content: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
+const structure: Classification = { rung: 1, riskClass: "structure", destructive: false, routing: false, touched: [] };
+const newPage: Classification = { rung: 1, riskClass: "structure", destructive: false, routing: true, touched: [] };
+const data: Classification = { rung: 3, riskClass: "data", destructive: false, routing: false, touched: [] };
+const code: Classification = { rung: 6, riskClass: "code", destructive: false, routing: false, touched: [] };
+const security: Classification = { rung: 4, riskClass: "security", destructive: false, routing: false, touched: [] };
+const destructive: Classification = { ...content, destructive: true };
+
+const agent = { type: "agent" as const, id: "core.site-manager", runId: "run-1" };
+const agentCaps: Capability[] = ["graph.read", "pages.write", "publish"];
+const pub = (classification: Classification, autonomy: "L0" | "L1" | "L2" | "L3", extra: object = {}) =>
+  decide({ actor: agent, granted: agentCaps, capability: "publish", classification, autonomy, budgetRemainingUsd: 1, ...extra }).decision;
+
+test("deny by default: capability not granted", () => {
+  assert.equal(decide({ actor: agent, granted: ["graph.read"], capability: "publish", classification: content }).decision, "deny");
+});
+
+test("new site (L1): agent publish always needs approval", () => {
+  assert.equal(pub(content, "L1"), "require_approval");
+});
+test("L0 agents cannot publish", () => {
+  assert.equal(pub(content, "L0"), "deny");
+});
+test("L2 auto-publishes only low-risk rung 0", () => {
+  assert.equal(pub(content, "L2", { lowRisk: true }), "allow");
+  assert.equal(pub(content, "L2", { lowRisk: false }), "require_approval");
+  assert.equal(pub(structure, "L2", { lowRisk: true }), "require_approval");
+});
+test("L3 auto-publishes content and sections but not new pages", () => {
+  assert.equal(pub(content, "L3"), "allow");
+  assert.equal(pub(structure, "L3"), "allow");
+  assert.equal(pub(newPage, "L3"), "require_approval");
+});
+test("never automatic at any level: data, code, security, destructive", () => {
+  for (const c of [data, code, security, destructive]) assert.equal(pub(c, "L3"), "require_approval");
+});
+test("agent with exhausted budget cannot write", () => {
+  assert.equal(pub(content, "L3", { budgetRemainingUsd: 0 }), "deny");
+});
+test("publish without a classification is denied", () => {
+  assert.equal(decide({ actor: agent, granted: agentCaps, capability: "publish", autonomy: "L3" }).decision, "deny");
+});
+
+test("tainted run loses publish, network, and secrets, even with grants", () => {
+  for (const capability of ["publish", "net.fetch", "secrets.use", "links.manage"] as Capability[]) {
+    const d = decide({ actor: agent, granted: [capability], capability, classification: content, autonomy: "L3", tainted: true, budgetRemainingUsd: 1 });
+    assert.deepEqual([d.decision, d.reason], ["deny", "tainted_run"]);
+  }
+});
+test("tainted run can still propose", () => {
+  assert.equal(decide({ actor: agent, granted: ["pages.write"], capability: "pages.write", tainted: true, budgetRemainingUsd: 1 }).decision, "allow");
+});
+
+test("external agents and linked apps never publish; their writes need approval", () => {
+  for (const type of ["external-agent", "app"] as const) {
+    const actor = { type, id: "peer-1", tier: "linked" as const };
+    assert.equal(decide({ actor, granted: ["publish"], capability: "publish", classification: content }).decision, "deny");
+    assert.equal(decide({ actor, granted: ["data.write"], capability: "data.write" }).decision, "require_approval");
+    assert.equal(decide({ actor, granted: ["graph.read"], capability: "graph.read" }).decision, "allow");
+    assert.equal(decide({ actor, granted: ["secrets.use"], capability: "secrets.use" }).decision, "deny");
+  }
+});
+
+test("viewer cannot write; editor is limited; admin needs step-up for sensitive changes", () => {
+  const u = (role: "owner" | "admin" | "editor" | "viewer") => ({ type: "user" as const, id: "u-1", role });
+  const all: Capability[] = ["publish", "policy.manage"];
+  assert.equal(decide({ actor: u("viewer"), granted: all, capability: "publish", classification: content }).decision, "deny");
+  assert.equal(decide({ actor: u("editor"), granted: all, capability: "publish", classification: structure }).decision, "allow");
+  assert.equal(decide({ actor: u("editor"), granted: all, capability: "publish", classification: data }).decision, "require_approval");
+  assert.equal(decide({ actor: u("editor"), granted: all, capability: "publish", classification: security }).decision, "deny");
+  assert.equal(decide({ actor: u("admin"), granted: all, capability: "publish", classification: data }).reason, "step_up_required");
+  assert.equal(decide({ actor: u("admin"), granted: all, capability: "publish", classification: data, stepUp: true }).decision, "allow");
+  assert.equal(decide({ actor: u("owner"), granted: all, capability: "publish", classification: content }).decision, "allow");
+});
+
+test("frozen project blocks every write except a system rollback", () => {
+  const owner = { type: "user" as const, id: "u-1", role: "owner" as const };
+  assert.equal(decide({ actor: owner, granted: ["publish"], capability: "publish", classification: content, projectFrozen: true }).decision, "deny");
+  assert.equal(decide({ actor: { type: "system", id: "canary" }, granted: [], capability: "rollback", projectFrozen: true }).decision, "allow");
+  assert.equal(decide({ actor: owner, granted: ["graph.read"], capability: "graph.read", projectFrozen: true }).decision, "allow");
+});
+
+console.log(`\n${passed} tests passed`);
