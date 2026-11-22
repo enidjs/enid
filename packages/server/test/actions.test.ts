@@ -1,0 +1,217 @@
+/**
+ * Actions: the runner and the HTTP router (BUILD_PLAN M1-7; SPEC §8).
+ * Run: tsx test/actions.test.ts
+ */
+import assert from "node:assert/strict";
+import { z } from "zod";
+import { defineAction, type AuditEvent } from "@enid/core";
+import { ActionError, actionRouter, actionRunner, memoryIdempotencyStore, MAX_ACTION_BODY } from "../src/index";
+import { Directory } from "./memory";
+
+let passed = 0;
+const test = async (name: string, fn: () => Promise<void> | void) => {
+  await fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+
+let runs = 0;
+let gate: Promise<void> | null = null;
+const refer = defineAction({
+  id: "leads.refer",
+  description: "Refer a lead",
+  input: z.object({ name: z.string().min(1).max(100), email: z.string().email() }),
+  output: z.object({ id: z.string() }),
+  requires: "data.write",
+  run: async ({ input, ctx }) => {
+    runs++;
+    if (gate) await gate;
+    if (input.name === "taken") throw new ActionError(409, "That lead already exists.");
+    if (input.name === "boom") throw new Error("database exploded with secret details");
+    if (input.name === "bad-output") return { id: 1 } as unknown as { id: string };
+    return { id: `lead-${input.name}-${ctx.actor.id}` };
+  },
+});
+const lookup = defineAction({
+  id: "site.hours",
+  description: "Opening hours",
+  input: z.object({}),
+  requires: "graph.read",
+  expose: "anonymous",
+  run: () => ({ open: "9-5" }),
+});
+
+function setup() {
+  const dir = new Directory();
+  const owner = dir.add({ type: "user", id: "owner" }, { role: "owner", granted: ["data.write", "graph.read"] });
+  const viewer = dir.add({ type: "user", id: "viewer" }, { role: "viewer", granted: ["graph.read"] });
+  dir.add({ type: "external-agent", id: "anonymous" }, { granted: ["graph.read"] });
+  const audit: AuditEvent[] = [];
+  const runner = actionRunner({
+    projectId: "site",
+    actions: [refer, lookup],
+    policy: dir,
+    idempotency: memoryIdempotencyStore(),
+    audit: async (e) => void audit.push(e),
+  });
+  return { runner, owner, viewer, audit };
+}
+const key = (n: number) => `key-0000-0000-${String(n).padStart(4, "0")}`;
+const lead = { name: "ada", email: "ada@example.com" };
+
+/* ---------------- the runner ---------------- */
+
+await test("actions must have valid, unique ids and object input schemas", () => {
+  const base = { projectId: "p", policy: new Directory(), idempotency: memoryIdempotencyStore(), audit: async () => undefined };
+  assert.throws(() => actionRunner({ ...base, actions: [{ ...refer, id: "Leads.Refer" }] }), /lowercase/);
+  assert.throws(() => actionRunner({ ...base, actions: [refer, refer] }), /defined twice/);
+  assert.throws(() => actionRunner({ ...base, actions: [{ ...refer, input: z.string() } as never] }), /z\.object/);
+});
+
+await test("an allowed call runs, returns checked output, and is audited with a hash of the input only", async () => {
+  const { runner, owner, audit } = setup();
+  runs = 0;
+  assert.deepEqual(await runner.call("leads.refer", lead, owner, key(1)), { ok: true, output: { id: "lead-ada-owner" }, replayed: false });
+  assert.equal(runs, 1);
+  const entry = audit.at(-1);
+  assert.equal(entry?.action, "action.leads.refer");
+  assert.equal(entry?.decision, "allow");
+  assert.equal(entry?.reason, "ok");
+  assert.match(entry?.inputHash ?? "", /^[0-9a-f]{64}$/);
+  assert.doesNotMatch(JSON.stringify(audit), /ada@example\.com/, "raw input never goes in the audit log");
+});
+
+await test("unknown actions, bad keys, and invalid or extra input are refused before anything runs", async () => {
+  const { runner, owner } = setup();
+  runs = 0;
+  const unknown = await runner.call("leads.nope", lead, owner, key(2));
+  assert.ok(!unknown.ok && unknown.status === 404);
+  const badKey = await runner.call("leads.refer", lead, owner, "short");
+  assert.ok(!badKey.ok && badKey.status === 400 && /Idempotency-Key of 16 to 128/.test(badKey.error));
+  const invalid = await runner.call("leads.refer", { name: "", email: "nope" }, owner, key(3));
+  assert.ok(!invalid.ok && invalid.status === 400 && /name: .*; email: /.test(invalid.error));
+  const extra = await runner.call("leads.refer", { ...lead, admin: true }, owner, key(4));
+  assert.ok(!extra.ok && extra.status === 400 && /Unknown fields are rejected/.test(extra.error));
+  assert.equal(runs, 0);
+});
+
+await test("decide() refuses callers without the capability; the refusal is audited and nothing runs", async () => {
+  const { runner, viewer, audit } = setup();
+  runs = 0;
+  const r = await runner.call("leads.refer", lead, viewer, key(5));
+  assert.deepEqual(r, {
+    ok: false,
+    status: 403,
+    error: 'Not allowed (capability_not_granted). Ask an owner or admin for the "data.write" capability.',
+    reason: "capability_not_granted",
+  });
+  const stranger = await runner.call("leads.refer", lead, { type: "user", id: "stranger" }, key(6));
+  assert.ok(!stranger.ok && stranger.reason === "unknown_actor");
+  assert.equal(runs, 0);
+  assert.deepEqual(
+    audit.map((a) => `${a.decision}:${a.reason}`),
+    ["deny:capability_not_granted", "deny:unknown_actor"],
+  );
+});
+
+await test("a repeated key with the same input replays the result without running again", async () => {
+  const { runner, owner } = setup();
+  runs = 0;
+  await runner.call("leads.refer", lead, owner, key(7));
+  const again = await runner.call("leads.refer", { email: lead.email, name: lead.name }, owner, key(7));
+  assert.deepEqual(again, { ok: true, output: { id: "lead-ada-owner" }, replayed: true });
+  assert.equal(runs, 1, "the action ran once");
+  const different = await runner.call("leads.refer", { ...lead, name: "bob" }, owner, key(7));
+  assert.ok(!different.ok && different.status === 422 && /different input/.test(different.error));
+  assert.equal(runs, 1);
+});
+
+await test("an expected failure is stored and replayed; an unexpected one frees the key", async () => {
+  const { runner, owner, audit } = setup();
+  runs = 0;
+  const taken = { name: "taken", email: "t@example.com" };
+  assert.deepEqual(await runner.call("leads.refer", taken, owner, key(8)), { ok: false, status: 409, error: "That lead already exists." });
+  assert.deepEqual(await runner.call("leads.refer", taken, owner, key(8)), { ok: false, status: 409, error: "That lead already exists." });
+  assert.equal(runs, 1, "a stored failure is replayed, not re-run");
+
+  const boom = { name: "boom", email: "b@example.com" };
+  await assert.rejects(runner.call("leads.refer", boom, owner, key(9)), /database exploded/);
+  await assert.rejects(runner.call("leads.refer", boom, owner, key(9)), /database exploded/);
+  assert.equal(runs, 3, "the key was freed, so the retry ran");
+  await assert.rejects(
+    runner.call("leads.refer", { name: "bad-output", email: "x@example.com" }, owner, key(10)),
+    /does not match its output schema/,
+  );
+  assert.equal(audit.at(-1)?.reason, "error:internal");
+});
+
+await test("a second call with the same key while the first runs is told to retry; keys are per actor", async () => {
+  const { runner, owner } = setup();
+  runs = 0;
+  let open: () => void = () => undefined;
+  gate = new Promise((r) => (open = r));
+  const first = runner.call("leads.refer", lead, owner, key(11));
+  await new Promise((r) => setTimeout(r, 10));
+  const second = await runner.call("leads.refer", lead, owner, key(11));
+  assert.ok(!second.ok && second.status === 409 && /still running/.test(second.error));
+  open();
+  gate = null;
+  assert.equal((await first).ok, true);
+  assert.equal(runs, 1);
+
+  const dir = new Directory();
+  const a = dir.add({ type: "user", id: "a" }, { role: "owner", granted: ["data.write"] });
+  const b = dir.add({ type: "user", id: "b" }, { role: "owner", granted: ["data.write"] });
+  const shared = actionRunner({
+    projectId: "p",
+    actions: [refer],
+    policy: dir,
+    idempotency: memoryIdempotencyStore(),
+    audit: async () => undefined,
+  });
+  const ra = await shared.call("leads.refer", lead, a, key(12));
+  const rb = await shared.call("leads.refer", lead, b, key(12));
+  assert.ok(
+    ra.ok && rb.ok && !rb.replayed && (rb.output as { id: string }).id === "lead-ada-b",
+    "the same key from another actor is a different call",
+  );
+});
+
+/* ---------------- the HTTP router ---------------- */
+
+await test("HTTP: method, content type, size, JSON shape, and sign-in are checked; results carry no-store", async () => {
+  const { runner, owner } = setup();
+  const handle = actionRouter(runner, {
+    authenticate: async (req) => (req.headers.get("authorization") === "Bearer owner" ? owner : null),
+    exposure: (id) => (id === "site.hours" ? "anonymous" : undefined),
+  });
+  const post = (body: string, headers: Record<string, string> = {}, id = "leads.refer") =>
+    handle(
+      new Request(`https://site.example/_enid/actions/${id}`, {
+        method: "POST",
+        body,
+        headers: { "content-type": "application/json", authorization: "Bearer owner", "idempotency-key": key(20), ...headers },
+      }),
+      id,
+    );
+
+  assert.equal((await handle(new Request("https://site.example/_enid/actions/leads.refer"), "leads.refer")).status, 405);
+  assert.equal((await post(JSON.stringify({ input: lead }), { "content-type": "text/plain" })).status, 415);
+  assert.equal((await post(JSON.stringify({ input: { ...lead, name: "x".repeat(MAX_ACTION_BODY) } }))).status, 413);
+  assert.equal((await post("{not json")).status, 400);
+  assert.equal((await post(JSON.stringify({ input: lead, actor: "admin" }))).status, 400);
+  assert.equal((await post(JSON.stringify({ input: lead }), { authorization: "" })).status, 401);
+
+  const ok = await post(JSON.stringify({ input: lead }));
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { output: { id: "lead-ada-owner" } });
+  assert.equal(ok.headers.get("cache-control"), "no-store");
+  const replay = await post(JSON.stringify({ input: lead }));
+  assert.equal(replay.headers.get("idempotent-replayed"), "true");
+
+  const anon = await post("{}", { authorization: "", "idempotency-key": key(21) }, "site.hours");
+  assert.equal(anon.status, 200, "an action exposed to anonymous callers runs without sign-in");
+  assert.deepEqual(await anon.json(), { output: { open: "9-5" } });
+});
+
+console.log(`\n${passed} tests passed`);

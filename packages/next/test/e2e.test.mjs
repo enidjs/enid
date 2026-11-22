@@ -81,6 +81,19 @@ try {
   assert.equal((await get("/_enid/nope")).status, 404);
   ok("handlers are mounted under /_enid, uncached and noindex");
 
+  const call = (key) =>
+    fetch(`${base}/_enid/actions/site.echo`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "idempotency-key": key },
+      body: JSON.stringify({ input: { message: "hi" } }),
+    });
+  const first = await call("e2e-key-0000-0001");
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { output: { echoed: "hi" } });
+  assert.equal((await call("e2e-key-0000-0001")).headers.get("idempotent-replayed"), "true");
+  assert.equal((await call("short")).status, 400);
+  ok("POST /_enid/actions/<id> runs an action through the shared runner, with idempotent replay");
+
   const who = { "x-test-preview": "let-me-in" };
   assert.equal((await get("/_enid/preview?version=v-draft&path=/")).status, 403, "preview is denied without authorization");
   assert.equal((await get("/_enid/preview?version=v-nope&path=/", who)).status, 404);

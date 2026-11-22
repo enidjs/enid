@@ -12,6 +12,9 @@
  * and remembers the version in a cookie; pages then render that version, uncached and noindex.
  * Deny by default: without authorizePreview, every preview request is refused.
  *
+ * Actions. POST /_enid/actions/<id> runs an action through the shared runner (validation, decide(),
+ * idempotency, audit); see @enid/server actions.ts.
+ *
  * Purge. purge(nodeIds) expires the Enid cache tags of the nodes a publish touched, for app data
  * cached with those tags, and warms the configured paths after the response.
  */
@@ -22,7 +25,7 @@ import { after, connection } from "next/server";
 import { revalidateTag } from "next/cache";
 import { VersionId, type Registry, type StorageAdapter } from "@enid/core";
 import { compileTree, renderPlan, type Plan, type SitePolicy } from "@enid/react";
-import { normalizePath, resolveInVersion, type Environment } from "@enid/server";
+import { actionRouter, normalizePath, resolveInVersion, type ActionRouterDeps, type ActionRunner, type Environment } from "@enid/server";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
 const SLOT_ORDER = ["header", "main", "footer"];
@@ -40,6 +43,8 @@ export interface EnidSiteConfig {
   authorizePreview?: (request: Request) => boolean | Promise<boolean>;
   /** Paths requested after a purge, so the first visitor after a publish does not wait. */
   warmPaths?: readonly string[];
+  /** Actions served at POST /_enid/actions/<id> (actionRunner plus how to identify the caller). */
+  actions?: ActionRouterDeps & { runner: ActionRunner };
 }
 
 /** The cache tag for one node. Tags are at most 256 characters (Next.js cacheTag). */
@@ -144,6 +149,15 @@ export function createEnidSite(config: EnidSiteConfig) {
     return json(404, { error: `No Enid handler at /_enid/${route}.` });
   }
 
+  const handleAction = config.actions ? actionRouter(config.actions.runner, config.actions) : null;
+
+  /** POST handlers under /_enid: actions at /_enid/actions/<id>. */
+  async function POST(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
+    const [first, id, ...rest] = (await context.params).path ?? [];
+    if (first === "actions" && id && rest.length === 0 && handleAction) return handleAction(request, id);
+    return json(404, { error: "No Enid handler here. Actions are at POST /_enid/actions/<action id>." });
+  }
+
   /**
    * After a publish: expire the tags of the nodes it touched (call from a Route Handler or Server
    * Function), then request the warm paths once the response is sent.
@@ -158,5 +172,5 @@ export function createEnidSite(config: EnidSiteConfig) {
     }
   }
 
-  return { Page, generateMetadata, GET, purge };
+  return { Page, generateMetadata, GET, POST, purge };
 }

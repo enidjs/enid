@@ -1,0 +1,246 @@
+/**
+ * Actions: one runner for every surface, and the HTTP router on top (BUILD_PLAN M1-7; SPEC §8).
+ *
+ * actionRunner(...).call(actionId, input, actor, idempotencyKey) is what forms, agents, the CLI,
+ * MCP, and HTTP all use, so validation, the policy check, idempotency, and the audit entry are the
+ * same everywhere:
+ *   1. the action exists, and its input parses with the action's strict schema;
+ *   2. decide() allows the action's required capability for the caller's current grants;
+ *   3. the idempotency key (scoped to project, actor, and action) is claimed: the same key with
+ *      the same input replays the stored result, with different input it is refused, and while
+ *      the first call runs a second one is told to retry;
+ *   4. the action runs, and its output is checked against its output schema;
+ *   5. every decision is audited, with the input stored only as a SHA-256 hash.
+ *
+ * An action that changes the app does it by proposing a change set; it gets no graph access here.
+ */
+import { z } from "zod";
+import { decide, type ActionDef, type ActorRef, type AuditEvent, type Classification, type PolicyContextProvider } from "@enid/core";
+
+export class ActionError extends Error {
+  override name = "ActionError";
+  constructor(
+    /** HTTP-style status: 4xx for the caller's problem. */
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export type ActionResult = { ok: true; output: unknown; replayed: boolean } | { ok: false; status: number; error: string; reason?: string };
+
+/** A stored outcome, replayed for a repeated idempotency key. */
+export interface StoredResult {
+  requestHash: string;
+  result: ActionResult;
+}
+
+export type Claim = { state: "claimed" } | { state: "done"; stored: StoredResult } | { state: "in_progress" };
+
+/** Idempotency storage. The in-memory one is for tests and single-process development. */
+export interface IdempotencyStore {
+  /** Atomically claims scope+key, or reports the stored result or that a call is in progress. */
+  claim(scope: string, key: string, requestHash: string): Promise<Claim>;
+  complete(scope: string, key: string, stored: StoredResult): Promise<void>;
+  /** Drops a claim whose call failed unexpectedly, so a retry can run. */
+  release(scope: string, key: string): Promise<void>;
+}
+
+export function memoryIdempotencyStore(): IdempotencyStore {
+  const entries = new Map<string, { stored?: StoredResult }>();
+  const k = (scope: string, key: string) => `${scope}#${key}`;
+  return {
+    async claim(scope, key) {
+      const e = entries.get(k(scope, key));
+      if (!e) {
+        entries.set(k(scope, key), {});
+        return { state: "claimed" };
+      }
+      return e.stored ? { state: "done", stored: e.stored } : { state: "in_progress" };
+    },
+    async complete(scope, key, stored) {
+      entries.set(k(scope, key), { stored });
+    },
+    async release(scope, key) {
+      entries.delete(k(scope, key));
+    },
+  };
+}
+
+export interface ActionRunnerDeps {
+  projectId: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each action has its own types
+  actions: readonly ActionDef<any, any>[];
+  policy: PolicyContextProvider;
+  idempotency: IdempotencyStore;
+  audit: (event: AuditEvent) => Promise<void>;
+  now?: () => Date;
+}
+
+const ACTION_ID = /^[a-z0-9][a-z0-9.-]*$/;
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9_.:-]{16,128}$/;
+const NO_CLASSIFICATION: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
+
+/** JSON with object keys sorted, so equal inputs hash equally. */
+function canonical(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  const o = value as Record<string, unknown>;
+  return `{${Object.keys(o)
+    .sort()
+    .map((key) => `${JSON.stringify(key)}:${canonical(o[key])}`)
+    .join(",")}}`;
+}
+
+async function sha256(text: string): Promise<string> {
+  const subtle = (globalThis as { crypto?: { subtle?: { digest(a: string, d: Uint8Array): Promise<ArrayBuffer> } } }).crypto?.subtle;
+  if (!subtle) throw new Error("Actions need the Web Crypto API (globalThis.crypto.subtle). Run on Node 20+ or an edge runtime.");
+  const digest = new Uint8Array(await subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const issueText = (e: z.ZodError) => e.issues.map((i) => `${i.path.join(".") || "(input)"}: ${i.message}`).join("; ");
+
+export function actionRunner(deps: ActionRunnerDeps) {
+  const byId = new Map<string, (typeof deps.actions)[number]>();
+  for (const a of deps.actions) {
+    if (!ACTION_ID.test(a.id))
+      throw new Error(`Action id "${a.id}" is invalid. Use lowercase letters, digits, dots, and dashes, e.g. "leads.refer".`);
+    if (byId.has(a.id)) throw new Error(`Action "${a.id}" is defined twice. Give each action its own id.`);
+    if (!(a.input instanceof z.ZodObject))
+      throw new Error(`Action "${a.id}" must declare its input with z.object({...}), so unknown fields are rejected.`);
+    byId.set(a.id, a);
+  }
+  const now = deps.now ?? (() => new Date());
+
+  async function call(actionId: string, input: unknown, actor: ActorRef, idempotencyKey: string): Promise<ActionResult> {
+    const action = byId.get(actionId);
+    if (!action) return { ok: false, status: 404, error: `There is no action "${actionId}". Check the id.` };
+    if (!IDEMPOTENCY_KEY.test(idempotencyKey)) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Send an Idempotency-Key of 16 to 128 letters, digits, and _.:- (a new UUID per logical call; reuse it only to retry).",
+      };
+    }
+    const parsed = (action.input as z.ZodObject).strict().safeParse(input);
+    if (!parsed.success) {
+      return {
+        ok: false,
+        status: 400,
+        error: `The input does not match action "${actionId}": ${issueText(parsed.error)}. Unknown fields are rejected.`,
+      };
+    }
+
+    const ctx = await deps.policy.policyContext(deps.projectId, actor, NO_CLASSIFICATION);
+    const d = ctx ? decide({ ...ctx, capability: action.requires }) : { decision: "deny" as const, reason: "unknown_actor" };
+    const inputHash = await sha256(canonical(parsed.data));
+    const audit = (decision: AuditEvent["decision"], reason: string) =>
+      deps.audit({
+        at: now().toISOString(),
+        projectId: deps.projectId,
+        actor: ctx?.actor ?? { type: actor.type, id: actor.id },
+        action: `action.${actionId}`,
+        target: actionId,
+        decision,
+        reason,
+        inputHash,
+      });
+    if (d.decision !== "allow") {
+      await audit(d.decision, d.reason);
+      // Actions have no approval queue yet: anything short of allow is refused, with the reason.
+      return {
+        ok: false,
+        status: 403,
+        error: `Not allowed (${d.reason}). Ask an owner or admin for the "${action.requires}" capability.`,
+        reason: d.reason,
+      };
+    }
+
+    const scope = `${deps.projectId}|${actor.type}:${actor.id}|${actionId}`;
+    const claim = await deps.idempotency.claim(scope, idempotencyKey, inputHash);
+    if (claim.state === "in_progress") {
+      return { ok: false, status: 409, error: "A call with this Idempotency-Key is still running. Retry shortly with the same key." };
+    }
+    if (claim.state === "done") {
+      if (claim.stored.requestHash !== inputHash) {
+        return { ok: false, status: 422, error: "This Idempotency-Key was used with different input. Use a new key for a new call." };
+      }
+      return claim.stored.result.ok ? { ...claim.stored.result, replayed: true } : claim.stored.result;
+    }
+
+    let result: ActionResult;
+    try {
+      const output = await action.run({
+        input: parsed.data,
+        ctx: { actor: ctx?.actor ?? { ...actor }, projectId: deps.projectId, idempotencyKey, tainted: ctx?.tainted ?? false },
+      });
+      const checked = action.output ? action.output.safeParse(output) : { success: true as const, data: output };
+      if (!checked.success) throw new Error(`Action "${actionId}" returned output that does not match its output schema.`);
+      result = { ok: true, output: checked.data, replayed: false };
+    } catch (e) {
+      if (!(e instanceof ActionError)) {
+        // Unexpected: free the key so a retry can run, and never leak internals to the caller.
+        await deps.idempotency.release(scope, idempotencyKey);
+        await audit("allow", "error:internal");
+        throw e;
+      }
+      result = { ok: false, status: e.status, error: e.message };
+    }
+    await deps.idempotency.complete(scope, idempotencyKey, { requestHash: inputHash, result });
+    await audit("allow", result.ok ? "ok" : `error:${result.status}`);
+    return result;
+  }
+
+  return { call, ids: () => [...byId.keys()].sort() };
+}
+
+export type ActionRunner = ReturnType<typeof actionRunner>;
+
+/** Most bytes of JSON an action request may carry (T-30). */
+export const MAX_ACTION_BODY = 64 * 1024;
+
+export interface ActionRouterDeps {
+  /** The actor making the request, or null when nobody is signed in. */
+  authenticate: (request: Request) => Promise<ActorRef | null>;
+  /** The action's exposure; only "anonymous" actions may be called without an actor. */
+  exposure: (actionId: string) => string | undefined;
+}
+
+/** The HTTP surface: POST /_enid/actions/<id> with {"input": ...} and an Idempotency-Key header. */
+export function actionRouter(runner: ActionRunner, deps: ActionRouterDeps) {
+  const json = (status: number, body: unknown, extra: Record<string, string> = {}) =>
+    Response.json(body, { status, headers: { "Cache-Control": "no-store", ...extra } });
+
+  return async function handle(request: Request, actionId: string): Promise<Response> {
+    if (request.method !== "POST") return json(405, { error: "Call actions with POST." }, { Allow: "POST" });
+    if (!/^application\/json\b/i.test(request.headers.get("content-type") ?? ""))
+      return json(415, { error: "Send Content-Type: application/json." });
+    const text = await request.text();
+    if (new TextEncoder().encode(text).length > MAX_ACTION_BODY)
+      return json(413, { error: `The request body is over ${MAX_ACTION_BODY} bytes. Send less data.` });
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return json(400, { error: 'The body is not valid JSON. Send {"input": {...}}.' });
+    }
+    if (body === null || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => key !== "input")) {
+      return json(400, { error: 'Send exactly {"input": {...}}.' });
+    }
+    let actor = await deps.authenticate(request);
+    if (!actor) {
+      if (deps.exposure(actionId) !== "anonymous") return json(401, { error: "Sign in to call this action." });
+      actor = { type: "external-agent", id: "anonymous" };
+    }
+    const result = await runner.call(
+      actionId,
+      (body as { input?: unknown }).input ?? {},
+      actor,
+      request.headers.get("idempotency-key") ?? "",
+    );
+    if (result.ok) return json(200, { output: result.output }, result.replayed ? { "Idempotent-Replayed": "true" } : {});
+    return json(result.status, { error: result.error, ...(result.reason ? { reason: result.reason } : {}) });
+  };
+}

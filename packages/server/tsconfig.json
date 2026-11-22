@@ -4,6 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     // Web-standard handlers (SPEC §3.1): no ambient Node types in the library.
+    "lib": ["ES2022", "DOM"],
     "types": []
   },
   "include": ["src"]

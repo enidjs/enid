@@ -1,5 +1,7 @@
 /** The test site: a fixed, read-only storage with a published version and a draft. */
-import { createRegistry, graphFrom, type Graph, type JsonObject, type StorageAdapter } from "@enid/core";
+import { z } from "zod";
+import { createRegistry, defineAction, graphFrom, type Graph, type JsonObject, type StorageAdapter } from "@enid/core";
+import { actionRunner, memoryIdempotencyStore } from "@enid/server";
 import { PRIMITIVES } from "@enid/react";
 import { createEnidSite } from "../../src/index";
 
@@ -68,6 +70,15 @@ const storage: StorageAdapter = {
   trySpend: () => Promise.reject(new Error("read-only test storage")),
 };
 
+const echo = defineAction({
+  id: "site.echo",
+  description: "Echo a message (test)",
+  input: z.object({ message: z.string().max(100) }),
+  requires: "graph.read",
+  expose: "anonymous",
+  run: ({ input }) => ({ echoed: input.message }),
+});
+
 export const site = createEnidSite({
   projectId: PROJECT,
   storage,
@@ -75,4 +86,15 @@ export const site = createEnidSite({
   policy: { imageHosts: ["cdn.example.com"] },
   // Test only: a real app checks the signed-in user's role (AuthAdapter, M1-8).
   authorizePreview: (request) => request.headers.get("x-test-preview") === "let-me-in",
+  actions: {
+    runner: actionRunner({
+      projectId: PROJECT,
+      actions: [echo],
+      policy: { policyContext: async (_p, actor) => (actor.id === "anonymous" ? { actor: { ...actor }, granted: ["graph.read"] } : null) },
+      idempotency: memoryIdempotencyStore(),
+      audit: async () => undefined,
+    }),
+    authenticate: async () => null,
+    exposure: (id) => (id === "site.echo" ? "anonymous" : undefined),
+  },
 });

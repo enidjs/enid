@@ -2,6 +2,31 @@
 
 Web-standard services and handlers. Depends on `@enid/core` and adapter interfaces only.
 
+## Actions
+
+`actionRunner({ projectId, actions, policy, idempotency, audit })` runs actions defined with
+`defineAction` (SPEC §8). Every surface (forms, agents, the CLI, MCP, HTTP) calls
+`runner.call(actionId, input, actor, idempotencyKey)`, so all of them get the same checks:
+
+1. the action exists and its input parses with its strict schema (unknown fields are rejected);
+2. `decide()` allows the action's required capability for the caller's current grants;
+3. the idempotency key, scoped to project, actor, and action, is claimed: the same key with the
+   same input replays the stored result, different input is refused (422), and a call still
+   running makes a second one retry (409);
+4. the action runs and its output is checked against its output schema;
+5. every decision is audited, with the input stored only as a SHA-256 hash.
+
+Expected failures are thrown as `ActionError(status, message)` and stored for replay; any other
+error frees the key so a retry can run, and its details never reach the caller.
+
+`actionRouter(runner, { authenticate, exposure })` is the HTTP surface: `POST
+/_enid/actions/<id>` with `{"input": {...}}`, `Content-Type: application/json`, an
+`Idempotency-Key` header, and at most 64 KB. A caller must be signed in unless the action is
+exposed to anonymous callers. `@enid/next` mounts it.
+
+`memoryIdempotencyStore()` keeps keys in memory, for tests and single-process development; a
+durable store is still to come.
+
 ## Change-set service
 
 `changeSetService({ storage, changeSets, policy })` runs the change-set lifecycle (SPEC §5):
