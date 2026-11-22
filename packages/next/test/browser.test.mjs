@@ -1,0 +1,215 @@
+/**
+ * In a real browser (BUILD_PLAN M1-11), against `next start` of the test app:
+ *
+ * A1.5: every XSS corpus payload the platform accepts, rendered on /xss/<n>, executes no script.
+ *   Executions are counted as dialogs (every payload calls alert). Content-Security-Policy
+ *   violations count as failures too, since a violation means a vector reached the DOM and only
+ *   the CSP stopped it. Handlers are provoked by dispatching events on every element.
+ * A1.1 and A1.2: edit, publish, and see it live in under 10 s; roll back and see the old page in
+ *   under 60 s, through the real /_enid handlers.
+ *
+ * Run: next build test/app && node test/browser.test.mjs
+ * Needs the browser once: npx playwright install chromium
+ */
+/* global window, document, Event -- used only inside page.evaluate callbacks, which run in the browser */
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+
+const { fetch, performance, setTimeout } = globalThis; // Node 24 web globals
+const cwd = fileURLToPath(new URL("..", import.meta.url));
+const port = 40000 + Math.floor(Math.random() * 10000);
+const base = `http://127.0.0.1:${port}`;
+const server = spawn("node_modules/.bin/next", ["start", "test/app", "-p", String(port), "-H", "127.0.0.1"], {
+  cwd,
+  env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1" },
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let log = "";
+server.stdout.on("data", (d) => (log += d));
+server.stderr.on("data", (d) => (log += d));
+
+let passed = 0;
+const ok = (name) => {
+  passed++;
+  console.log(`ok  ${name}`);
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const keyFor = (name) => `browser-${name}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const as = (who) => ({ "x-test-user": who });
+const post = (path, body, headers = {}) =>
+  fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+
+let browser;
+try {
+  for (let i = 0; ; i++) {
+    try {
+      if ((await fetch(`${base}/_enid/health`)).ok) break;
+    } catch {
+      /* not up yet */
+    }
+    if (i > 100) throw new Error(`next start did not come up:\n${log}`);
+    await sleep(200);
+  }
+
+  browser = await chromium.launch();
+  const context = await browser.newContext();
+  // Before any page script: record every CSP violation the page reports.
+  await context.addInitScript(() => {
+    window.__violations = [];
+    document.addEventListener("securitypolicyviolation", (e) =>
+      window.__violations.push(`${e.violatedDirective} ${e.blockedURI} ${e.sample ?? ""}`.trim()),
+    );
+  });
+  const page = await context.newPage();
+  const dialogs = [];
+  page.on("dialog", async (d) => {
+    dialogs.push(`${d.type()}: ${d.message()}`);
+    await d.dismiss();
+  });
+  const pageErrors = [];
+  page.on("pageerror", (e) => pageErrors.push(String(e)));
+
+  /** Loads a path and reports what ran: CSP violations and script vectors left in the DOM. */
+  async function visit(path) {
+    const res = await page.goto(base + path, { waitUntil: "load" });
+    // Provoke inline handlers a payload could have planted, without following any link.
+    await page.evaluate(() => {
+      const kinds = ["mouseover", "mouseenter", "focus", "focusin", "error", "load", "animationstart", "pointerover"];
+      for (const el of document.querySelectorAll("body *")) {
+        for (const kind of kinds) el.dispatchEvent(new Event(kind, { bubbles: false }));
+      }
+    });
+    await sleep(50);
+    const report = await page.evaluate(() => {
+      const nonce = document.querySelector("script[nonce]")?.nonce;
+      const found = [];
+      for (const el of document.querySelectorAll("*")) {
+        const name = el.tagName.toLowerCase();
+        if (["iframe", "object", "embed", "frame", "base", "form"].includes(name)) found.push(`element <${name}>`);
+        if (name === "script" && el.nonce !== nonce) found.push("script without this response's nonce");
+        for (const a of el.getAttributeNames()) {
+          if (a.startsWith("on")) found.push(`${name}[${a}]`);
+          if (["href", "src", "action", "formaction", "xlink:href"].includes(a)) {
+            // eslint-disable-next-line no-control-regex -- browsers drop these in a URL scheme; strip them the same way
+            const v = (el.getAttribute(a) ?? "").replace(/[\x00-\x20]/g, "").toLowerCase();
+            if (/^(javascript|data|vbscript):/.test(v)) found.push(`${name}[${a}] = ${v.slice(0, 40)}`);
+          }
+        }
+      }
+      return {
+        violations: window.__violations,
+        vectors: found,
+        instances: document.querySelectorAll('[class^="enid-"], [class*=" enid-"]').length,
+      };
+    });
+    return { status: res?.status(), ...report };
+  }
+
+  /* ---------------- A1.5: the XSS corpus in a real browser ---------------- */
+
+  const baseline = await visit("/");
+  assert.equal(baseline.status, 200);
+  assert.deepEqual(baseline.violations, [], "the plain home page reports no CSP violations");
+
+  // The detectors catch what they are meant to catch. Under the site's CSP a planted handler is
+  // blocked and reported; without a CSP it runs and opens a dialog.
+  await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<img src="/x.png" onerror="alert(1)">'));
+  await page.waitForFunction(() => window.__violations.length > 0, null, { timeout: 5_000 });
+  const planted = await page.evaluate(() => window.__violations);
+  assert.ok(
+    planted.some((v) => v.startsWith("script-src")),
+    `the CSP reported the planted handler: ${planted.join(" | ")}`,
+  );
+  const bare = await browser.newPage(); // a document with no CSP
+  const bareDialogs = [];
+  bare.on("dialog", async (d) => {
+    bareDialogs.push(`${d.type()}: ${d.message()}`);
+    await d.dismiss();
+  });
+  await bare.setContent('<img src="data:," onerror="alert(1)">');
+  for (let i = 0; i < 100 && bareDialogs.length === 0; i++) await sleep(20);
+  await bare.close();
+  assert.deepEqual(bareDialogs, ["alert: 1"], "an executed payload opens a dialog, and dialogs are counted");
+  ok("the detectors catch a planted handler: a CSP violation under the site's policy, a dialog without one");
+
+  let pages = 0;
+  let instances = 0;
+  const failures = [];
+  for (;;) {
+    const r = await visit(`/xss/${pages}`);
+    if (r.status === 404) break;
+    assert.equal(r.status, 200, `/xss/${pages} renders`);
+    if (r.violations.length) failures.push(`/xss/${pages} CSP: ${r.violations.join(" | ")}`);
+    if (r.vectors.length) failures.push(`/xss/${pages} DOM: ${r.vectors.join(" | ")}`);
+    instances += r.instances;
+    pages++;
+  }
+  assert.ok(pages > 0 && instances > 200, `the corpus pages rendered (${pages} pages, ${instances} instances)`);
+  assert.deepEqual(dialogs, [], "no payload ran script");
+  assert.deepEqual(failures, []);
+  assert.deepEqual(pageErrors, [], "no page threw");
+  ok(`A1.5: ${instances} hostile elements on ${pages} pages: 0 script executions, 0 CSP violations, 0 vectors in the DOM`);
+
+  /* ---------------- A1.1 and A1.2: edit, publish, see it live; roll back ---------------- */
+
+  const headline = () => page.locator("h1").first().textContent();
+  /** Reloads until the home headline reads `text`; returns the milliseconds since `start`. */
+  async function seeLive(text, start, limitMs) {
+    for (;;) {
+      await page.goto(`${base}/`, { waitUntil: "load" });
+      if ((await headline()) === text) return performance.now() - start;
+      if (performance.now() - start > limitMs) throw new Error(`"${text}" was not live within ${limitMs} ms; saw "${await headline()}"`);
+      await sleep(100);
+    }
+  }
+
+  await page.goto(`${base}/`);
+  assert.equal(await headline(), "Welcome to Enid");
+
+  const edit = (text, who) =>
+    post("/_enid/actions/site.publish-headline", { input: { text } }, who ? { ...as(who), "idempotency-key": keyFor(who) } : {});
+  assert.equal((await edit("Nope", "viewer")).status, 403, "a viewer may not edit");
+  assert.equal((await edit("Nope")).status, 401, "anonymous may not edit");
+
+  const editStart = performance.now();
+  const published = await edit("Hello from the browser test", "editor");
+  const publishBody = await published.json();
+  assert.equal(published.status, 200, JSON.stringify(publishBody));
+  assert.equal(publishBody.output.status, "published");
+  const editMs = await seeLive("Hello from the browser test", editStart, 10_000);
+  ok(`A1.1: an editor's edit is published and visible in the browser in ${editMs.toFixed(0)} ms (limit 10 s)`);
+
+  const history = await fetch(`${base}/_enid/versions`, { headers: as("owner") });
+  assert.equal(history.status, 200);
+  const { versions } = await history.json();
+  assert.equal(versions[0].id, publishBody.output.version, "newest first");
+  assert.deepEqual(versions[0].liveIn, ["production"]);
+  assert.equal(versions[0].intent, "Change the home headline");
+  assert.ok(versions.some((v) => v.id === "v-published" && v.liveIn.length === 0));
+  assert.equal((await fetch(`${base}/_enid/versions`)).status, 401, "history needs a session");
+
+  const rollback = (who) => post("/_enid/rollback", { version: "v-published", env: "production" }, as(who));
+  assert.equal((await rollback("editor")).status, 403, "an editor may not roll back");
+  const rollbackStart = performance.now();
+  const rolled = await rollback("owner");
+  assert.equal(rolled.status, 200);
+  const rolledBody = await rolled.json();
+  assert.equal(rolledBody.from, publishBody.output.version);
+  assert.equal(rolledBody.to, "v-published");
+  const rollbackMs = await seeLive("Welcome to Enid", rollbackStart, 60_000);
+  const after = await (await fetch(`${base}/_enid/versions`, { headers: as("owner") })).json();
+  assert.deepEqual(after.versions.find((v) => v.id === "v-published")?.liveIn, ["production"]);
+  ok(`A1.2: an owner rolls back and the old page is visible in the browser in ${rollbackMs.toFixed(0)} ms (limit 60 s)`);
+
+  assert.deepEqual(dialogs, []);
+  assert.deepEqual(pageErrors, []);
+} finally {
+  await browser?.close();
+  server.kill("SIGTERM");
+  rmSync(new URL("app/.next", import.meta.url), { recursive: true, force: true });
+}
+
+console.log(`\n${passed} checks passed`);

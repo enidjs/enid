@@ -13,7 +13,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test:e2e": "NEXT_TELEMETRY_DISABLED=1 next build test/app && node test/e2e.test.mjs"
+    "test:e2e": "NEXT_TELEMETRY_DISABLED=1 next build test/app && node test/e2e.test.mjs",
+    "test:browser": "NEXT_TELEMETRY_DISABLED=1 next build test/app && node test/browser.test.mjs"
   },
   "dependencies": {
     "@enid/core": "workspace:*",
@@ -28,6 +29,7 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "next": "^16.4.5",
+    "playwright": "1.65.0",
     "react": "^19.3.1",
     "react-dom": "19.3.1",
     "zod": "^4.6.7"

@@ -39,6 +39,10 @@ jobs:
       - run: pnpm test
       # The Next.js adapter end to end: next build, then next start and HTTP checks (M1-6).
       - run: pnpm --filter @enid/next test:e2e
+      # In Chromium: the XSS corpus executes nothing (A1.5); edit to live and rollback (A1.1, A1.2).
+      # The browser build matches the pinned playwright version in packages/next.
+      - run: pnpm --filter @enid/next exec playwright install --with-deps chromium
+      - run: pnpm --filter @enid/next test:browser
 
   # A0.1: the schema invariants must hold on a real PostgreSQL server, not only the embedded one.
   postgres:

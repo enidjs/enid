@@ -1,11 +1,34 @@
-/** The test site: a fixed, read-only storage with a published version and a draft. */
+/**
+ * The test site. Storage is the in-memory store the service tests use, seeded with a published
+ * version and a draft, so the browser test can edit, publish, and roll back through the real
+ * handlers. One store per server process: Next.js may load this module once per route bundle, so
+ * the store lives on globalThis.
+ *
+ * /xss/<n> pages carry every XSS corpus payload the platform accepts, in every prop of every
+ * primitive and in rich text, for the in-browser run that counts script executions (A1.5).
+ */
 import { z } from "zod";
-import { createRegistry, defineAction, graphFrom, type Graph, type JsonObject, type StorageAdapter } from "@enid/core";
-import { actionRunner, memoryIdempotencyStore } from "@enid/server";
-import { PRIMITIVES } from "@enid/react";
+import {
+  createRegistry,
+  defineAction,
+  graphFrom,
+  type ActorRef,
+  type Graph,
+  type Instance,
+  type JsonObject,
+  type Operation,
+  type PolicyContextProvider,
+  type Role,
+} from "@enid/core";
+import { actionRunner, changeSetService, memoryIdempotencyStore, ROLE_CAPABILITIES, versionService } from "@enid/server";
+import { compileTree, PRIMITIVES, type SitePolicy } from "@enid/react";
+import { MemoryStore } from "../../../server/test/memory";
+import { OTHER, STRINGS } from "../../../react/test/corpus";
 import { createEnidSite } from "../../src/index";
 
 const PROJECT = "test-site";
+const registry = createRegistry(PRIMITIVES);
+const sitePolicy: SitePolicy = { imageHosts: ["cdn.example.com"] };
 const box = (id: string, component: string, props: JsonObject, children?: JsonObject[]) =>
   (children ? { id, component, props, slots: { children } } : { id, component, props }) as JsonObject;
 
@@ -42,33 +65,121 @@ const pricing = {
   },
 };
 const route = (page: string) => ({ type: "route" as const, data: { page } });
+type SeedNode = { type: "page" | "route"; data: JsonObject };
+
+/* ---------------- the XSS pages ---------------- */
+
+/** A valid set of props for each primitive, so each payload is placed in one prop at a time. */
+const BASELINE: Record<string, JsonObject> = {
+  box: {},
+  stack: {},
+  text: { text: "ok" },
+  image: { src: "https://cdn.example.com/a.jpg", alt: "ok" },
+  link: { href: "/ok", text: "ok" },
+  button: { label: "ok", href: "/ok" },
+  richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
+};
+/** Graph data is JSON; payloads that do not survive a JSON round trip cannot be stored at all. */
+const isJson = (v: unknown) => {
+  try {
+    return JSON.stringify(JSON.parse(JSON.stringify(v))) === JSON.stringify(v);
+  } catch {
+    return false;
+  }
+};
+
+/** Every hostile instance the platform would accept: it parses and it compiles under the site policy. */
+function hostileInstances(): Instance[] {
+  const candidates: { component: string; props: JsonObject }[] = [];
+  for (const def of PRIMITIVES) {
+    const shape = (def.props as unknown as { shape: Record<string, unknown> }).shape;
+    for (const prop of Object.keys(shape)) {
+      for (const payload of [...STRINGS, ...OTHER]) {
+        if (isJson(payload))
+          candidates.push({ component: `${def.id}@${def.version}`, props: { ...BASELINE[def.id], [prop]: payload } as JsonObject });
+      }
+    }
+  }
+  const run = (text: string, href?: string) => ({ type: "text", text, ...(href === undefined ? {} : { marks: [{ type: "link", href }] }) });
+  for (const s of STRINGS) {
+    for (const content of [
+      [{ type: "paragraph", content: [run(s)] }],
+      [{ type: "paragraph", content: [run("x", s)] }],
+      [{ type: "heading", level: 2, content: [run(s)] }],
+    ]) {
+      candidates.push({ component: "richtext@1", props: { doc: { type: "doc", content } } as JsonObject });
+    }
+  }
+  const accepted: Instance[] = [];
+  candidates.forEach((c, i) => {
+    const instance = { id: `x${i}`, component: c.component, props: c.props } as Instance;
+    if (compileTree(registry, { main: [instance] }, sitePolicy, "probe").ok) accepted.push(instance);
+  });
+  return accepted;
+}
+
+/** The accepted instances, split into pages that stay well under the node size limit. */
+function xssPages(): Record<string, SeedNode> {
+  const pages: Instance[][] = [[]];
+  let bytes = 0;
+  for (const instance of hostileInstances()) {
+    const size = JSON.stringify(instance).length;
+    if (bytes + size > 150_000) {
+      pages.push([]);
+      bytes = 0;
+    }
+    pages[pages.length - 1]?.push(instance);
+    bytes += size;
+  }
+  const nodes: Record<string, SeedNode> = {};
+  pages.forEach((instances, n) => {
+    nodes[`xss-${n}`] = { type: "page", data: { title: `XSS ${n}`, slots: { main: instances } } as unknown as JsonObject };
+    nodes[`route:/xss/${n}`] = { type: "route", data: { page: `xss-${n}` } };
+  });
+  return nodes;
+}
+
+/* ---------------- storage, policy, services ---------------- */
 
 function build(nodes: Parameters<typeof graphFrom>[0]): Graph {
   const r = graphFrom(nodes);
   if (!r.ok) throw new Error(r.finding.message);
   return r.graph;
 }
-const VERSIONS: Record<string, Graph> = {
-  "v-published": build({ home: home("Welcome to Enid"), pricing, "route:/": route("home"), "route:/pricing": route("pricing") }),
-  "v-draft": build({ home: home("Draft headline"), "route:/": route("home") }),
-};
 
-const storage: StorageAdapter = {
-  async getPublishedVersion(projectId, env) {
-    return projectId === PROJECT && env === "production" ? "v-published" : null;
+function seed(): MemoryStore {
+  const store = new MemoryStore();
+  // Fixed ids, ordered before anything the tests publish (the store numbers new versions from 0).
+  store.versions.set("v-published", {
+    project: PROJECT,
+    graph: build({ home: home("Welcome to Enid"), pricing, "route:/": route("home"), "route:/pricing": route("pricing"), ...xssPages() }),
+    changeSetId: null,
+    seq: -2,
+  });
+  store.versions.set("v-draft", {
+    project: PROJECT,
+    graph: build({ home: home("Draft headline"), "route:/": route("home") }),
+    changeSetId: null,
+    seq: -1,
+  });
+  store.envs.set(`${PROJECT}:production`, "v-published");
+  return store;
+}
+const g = globalThis as { __enidTestStore?: MemoryStore };
+const store = (g.__enidTestStore ??= seed());
+
+/** Test users. The AuthAdapter below maps the x-test-user header to one of them. */
+const PEOPLE: Record<string, Role> = { olive: "owner", eddie: "editor", vic: "viewer" };
+const BY_HEADER: Record<string, string> = { owner: "olive", editor: "eddie", viewer: "vic" };
+const policy: PolicyContextProvider = {
+  async policyContext(_project, actor) {
+    if (actor.id === "anonymous") return { actor: { ...actor }, granted: ["graph.read"] };
+    const role = actor.type === "user" ? PEOPLE[actor.id] : undefined;
+    if (!role) return null;
+    return { actor: { ...actor, role }, granted: [...ROLE_CAPABILITIES[role]], stepUp: role === "owner" };
   },
-  async readNode(projectId, version, nodeId) {
-    const graph = projectId === PROJECT ? VERSIONS[version] : undefined;
-    if (!graph) throw new Error(`Version ${version} is not in project ${projectId}.`);
-    const n = graph.get(nodeId);
-    return n ? { type: n.type, data: n.data } : null;
-  },
-  commit: () => Promise.reject(new Error("read-only test storage")),
-  publish: () => Promise.reject(new Error("read-only test storage")),
-  changeSetsSince: () => Promise.reject(new Error("read-only test storage")),
-  appendAudit: () => Promise.reject(new Error("read-only test storage")),
-  trySpend: () => Promise.reject(new Error("read-only test storage")),
 };
+const changes = changeSetService({ storage: store, changeSets: store, policy, registry });
 
 const echo = defineAction({
   id: "site.echo",
@@ -79,28 +190,43 @@ const echo = defineAction({
   run: ({ input }) => ({ echoed: input.message }),
 });
 
+/** The edit in the live loop: one change set that sets the home headline, published at once. */
+const publishHeadline = defineAction({
+  id: "site.publish-headline",
+  description: "Set the home page headline and publish it (test)",
+  input: z.object({ text: z.string().min(1).max(200) }),
+  requires: "pages.write",
+  run: async ({ input, ctx }) => {
+    const by: ActorRef = { type: ctx.actor.type, id: ctx.actor.id };
+    const ops: Operation[] = [{ op: "setProp", nodeId: "home", instanceId: "h", prop: "text", value: input.text }];
+    const proposed = await changes.propose({ projectId: PROJECT, intent: "Change the home headline", ops }, by);
+    if (proposed.status !== "approved") return { status: proposed.status, reason: proposed.reason };
+    return changes.publish(PROJECT, proposed.id, "production");
+  },
+});
+
 export const site = createEnidSite({
   projectId: PROJECT,
-  storage,
-  registry: createRegistry(PRIMITIVES),
-  policy: { imageHosts: ["cdn.example.com"] },
+  storage: store,
+  registry,
+  policy: sitePolicy,
   // Test only: an AuthAdapter trusting a header. A real app maps its verified session (SPEC §12);
   // devAuth refuses to run here because next start is production.
   auth: {
     authenticate: async (request) => {
-      const who = request.headers.get("x-test-user");
-      if (who === "editor") return { actor: { type: "user", id: "eddie", role: "editor" } };
-      if (who === "viewer") return { actor: { type: "user", id: "vic", role: "viewer" } };
-      return null;
+      const id = BY_HEADER[request.headers.get("x-test-user") ?? ""];
+      const role = id ? PEOPLE[id] : undefined;
+      return id && role ? { actor: { type: "user", id, role } } : null;
     },
   },
+  versions: versionService({ storage: store, history: store, policy }),
   actions: {
     runner: actionRunner({
       projectId: PROJECT,
-      actions: [echo],
-      policy: { policyContext: async (_p, actor) => (actor.id === "anonymous" ? { actor: { ...actor }, granted: ["graph.read"] } : null) },
+      actions: [echo, publishHeadline],
+      policy,
       idempotency: memoryIdempotencyStore(),
-      audit: async () => undefined,
+      audit: (event) => store.appendAudit(event),
     }),
     exposure: (id) => (id === "site.echo" ? "anonymous" : undefined),
   },

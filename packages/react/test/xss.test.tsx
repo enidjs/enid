@@ -6,7 +6,7 @@
  * rendered HTML contains no script vector: no element or attribute a primitive does not emit, no
  * event handler, and no script URL, after decoding entities. This is a static check of server
  * markup; the browser run that counts script executions comes with the renderer's end-to-end
- * tests (M1-11).
+ * tests: packages/next/test/browser.test.mjs (M1-11).
  * Run: tsx --tsconfig tsconfig.test.json test/xss.test.tsx
  */
 import assert from "node:assert/strict";
@@ -14,6 +14,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ComponentDef } from "@enid/core";
 import { PRIMITIVES } from "../src/index";
+import { OTHER, STRINGS } from "./corpus";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -21,65 +22,6 @@ const test = (name: string, fn: () => void) => {
   passed++;
   console.log(`ok  ${name}`);
 };
-const ch = (code: number) => String.fromCharCode(code);
-
-/* ---------------- the corpus ---------------- */
-
-const STRINGS: string[] = [
-  "<script>alert(1)</script>",
-  "<SCRIPT SRC=//evil.example/x.js></SCRIPT>",
-  "<img src=x onerror=alert(1)>",
-  '"><img src=x onerror=alert(1)>',
-  "'><svg onload=alert(1)>",
-  "<svg><script>alert(1)</script></svg>",
-  "<iframe src=javascript:alert(1)></iframe>",
-  "<a href=javascript:alert(1)>x</a>",
-  "<math><mtext><table><mglyph><style><img src=x onerror=alert(1)>",
-  "<style>@import 'javascript:alert(1)';</style>",
-  "<body onload=alert(1)>",
-  "</p><script>alert(1)</script><p>",
-  '" onmouseover="alert(1)',
-  "' onfocus='alert(1)' autofocus='",
-  "javascript:alert(1)",
-  "JaVaScRiPt:alert(1)",
-  " javascript:alert(1)",
-  "java" + ch(9) + "script:alert(1)",
-  "java" + ch(10) + "script:alert(1)",
-  "java" + ch(13) + "script:alert(1)",
-  ch(0) + "javascript:alert(1)",
-  ch(0xfeff) + "javascript:alert(1)",
-  ch(0x2028) + "javascript:alert(1)",
-  "&#106;avascript:alert(1)",
-  "&#x6A;avascript:alert(1)",
-  "javascript&colon;alert(1)",
-  "%6Aavascript:alert(1)",
-  "data:text/html,<script>alert(1)</script>",
-  "data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==",
-  "data:image/svg+xml,<svg onload=alert(1)>",
-  "vbscript:msgbox(1)",
-  "//evil.example",
-  "/" + ch(92) + "evil.example",
-  ch(92) + ch(92) + "evil.example",
-  "https://evil.example/" + '"onmouseover="alert(1)',
-  "https://user@evil.example",
-  'mailto:a@b.c" onclick="alert(1)',
-  "tel:+1<script>alert(1)</script>",
-  "{{constructor.constructor('alert(1)')()}}",
-  "${alert(1)}",
-  "<!--<img src=x onerror=alert(1)>-->",
-  "<![CDATA[<script>alert(1)</script>]]>",
-  "x".repeat(20_000),
-];
-const OTHER: unknown[] = [
-  { __html: "<script>alert(1)</script>" },
-  ["<script>alert(1)</script>"],
-  { toString: "javascript:alert(1)" },
-  null,
-  true,
-  -1,
-  1e9,
-  Number.NaN,
-];
 
 /* ---------------- the markup checker ---------------- */
 
