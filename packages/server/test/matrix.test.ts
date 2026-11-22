@@ -47,7 +47,7 @@ for (const frozen of [false, true]) {
   dir.frozen = frozen;
   for (const ref of [...actors.map((a) => a.ref), unknown]) {
     for (const [i, cap] of caps.entries()) {
-      const r = await runner.call(actions[i]!.id, {}, ref, `matrix-key-${String(keyN++).padStart(6, "0")}`);
+      const r = await runner.call(actions[i]?.id ?? "", {}, ref, `matrix-key-${String(keyN++).padStart(6, "0")}`);
       assert.equal(r.ok, await expected(ref, cap, frozen), `${ref.type}:${ref.id} calling an action that needs ${cap} (frozen: ${frozen})`);
       cells++;
     }
