@@ -142,6 +142,33 @@ test("different nodes never conflict", () => {
   assert.equal(conflicts(["home", "home#hero"], ["about", "contact#field:fields.0"]), false);
 });
 
+// Field keys come from classify(), so these tests follow the real key format.
+const fieldKeys = (nodeId: string, path: (string | number)[]) =>
+  classify([{ op: "setField", nodeId, path, value: 1 }], () => "page").touched;
+test("a field conflicts with the fields inside it, in both directions", () => {
+  assert.equal(conflicts(fieldKeys("home", ["seo"]), fieldKeys("home", ["seo", "title"])), true);
+  assert.equal(conflicts(fieldKeys("home", ["seo", "title"]), fieldKeys("home", ["seo"])), true);
+  assert.equal(conflicts(fieldKeys("contact", ["fields"]), fieldKeys("contact", ["fields", 0, "label"])), true);
+});
+test("replacing a node's whole data conflicts with every edit in that node", () => {
+  const whole = fieldKeys("home", []);
+  assert.equal(conflicts(whole, fieldKeys("home", ["title"])), true);
+  assert.equal(conflicts(fieldKeys("home", ["title"]), whole), true);
+  assert.equal(conflicts(whole, ["home#hero"]), true);
+  assert.equal(conflicts(["home#children:root:main"], whole), true);
+  assert.equal(conflicts(whole, fieldKeys("about", ["title"])), false);
+});
+test("sibling fields do not conflict, even when one name starts with the other", () => {
+  assert.equal(conflicts(fieldKeys("home", ["seo", "title"]), fieldKeys("home", ["seo", "description"])), false);
+  assert.equal(conflicts(fieldKeys("home", ["seo"]), fieldKeys("home", ["seoTitle"])), false);
+  assert.equal(conflicts(fieldKeys("home", ["seo", "t"]), fieldKeys("home", ["seo", "title"])), false);
+  assert.equal(conflicts(fieldKeys("contact", ["fields", 1]), fieldKeys("contact", ["fields", 10])), false);
+  assert.equal(conflicts(fieldKeys("home", ["seo"]), fieldKeys("about", ["seo", "title"])), false);
+});
+test("field keys and instance keys in one node stay apart", () => {
+  assert.equal(conflicts(fieldKeys("home", ["title"]), ["home#hero", "home#children:root:main"]), false);
+});
+
 /* ---------------- policy ---------------- */
 
 const content: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };

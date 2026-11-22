@@ -502,16 +502,40 @@ export function classify(ops: Operation[], typeOf: (nodeId: Id) => NodeType | un
   return { rung, riskClass: risk, destructive, routing, touched: [...touched].sort() };
 }
 
-/** True when two sets of conflict keys overlap. A whole-node key conflicts with any key inside that node. */
+/**
+ * True when two sets of conflict keys overlap.
+ * - A whole-node key ("home") conflicts with any key inside that node.
+ * - Replacing a node's whole data ("home#field:", setField with an empty path) also conflicts
+ *   with any key inside that node.
+ * - A field conflicts with the fields inside it: "home#field:seo" and "home#field:seo.title".
+ *   Paths are compared by segment, so "seo" does not cover "seoTitle". A segment that itself
+ *   contains "." can only over-report a conflict, never miss one.
+ */
 export function conflicts(a: readonly string[], b: readonly string[]): boolean {
+  const FIELD = "#field:";
   const nodeOf = (k: string) => k.split("#", 1)[0] as string;
-  const bSet = new Set(b);
-  const bWhole = new Set(b.filter((k) => !k.includes("#")));
-  const bNodes = new Set(b.map(nodeOf));
-  for (const k of a) {
-    if (bSet.has(k)) return true;
-    if (!k.includes("#") && bNodes.has(k)) return true; // a touches the whole node
-    if (k.includes("#") && bWhole.has(nodeOf(k))) return true; // b touches the whole node
+  const coversNode = (k: string) => !k.includes("#") || k.endsWith(FIELD);
+  const fieldPath = (k: string) => {
+    const i = k.indexOf(FIELD);
+    return i < 0 ? undefined : k.slice(i + FIELD.length);
+  };
+  const within = (outer: string, inner: string) => inner === outer || inner.startsWith(`${outer}.`);
+
+  const bByNode = new Map<string, string[]>();
+  for (const k of b) {
+    const node = nodeOf(k);
+    bByNode.set(node, [...(bByNode.get(node) ?? []), k]);
+  }
+  for (const ka of a) {
+    const inNode = bByNode.get(nodeOf(ka));
+    if (!inNode) continue;
+    if (coversNode(ka)) return true; // a touches the whole node or its whole data
+    const pa = fieldPath(ka);
+    for (const kb of inNode) {
+      if (kb === ka || coversNode(kb)) return true;
+      const pb = fieldPath(kb);
+      if (pa !== undefined && pb !== undefined && (within(pa, pb) || within(pb, pa))) return true;
+    }
   }
   return false;
 }
