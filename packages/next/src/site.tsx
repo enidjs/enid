@@ -10,7 +10,8 @@
  *
  * Preview. GET /_enid/preview?version=<id>&path=/x turns on draft mode for an authorized request
  * and remembers the version in a cookie; pages then render that version, uncached and noindex.
- * Deny by default: without authorizePreview, every preview request is refused.
+ * Deny by default: without authorizePreview or auth, every preview request is refused; with auth,
+ * a signed-in owner, admin, or editor may preview.
  *
  * Actions. POST /_enid/actions/<id> runs an action through the shared runner (validation, decide(),
  * idempotency, audit); see @enid/server actions.ts.
@@ -23,7 +24,7 @@ import { cookies, draftMode } from "next/headers";
 import { notFound } from "next/navigation";
 import { after, connection } from "next/server";
 import { revalidateTag } from "next/cache";
-import { VersionId, type Registry, type StorageAdapter } from "@enid/core";
+import { VersionId, type AuthAdapter, type Registry, type StorageAdapter } from "@enid/core";
 import { compileTree, renderPlan, type Plan, type SitePolicy } from "@enid/react";
 import { actionRouter, normalizePath, resolveInVersion, type ActionRouterDeps, type ActionRunner, type Environment } from "@enid/server";
 
@@ -43,8 +44,10 @@ export interface EnidSiteConfig {
   authorizePreview?: (request: Request) => boolean | Promise<boolean>;
   /** Paths requested after a purge, so the first visitor after a publish does not wait. */
   warmPaths?: readonly string[];
-  /** Actions served at POST /_enid/actions/<id> (actionRunner plus how to identify the caller). */
-  actions?: ActionRouterDeps & { runner: ActionRunner };
+  /** Maps the host's session to an actor (SPEC §12). Used by actions and, by default, preview. */
+  auth?: AuthAdapter;
+  /** Actions served at POST /_enid/actions/<id>. The caller comes from `auth` unless authenticate is given. */
+  actions?: Omit<ActionRouterDeps, "authenticate"> & Partial<Pick<ActionRouterDeps, "authenticate">> & { runner: ActionRunner };
 }
 
 /** The cache tag for one node. Tags are at most 256 characters (Next.js cacheTag). */
@@ -122,7 +125,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route === "health") return json(200, { ok: true });
 
     if (route === "preview") {
-      if (!config.authorizePreview || !(await config.authorizePreview(request))) {
+      if (!mayPreview || !(await mayPreview(request))) {
         return json(403, { error: "Preview needs an authorized session. Sign in with a role that may preview, then open the link again." });
       }
       const version = VersionId.safeParse(url.searchParams.get("version"));
@@ -149,7 +152,15 @@ export function createEnidSite(config: EnidSiteConfig) {
     return json(404, { error: `No Enid handler at /_enid/${route}.` });
   }
 
-  const handleAction = config.actions ? actionRouter(config.actions.runner, config.actions) : null;
+  const authenticate =
+    config.actions?.authenticate ?? (async (request: Request) => (await config.auth?.authenticate(request))?.actor ?? null);
+  const handleAction = config.actions ? actionRouter(config.actions.runner, { ...config.actions, authenticate }) : null;
+  /** Preview, by default: a signed-in owner, admin, or editor. */
+  const mayPreview =
+    config.authorizePreview ??
+    (config.auth
+      ? async (request: Request) => ["owner", "admin", "editor"].includes((await config.auth?.authenticate(request))?.actor.role ?? "")
+      : undefined);
 
   /** POST handlers under /_enid: actions at /_enid/actions/<id>. */
   async function POST(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {

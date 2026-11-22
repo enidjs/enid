@@ -94,8 +94,9 @@ try {
   assert.equal((await call("short")).status, 400);
   ok("POST /_enid/actions/<id> runs an action through the shared runner, with idempotent replay");
 
-  const who = { "x-test-preview": "let-me-in" };
-  assert.equal((await get("/_enid/preview?version=v-draft&path=/")).status, 403, "preview is denied without authorization");
+  const who = { "x-test-user": "editor" };
+  assert.equal((await get("/_enid/preview?version=v-draft&path=/")).status, 403, "preview is denied without a session");
+  assert.equal((await get("/_enid/preview?version=v-draft&path=/", { "x-test-user": "viewer" })).status, 403, "a viewer may not preview");
   assert.equal((await get("/_enid/preview?version=v-nope&path=/", who)).status, 404);
   assert.equal((await get("/_enid/preview?version=v-draft&path=//evil.example", who)).status, 400);
   const enable = await get("/_enid/preview?version=v-draft&path=/", who);
@@ -106,7 +107,9 @@ try {
   assert.ok(cookies.some((c) => c.startsWith("enid_preview_version=v-draft")));
   assert.ok(cookies.some((c) => c.startsWith("__prerender_bypass=")));
   assert.match(setCookies.find((c) => c.startsWith("enid_preview_version")) ?? "", /HttpOnly; SameSite=Lax/i);
-  ok("preview needs authorization, a known version, and a same-site path; it sets draft mode and the version cookie");
+  ok(
+    "preview needs an owner, admin, or editor (via the AuthAdapter), a known version, and a same-site path; it sets draft mode and the version cookie",
+  );
 
   const jar = { cookie: cookies.join("; ") };
   const draft = await (await get("/", jar)).text();

@@ -84,8 +84,16 @@ export const site = createEnidSite({
   storage,
   registry: createRegistry(PRIMITIVES),
   policy: { imageHosts: ["cdn.example.com"] },
-  // Test only: a real app checks the signed-in user's role (AuthAdapter, M1-8).
-  authorizePreview: (request) => request.headers.get("x-test-preview") === "let-me-in",
+  // Test only: an AuthAdapter trusting a header. A real app maps its verified session (SPEC §12);
+  // devAuth refuses to run here because next start is production.
+  auth: {
+    authenticate: async (request) => {
+      const who = request.headers.get("x-test-user");
+      if (who === "editor") return { actor: { type: "user", id: "eddie", role: "editor" } };
+      if (who === "viewer") return { actor: { type: "user", id: "vic", role: "viewer" } };
+      return null;
+    },
+  },
   actions: {
     runner: actionRunner({
       projectId: PROJECT,
@@ -94,7 +102,6 @@ export const site = createEnidSite({
       idempotency: memoryIdempotencyStore(),
       audit: async () => undefined,
     }),
-    authenticate: async () => null,
     exposure: (id) => (id === "site.echo" ? "anonymous" : undefined),
   },
 });
