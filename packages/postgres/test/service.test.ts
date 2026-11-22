@@ -4,7 +4,17 @@
  *   ENID_TEST_DB=postgres tsx test/service.test.ts   (see harness.mjs)
  */
 import assert from "node:assert/strict";
-import { actorKey, type ActorRef, type Capability, type Instance, type Operation, type PolicyContext } from "@enid/core";
+import { z } from "zod";
+import {
+  actorKey,
+  createRegistry,
+  defineComponent,
+  type ActorRef,
+  type Capability,
+  type Instance,
+  type Operation,
+  type PolicyContext,
+} from "@enid/core";
 import { changeSetService } from "@enid/server";
 import { connectAsApp, migrate, postgresAdapter, verifyAudit } from "../src/index";
 import { openTestDb } from "./harness.mjs";
@@ -43,6 +53,19 @@ const svc = changeSetService({
   storage: store,
   changeSets: store,
   policy: { policyContext: async (_p, actor) => people.get(actorKey(actor)) ?? null },
+  registry: createRegistry([
+    defineComponent({
+      id: "core.box",
+      version: 1,
+      props: z.object({
+        tone: z.string().optional(),
+        label: z.string().optional(),
+        size: z.string().optional(),
+        year: z.number().optional(),
+      }),
+      render: () => null,
+    }),
+  ]),
 });
 
 const box = (id: string, props: Record<string, unknown> = {}): Instance => ({ id, component: "core.box@1", props });

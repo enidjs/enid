@@ -3,7 +3,16 @@
  * Run: tsx test/changesets.test.ts
  */
 import assert from "node:assert/strict";
-import type { ActorRef, Capability, Instance, JsonObject, Operation } from "@enid/core";
+import { z } from "zod";
+import {
+  createRegistry,
+  defineComponent,
+  type ActorRef,
+  type Capability,
+  type Instance,
+  type JsonObject,
+  type Operation,
+} from "@enid/core";
 import { ChangeSetError, changeSetService, PolicyDeniedError, type ChangeSetService } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
@@ -27,6 +36,21 @@ const ALL: Capability[] = [
   "links.manage",
 ];
 const box = (id: string, props: JsonObject = {}): Instance => ({ id, component: "core.box@1", props });
+/** The one component these tests use. Validation rejects anything it does not declare. */
+const registry = createRegistry([
+  defineComponent({
+    id: "core.box",
+    version: 1,
+    props: z.object({
+      tone: z.string().optional(),
+      label: z.string().optional(),
+      size: z.string().optional(),
+      year: z.number().optional(),
+    }),
+    slots: ["content"],
+    render: () => null,
+  }),
+]);
 
 interface World {
   store: MemoryStore;
@@ -44,7 +68,7 @@ interface World {
 async function world(): Promise<World> {
   const store = new MemoryStore();
   const dir = new Directory();
-  const svc = changeSetService({ storage: store, changeSets: store, policy: dir });
+  const svc = changeSetService({ storage: store, changeSets: store, policy: dir, registry });
   const w: World = {
     store,
     dir,
@@ -145,6 +169,28 @@ await test("a classification is never accepted from the author", async () => {
     propose(w, w.owner, [{ ...setProp("hero", "tone", "x"), rung: 0 } as unknown as Operation]),
     (e: Error) => e instanceof ChangeSetError && e.code === "input.invalid",
   );
+});
+
+await test("an unknown component, prop, or slot makes the proposal invalid, with a fix", async () => {
+  const w = await world();
+  const r = await propose(w, w.owner, [
+    {
+      op: "addInstance",
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 0,
+      instance: { id: "x", component: "marketing.hero@1", props: {} },
+    },
+    setProp("hero", "onClick", "alert(1)"),
+    { op: "addInstance", nodeId: "home", parentId: "cta", slot: "header", index: 0, instance: box("y") },
+  ]);
+  assert.equal(r.status, "invalid");
+  assert.deepEqual(
+    r.findings.map((f) => `${f.instanceId}:${f.code}`),
+    ["x:component.unknown", "hero:prop.unknown", "cta:slot.unknown"],
+  );
+  assert.match(r.findings[1]?.message ?? "", /use one of: tone, label, size, year/);
 });
 
 /* ---------------- policy ---------------- */

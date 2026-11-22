@@ -34,8 +34,13 @@ import {
   type PolicyContext,
   type PolicyContextProvider,
   type PolicyDecision,
+  type Registry,
   type StorageAdapter,
   type StoredClassification,
+  TREE_FIELD,
+  TREE_TYPES,
+  validateTree,
+  type Instance,
 } from "@enid/core";
 
 export class ChangeSetError extends Error {
@@ -87,6 +92,8 @@ export interface ChangeSetServiceDeps {
   storage: StorageAdapter;
   changeSets: ChangeSetStore;
   policy: PolicyContextProvider;
+  /** The components the host provides. Every page or component tree a change touches is checked against it. */
+  registry: Registry;
   /** Compare-and-swap attempts before publish reports busy (SPEC §5.4 step 5). */
   maxPublishAttempts?: number;
   now?: () => Date;
@@ -137,11 +144,14 @@ type Validation =
   { ok: true; classification: Classification; types: Set<NodeType> } | { ok: false; findings: Finding[]; types: Set<NodeType> };
 
 export function changeSetService(deps: ChangeSetServiceDeps) {
-  const { storage, changeSets, policy } = deps;
+  const { storage, changeSets, policy, registry } = deps;
   const attempts = deps.maxPublishAttempts ?? 3;
   const now = deps.now ?? (() => new Date());
 
-  /** Applies the ops to the base version without writing anything, and classifies them. */
+  /**
+   * Structural validation (SPEC §5.3 step 1): applies the ops to the base version without writing
+   * anything, checks every touched page or component tree against the registry, and classifies.
+   */
   async function validate(projectId: Id, base: VersionId, ops: Operation[]): Promise<Validation> {
     const named = [...new Set(ops.map((op) => op.nodeId))];
     const graph = new Map<Id, GraphNode>();
@@ -153,6 +163,13 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     for (const op of ops) if (op.op === "createNode") types.add(op.type);
     const result = applyOperations(graph as Graph, ops);
     if (!result.ok) return { ok: false, findings: [result.finding], types };
+    // An unknown component, prop, or slot is rejected here, never at render time (SPEC §7).
+    const treeFindings = named.flatMap((id) => {
+      const node = result.graph.get(id);
+      if (!node || !TREE_TYPES.has(node.type)) return [];
+      return validateTree(registry, node.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined, id);
+    });
+    if (treeFindings.length) return { ok: false, findings: treeFindings, types };
     return { ok: true, classification: classify(ops, (id) => graph.get(id)?.type), types };
   }
 

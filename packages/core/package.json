@@ -9,7 +9,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx src/contracts.test.ts && tsx src/constants.test.ts && tsx src/graph.test.ts"
+    "test": "tsx src/contracts.test.ts && tsx src/constants.test.ts && tsx src/graph.test.ts && tsx src/components.test.ts"
   },
   "dependencies": {
     "zod": "^4.1.0"

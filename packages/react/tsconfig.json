@@ -1,0 +1,12 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "lib": ["ES2022"],
+    // Renders on any host; no ambient Node or DOM types in the library.
+    "types": []
+  },
+  "include": ["src"]
+}

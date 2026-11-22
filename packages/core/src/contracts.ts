@@ -239,8 +239,13 @@ export interface ComponentDef<P> {
   id: string; // "marketing.hero"
   version: number;
   props: z.ZodType<P>;
-  /** Returns a renderable node. Typed as unknown so core stays free of React. */
-  render: (props: P) => unknown;
+  /** Named slots this component accepts. An instance using any other slot fails validation. */
+  slots?: readonly string[];
+  /**
+   * Returns a renderable node. Typed as unknown so core stays free of React.
+   * slots holds each slot's rendered children, keyed by slot name.
+   */
+  render: (props: P, slots: Readonly<Record<string, unknown>>) => unknown;
   migrate?: (fromVersion: number, props: unknown) => P;
 }
 export const defineComponent = <P>(def: ComponentDef<P>): ComponentDef<P> => def;
