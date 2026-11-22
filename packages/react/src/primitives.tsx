@@ -1,5 +1,6 @@
 /**
- * The first primitives (BUILD_PLAN M1-4; SPEC §7): box, stack, text, image, link, button.
+ * The first primitives (BUILD_PLAN M1-4; SPEC §7): box, stack, text, image, link, button, and
+ * richtext (M1-5), which renders a sanitized rich-text document (core/richtext.ts).
  *
  * Security (T-05, AGENTS.md rule 12): every prop is an enum, PlainText, SafeUrl/ImageUrl, a
  * boolean, or a bounded number. There is no class, style, HTML, or event-handler prop; styling
@@ -7,7 +8,17 @@
  */
 import { createElement, type ReactNode } from "react";
 import { z } from "zod";
-import { defineComponent, ImageUrl, PlainText, SafeUrl, type ComponentDef } from "@enid/core";
+import {
+  defineComponent,
+  ImageUrl,
+  PlainText,
+  RichText,
+  SafeUrl,
+  type ComponentDef,
+  type RichTextBlock,
+  type RichTextDoc,
+  type RichTextInline,
+} from "@enid/core";
 
 const Space = z.enum(["none", "xs", "sm", "md", "lg", "xl"]);
 const Align = z.enum(["start", "center", "end", "stretch"]);
@@ -127,6 +138,50 @@ export const button = defineComponent({
   },
 });
 
+/* ---------- rich text ---------- */
+
+/** One text run: the text, wrapped in its marks. Text is always a text node. */
+function renderInline(node: RichTextInline, key: number): ReactNode {
+  if (node.type === "break") return createElement("br", { key });
+  let out: ReactNode = node.text;
+  for (const mark of node.marks ?? []) {
+    if (mark.type === "code") out = createElement("code", null, out);
+    else if (mark.type === "italic") out = createElement("em", null, out);
+    else if (mark.type === "bold") out = createElement("strong", null, out);
+    else out = createElement("a", { href: mark.href, className: "enid-link" }, out);
+  }
+  return createElement("span", { key }, out);
+}
+
+function renderBlock(block: RichTextBlock, key: number): ReactNode {
+  switch (block.type) {
+    case "paragraph":
+      return createElement("p", { key }, block.content.map(renderInline));
+    case "heading":
+      return createElement(`h${block.level}`, { key }, block.content.map(renderInline));
+    case "quote":
+      return createElement("blockquote", { key }, block.content.map(renderBlock));
+    case "list":
+      return createElement(
+        block.ordered ? "ol" : "ul",
+        { key },
+        block.items.map((item, i) => createElement("li", { key: i }, item.content.map(renderBlock))),
+      );
+  }
+}
+
+export const richtext = defineComponent({
+  id: "richtext",
+  version: 1,
+  props: z.object({
+    /** A structured document (core RichText), never HTML. */
+    doc: RichText,
+    size: z.enum(["sm", "md", "lg"]).optional(),
+  }),
+  render: (p: { doc: RichTextDoc; size?: "sm" | "md" | "lg" }) =>
+    createElement("div", { className: cls("richtext", { size: p.size }) }, p.doc.content.map(renderBlock)),
+});
+
 /** Every primitive, ready for createRegistry. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each definition has its own prop type
-export const PRIMITIVES: readonly ComponentDef<any>[] = [box, stack, text, image, link, button];
+export const PRIMITIVES: readonly ComponentDef<any>[] = [box, stack, text, image, link, button, richtext];

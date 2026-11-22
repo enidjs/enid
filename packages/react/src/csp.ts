@@ -1,0 +1,77 @@
+/**
+ * Content-Security-Policy with per-request nonces (BUILD_PLAN M1-5; threat T-05).
+ *
+ * Scripts run only with this response's nonce ('strict-dynamic' lets them load what they need);
+ * there is no 'unsafe-inline' or 'unsafe-eval'. Images load from this site and the site's image
+ * hosts, the same list the renderer enforces. No plugins, no frames, no <base> rewriting, and no
+ * framing of the site by others. Every value going into the header is validated, so a host name
+ * cannot inject a directive.
+ */
+import { HOST } from "@enid/core";
+
+const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const NONCE = /^[A-Za-z0-9+/]{22,}={0,2}$/;
+
+function base64(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const [a = 0, b = 0, c = 0] = [bytes[i], bytes[i + 1], bytes[i + 2]];
+    const n = (a << 16) | (b << 8) | c;
+    out += BASE64.charAt((n >> 18) & 63) + BASE64.charAt((n >> 12) & 63);
+    out += i + 1 < bytes.length ? BASE64.charAt((n >> 6) & 63) : "=";
+    out += i + 2 < bytes.length ? BASE64.charAt(n & 63) : "=";
+  }
+  return out;
+}
+
+interface WebCrypto {
+  getRandomValues<T extends Uint8Array>(array: T): T;
+}
+
+/** A fresh nonce for one response: 128 random bits, base64. Never reuse it across responses. */
+export function createNonce(): string {
+  const crypto = (globalThis as { crypto?: WebCrypto }).crypto;
+  if (!crypto?.getRandomValues)
+    throw new Error("createNonce needs the Web Crypto API (globalThis.crypto). Run on Node 20+ or an edge runtime.");
+  return base64(crypto.getRandomValues(new Uint8Array(16)));
+}
+
+export interface CspOptions {
+  nonce: string;
+  /** The site's image hosts (SitePolicy.imageHosts). */
+  imageHosts?: readonly string[];
+  /** Same-site path that receives violation reports, e.g. "/_enid/csp-report". */
+  reportPath?: string;
+}
+
+export class CspError extends Error {
+  override name = "CspError";
+}
+
+/** The Content-Security-Policy header value for one response. */
+export function contentSecurityPolicy({ nonce, imageHosts = [], reportPath }: CspOptions): string {
+  if (!NONCE.test(nonce)) throw new CspError("The nonce must be base64 from createNonce(); create a new one for every response.");
+  for (const host of imageHosts) {
+    if (!HOST.test(host))
+      throw new CspError(`Image host "${host}" is not a plain host name. Use lowercase host names like "cdn.example.com".`);
+  }
+  if (reportPath !== undefined && !/^\/[A-Za-z0-9/_.-]*$/.test(reportPath)) {
+    throw new CspError(`reportPath must be a same-site path of letters, digits, "/", "_", ".", and "-".`);
+  }
+  const directives = [
+    "default-src 'self'",
+    `script-src 'nonce-${nonce}' 'strict-dynamic'`,
+    `style-src 'self' 'nonce-${nonce}'`,
+    ["img-src 'self'", ...imageHosts.map((h) => `https://${h}`)].join(" "),
+    "font-src 'self'",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "frame-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+    "upgrade-insecure-requests",
+  ];
+  if (reportPath) directives.push(`report-uri ${reportPath}`);
+  return directives.join("; ");
+}

@@ -85,28 +85,8 @@ const OTHER: unknown[] = [
 
 /** Exactly the elements and attributes the primitives emit. Anything else is a vector. */
 const ELEMENTS = new Set([
-  "div",
-  "section",
-  "article",
-  "header",
-  "footer",
-  "main",
-  "aside",
-  "nav",
-  "p",
-  "span",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "strong",
-  "em",
-  "small",
-  "img",
-  "a",
-  "button",
+  ...["div", "section", "article", "header", "footer", "main", "aside", "nav", "p", "span", "h1", "h2", "h3", "h4", "h5", "h6"],
+  ...["strong", "em", "small", "img", "a", "button", "ul", "ol", "li", "blockquote", "code", "br"],
 ]);
 const ATTRIBUTES = new Set(["class", "href", "src", "alt", "width", "height", "loading", "decoding", "target", "rel", "type"]);
 const URL_ATTRIBUTES = new Set(["href", "src"]);
@@ -177,6 +157,7 @@ const BASELINE: Record<string, Record<string, unknown>> = {
   image: { src: "/a.jpg", alt: "ok" },
   link: { href: "/ok", text: "ok" },
   button: { label: "ok", href: "/ok" },
+  richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
 };
 
 test("every payload in every prop of every primitive is refused or rendered without a script vector", () => {
@@ -224,6 +205,39 @@ test("URL props accept no payload that reads as script or another site", () => {
       assert.deepEqual(accepted, [], `${def.id}.${prop} accepted a corpus payload`);
     }
   }
+});
+
+/** Hostile structured documents: every payload in every text, href, node-type, and mark position. */
+test("rich text: every payload in every position is refused or rendered without a script vector", () => {
+  const def = (PRIMITIVES as AnyDef[]).find((d) => d.id === "richtext");
+  assert.ok(def);
+  const run = (text: string, href?: string) => ({ type: "text", text, ...(href === undefined ? {} : { marks: [{ type: "link", href }] }) });
+  const docs: unknown[] = [];
+  for (const s of STRINGS) {
+    docs.push({ type: "doc", content: [{ type: "paragraph", content: [run(s)] }] });
+    docs.push({ type: "doc", content: [{ type: "paragraph", content: [run("x", s)] }] });
+    docs.push({ type: "doc", content: [{ type: "heading", level: 2, content: [run(s)] }] });
+    docs.push({ type: "doc", content: [{ type: s, content: [] }] });
+    docs.push({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "x", marks: [{ type: s }] }] }] });
+  }
+  docs.push({ type: "doc", content: [{ type: "html", html: "<script>alert(1)</script>" }] });
+  docs.push({ type: "doc", content: [{ type: "paragraph", content: [], dangerouslySetInnerHTML: { __html: "<b>" } }] });
+  let refused = 0;
+  let rendered = 0;
+  const failures: string[] = [];
+  for (const doc of docs) {
+    const parsed = def.props.strict().safeParse({ doc });
+    if (!parsed.success) {
+      refused++;
+      continue;
+    }
+    rendered++;
+    const found = vectors(renderToStaticMarkup(def.render(parsed.data, {}) as ReactElement));
+    if (found.length) failures.push(`${JSON.stringify(doc).slice(0, 80)} -> ${found.join(", ")}`);
+  }
+  assert.deepEqual(failures, []);
+  assert.ok(refused > 0 && rendered > 0, `both paths exercised: ${refused} refused, ${rendered} rendered`);
+  console.log(`    ${refused} documents refused, ${rendered} rendered and checked`);
 });
 
 console.log(`\n${passed} tests passed`);

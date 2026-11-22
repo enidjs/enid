@@ -45,14 +45,35 @@ const urlSchema = (reasonOf: (v: string) => string | null, what: string) =>
   });
 
 /** https:, mailto:, tel:, a same-site path (/...), or an anchor (#...). */
-export const SafeUrl = urlSchema(unsafeUrlReason, "This URL");
+export const SafeUrl = urlSchema(unsafeUrlReason, "This URL").meta({ enidUrl: "link" });
 
-/** An image source: https: or a same-site path. */
+/** An image source: https: or a same-site path. Hosts are checked against the site's allowlist at render. */
 export const ImageUrl = urlSchema((v) => {
   const reason = unsafeUrlReason(v);
   if (reason) return reason;
   return /^(mailto|tel):/i.test(v) || v.startsWith("#") ? "images load only from https: or a same-site path" : null;
-}, "This image URL");
+}, "This image URL").meta({ enidUrl: "image" });
+
+/** "image" or "link" for a prop declared with ImageUrl or SafeUrl (optional or with a default), else undefined. */
+export function urlKindOf(schema: z.ZodType): "image" | "link" | undefined {
+  let s: z.ZodType = schema;
+  while (s instanceof z.ZodOptional || s instanceof z.ZodDefault || s instanceof z.ZodNullable) s = s.unwrap() as z.ZodType;
+  const kind = (s.meta() as { enidUrl?: unknown } | undefined)?.enidUrl;
+  return kind === "image" || kind === "link" ? kind : undefined;
+}
+
+/** Host names as they appear in an allowlist: lowercase letters, digits, dots, dashes, optional :port. */
+export const HOST = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$/;
+
+/** Why an image URL is outside the allowlist, or null. Same-site paths are always allowed. */
+export function imageHostReason(url: string, allowedHosts: readonly string[]): string | null {
+  if (url.startsWith("/")) return null;
+  const host = /^https:\/\/([^/?#]+)/i.exec(url)?.[1]?.toLowerCase();
+  if (!host) return "it is not an https: URL";
+  return allowedHosts.includes(host)
+    ? null
+    : `its host ${host} is not in the site's image hosts (${allowedHosts.join(", ") || "none"}). Add the host to the site's image hosts, or serve the image from this site.`;
+}
 
 /** Plain text, always rendered as text. There is no HTML prop type (AGENTS.md rule 12). */
 export const PlainText = (max = 10_000) => z.string().max(max);

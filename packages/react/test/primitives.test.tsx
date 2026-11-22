@@ -20,8 +20,8 @@ const test = (name: string, fn: () => void) => {
 const html = (def: ComponentDef<any>, props: Record<string, unknown>, slots: Record<string, unknown> = {}) =>
   renderToStaticMarkup(def.render(def.props.parse(props), slots) as ReactElement);
 
-test("the six primitives register as box@1, button@1, image@1, link@1, stack@1, text@1", () => {
-  assert.deepEqual(createRegistry(PRIMITIVES).refs(), ["box@1", "button@1", "image@1", "link@1", "stack@1", "text@1"]);
+test("the primitives register as box@1, button@1, image@1, link@1, richtext@1, stack@1, text@1", () => {
+  assert.deepEqual(createRegistry(PRIMITIVES).refs(), ["box@1", "button@1", "image@1", "link@1", "richtext@1", "stack@1", "text@1"]);
 });
 
 test("text renders as text, never as HTML", () => {
