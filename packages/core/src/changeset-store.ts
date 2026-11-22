@@ -11,11 +11,13 @@ import type {
   Classification,
   Finding,
   Id,
+  NodeType,
   Operation,
   RiskClass,
   Rung,
   VersionId,
 } from "./contracts";
+import type { JsonObject } from "./graph";
 
 /** Who, without their grants. Grants are looked up fresh through PolicyContextProvider. */
 export interface ActorRef {
@@ -134,4 +136,13 @@ export interface CostEntry {
 export interface CostLedger {
   /** Appends one entry; the ledger is append-only. */
   recordCost(entry: CostEntry): Promise<void>;
+}
+
+/** Reads a whole version, for checks that must see every node (drift, BUILD_PLAN M2-6). */
+export interface GraphScanner {
+  /**
+   * Every node of the given types in a version, in no particular order. Throws if the version is
+   * not in the project.
+   */
+  listNodes(projectId: Id, version: VersionId, types: readonly NodeType[]): Promise<{ id: Id; type: NodeType; data: JsonObject }[]>;
 }

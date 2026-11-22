@@ -4,7 +4,16 @@
  */
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { createRegistry, ImageUrl, RegistryError, SafeUrl, unsafeUrlReason, validateTree } from "./components";
+import {
+  checkAgainstHost,
+  createRegistry,
+  hostManifest,
+  ImageUrl,
+  RegistryError,
+  SafeUrl,
+  unsafeUrlReason,
+  validateTree,
+} from "./components";
 import { defineComponent, type Instance } from "./contracts";
 
 let passed = 0;
@@ -169,6 +178,45 @@ test("invalid props are reported per prop, and nested instances are checked too"
 test("findings are capped at 50", () => {
   const many = Array.from({ length: 200 }, (_, i) => inst(`i${i}`, "nope@1"));
   assert.equal(validateTree(registry, { main: many }).length, 50);
+});
+
+/* ---------------- drift (M2-6, T-33, A2.6) ---------------- */
+
+test("the host manifest lists every registered component version", () => {
+  assert.deepEqual(hostManifest(registry).components, ["marketing.card@1", "marketing.card@2", "plain@1"]);
+});
+
+test("a version that references a component this host lacks fails the whole-version check", () => {
+  const page = (id: string, main: Instance[]) => ({ id, type: "page" as const, data: { slots: { main } } as never });
+  const nodes = [
+    page("home", [inst("c1", "marketing.card@1", { title: "Hi" })]),
+    page("about", [inst("c2", "marketing.card@2", { title: "x" }, { body: [inst("gone", "marketing.carousel@1")] })]),
+    { id: "lib.hero", type: "component" as const, data: { slots: { root: [inst("old", "marketing.card@3", { title: "x" })] } } as never },
+    { id: "route:/", type: "route" as const, data: { page: "home", slots: { main: [inst("ignored", "nope@1")] } } as never },
+  ];
+  const findings = checkAgainstHost(registry, nodes);
+  assert.deepEqual(
+    findings.map((f) => [f.nodeId, f.instanceId, f.code]),
+    [
+      ["about", "gone", "component.unknown"],
+      ["lib.hero", "old", "component.unknown"],
+    ],
+    "every page and composite component is checked, nested instances too; other node types are not trees",
+  );
+  assert.match(findings[1]?.message ?? "", /Use marketing\.card@1 or marketing\.card@2/);
+  assert.deepEqual(checkAgainstHost(registry, nodes.slice(0, 1)), []);
+  assert.deepEqual(checkAgainstHost(registry, []), []);
+});
+
+test("props that no longer validate against this host's schema are drift too, and findings stay capped", () => {
+  const page = { id: "home", type: "page" as const, data: { slots: { main: [inst("c1", "marketing.card@1", { title: 5 })] } } as never };
+  assert.equal(checkAgainstHost(registry, [page])[0]?.code, "prop.invalid");
+  const many = Array.from({ length: 5 }, (_, n) => ({
+    id: `p${n}`,
+    type: "page" as const,
+    data: { slots: { main: Array.from({ length: 20 }, (_, i) => inst(`i${i}`, "nope@1")) } } as never,
+  }));
+  assert.equal(checkAgainstHost(registry, many).length, 50);
 });
 
 console.log(`\n${passed} tests passed`);

@@ -1,8 +1,10 @@
 /**
- * Version history and rollback (BUILD_PLAN M1-9; T-17; A1.2).
+ * Version history and rollback (BUILD_PLAN M1-9; T-17; A1.2), and the drift check (M2-6; T-33; A2.6).
  * Run: tsx test/history.test.ts
  */
 import assert from "node:assert/strict";
+import { z } from "zod";
+import { createRegistry, defineComponent } from "@enid/core";
 import { ChangeSetError, PolicyDeniedError, versionService } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
@@ -14,6 +16,8 @@ const test = async (name: string, fn: () => Promise<void>) => {
 };
 
 const P = "site";
+const box = defineComponent({ id: "box", version: 1, props: z.object({}), slots: ["children"], render: () => null });
+const carousel = defineComponent({ id: "carousel", version: 1, props: z.object({ speed: z.number() }), render: () => null });
 async function world() {
   const store = new MemoryStore();
   const dir = new Directory();
@@ -34,8 +38,9 @@ async function world() {
   const v1 = await commit(v0, "cs1", "One", "first page");
   const v2 = await commit(v1, "cs2", "Two", "new headline");
   store.envs.set(`${P}:production`, v2);
-  const svc = versionService({ storage: store, history: store, policy: dir });
-  return { store, dir, svc, owner, editor, system, v0, v1, v2 };
+  const registry = createRegistry([box]);
+  const svc = versionService({ storage: store, history: store, policy: dir, registry });
+  return { store, dir, svc, owner, editor, system, v0, v1, v2, registry };
 }
 const title = (w: Awaited<ReturnType<typeof world>>) => (w.store.live(P).get("home")?.data as { title?: string } | undefined)?.title;
 
@@ -107,6 +112,58 @@ await test("a pointer that keeps moving makes rollback report busy instead of ov
     (e: Error) => e instanceof ChangeSetError && e.code === "rollback.busy",
   );
   assert.equal(w.store.audit.at(-1)?.reason, "busy");
+});
+
+/** A version with a promo page that uses carousel@1, which the world's host does not provide. */
+async function drifted(w: Awaited<ReturnType<typeof world>>) {
+  w.store.sets.set("cs3", { id: "cs3", intent: "add a carousel" } as never);
+  const main = [
+    { id: "b", component: "box@1", props: {}, slots: { children: [{ id: "c", component: "carousel@1", props: { speed: 2 } }] } },
+  ];
+  return w.store.commit(P, w.v2, "cs3", [{ op: "createNode", nodeId: "promo", type: "page", data: { slots: { main } } } as never]);
+}
+
+await test("A2.6: check reports a version that references a component this host lacks", async () => {
+  const w = await world();
+  const v3 = await drifted(w);
+  const live = await w.svc.check(P, { env: "production" }, w.editor);
+  assert.deepEqual([live.version, live.ok, live.findings, live.host], [w.v2, true, [], { components: ["box@1"] }]);
+  const bad = await w.svc.check(P, { version: v3 }, w.editor);
+  assert.equal(bad.ok, false);
+  assert.deepEqual(
+    bad.findings.map((f) => [f.nodeId, f.instanceId, f.code]),
+    [["promo", "c", "component.unknown"]],
+  );
+  assert.match(bad.findings[0]?.message ?? "", /"carousel@1", which is not registered/);
+  await assert.rejects(w.svc.check(P, { version: v3 }, { type: "user", id: "stranger" }), PolicyDeniedError);
+  await assert.rejects(
+    w.svc.check(P, { version: "no-such-version" }, w.owner),
+    (e: Error) => e instanceof ChangeSetError && e.code === "version.missing",
+  );
+  await assert.rejects(
+    w.svc.check(P, { env: "staging" }, w.owner).then(() => w.svc.check("other", { env: "production" }, w.owner)),
+    (e: Error) => e instanceof ChangeSetError && /Nothing is published/.test(e.message),
+  );
+});
+
+await test("A2.6: rollback refuses a version that does not validate against this host, before serving it", async () => {
+  const w = await world();
+  const v3 = await drifted(w);
+  await assert.rejects(
+    w.svc.rollback(P, "production", v3, w.owner),
+    (e: Error) =>
+      e instanceof ChangeSetError &&
+      e.code === "version.drift" &&
+      /does not validate against this deployment \(1 finding\)/.test(e.message) &&
+      /Deploy a host that provides these components/.test(e.message),
+  );
+  assert.equal(w.store.envs.get(`${P}:production`), w.v2, "production is unchanged");
+  assert.deepEqual([w.store.audit.at(-1)?.decision, w.store.audit.at(-1)?.reason], ["deny", "drift"]);
+  await assert.rejects(w.svc.rollback(P, "production", v3, w.editor), PolicyDeniedError, "authorization comes before the check");
+
+  // The same version rolls back once a host that provides carousel@1 is deployed.
+  const upgraded = versionService({ storage: w.store, history: w.store, policy: w.dir, registry: createRegistry([box, carousel]) });
+  assert.equal((await upgraded.rollback(P, "production", v3, w.owner)).to, v3);
 });
 
 console.log(`\n${passed} tests passed`);

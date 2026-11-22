@@ -12,6 +12,9 @@ import {
   type ChangeSetStatus,
   type ChangeSetStore,
   type ChangeSetUpdate,
+  type GraphScanner,
+  type JsonObject,
+  type NodeType,
   type Graph,
   type Id,
   type NewChangeSet,
@@ -29,7 +32,7 @@ interface Version {
   seq: number;
 }
 
-export class MemoryStore implements StorageAdapter, ChangeSetStore {
+export class MemoryStore implements StorageAdapter, ChangeSetStore, GraphScanner {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
   readonly sets = new Map<Id, ChangeSetRecord>();
@@ -61,6 +64,12 @@ export class MemoryStore implements StorageAdapter, ChangeSetStore {
   async readNode(project: Id, version: VersionId, nodeId: Id) {
     const n = this.version(project, version).graph.get(nodeId);
     return n ? { type: n.type, data: n.data } : null;
+  }
+
+  async listNodes(project: Id, version: VersionId, types: readonly NodeType[]) {
+    return [...this.version(project, version).graph.entries()]
+      .filter(([, n]) => types.includes(n.type))
+      .map(([id, n]) => ({ id, type: n.type, data: structuredClone(n.data) as JsonObject }));
   }
 
   async commit(project: Id, base: VersionId, changeSetId: Id, ops: Operation[]) {

@@ -6,6 +6,7 @@
  *
  * /xss/<n> pages carry every XSS corpus payload the platform accepts, in every prop of every
  * primitive and in rich text, for the in-browser run that counts script executions (A1.5).
+ * v-drift references a component this host does not provide, for the drift checks (A2.6).
  */
 import { z } from "zod";
 import {
@@ -162,6 +163,16 @@ function seed(): MemoryStore {
     changeSetId: null,
     seq: -1,
   });
+  // Drift (A2.6): a version whose page uses a component this deployment does not provide.
+  store.versions.set("v-drift", {
+    project: PROJECT,
+    graph: build({
+      home: { type: "page", data: { slots: { main: [box("c", "carousel@1", { speed: 2 })] } } },
+      "route:/": route("home"),
+    }),
+    changeSetId: null,
+    seq: -1.5,
+  });
   store.envs.set(`${PROJECT}:production`, "v-published");
   return store;
 }
@@ -219,7 +230,7 @@ export const site = createEnidSite({
       return id && role ? { actor: { type: "user", id, role } } : null;
     },
   },
-  versions: versionService({ storage: store, history: store, policy }),
+  versions: versionService({ storage: store, history: store, policy, registry }),
   actions: {
     runner: actionRunner({
       projectId: PROJECT,

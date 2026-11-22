@@ -31,6 +31,7 @@ import {
   type ChangeSetStatus,
   type ChangeSetStore,
   type ChangeSetUpdate,
+  type GraphScanner,
   type NewChangeSet,
   type StorageAdapter,
   type VersionEntry,
@@ -114,7 +115,7 @@ const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   createdAt: r.created_at,
 });
 
-export interface PostgresStorageAdapter extends StorageAdapter, ChangeSetStore, VersionHistory, CostLedger {
+export interface PostgresStorageAdapter extends StorageAdapter, ChangeSetStore, VersionHistory, CostLedger, GraphScanner {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -338,6 +339,32 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
           ],
         ),
       );
+    },
+
+    /* ---------- GraphScanner ---------- */
+
+    async listNodes(projectId, version, types) {
+      const project = uuid("projectId", projectId);
+      const v = uuid("version", version);
+      return run(async (tx) => {
+        const revs = Object.values(await manifestOf(tx, project, v));
+        if (!revs.length || !types.length) return [];
+        const found = (
+          await tx.query<{ n: number }>(`select count(*)::int as n from node_revs where id = any($1::uuid[]) and project_id = $2`, [
+            revs,
+            project,
+          ])
+        ).rows[0]?.n;
+        if (found !== revs.length)
+          throw new StorageError(
+            `Version ${v} lists ${revs.length} node revisions but ${found ?? 0} exist. Restore the version from backup.`,
+          );
+        const rows = await tx.query<{ node_id: string; type: NodeType; data: JsonObject }>(
+          `select node_id, type, data from node_revs where id = any($1::uuid[]) and project_id = $2 and type = any($3::text[])`,
+          [revs, project, [...new Set(types)]],
+        );
+        return rows.rows.map((r) => ({ id: r.node_id, type: r.type, data: r.data }));
+      });
     },
 
     /* ---------- VersionHistory ---------- */

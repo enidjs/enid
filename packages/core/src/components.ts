@@ -7,9 +7,13 @@
  * - SafeUrl is the URL prop type: https:, mailto:, tel:, a same-site path, or an anchor. Nothing a
  *   browser would run as script (javascript:, data:, vbscript:) or read as another site (//host,
  *   /\host) gets through. PlainText is the text prop type; there is no HTML prop type.
+ * - Drift (BUILD_PLAN M2-6; threat T-33): the host declares what it provides (hostManifest), and
+ *   checkAgainstHost checks a whole version against it, so a graph that references a component
+ *   the deployment does not have fails validation, not rendering.
  */
 import { z } from "zod";
-import type { ComponentDef, Finding, Instance } from "./contracts";
+import type { ComponentDef, Finding, Id, Instance, NodeType } from "./contracts";
+import { TREE_FIELD, TREE_TYPES, type JsonObject } from "./graph";
 
 /* ------------------------------------------------------------------------------------------ */
 /* Prop types                                                                                 */
@@ -191,5 +195,43 @@ export function validateTree(
     }
   };
   for (const list of Object.values(slots ?? {})) visit(list);
+  return findings;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Drift                                                                                      */
+/* ------------------------------------------------------------------------------------------ */
+
+/** What this deployment provides, declared by the host (SPEC §4, "Git and the graph"). */
+export interface HostManifest {
+  /** Every registered "id@version", sorted. */
+  components: string[];
+}
+
+export const hostManifest = (registry: Registry): HostManifest => ({ components: registry.refs() });
+
+/** One node of a version, as a whole-version check reads it. */
+export interface ScannedNode {
+  id: Id;
+  type: NodeType;
+  data: JsonObject;
+}
+
+/**
+ * Checks every component tree in a version (every page and composite component node) against
+ * this host's registry: each referenced component exists here, and its props and slots still
+ * validate. Run before a version is served by this deployment for the first time: rollback,
+ * preview, and the deploy check. At most 50 findings.
+ */
+export function checkAgainstHost(registry: Registry, nodes: readonly ScannedNode[]): Finding[] {
+  const findings: Finding[] = [];
+  for (const node of [...nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    if (!TREE_TYPES.has(node.type)) continue;
+    const slots = node.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined;
+    for (const f of validateTree(registry, slots, node.id)) {
+      if (findings.length >= MAX_FINDINGS) return findings;
+      findings.push(f);
+    }
+  }
   return findings;
 }

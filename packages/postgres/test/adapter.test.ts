@@ -4,6 +4,7 @@
  *   ENID_TEST_DB=postgres tsx test/adapter.test.ts   (see harness.mjs)
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { classify, conflicts, type Instance, type NodeType, type Operation } from "@enid/core";
 import { CommitRefusedError, connectAsApp, migrate, postgresAdapter, StorageError, verifyAudit } from "../src/index";
 import { openTestDb } from "./harness.mjs";
@@ -87,6 +88,17 @@ try {
   assert.equal(await store.readNode(pA, v1, "nope"), null);
   assert.equal(await store.getPublishedVersion(pA, "production"), v0, "commit does not publish");
   ok("commit writes a new version from the base and leaves the base untouched; it does not publish");
+
+  const pages = await store.listNodes(pA, v1, ["page", "component"]);
+  assert.deepEqual(
+    pages.map((n) => [n.id, n.type, (n.data as { title?: string }).title]),
+    [["home", "page", "Home"]],
+  );
+  assert.deepEqual((await store.listNodes(pA, v1, ["page", "theme"])).map((n) => n.id).sort(), ["home", "theme"]);
+  assert.deepEqual(await store.listNodes(pA, v0, ["page"]), [], "the empty first version has no nodes");
+  assert.deepEqual(await store.listNodes(pA, v1, []), []);
+  await assert.rejects(store.listNodes(pA, randomUUID(), ["page"]), /is not in project/);
+  ok("listNodes returns every node of the given types in a version (the drift check's whole-version read)");
 
   const revsBefore = await count(`node_revs where project_id = $1`, [pA]);
   const cs2 = await propose(v1, [{ op: "setField", nodeId: "home", path: ["title"], value: "Welcome" }]);
@@ -174,6 +186,7 @@ try {
   await assert.rejects(storeB.commit(pA, v2, csX.id, []), /is not in project/);
   await assert.rejects(storeB.publish(pA, "production", v1, v2), /has no production environment/);
   await assert.rejects(storeB.changeSetsSince(pA, v2), /is not in project/);
+  await assert.rejects(storeB.listNodes(pA, v2, ["page"]), /is not in project/);
   await assert.rejects(storeB.bootstrap(pA), /was not found/);
   const vB0 = await storeB.bootstrap(pB);
   const current = await store.getPublishedVersion(pA, "production");

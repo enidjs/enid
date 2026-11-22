@@ -125,6 +125,34 @@ try {
     `the preview cookie is cleared: ${JSON.stringify(cleared)}`,
   );
   ok("in preview the whole request reads the draft version, noindex; others still see the published one; exit clears it");
+
+  /* Drift (M2-6, A2.6): v-drift uses carousel@1, which this deployment does not provide. */
+  assert.equal((await get("/_enid/check")).status, 401, "check needs a session");
+  const live = await get("/_enid/check", { "x-test-user": "viewer" });
+  assert.equal(live.status, 200);
+  const liveBody = await live.json();
+  assert.deepEqual([liveBody.version, liveBody.ok, liveBody.findings], ["v-published", true, []]);
+  assert.ok(liveBody.host.components.includes("text@1"), "the host manifest lists the registered components");
+  const drift = await (await get("/_enid/check?version=v-drift", { "x-test-user": "viewer" })).json();
+  assert.equal(drift.ok, false);
+  assert.deepEqual(
+    drift.findings.map((f) => [f.nodeId, f.instanceId, f.code]),
+    [["home", "c", "component.unknown"]],
+  );
+  assert.equal((await get("/_enid/check?version=v-nope", { "x-test-user": "viewer" })).status, 404);
+  assert.equal((await get("/_enid/check?version=", { "x-test-user": "viewer" })).status, 400);
+  const driftPreview = await get("/_enid/preview?version=v-drift&path=/", who);
+  assert.equal(driftPreview.status, 409, "preview refuses a version that does not validate here");
+  assert.equal((await driftPreview.json()).findings[0]?.code, "component.unknown");
+  const driftRollback = await fetch(`${base}/_enid/rollback`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-test-user": "owner" },
+    body: JSON.stringify({ version: "v-drift", env: "production" }),
+  });
+  assert.equal(driftRollback.status, 409);
+  assert.equal((await driftRollback.json()).code, "version.drift");
+  assert.match(await (await get("/")).text(), /Welcome to Enid/, "production still serves the published version");
+  ok("A2.6: a version referencing a missing component fails the check, preview, and rollback; it is never rendered");
 } finally {
   server.kill("SIGTERM");
   // Leave no build output behind for linters and formatters to trip over.

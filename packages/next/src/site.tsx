@@ -13,8 +13,12 @@
  * Deny by default: without authorizePreview or auth, every preview request is refused; with auth,
  * a signed-in owner, admin, or editor may preview.
  *
- * History and rollback. GET /_enid/versions and POST /_enid/rollback {"version", "env"} for
- * signed-in callers, through the version service (decide() for graph.read and rollback).
+ * Preview refuses a version that does not validate against this deployment's registry (drift,
+ * BUILD_PLAN M2-6), so a missing component is reported at validation, not as a failed render.
+ *
+ * History, check, and rollback. GET /_enid/versions, GET /_enid/check[?version=<id>], and
+ * POST /_enid/rollback {"version", "env"} for signed-in callers, through the version service
+ * (decide() for graph.read and rollback). Rollback refuses a version that fails the check.
  *
  * Actions. POST /_enid/actions/<id> runs an action through the shared runner (validation, decide(),
  * idempotency, audit); see @enid/server actions.ts.
@@ -27,7 +31,15 @@ import { cookies, draftMode } from "next/headers";
 import { notFound } from "next/navigation";
 import { after, connection } from "next/server";
 import { revalidateTag } from "next/cache";
-import { VersionId, type AuthAdapter, type Registry, type StorageAdapter } from "@enid/core";
+import {
+  checkAgainstHost,
+  TREE_TYPES,
+  VersionId,
+  type AuthAdapter,
+  type GraphScanner,
+  type Registry,
+  type StorageAdapter,
+} from "@enid/core";
 import { compileTree, renderPlan, type Plan, type SitePolicy } from "@enid/react";
 import {
   actionRouter,
@@ -45,10 +57,13 @@ export const PREVIEW_COOKIE = "enid_preview_version";
 const SLOT_ORDER = ["header", "main", "footer"];
 const PLAN_CACHE_LIMIT = 500;
 
+/** Storage the site reads: versions and nodes, and whole versions for the drift check. */
+export type SiteStorage = StorageAdapter & GraphScanner;
+
 export interface EnidSiteConfig {
   projectId: string;
   /** The project's storage, or a function returning it (for lazy connection). */
-  storage: StorageAdapter | (() => StorageAdapter | Promise<StorageAdapter>);
+  storage: SiteStorage | (() => SiteStorage | Promise<SiteStorage>);
   registry: Registry;
   policy: SitePolicy;
   /** The environment this deployment serves. Default "production". */
@@ -151,6 +166,23 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
     }
 
+    if (route === "check") {
+      const session = config.versions ? await config.auth?.authenticate(request) : null;
+      if (!config.versions || !session)
+        return json(session === null && config.versions ? 401 : 404, { error: "Sign in to check a version." });
+      const asked = url.searchParams.get("version");
+      const version = asked === null ? null : VersionId.safeParse(asked);
+      if (version && !version.success)
+        return json(400, { error: "Pass ?version=<version id>, or nothing to check the published version." });
+      try {
+        return json(200, await config.versions.check(config.projectId, version ? { version: version.data } : { env }, session.actor));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return json(403, { error: e.message, reason: e.reason });
+        if (e instanceof ChangeSetError) return json(404, { error: e.message });
+        throw e;
+      }
+    }
+
     if (route === "preview") {
       if (!mayPreview || !(await mayPreview(request))) {
         return json(403, { error: "Preview needs an authorized session. Sign in with a role that may preview, then open the link again." });
@@ -158,10 +190,18 @@ export function createEnidSite(config: EnidSiteConfig) {
       const version = VersionId.safeParse(url.searchParams.get("version"));
       const target = normalizePath(url.searchParams.get("path") ?? "/");
       if (!version.success || !target) return json(400, { error: "Pass ?version=<version id>&path=/<page path>." });
+      let nodes;
       try {
-        await (await getStorage()).readNode(config.projectId, version.data, "route:/");
+        nodes = await (await getStorage()).listNodes(config.projectId, version.data, [...TREE_TYPES]);
       } catch {
         return json(404, { error: `Version ${version.data} is not in this project.` });
+      }
+      const findings = checkAgainstHost(config.registry, nodes);
+      if (findings.length) {
+        return json(409, {
+          error: `Version ${version.data} does not validate against this deployment. Deploy a host that provides its components, or preview another version.`,
+          findings,
+        });
       }
       (await draftMode()).enable();
       // Through Next's cookie store: it rewrites raw Set-Cookie headers on Route Handler responses.
@@ -205,7 +245,8 @@ export function createEnidSite(config: EnidSiteConfig) {
         return json(200, await config.versions.rollback(config.projectId, env, body.version, session.actor));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return json(403, { error: e.message, reason: e.reason });
-        if (e instanceof ChangeSetError) return json(e.code === "rollback.busy" ? 409 : 400, { error: e.message });
+        if (e instanceof ChangeSetError)
+          return json(e.code === "rollback.busy" || e.code === "version.drift" ? 409 : 400, { error: e.message, code: e.code });
         throw e;
       }
     }

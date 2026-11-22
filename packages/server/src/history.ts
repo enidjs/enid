@@ -5,13 +5,25 @@
  * environment, retried if the pointer moves underneath. decide() must allow "rollback" for the
  * caller's current grants; while a project is frozen only the system may roll back. Every
  * attempt is audited, and the time it took is returned.
+ *
+ * Drift (BUILD_PLAN M2-6; threat T-33; acceptance A2.6). check() validates a whole version against
+ * this deployment's registry. Rollback runs the same check on the target first: a version that
+ * references a component this host no longer provides is refused at validation, before it is
+ * served, instead of failing when a page renders.
  */
 import {
+  checkAgainstHost,
   decide,
+  hostManifest,
+  TREE_TYPES,
   type ActorRef,
   type Classification,
+  type Finding,
+  type GraphScanner,
+  type HostManifest,
   type Id,
   type PolicyContextProvider,
+  type Registry,
   type StorageAdapter,
   type VersionEntry,
   type VersionHistory,
@@ -23,8 +35,11 @@ const NO_CLASSIFICATION: Classification = { rung: 0, riskClass: "content", destr
 const ENVIRONMENTS: Environment[] = ["production", "staging"];
 
 export interface VersionServiceDeps {
-  storage: StorageAdapter;
+  /** Storage that can also read a whole version, for the drift check. */
+  storage: StorageAdapter & GraphScanner;
   history: VersionHistory;
+  /** What this deployment provides. Versions are checked against it before they are served. */
+  registry: Registry;
   policy: PolicyContextProvider;
   now?: () => Date;
 }
@@ -34,8 +49,27 @@ export interface HistoryEntry extends VersionEntry {
   liveIn: Environment[];
 }
 
+/** The result of checking a version against this deployment (GET /_enid/check, enid check --json). */
+export interface CheckResult {
+  version: VersionId;
+  ok: boolean;
+  findings: Finding[];
+  host: HostManifest;
+}
+
 export function versionService(deps: VersionServiceDeps) {
   const now = deps.now ?? (() => new Date());
+
+  /** Every component tree in the version, checked against this host. Throws if the version is not in the project. */
+  async function drift(projectId: Id, version: VersionId): Promise<Finding[]> {
+    let nodes;
+    try {
+      nodes = await deps.storage.listNodes(projectId, version, [...TREE_TYPES]);
+    } catch {
+      throw new ChangeSetError("version.missing", `Version ${version} is not in project ${projectId}. Pick one from the version history.`);
+    }
+    return checkAgainstHost(deps.registry, nodes);
+  }
 
   async function authorize(projectId: Id, by: ActorRef, capability: "graph.read" | "rollback") {
     const ctx = await deps.policy.policyContext(projectId, by, NO_CLASSIFICATION);
@@ -55,6 +89,20 @@ export function versionService(deps: VersionServiceDeps) {
       }
       const entries = await deps.history.listVersions(projectId, Math.min(Math.max(limit, 1), 200));
       return entries.map((e) => ({ ...e, liveIn: live.get(e.id) ?? [] }));
+    },
+
+    /**
+     * Checks a version (or the one an environment serves) against this deployment's components.
+     * Needs graph.read. ok is false when the version references something this host lacks.
+     */
+    async check(projectId: Id, target: { version: VersionId } | { env: Environment }, by: ActorRef): Promise<CheckResult> {
+      const { d } = await authorize(projectId, by, "graph.read");
+      if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
+      const version = "version" in target ? target.version : await deps.storage.getPublishedVersion(projectId, target.env);
+      if (!version)
+        throw new ChangeSetError("version.missing", `Nothing is published to ${"env" in target ? target.env : "that environment"} yet.`);
+      const findings = await drift(projectId, version);
+      return { version, ok: findings.length === 0, findings, host: hostManifest(deps.registry) };
     },
 
     /** Points env at an earlier version. Needs rollback; a frozen project allows only the system. */
@@ -81,10 +129,17 @@ export function versionService(deps: VersionServiceDeps) {
         await audit("deny", d.reason);
         throw new PolicyDeniedError(d.reason);
       }
-      try {
-        await deps.storage.readNode(projectId, to, "route:/");
-      } catch {
-        throw new ChangeSetError("version.missing", `Version ${to} is not in project ${projectId}. Pick one from the version history.`);
+      const findings = await drift(projectId, to);
+      if (findings.length) {
+        await audit("deny", "drift", { versionId: to });
+        const shown = findings
+          .slice(0, 3)
+          .map((f) => `${f.nodeId ?? "?"}: ${f.message}`)
+          .join(" ");
+        throw new ChangeSetError(
+          "version.drift",
+          `Version ${to} does not validate against this deployment (${findings.length} finding${findings.length === 1 ? "" : "s"}). ${shown} Deploy a host that provides these components, or roll back to a version that passes GET /_enid/check?version=<id>.`,
+        );
       }
       for (let attempt = 0; attempt < 3; attempt++) {
         const from = await deps.storage.getPublishedVersion(projectId, env);

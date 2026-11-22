@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { CAPABILITIES, decide, defineAction, type ActorRef, type Capability, type PolicyContext } from "@enid/core";
+import { CAPABILITIES, createRegistry, decide, defineAction, type ActorRef, type Capability, type PolicyContext } from "@enid/core";
 import { actionRunner, memoryIdempotencyStore, PolicyDeniedError, versionService } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
@@ -35,7 +35,7 @@ const runner = actionRunner({ projectId: P, actions, policy: dir, idempotency: m
 
 const store = new MemoryStore();
 const v0 = store.bootstrap(P);
-const versions = versionService({ storage: store, history: store, policy: dir });
+const versions = versionService({ storage: store, history: store, policy: dir, registry: createRegistry([]) });
 const expected = async (ref: ActorRef, capability: Capability, frozen = false) => {
   const ctx = await dir.policyContext(P, ref);
   return ctx ? decide({ ...ctx, capability, projectFrozen: frozen }).decision === "allow" : false;
@@ -61,7 +61,12 @@ for (const frozen of [false, true]) {
       (e) => (e instanceof PolicyDeniedError ? false : Promise.reject(e)),
     );
     assert.equal(rollback, await expected(ref, "rollback", frozen), `${ref.type}:${ref.id} rolling back (frozen: ${frozen})`);
-    cells += 2;
+    const check = await versions.check(P, { env: "production" }, ref).then(
+      () => true,
+      (e) => (e instanceof PolicyDeniedError ? false : Promise.reject(e)),
+    );
+    assert.equal(check, await expected(ref, "graph.read", frozen), `${ref.type}:${ref.id} checking a version (frozen: ${frozen})`);
+    cells += 3;
   }
 }
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);

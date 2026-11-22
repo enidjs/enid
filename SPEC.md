@@ -144,7 +144,8 @@ Mounted by the adapter under one prefix:
 | `POST /_enid/forms/:id` | Form submission | Visitors |
 | `/_enid/api/graph/*` | `inspect`, `query`, `diff` | Owner session or scoped token |
 | `/_enid/api/change-sets/*` | `propose`, `validate`, `approve`, `reject`, `publish` | Owner session or scoped token |
-| `POST /_enid/api/rollback` | Roll back to a version | Owner session or scoped token |
+| `POST /_enid/api/rollback` | Roll back to a version; refused if the version fails the check | Owner session or scoped token |
+| `GET /_enid/api/check` | Check a version against this deployment's components (drift); `enid check --json` | Owner session or scoped token |
 | `POST /_enid/api/actions/:id` | Call an action | Owner session or scoped token |
 | `/_enid/preview/:changeSetId/*` | Preview render; `noindex`; authenticated | Owner |
 | `/_enid/mcp` | Operator MCP server: full action set under policy | Authenticated operator |
