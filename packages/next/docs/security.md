@@ -1,0 +1,41 @@
+# Security
+
+## Operator tokens
+
+The CLI and agents authenticate with operator tokens.
+
+- A token belongs to one project and one deployment (its audience is the site's address), acts for one user, and carries **scopes**: capabilities that are a subset of what that user may do when it is minted.
+- It lasts 1 hour by default and at most 24 hours. Only a hash is stored; the token is shown once.
+- On every request, the token's user's **current** grants are narrowed to its scopes. If the user loses a capability, the token loses it too. A token never counts as a fresh sign-in, so it cannot do anything that needs step-up.
+- A token cannot mint another token.
+- Revoking it (`POST /_enid/api/tokens/revoke`) stops it at once, including change sets proposed with it that are not yet published.
+- Send it only as `Authorization: Bearer <token>`. Never put it in a URL, a file in git, or a log.
+
+Mint one while signed in with `POST /_enid/api/tokens` and `{"scopes": ["graph.read", "pages.write", "publish"]}`, or on a dev site with `enid token --dev-user owner`.
+
+## Capabilities
+
+`graph.read`, `pages.write`, `data.read`, `data.write`, `leads.read`, `logic.write`, `components.write`, `modules.write`, `publish`, `rollback`, `analytics.read`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`. Roles grant them as listed in [Concepts](concepts.md). Nothing new is granted to anything by default.
+
+## Step-up
+
+Owners and admins must have signed in recently (step-up) for changes at rung 3 and above, security-class changes, and unfreezing. A refusal says `step_up_required` and may carry `stepUp`, the address to sign in again. Your auth adapter decides what counts as recent.
+
+## Freeze
+
+`enid freeze` (or `POST /_enid/api/freeze` with `{"frozen": true}`) makes the project refuse every write, on every surface, at once; the site keeps serving. Freezing needs `policy.manage` and no step-up, so it is fast in an emergency. Unfreezing needs step-up.
+
+## Cross-site requests
+
+Every `POST` under `/_enid` from a browser must come from the site's own pages: `Sec-Fetch-Site` must be `same-origin` when sent, `Origin` must be the site, and a request that carries cookies must echo the per-session token from the `__Host-enid-csrf` cookie in the `X-Enid-CSRF` header. Requests without browser markers (the CLI, MCP clients) carry no cookies and authenticate with tokens instead. If other origins of yours call these routes from a browser, list them in `allowedOrigins`.
+
+## Content-Security-Policy
+
+Enid's proxy (`proxy.ts`, from `enidProxy`) sets a fresh nonce per request and a strict Content-Security-Policy, and issues the per-session token cookie. `create-enid-app` adds it; `enid init` adds it to an existing app only with `--with-proxy`, because the policy blocks inline scripts the app's own pages may use. Without it, Enid's pages still render safely (there is no HTML in the graph), and the CLI and MCP still work.
+
+## What never to do
+
+- Do not put HTML or scripts in the graph, or render graph data with `dangerouslySetInnerHTML`.
+- Do not change the published site except through change sets.
+- Do not read a token from a URL, or log one.
+- Do not use the dev store or development sign-in in production; both refuse to run there.

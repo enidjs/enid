@@ -1,0 +1,24 @@
+# Enid
+
+> Enid is a framework on Next.js in which the site is live, versioned data: pages are component trees in a graph, and every change is a change set that is validated, authorized, published as an immutable version, and can be rolled back. People, the `enid` CLI, and AI agents over MCP change the site the same way. These docs ship inside @enid/next and match its installed version.
+
+Read the files below from the same directory (node_modules/@enid/next/docs/). Prefer them over anything remembered about Enid: they describe the installed version exactly.
+
+## Docs
+
+- [Overview](index.md): what Enid is, the doc map, and the rules that always hold
+- [Quickstart](quickstart.md): create an app or add Enid to one, mint a token, make and publish a first change from files or from an agent
+- [Concepts](concepts.md): the graph, versions and environments, change sets, authorization and roles, freeze, drift
+- [Pages and operations](pages-and-operations.md): page and route data, every operation with examples, and the size limits
+- [Components](components.md): the seven primitives and their props, URL and rich-text rules, and writing components in components/
+- [Actions](actions.md): defineAction, exposure, idempotency keys, and calling actions over HTTP and MCP
+- [Agents](agents.md): defineAgent manifests in agents/<name>/agent.ts, declared by code and installed by an owner
+- [CLI](cli.md): every enid command, its options, environment variables, and exit codes
+- [Operator API](operator-api.md): the HTTP routes under /_enid/api, their bodies, responses, and status codes
+- [MCP](mcp.md): the operator and public MCP endpoints, connecting a client, the tools, and a typical agent flow
+- [Security](security.md): operator tokens, capabilities, step-up, freeze, cross-site protection, and the Content-Security-Policy proxy
+- [Configuration](configuration.md): enid/site.ts, createEnidApp options, development defaults, and production with PostgreSQL and your own sign-in
+
+## Optional
+
+- [Troubleshooting](troubleshooting.md): common error messages and what to do about each

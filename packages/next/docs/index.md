@@ -1,0 +1,34 @@
+# Enid
+
+Enid is a framework on Next.js in which the site is live, versioned data. Pages are trees of components stored in a graph. Every change is a **change set**: proposed, validated, authorized, and published as a new immutable version, with one-step rollback. People, the `enid` CLI, and AI agents (over MCP) all change the site the same way, under the same rules.
+
+These docs ship inside the `@enid/next` package, so they always match the version you installed. Read them from `node_modules/@enid/next/docs/`; `enid docs` prints the path.
+
+## Start here
+
+- [Quickstart](quickstart.md): a new app, or Enid in an existing Next.js app, and your first change.
+- [Concepts](concepts.md): the graph, versions, change sets, authorization, freeze, drift.
+
+## Build
+
+- [Pages and operations](pages-and-operations.md): what a page is, and every operation that changes one.
+- [Components](components.md): the primitives, and your own components in `components/`.
+- [Actions](actions.md): typed, permissioned functions in `actions/`.
+- [Agents](agents.md): declaring agents in `agents/<name>/agent.ts`.
+- [Configuration](configuration.md): `createEnidApp`, production storage and sign-in.
+
+## Operate
+
+- [CLI](cli.md): every `enid` command.
+- [Operator API](operator-api.md): the HTTP routes under `/_enid/api`.
+- [MCP](mcp.md): connecting agents to the operator and public endpoints.
+- [Security](security.md): tokens, roles, step-up, freeze, cross-site protection.
+- [Troubleshooting](troubleshooting.md): common errors and what to do.
+
+## Rules that always hold
+
+1. Every change to the site is a change set. Nothing writes the published graph directly.
+2. Authorization is decided by the platform for every request, from the caller's current grants. A change's risk is computed from what it touches, never supplied by the caller.
+3. There is no HTML in the graph. Text is text; rich text is a structured document; URLs are checked.
+4. A frozen project refuses every write.
+5. Errors say what to change. Read them; they are meant for you.

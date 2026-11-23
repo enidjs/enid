@@ -96,6 +96,7 @@ try {
     assert.deepEqual(edited, [".gitignore", "next.config.mjs", "package.json"]);
     assert.deepEqual(report.changed.sort(), [".gitignore", "next.config.mjs", "package.json"]);
     assert.deepEqual(report.created.sort(), [
+      "AGENTS.md",
       "actions/",
       "agents/",
       "app/%5Fenid/[...path]/route.ts",

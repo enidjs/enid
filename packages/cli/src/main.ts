@@ -19,6 +19,7 @@ import { diffGraphs, GRAPH_LIMITS, type Graph, type GraphNode } from "@enid/core
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
+import { DOCS_PATH, installedEnid, updateAgentsMd } from "./agents-md";
 
 export interface Io {
   env: Readonly<Record<string, string | undefined>>;
@@ -52,6 +53,8 @@ Set up
   token --dev-user <id> [--scope <cap>]...     mint an operator token on a local dev site (prints it)
 
 Develop
+  docs                                         where this version's docs are (start with llms.txt)
+  agents-md [--check]                          refresh Enid's section in AGENTS.md after an upgrade
   generate [--check]                           write enid.gen.ts from components/, actions/, agents/
   dev [-- <next dev options>]                  generate, then run next dev (regenerating on changes)
 
@@ -239,6 +242,27 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         );
       io.out(body.token);
       io.err(`Token for ${user} on ${site.origin}, scopes ${(body.scopes as string[]).join(" ")}, expires ${String(body.expiresAt)}.`);
+      return 0;
+    }
+
+    if (command === "docs") {
+      const installed = await installedEnid(io.cwd);
+      if (!installed)
+        throw new Exit(2, `@enid/next is not installed here, so its docs are not either. Install it; the docs are in ${DOCS_PATH}.`);
+      print(`${installed.docs}\nStart with ${join(installed.docs, "llms.txt")} (Enid ${installed.version}).`, installed);
+      return 0;
+    }
+
+    if (command === "agents-md") {
+      const r = await updateAgentsMd(io.cwd, { check: Boolean(o.check) });
+      if (o.check) {
+        print(
+          r.upToDate ? "AGENTS.md has the current Enid section." : "AGENTS.md's Enid section is missing or stale. Run enid agents-md.",
+          r,
+        );
+        return r.upToDate ? 0 : 1;
+      }
+      print(r.upToDate ? "AGENTS.md is up to date." : `${r.existed ? "Updated" : "Created"} AGENTS.md (Enid section).`, r);
       return 0;
     }
 

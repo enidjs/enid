@@ -1,0 +1,61 @@
+# CLI
+
+`enid` talks to a running site through the [operator API](operator-api.md). Install it with the app (`@enid/cli`), and run it with `npx enid` or from package scripts.
+
+## Configuration
+
+| Variable | Meaning |
+|---|---|
+| `ENID_URL` | The site, e.g. `https://example.com` or `http://localhost:3000`. `--url` overrides it. |
+| `ENID_TOKEN` | An operator token. Never a flag, so it stays out of shell history; never printed. |
+
+Tokens are sent only over `https:`, or `http:` to this machine. Every command takes `--json` for machine-readable output.
+
+Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or configuration error.
+
+## Set up
+
+| Command | Does |
+|---|---|
+| `enid init [--with-proxy]` | Adds Enid to the Next.js app in this directory. Adds files, never overwrites one; edits only `package.json`, `next.config`, and `.gitignore`. `--with-proxy` also adds Enid's proxy. |
+| `enid token --dev-user <id> [--scope <capability>]... [--ttl <seconds>]` | Mints an operator token on a local development site as a development user (`owner`, `editor`, or `viewer`) and prints only the token. Default scopes: graph.read, pages.write, publish, rollback. |
+
+## Develop
+
+| Command | Does |
+|---|---|
+| `enid generate [--check]` | Writes `enid.gen.ts` from `components/`, `actions/`, and `agents/`. `--check` exits 1 when the file is out of date (for CI). |
+| `enid dev [-- <next dev options>]` | Generates, then runs `next dev`, regenerating when those folders change. |
+| `enid docs` | Prints where this version's docs are (start with `llms.txt`). |
+| `enid agents-md [--check]` | Writes or refreshes Enid's section in `AGENTS.md` (only between its markers), naming the installed version. Run it after upgrading; `--check` exits 1 when the section is missing or stale. |
+
+## Read the graph
+
+| Command | Does |
+|---|---|
+| `enid graph inspect <node id> [--version <v>]` | One node, as JSON. |
+| `enid graph query [--type <type>]... [--version <v>]` | Node types and ids. |
+| `enid graph diff <from version> <to version>` | The operations between two versions. |
+| `enid history [--limit <n>]` | Versions, newest first, with where each is live and its intent. |
+| `enid check [--version <v>] [--json]` | Whether a version (default: the published one) validates against this deployment's components and agents. Exits 1 if not. |
+
+## Change it
+
+| Command | Does |
+|---|---|
+| `enid pull [dir] [--version <v>]` | Writes the graph to files (default `graph/`): `<type>/<encoded id>.json`, plus `enid-base.json` with the version. Only into an empty directory or an earlier snapshot. |
+| `enid push [dir] --intent "..."` | Turns your edits since the pull into one change set against the pulled version. |
+| `enid propose <file.json> [--intent "..."]` | Proposes operations from a file: a JSON array of operations, or `{"intent", "ops"}`. |
+| `enid approve <change set>` | Approves a change set awaiting approval. |
+| `enid reject <change set> --reason "..."` | Rejects it. |
+| `enid preview <change set>` | Commits it to an unpublished version and prints a preview link (open it signed in). |
+| `enid publish <change set> [--env production\|staging]` | Publishes an approved change set. |
+| `enid rollback <version> [--env production\|staging]` | Points the environment at an earlier version. |
+| `enid freeze` / `enid unfreeze` | The kill switch. Unfreezing needs step-up, so it is refused for tokens. |
+
+## In CI
+
+```bash
+npx enid generate --check
+npx enid check --json        # against a deployed site, with ENID_URL and ENID_TOKEN
+```

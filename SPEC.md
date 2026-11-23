@@ -447,6 +447,8 @@ my-site/
 | `enid init [--with-proxy]` | Add Enid to an existing Next.js app: adds files and never overwrites one; edits only package.json, next.config, and .gitignore. The proxy (CSP on every route) is opt-in for an existing app |
 | `enid token --dev-user <id>` | Mint an operator token on a local development site (development sign-in only) |
 | `enid generate [--check]` | Write `enid.gen.ts` from the convention folders; `--check` fails CI when it is stale |
+| `enid docs` | Print where the installed version's docs are (`node_modules/@enid/next/docs/`, indexed by `llms.txt`) |
+| `enid agents-md [--check]` | Write or refresh Enid's managed section in `AGENTS.md`, naming the installed version; `--check` fails CI when it is stale |
 | `enid graph inspect \| query \| diff` | Read the graph |
 | `enid propose \| approve \| reject \| preview \| publish \| rollback \| history` | Change-set lifecycle |
 | `enid pull \| push` | Snapshot the graph to files; turn file edits into a change set |

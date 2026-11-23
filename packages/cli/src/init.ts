@@ -2,7 +2,7 @@
  * enid init (BUILD_PLAN M2-2; SPEC §13): adds Enid to an existing Next.js App Router app.
  *
  * It adds files and never overwrites one: an existing file is reported and left alone. It edits
- * only package.json (dependencies and the predev/prebuild scripts), next.config (wrapping the
+ * only AGENTS.md (its own marked section), package.json (dependencies and the predev/prebuild scripts), next.config (wrapping the
  * export in withEnid, when the export is a plain `export default name;` or
  * `module.exports = name;`), and .gitignore (.enid/). Everything else in the app is untouched,
  * so the app's own tests pass unchanged (acceptance A2.3). Running it again only fills gaps.
@@ -13,12 +13,15 @@
  *   app/.well-known/oauth-protected-resource/...    MCP authorization metadata
  *   app/[[...slug]]/page.tsx                        Enid's pages (app/[...slug] when app/page.* exists)
  *   components/ actions/ agents/  and enid.gen.ts   the file conventions (enid generate)
+ *   AGENTS.md                                       Enid's managed section for coding agents (only
+ *                                                   between its markers; created if missing)
  *   proxy.ts                                        only with --with-proxy: the CSP and per-session
  *                                                   token for every route, which can affect the
  *                                                   app's own inline scripts
  */
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
+import { updateAgentsMd } from "./agents-md";
 import { generate } from "./generate";
 
 export class InitError extends Error {
@@ -177,6 +180,10 @@ export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)
   }
   const gen = await generate(root);
   if (!gen.upToDate) report.created.push(rel(gen.path));
+
+  /* ---------- AGENTS.md: the managed section for coding agents ---------- */
+  const agents = await updateAgentsMd(root);
+  if (!agents.upToDate) (agents.existed ? report.changed : report.created).push("AGENTS.md");
 
   /* ---------- package.json ---------- */
   const version = options.enidVersion ?? "^0.1.0";
