@@ -67,6 +67,9 @@ export const CAPABILITIES = [
   "pages.write",
   "data.read",
   "data.write",
+  // Create one record through a published form (M3-2). No role grants it; a published form grants
+  // it to the visitor submitting it. It does not change the app, so it is not a write capability.
+  "records.create",
   "leads.read",
   "logic.write",
   "components.write",
@@ -597,6 +600,10 @@ export function decide(i: PolicyInput): PolicyDecision {
   if (i.tainted && TAINT_REVOKED.has(i.capability)) return deny("tainted_run");
   if (i.actor.type === "system") return allow("system");
   if (!i.granted.includes(i.capability)) return deny("capability_not_granted");
+
+  // A form submission (M3-2): one record, through a published form, for whoever it is granted to.
+  // It changes no part of the app, so a freeze does not stop leads; it grants nothing else.
+  if (i.capability === "records.create") return allow("record_create");
 
   if (i.actor.type === "external-agent" || i.actor.type === "app") {
     // Outside callers reach the app only through exposed actions; they never publish.

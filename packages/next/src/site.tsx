@@ -47,7 +47,7 @@
  * Purge. purge(nodeIds) expires the Enid cache tags of the nodes a publish touched, for app data
  * cached with those tags, and warms the configured paths after the response.
  */
-import { Fragment, type ReactNode } from "react";
+import { cache, createElement, Fragment, type ReactNode } from "react";
 import { cookies, draftMode } from "next/headers";
 import { notFound } from "next/navigation";
 import { after, connection } from "next/server";
@@ -60,20 +60,24 @@ import {
   type ActorRef,
   VersionId,
   type AuthAdapter,
+  type ComponentDef,
   type GraphScanner,
   type HostProvides,
   type Registry,
   type StorageAdapter,
   buildComposites,
+  FORM_COMPONENT,
+  Id,
   resolveTheme,
   route,
   THEME_NODE_ID,
 } from "@enidjs/core";
-import { compileTree, renderPlan, stylesheet, type Plan, type SitePolicy } from "@enidjs/react";
+import { compileTree, form as formPrimitive, renderForm, renderPlan, stylesheet, type Plan, type SitePolicy } from "@enidjs/react";
 import {
   actionRouter,
   ChangeSetError,
   checkCrossSite,
+  checkFormPost,
   mcpServer,
   operatorTools,
   publicTools,
@@ -85,6 +89,7 @@ import {
   type ActionRunner,
   type Environment,
   type ChangeSetService,
+  type FormService,
   type FreezeService,
   type GraphService,
   type TokenService,
@@ -132,6 +137,10 @@ export interface EnidSiteConfig {
   changeSets?: ChangeSetService;
   /** Reading the graph (/_enid/api/graph): nodes, one node, diff. */
   graph?: GraphService;
+  /** Forms (M3-2): renders form@1 and takes POST /_enid/forms/<id>. Without it, forms show a notice. */
+  forms?: FormService;
+  /** The visitor's address, for the form rate limit. Default: the first X-Forwarded-For entry. */
+  clientAddress?: (request: Request) => string;
 }
 
 /** The cache tag for one node. Tags are at most 256 characters (Next.js cacheTag). */
@@ -144,11 +153,34 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   const registries = new Map<string, Registry>();
   /** The code's components plus the version's composites (M3-1). Versions never change, so it is cached. */
+  /** The page and version this request renders, for the forms on it (React's per-request cache). */
+  const formRequest = cache(() => ({ path: "/", version: "" }));
+  /** A form's draft cookie: one per form, holding only the draft's random id. */
+  const draftCookie = (formId: string) => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < formId.length; i++) h = Math.imul(h ^ formId.charCodeAt(i), 0x01000193);
+    return `enid_form_${(h >>> 0).toString(16).padStart(8, "0")}`;
+  };
+  async function FormHost({ formId }: { formId: string }): Promise<ReactNode> {
+    const req = formRequest();
+    const draftId = (await cookies()).get(draftCookie(formId))?.value ?? null;
+    const view = config.forms
+      ? await config.forms.view(config.projectId, { formId, version: req.version, draftId, returnPath: req.path })
+      : null;
+    return (view ? renderForm(view, req.path) : formPrimitive.render({ form: formId }, {})) as ReactNode;
+  }
+  /** form@1 rendered by this host: the form, its step, and the visitor's draft. */
+  const hostedForm = {
+    ...formPrimitive,
+    render: (p: { form: string }) => createElement(FormHost, { formId: p.form }),
+  } as unknown as ComponentDef<unknown>;
+
   async function registryFor(version: string): Promise<Registry> {
     const cached = registries.get(version);
     if (cached) return cached;
     const components = await (await getStorage()).listNodes(config.projectId, version, ["component"]);
-    const registry = components.length ? buildComposites(config.registry, components).registry : config.registry;
+    const built = components.length ? buildComposites(config.registry, components).registry : config.registry;
+    const registry: Registry = { get: (ref) => (ref === FORM_COMPONENT ? hostedForm : built.get(ref)), refs: () => built.refs() };
     if (registries.size >= PLAN_CACHE_LIMIT) registries.delete(registries.keys().next().value as string);
     registries.set(version, registry);
     return registry;
@@ -184,12 +216,15 @@ export function createEnidSite(config: EnidSiteConfig) {
     const { version, preview } = await requestVersion();
     if (!version) return null;
     const page = await resolveInVersion(storage, config.projectId, version, path);
-    return page ? { ...page, preview } : null;
+    return page ? { ...page, preview, path } : null;
   }
 
   async function Page({ params }: { params: Promise<{ slug?: string[] }> }) {
     const page = await load((await params).slug);
     if (!page) notFound();
+    const request = formRequest();
+    request.path = page.path;
+    request.version = page.version;
     const slots = renderPlan(await planFor(page.version, page.pageId, page.page.slots));
     const names = [
       ...SLOT_ORDER.filter((s) => s in slots),
@@ -495,7 +530,43 @@ export function createEnidSite(config: EnidSiteConfig) {
   }
 
   /** POST handlers under /_enid. Every one passes the cross-site check first. */
+  /** POST /_enid/forms/<id>: one step of a form, from a plain HTML form post (M3-2). */
+  async function formRoute(request: Request, formId: string | undefined): Promise<Response> {
+    const text = (status: number, message: string) =>
+      new Response(message, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    if (!config.forms || !formId || !Id.safeParse(formId).success) return text(404, "There is no form here.");
+    const posted = checkFormPost(request, { allowedOrigins: config.allowedOrigins ?? [] });
+    if (!posted.ok) return text(403, posted.message);
+    if (!(request.headers.get("content-type") ?? "").startsWith("application/x-www-form-urlencoded"))
+      return text(415, "Send the form as application/x-www-form-urlencoded, as a browser does.");
+    if (Number(request.headers.get("content-length") ?? "0") > 65_536) return text(413, "This form post is larger than 64 KB.");
+    const raw = await request.text();
+    if (raw.length > 65_536) return text(413, "This form post is larger than 64 KB.");
+    const fields: Record<string, string> = {};
+    for (const [k, v] of new URLSearchParams(raw)) if (!(k in fields) && Object.keys(fields).length < 200) fields[k] = v;
+    const jar = await cookies();
+    const name = draftCookie(formId);
+    const draft = await draftMode();
+    const out = await config.forms.submit(config.projectId, {
+      formId,
+      fields,
+      draftId: jar.get(name)?.value ?? null,
+      client: config.clientAddress?.(request) ?? (request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"),
+      published: await (await getStorage()).getPublishedVersion(config.projectId, env),
+      preview: draft.isEnabled ? jar.get(PREVIEW_COOKIE)?.value || null : null,
+      returnPath: normalizePath(fields._return ?? "/") ?? "/",
+    });
+    if (out.status !== 303) return text(out.status, out.error);
+    const secure = new URL(request.url).protocol === "https:";
+    if (out.draftId) jar.set(name, out.draftId, { path: "/", httpOnly: true, sameSite: "lax", secure, maxAge: 7 * 86_400 });
+    else jar.delete(name);
+    return new Response(null, { status: 303, headers: { Location: out.location, "Cache-Control": "no-store" } });
+  }
+
   async function POST(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
+    const route0 = ((await context.params).path ?? [])[0];
+    // Plain HTML forms cannot send the session token header; their check is checkFormPost.
+    if (route0 === "forms") return formRoute(request, ((await context.params).path ?? []).slice(1).join("/") || undefined);
     const crossSite = checkCrossSite(request, { allowedOrigins: config.allowedOrigins ?? [] });
     if (!crossSite.ok) return json(403, { error: crossSite.message, reason: crossSite.reason });
     const parts = (await context.params).path ?? [];

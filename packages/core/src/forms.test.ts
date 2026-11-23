@@ -1,0 +1,196 @@
+/**
+ * Collections and forms (BUILD_PLAN M3-2): values, branching, the version check, and the
+ * expand-only rule for collections (T-34).
+ * Run: tsx src/forms.test.ts
+ */
+import assert from "node:assert/strict";
+import type { NodeType } from "./contracts";
+import {
+  buildForms,
+  CollectionData,
+  collectionChange,
+  FieldSpec,
+  formRefs,
+  holds,
+  isPersonal,
+  missingForms,
+  nextStep,
+  parseAnswer,
+  SUBMIT,
+  type FormData,
+} from "./forms";
+
+let passed = 0;
+const test = (name: string, fn: () => void) => {
+  fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+
+const spec = (s: Record<string, unknown>) => FieldSpec.parse({ label: "x", ...s });
+const value = (s: Record<string, unknown>, raw: string | undefined) => parseAnswer(spec(s), raw);
+
+test("answers parse to typed values, or to an error that says what to enter", () => {
+  assert.deepEqual(value({ type: "text", max: 5 }, "  hi  "), { ok: true, value: "hi" });
+  assert.deepEqual(value({ type: "text", max: 5 }, "toolong"), { ok: false, error: "Use at most 5 characters." });
+  assert.deepEqual(value({ type: "text" }, "   "), { ok: true, value: undefined }, "blank is unanswered");
+  assert.deepEqual(value({ type: "email" }, "ada@example.com"), { ok: true, value: "ada@example.com" });
+  for (const bad of ["ada", "ada@", "@example.com", "a b@example.com", "<x>@example.com"])
+    assert.equal(value({ type: "email" }, bad).ok, false, bad);
+  assert.deepEqual(value({ type: "tel" }, "+1 (555) 010-0199"), { ok: true, value: "+1 (555) 010-0199" });
+  assert.equal(value({ type: "tel" }, "call me").ok, false);
+  assert.equal(value({ type: "url" }, "https://example.com/a?b=c").ok, true);
+  for (const bad of ["javascript:alert(1)", "example.com", "https://ex ample.com", "data:text/html,x"])
+    assert.equal(value({ type: "url" }, bad).ok, false, bad);
+  assert.deepEqual(value({ type: "number", min: 1, max: 10, integer: true }, "7"), { ok: true, value: 7 });
+  assert.deepEqual(value({ type: "number", integer: true }, "7.5"), { ok: false, error: "Enter a whole number." });
+  assert.deepEqual(value({ type: "number", max: 10 }, "11"), { ok: false, error: "Enter 10 or less." });
+  assert.equal(value({ type: "number" }, "1e400").ok, false, "not finite");
+  assert.deepEqual(value({ type: "date" }, "2026-02-28"), { ok: true, value: "2026-02-28" });
+  assert.equal(value({ type: "date" }, "2026-02-30").ok, false, "no such day");
+  assert.deepEqual(value({ type: "boolean" }, "on"), { ok: true, value: true });
+  assert.deepEqual(value({ type: "boolean" }, undefined), { ok: true, value: false });
+  const e = { type: "enum", options: [{ value: "a", label: "A" }] };
+  assert.deepEqual(value(e, "a"), { ok: true, value: "a" });
+  assert.deepEqual(value(e, "b"), { ok: false, error: "Choose one of the options." });
+});
+
+test("personal by default for free text, email, phone, and URL; as marked otherwise", () => {
+  assert.deepEqual(
+    ["text", "longtext", "email", "tel", "url", "number", "date", "boolean"].map((type) => isPersonal(spec({ type }))),
+    [true, true, true, true, true, false, false, false],
+  );
+  assert.equal(isPersonal(spec({ type: "text", personal: false })), false);
+  assert.equal(isPersonal(spec({ type: "number", personal: true })), true);
+});
+
+const form: FormData = {
+  collection: "leads",
+  steps: [
+    {
+      id: "a",
+      fields: [{ field: "kind" }],
+      next: [
+        { if: { field: "kind", in: ["x", "y"] }, goto: "c" },
+        { if: { field: "kind", equals: "z" }, goto: SUBMIT },
+      ],
+    },
+    { id: "b", fields: [{ field: "note" }] },
+    { id: "c", fields: [{ field: "ok" }], next: [{ if: { field: "ok", equals: true }, goto: SUBMIT }] },
+    { id: "d", fields: [{ field: "n" }] },
+  ],
+};
+
+test("branching: the first rule that holds wins; otherwise the next step; the last step submits", () => {
+  assert.equal(nextStep(form, "a", { kind: "x" }), "c");
+  assert.equal(nextStep(form, "a", { kind: "z" }), SUBMIT);
+  assert.equal(nextStep(form, "a", { kind: "w" }), "b");
+  assert.equal(nextStep(form, "c", { ok: "on" }), SUBMIT);
+  assert.equal(nextStep(form, "c", {}), "d");
+  assert.equal(nextStep(form, "d", {}), SUBMIT);
+  assert.equal(holds({ field: "n", equals: 3 }, { n: "3" }), true);
+  assert.equal(holds({ field: "n", equals: 3 }, { n: "" }), false);
+  assert.equal(holds({ field: "n", filled: true }, { n: " " }), false);
+  assert.equal(holds({ field: "n", filled: false }, {}), true);
+});
+
+const coll = (fields: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ name: "leads", fields, ...extra });
+const node = (id: string, type: NodeType, data: unknown) => ({ id, type, data });
+const fields = {
+  kind: { type: "enum", label: "Kind", options: [{ value: "x", label: "X" }] },
+  note: { type: "longtext", label: "Note" },
+  old: { type: "text", label: "Old", deprecated: true },
+};
+const codes = (nodes: ReturnType<typeof node>[]) => buildForms(nodes).findings.map((f) => f.code);
+
+test("a version's collections and forms are checked together", () => {
+  const ok = {
+    collection: "leads",
+    steps: [
+      { id: "a", fields: [{ field: "kind" }] },
+      { id: "b", fields: [{ field: "note" }] },
+    ],
+  };
+  const set = buildForms([node("c", "collection", coll(fields)), node("f", "form", ok)]);
+  assert.deepEqual(set.findings, []);
+  assert.ok(set.forms.has("f") && set.collections.has("leads"));
+  const withSteps = (steps: unknown[]) => [node("c", "collection", coll(fields)), node("f", "form", { collection: "leads", steps })];
+  assert.deepEqual(codes(withSteps([{ id: "a", fields: [{ field: "nope" }] }])), ["form.field"], "a field the collection lacks");
+  assert.deepEqual(codes(withSteps([{ id: "a", fields: [{ field: "old" }] }])), ["form.field"], "a deprecated field");
+  assert.deepEqual(codes(withSteps([{ id: "a", fields: [{ field: "kind" }, { field: "kind" }] }])), ["form.field"], "asked twice");
+  assert.deepEqual(
+    codes(
+      withSteps([
+        { id: "a", fields: [{ field: "kind" }] },
+        { id: "a", fields: [{ field: "note" }] },
+      ]),
+    ),
+    ["form.steps"],
+  );
+  assert.deepEqual(
+    codes(
+      withSteps([
+        { id: "a", fields: [{ field: "kind" }] },
+        { id: "b", fields: [{ field: "note" }], next: [{ goto: "a" }] },
+      ]),
+    ),
+    ["form.branch"],
+    "only forward, so every path ends",
+  );
+  assert.deepEqual(codes(withSteps([{ id: "a", fields: [{ field: "kind" }], next: [{ goto: "zz" }] }])), ["form.branch"]);
+  assert.deepEqual(
+    codes(
+      withSteps([
+        { id: "a", fields: [{ field: "kind" }], next: [{ if: { field: "note", filled: true }, goto: "b" }] },
+        { id: "b", fields: [{ field: "note" }] },
+      ]),
+    ),
+    ["form.branch"],
+    "a branch on a field not asked yet",
+  );
+  assert.deepEqual(codes([node("f", "form", { collection: "nope", steps: [{ id: "a", fields: [{ field: "kind" }] }] })]), [
+    "form.collection",
+  ]);
+  assert.deepEqual(codes([node("c1", "collection", coll(fields)), node("c2", "collection", coll(fields))]), ["collection.duplicate"]);
+  assert.deepEqual(codes([node("c", "collection", coll({ n: { type: "number", label: "N", min: 5, max: 1 } }))]), ["collection.invalid"]);
+  assert.deepEqual(codes([node("c", "collection", { name: "leads", fields: {} })]), ["collection.invalid"]);
+  assert.deepEqual(
+    codes([node("f", "form", { collection: "leads", steps: [{ id: "a", fields: [{ field: "kind" }] }], html: "<b>" })]),
+    ["form.invalid"],
+    "no extra keys",
+  );
+  assert.deepEqual(
+    codes([node("f", "form", { collection: "leads", steps: [{ id: "a", fields: [{ field: "kind" }] }], successPath: "//evil.example" })]),
+    ["form.invalid"],
+  );
+});
+
+test("collections only expand (T-34): no removal, retype, rename, or un-marking personal data", () => {
+  const before = CollectionData.parse(coll(fields));
+  const after = (f: Record<string, unknown>) => CollectionData.parse(coll(f));
+  assert.deepEqual(collectionChange(before, after({ ...fields, extra: { type: "date", label: "When" } })), [], "adding a field");
+  assert.deepEqual(collectionChange(before, after({ ...fields, note: { ...fields.note, deprecated: true } })), [], "deprecating one");
+  assert.match(collectionChange(before, after({ kind: fields.kind, old: fields.old }))[0] ?? "", /Removing field "note".*deprecated/);
+  assert.match(
+    collectionChange(before, after({ ...fields, note: { type: "text", label: "Note" } }))[0] ?? "",
+    /from longtext to text.*Add a new field/,
+  );
+  assert.match(collectionChange(before, after({ ...fields, note: { ...fields.note, personal: false } }))[0] ?? "", /is personal/);
+  assert.match(collectionChange(before, CollectionData.parse({ ...coll(fields), name: "contacts" }))[0] ?? "", /Renaming collection/);
+});
+
+test("pages place forms by id; a form the version lacks is a finding", () => {
+  const slots = {
+    main: [
+      { id: "box", component: "box@1", props: {}, slots: { children: [{ id: "f1", component: "form@1", props: { form: "form:quote" } }] } },
+    ],
+  };
+  assert.deepEqual(formRefs(slots), [{ instanceId: "f1", formId: "form:quote" }]);
+  assert.deepEqual(missingForms("home", slots, new Map([["form:quote", {}]])), []);
+  assert.deepEqual(
+    missingForms("home", slots, new Map()).map((f) => [f.nodeId, f.instanceId, f.code]),
+    [["home", "f1", "form.unknown"]],
+  );
+});
+
+console.log(`\n${passed} tests passed`);

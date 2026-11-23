@@ -15,7 +15,9 @@ Mint one while signed in with `POST /_enid/api/tokens` and `{"scopes": ["graph.r
 
 ## Capabilities
 
-`graph.read`, `pages.write`, `data.read`, `data.write`, `leads.read`, `logic.write`, `components.write`, `modules.write`, `publish`, `rollback`, `analytics.read`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`. Roles grant them as listed in [Concepts](concepts.md). Nothing new is granted to anything by default.
+`graph.read`, `pages.write`, `data.read`, `data.write`, `records.create`, `leads.read`, `logic.write`, `components.write`, `modules.write`, `publish`, `rollback`, `analytics.read`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`. Roles grant them as listed in [Concepts](concepts.md). Nothing new is granted to anything by default.
+
+No role grants `records.create`: a published form grants it to the visitor submitting it, for that one record (see [Forms](forms.md)).
 
 ## Step-up
 

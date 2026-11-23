@@ -45,6 +45,8 @@ const ColorTokens = z
     /** Text on the accent colour. */
     accentText: Hex,
     border: Hex,
+    /** Error messages and invalid fields (M3-2). */
+    danger: Hex,
   })
   .strict();
 
@@ -98,6 +100,7 @@ export const DEFAULT_THEME: Readonly<Theme> = Object.freeze<Theme>({
     accent: "#1d4ed8",
     accentText: "#ffffff",
     border: "#d9dce1",
+    danger: "#b42318",
   },
   font: { body: "sans", heading: "sans" },
   type: { base: 16, scale: "1.25" },
@@ -143,6 +146,7 @@ const CONTRAST_PAIRS: readonly [keyof Theme["color"], keyof Theme["color"]][] = 
   ["textMuted", "background"],
   ["accentText", "accent"],
   ["accent", "background"],
+  ["danger", "background"],
 ];
 export const MIN_CONTRAST = 4.5;
 

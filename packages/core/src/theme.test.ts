@@ -98,6 +98,7 @@ test("contrast: the WCAG ratio, and text that would be unreadable is refused", (
           textMuted: "#a7adba",
           accent: "#60a5fa",
           accentText: "#0b0d12",
+          danger: "#f97066",
         },
       },
     }),

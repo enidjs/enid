@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const { fetch, setTimeout } = globalThis; // Node 24 web globals
+const { fetch, setTimeout, URLSearchParams } = globalThis; // Node 24 web globals
 const cwd = fileURLToPath(new URL("..", import.meta.url));
 const port = 40000 + Math.floor(Math.random() * 10000);
 const base = `http://127.0.0.1:${port}`;
@@ -104,6 +104,60 @@ try {
   assert.match(await unpublished.text(), /--enid-color-accent:#047857;/, "?v= never selects an unpublished version");
   assert.equal(unpublished.headers.get("cache-control"), "public, max-age=60");
   ok("the theme stylesheet: linked per version, served from /_enid/theme.css, immutable per version, never an unpublished one");
+
+  /* Forms (M3-2): a two-step form, as a browser without JavaScript posts it. */
+  const contactPage = await (await get("/contact")).text();
+  const formTag = /<form [^>]*class="enid-form-body"[^>]*>/.exec(contactPage)?.[0] ?? "";
+  assert.match(formTag, /action="\/_enid\/forms\/form%3Acontact"/);
+  assert.match(formTag, /method="post"/);
+  assert.match(contactPage, /<input [^>]*name="_v"[^>]*value="v-published"/);
+  assert.match(contactPage, /name="_hp"/, "the honeypot");
+  assert.match(/<select [^>]*name="kind"[^>]*>/.exec(contactPage)?.[0] ?? "", /required=""/);
+  const formKey = /<input [^>]*name="_key"[^>]*value="([A-Za-z0-9_-]{16,64})"/.exec(contactPage)?.[1];
+  assert.ok(formKey, "a key for one submission");
+  const postForm = (fields, headers = {}, id = "form%3Acontact") =>
+    fetch(`${base}/_enid/forms/${id}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: base, "sec-fetch-site": "same-origin", ...headers },
+      body: new URLSearchParams(fields),
+    });
+  const step1 = await postForm({
+    _v: "v-published",
+    _key: formKey,
+    _step: "about",
+    _return: "/contact",
+    _action: "next",
+    kind: "question",
+  });
+  assert.equal(step1.status, 303, await step1.clone().text());
+  assert.equal(step1.headers.get("location"), "/contact#enid-form-form%3Acontact");
+  const draftSet = step1.headers.getSetCookie().find((c) => c.startsWith("enid_form_"));
+  assert.ok(draftSet, "a draft cookie");
+  assert.match(draftSet, /HttpOnly/i);
+  assert.match(draftSet, /SameSite=lax/i);
+  const visitor = { cookie: draftSet.split(";")[0] };
+  const second = await (await get("/contact", visitor)).text();
+  assert.match(second, /Step 2/);
+  assert.match(second, /About you/, "a question skips the budget step");
+  assert.match(second, /You may reply to me about this message\./, "the last step asks for consent");
+  const filled = { _step: "you", _return: "/contact", _action: "next", _final: "1", name: "Ada", email: "ada@example.com" };
+  assert.equal((await postForm(filled, visitor)).status, 303);
+  assert.match(await (await get("/contact", visitor)).text(), /Tick the box to agree before sending\./);
+  assert.equal((await postForm({ ...filled, _consent: "on" }, visitor)).status, 303);
+  assert.match(await (await get("/contact", visitor)).text(), /Thanks, we got your message\./);
+  assert.equal(
+    (await postForm({ kind: "quote" }, { origin: "https://evil.example", "sec-fetch-site": "cross-site", ...visitor })).status,
+    403,
+  );
+  assert.equal(
+    (await postForm({ kind: "quote" }, { origin: "https://evil.example", ...visitor })).status,
+    403,
+    "old browser, foreign Origin",
+  );
+  assert.equal((await postForm({ kind: "quote" }, { "content-type": "application/json" })).status, 415);
+  assert.equal((await postForm({ kind: "quote" }, {}, "form%3Anope")).status, 404);
+  ok("forms: a two-step form posts without JavaScript, branches, keeps a draft by cookie, asks for consent, and refuses cross-site posts");
 
   const call = (key) =>
     fetch(`${base}/_enid/api/actions/site.echo`, {

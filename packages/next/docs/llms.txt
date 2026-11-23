@@ -10,7 +10,8 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Quickstart](quickstart.md): create an app or add Enid to one, mint a token, make and publish a first change from files or from an agent
 - [Concepts](concepts.md): the graph, versions and environments, change sets, authorization and roles, freeze, drift
 - [Pages and operations](pages-and-operations.md): page and route data, every operation with examples, and the size limits
-- [Components](components.md): the ten primitives and their props, icons, URL and rich-text rules, the theme tokens, composite components as data, and writing components in components/
+- [Components](components.md): the eleven primitives and their props, icons, URL and rich-text rules, the theme tokens, composite components as data, and writing components in components/
+- [Forms](forms.md): collections and their field types, multi-step forms with branching, consent, save and resume, the grace window, spam protection, and records
 - [Actions](actions.md): defineAction, exposure, idempotency keys, and calling actions over HTTP and MCP
 - [Agents](agents.md): defineAgent manifests in agents/<name>/agent.ts, declared by code and installed by an owner
 - [CLI](cli.md): every enid command, its options, environment variables, and exit codes

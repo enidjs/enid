@@ -30,7 +30,9 @@ ok("row-level security reads the tenant setting named in constants.ts");
 const contracts = readFileSync(new URL("../../core/src/contracts.ts", import.meta.url), "utf8");
 const capabilities = [...(/export const CAPABILITIES = \[([^\]]*)\]/.exec(contracts)?.[1] ?? "").matchAll(/"([a-z.]+)"/g)].map((m) => m[1]);
 assert.ok(capabilities.length > 0, "contracts.ts must define CAPABILITIES");
-const tokenScopes = [...(/scopes <@ array\[([^\]]*)\]/.exec(sql)?.[1] ?? "").matchAll(/'([a-z.]+)'/g)].map((m) => m[1]);
+// The latest definition wins: a later migration may replace the check (0004 added records.create).
+const scopeChecks = [...sql.matchAll(/scopes <@ array\[([^\]]*)\]/g)];
+const tokenScopes = [...(scopeChecks.at(-1)?.[1] ?? "").matchAll(/'([a-z.]+)'/g)].map((m) => m[1]);
 assert.deepEqual(tokenScopes, capabilities, "operator_tokens.scopes must allow exactly contracts.ts CAPABILITIES, in order");
 ok("operator token scopes in SQL match CAPABILITIES in contracts.ts");
 

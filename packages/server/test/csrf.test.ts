@@ -3,7 +3,7 @@
  * Run: tsx test/csrf.test.ts
  */
 import assert from "node:assert/strict";
-import { checkCrossSite, CSRF_COOKIE, CSRF_HEADER, newCsrfToken } from "../src/index";
+import { checkCrossSite, checkFormPost, CSRF_COOKIE, CSRF_HEADER, newCsrfToken } from "../src/index";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -95,6 +95,25 @@ test("listed origins are allowed, others are not", () => {
   const admin = { ...ours, origin: "https://admin.example", "sec-fetch-site": "same-origin" };
   assert.equal(reason(checkCrossSite(req(admin))), "origin_mismatch");
   assert.equal(reason(checkCrossSite(req(admin), { allowedOrigins: ["https://admin.example"] })), "ok");
+});
+
+test("plain HTML forms (M3-2): no header token, but only from this site's own pages", () => {
+  const form = (h: Record<string, string>) => {
+    const r = checkFormPost(req(h));
+    return r.ok ? "ok" : r.reason;
+  };
+  const cookie = `${CSRF_COOKIE}=${"a".repeat(43)}; enid_form_x=draft`;
+  assert.equal(
+    form({ cookie, origin: "https://site.example", "sec-fetch-site": "same-origin" }),
+    "ok",
+    "the site's own page, with cookies and no header",
+  );
+  assert.equal(form({ cookie, origin: "https://evil.example", "sec-fetch-site": "cross-site" }), "cross_site");
+  assert.equal(form({ cookie, origin: "https://evil.example" }), "origin_mismatch");
+  assert.equal(form({ cookie, origin: "null" }), "origin_mismatch");
+  assert.equal(form({ cookie }), "origin_missing");
+  assert.equal(form({ cookie, "sec-fetch-site": "same-site", origin: "https://blog.site.example" }), "cross_site");
+  assert.equal(form({}), "ok", "no browser signals at all");
 });
 
 console.log(`\n${passed} tests passed`);

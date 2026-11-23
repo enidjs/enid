@@ -105,3 +105,32 @@ export function checkCrossSite(request: Request, options: CrossSiteOptions = {})
   }
   return { ok: true };
 }
+
+/**
+ * Whether a plain HTML form post may reach /_enid/forms (BUILD_PLAN M3-2). Such a form cannot
+ * send a header, so the per-session token is not asked for; everything else is: a browser post
+ * must come from this site (Sec-Fetch-Site same-origin when sent, and an allowed Origin). A
+ * request with no browser signals at all (no cookies, no Origin, no Sec-Fetch-Site) is let
+ * through, as for every route; the form's honeypot and rate limit apply to it like any other.
+ */
+export function checkFormPost(request: Request, options: CrossSiteOptions = {}): CrossSiteResult {
+  if (SAFE_METHODS.has(request.method.toUpperCase())) return { ok: true };
+  const origin = request.headers.get("origin");
+  const site = request.headers.get("sec-fetch-site");
+  if (request.headers.get("cookie") === null && origin === null && site === null) return { ok: true };
+  if (site !== null && site !== "same-origin")
+    return {
+      ok: false,
+      reason: "cross_site",
+      message: `This form was sent from another site (Sec-Fetch-Site: ${site}). Fill it in on this site's own page.`,
+    };
+  if (origin === null)
+    return { ok: false, reason: "origin_missing", message: "This form post has no Origin header. Fill it in on this site's own page." };
+  if (!originAllowed(origin, request, options.allowedOrigins ?? []))
+    return {
+      ok: false,
+      reason: "origin_mismatch",
+      message: `Forms on ${origin.slice(0, 100)} may not post to this site. Fill it in on this site's own page.`,
+    };
+  return { ok: true };
+}

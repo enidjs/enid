@@ -175,6 +175,42 @@ rule("textarea.enid-input-control", "resize:vertical;min-height:6em");
 rule(".enid-input-help", `color:var(--enid-color-text-muted);font-size:${size(-1)}`);
 rule(".enid-input-required", "color:var(--enid-color-text-muted);font-weight:400");
 
+/* forms (M3-2) */
+rule(".enid-form", "display:flex;flex-direction:column;gap:calc(var(--enid-space-unit) * 4);max-width:40rem");
+rule(".enid-form-unavailable", "color:var(--enid-color-text-muted)");
+rule(".enid-form-title", "font-family:var(--enid-font-heading);font-size:" + size(2) + ";line-height:1.2;margin:0");
+rule(".enid-form-body", "display:flex;flex-direction:column;gap:calc(var(--enid-space-unit) * 4)");
+rule(".enid-form-step", "display:flex;flex-direction:column;gap:calc(var(--enid-space-unit) * 1)");
+rule(".enid-form-progress", "margin:0;color:var(--enid-color-text-muted);font-size:" + size(-1));
+rule(".enid-form-step-title", "font-family:var(--enid-font-heading);font-size:" + size(1) + ";margin:0");
+rule(".enid-form-step-text", "margin:0;color:var(--enid-color-text-muted)");
+rule(".enid-form-error", "color:var(--enid-color-danger);font-size:" + size(-1));
+rule(
+  ".enid-input-control[aria-invalid=true],.enid-check-control[aria-invalid=true]",
+  "border-color:var(--enid-color-danger);outline-color:var(--enid-color-danger)",
+);
+rule(
+  ".enid-form-errors",
+  "border:2px solid var(--enid-color-danger);border-radius:var(--enid-radius);padding:calc(var(--enid-space-unit) * 3) calc(var(--enid-space-unit) * 4)",
+);
+rule(".enid-form-errors p", "margin:0 0 0.4em;font-weight:600");
+rule(".enid-form-errors ul", "margin:0;padding-left:1.2em");
+rule(".enid-form-errors a", "color:var(--enid-color-danger)");
+rule(
+  ".enid-form-notice,.enid-form-done",
+  "margin:0;background:var(--enid-color-surface);border-left:4px solid var(--enid-color-accent);border-radius:var(--enid-radius);padding:calc(var(--enid-space-unit) * 3) calc(var(--enid-space-unit) * 4)",
+);
+rule(".enid-form-done", "font-weight:600");
+rule(".enid-check", "display:grid;grid-template-columns:auto 1fr;column-gap:calc(var(--enid-space-unit) * 2);align-items:start");
+rule(".enid-check .enid-input-help,.enid-check .enid-form-error", "grid-column:2");
+rule(".enid-check-control", "width:1.15em;height:1.15em;margin:0.2em 0 0;accent-color:var(--enid-color-accent)");
+rule(
+  ".enid-form-actions",
+  "display:flex;flex-direction:row-reverse;justify-content:flex-end;flex-wrap:wrap;gap:calc(var(--enid-space-unit) * 2)",
+);
+rule(".enid-form-hp", "position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden");
+rule(".enid-form-again", "margin:0");
+
 /** The stylesheet for every primitive. It reads only the theme's custom properties. */
 export const BASE_CSS = `${rules.join("\n")}\n`;
 

@@ -19,6 +19,10 @@ import {
   type ChangeSetUpdate,
   type CostEntry,
   type CostLedger,
+  type DraftStore,
+  type FormDraft,
+  type NewRecord,
+  type RecordStore,
   type Graph,
   type GraphNode,
   type GraphScanner,
@@ -38,6 +42,8 @@ import {
 
 interface Version {
   project: Id;
+  /** The version it was committed on (M3-2: the grace window follows the published line). */
+  parent?: VersionId | null;
   graph: Graph;
   changeSetId: Id | null;
   seq: number;
@@ -47,7 +53,9 @@ interface Version {
 const uuid = () => globalThis.crypto.randomUUID();
 const AUDIT_KEPT = 5_000;
 
-export class DevStore implements StorageAdapter, ChangeSetStore, VersionHistory, GraphScanner, ProjectControl, TokenStore, CostLedger {
+export class DevStore
+  implements StorageAdapter, ChangeSetStore, VersionHistory, GraphScanner, ProjectControl, TokenStore, CostLedger, RecordStore, DraftStore
+{
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
   readonly sets = new Map<Id, ChangeSetRecord>();
@@ -55,6 +63,11 @@ export class DevStore implements StorageAdapter, ChangeSetStore, VersionHistory,
   readonly costs: CostEntry[] = [];
   readonly frozen = new Set<Id>();
   readonly tokens = new Map<Id, OperatorToken & { hash: string }>();
+  /** Form submissions (M3-2). Kept in memory only, so personal data never reaches the snapshot file. */
+  readonly records: (NewRecord & { id: string; createdAt: string })[] = [];
+  readonly drafts = new Map<string, FormDraft>();
+  /** In memory, in development only: personal fields never leave this process. */
+  readonly acceptsPersonal = true;
   commits = 0;
   private seq = 0;
   /** Runs just before each compare-and-swap; tests use it to publish something else first. */
@@ -167,7 +180,7 @@ export class DevStore implements StorageAdapter, ChangeSetStore, VersionHistory,
     const r = applyOperations(this.version(project, base).graph, ops);
     if (!r.ok) throw new Error(r.finding.message);
     const id = uuid();
-    this.versions.set(id, { project, graph: r.graph, changeSetId, seq: this.seq++, createdAt: this.clock().toISOString() });
+    this.versions.set(id, { project, parent: base, graph: r.graph, changeSetId, seq: this.seq++, createdAt: this.clock().toISOString() });
     this.commits++;
     this.changed();
     return id;
@@ -228,6 +241,30 @@ export class DevStore implements StorageAdapter, ChangeSetStore, VersionHistory,
     return true;
   }
 
+  async insertRecord(record: NewRecord) {
+    const same = this.records.find(
+      (r) => r.projectId === record.projectId && r.collection === record.collection && r.idempotencyKey === record.idempotencyKey,
+    );
+    if (same) return { id: same.id, created: false };
+    const id = uuid();
+    this.records.push({ ...structuredClone(record), id, createdAt: new Date().toISOString() });
+    return { id, created: true };
+  }
+
+  async getDraft(project: Id, id: string) {
+    const d = this.drafts.get(id);
+    return d && d.projectId === project ? structuredClone(d) : null;
+  }
+
+  async putDraft(draft: FormDraft) {
+    if (!this.drafts.has(draft.id) && this.drafts.size >= 10_000) this.drafts.delete(this.drafts.keys().next().value as string);
+    this.drafts.set(draft.id, structuredClone(draft));
+  }
+
+  async deleteDraft(project: Id, id: string) {
+    if (this.drafts.get(id)?.projectId === project) this.drafts.delete(id);
+  }
+
   async listVersions(project: Id, limit: number) {
     return [...this.versions.entries()]
       .filter(([, v]) => v.project === project)
@@ -235,7 +272,7 @@ export class DevStore implements StorageAdapter, ChangeSetStore, VersionHistory,
       .slice(0, limit)
       .map(([id, v]) => ({
         id,
-        parent: null,
+        parent: v.parent ?? null,
         changeSetId: v.changeSetId,
         intent: v.changeSetId ? (this.sets.get(v.changeSetId)?.intent ?? null) : null,
         createdAt: v.createdAt,

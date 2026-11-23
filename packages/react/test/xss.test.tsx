@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildComposites, createRegistry, type ComponentDef, type Instance } from "@enidjs/core";
-import { compileTree, icon, ICONS, PRIMITIVES, renderPlan } from "../src/index";
+import { compileTree, icon, ICONS, PRIMITIVES, renderForm, renderPlan } from "../src/index";
 import { OTHER, STRINGS } from "./corpus";
 
 let passed = 0;
@@ -31,10 +31,15 @@ const ELEMENTS = new Set([
   ...["strong", "em", "small", "img", "a", "button", "ul", "ol", "li", "blockquote", "code", "br"],
   // input@1 (M3-1): the control inside its label.
   ...["label", "input", "textarea"],
+  // A form step (M3-2): its form, choices, and buttons.
+  ...["form", "select", "option"],
 ]);
 const ATTRIBUTES = new Set([
   ...["class", "href", "src", "alt", "width", "height", "loading", "decoding", "target", "rel", "type"],
   ...["name", "required", "placeholder", "autocomplete", "rows"],
+  // A form step (M3-2).
+  ...["method", "action", "id", "for", "value", "checked", "selected", "tabindex", "formnovalidate"],
+  ...["role", "aria-hidden", "aria-invalid", "aria-describedby"],
 ]);
 
 /**
@@ -57,7 +62,7 @@ const ICON_SHAPES = new Set(
     ),
   ),
 );
-const URL_ATTRIBUTES = new Set(["href", "src"]);
+const URL_ATTRIBUTES = new Set(["href", "src", "action"]);
 
 function decodeEntities(s: string): string {
   return s
@@ -159,6 +164,7 @@ const BASELINE: Record<string, Record<string, unknown>> = {
   grid: {},
   input: { name: "ok", label: "ok" },
   icon: { name: "check", label: "ok" },
+  form: { form: "form:contact" },
   richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
 };
 
@@ -287,6 +293,72 @@ test("composites (M3-1): every payload in every prop of a composite is refused o
     },
   ]);
   assert.ok(sneaky.findings.length > 0 && sneaky.registry.get("xss.sneaky@1") === undefined, "unknown props on its parts are refused");
+});
+
+test("forms (M3-2): every payload in every string a form step shows is rendered without a script vector", () => {
+  let checked = 0;
+  const failures: string[] = [];
+  for (const payload of STRINGS) {
+    const views = [
+      {
+        formId: "form:quote",
+        action: "/_enid/forms/form%3Aquote",
+        title: payload,
+        version: "v1",
+        key: "k".repeat(24),
+        step: { id: "contact", title: payload, description: payload, number: 2 },
+        first: false,
+        final: true,
+        fields: [
+          {
+            name: "name",
+            label: payload,
+            type: "text" as const,
+            required: true,
+            help: payload,
+            placeholder: payload,
+            value: payload,
+            error: payload,
+          },
+          { name: "note", label: payload, type: "longtext" as const, required: false, value: payload },
+          {
+            name: "kind",
+            label: payload,
+            type: "enum" as const,
+            required: false,
+            value: payload,
+            options: [{ value: "a", label: payload }],
+          },
+          { name: "ok", label: payload, type: "boolean" as const, required: false, value: "on", error: payload },
+          { name: "site", label: payload, type: "url" as const, required: false, value: payload },
+        ],
+        consent: { text: payload, required: true, error: payload },
+        submitLabel: payload,
+        notice: "changed" as const,
+        done: null,
+      },
+      {
+        formId: "form:quote",
+        action: "/_enid/forms/form%3Aquote",
+        version: "v1",
+        key: "k".repeat(24),
+        step: { id: "a", number: 1 },
+        first: true,
+        final: true,
+        fields: [],
+        submitLabel: "Send",
+        notice: null,
+        done: { message: payload },
+      },
+    ];
+    for (const view of views) {
+      checked++;
+      const found = vectors(renderToStaticMarkup(createElement("div", null, renderForm(view, "/quote") as ReactElement)));
+      if (found.length) failures.push(`${JSON.stringify(payload).slice(0, 60)} -> ${found.join(", ")}`);
+    }
+  }
+  assert.deepEqual(failures, []);
+  console.log(`    ${checked} form views rendered with hostile text in every string, and checked`);
 });
 
 test("URL props accept no payload that reads as script or another site", () => {

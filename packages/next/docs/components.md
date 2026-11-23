@@ -15,6 +15,7 @@ A component is referenced from a page as `"name@version"`. Pages may use the pri
 | `button@1` | `label` (required, plain text); `href` (a safe URL; renders a link styled as a button); `variant`: primary, secondary, ghost; `size`: sm, md, lg | none |
 | `input@1` | `name` (required: letters, digits, and underscores, starting with a letter); `label` (required, plain text; always shown); `type`: text, email, tel, number, url, date, textarea (default text); `required`: boolean; `placeholder`, `help` (plain text); `autocomplete`: off, name, given-name, family-name, email, tel, organization, street-address, postal-code, address-level2, address-level1, country; `rows`: 2 to 20, for textarea | none |
 | `icon@1` | `name` (required, one of the icons below); `size`: sm, md, lg, xl; `tone`: default, accent, muted; `label` (plain text: give it when the icon means something on its own; without it the icon is decorative) | none |
+| `form@1` | `form` (required, the id of a form node; see [Forms](forms.md)) | none |
 | `richtext@1` | `doc` (required, a rich-text document, below); `size`: sm, md, lg | none |
 
 ### Icons

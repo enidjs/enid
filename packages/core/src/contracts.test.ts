@@ -11,6 +11,7 @@ import {
   classify,
   conflicts,
   decide,
+  TAINT_REVOKED,
   type Capability,
   type Classification,
   type NodeType,
@@ -232,6 +233,26 @@ test("external agents and linked apps never publish; their writes need approval"
     assert.equal(decide({ actor, granted: ["graph.read"], capability: "graph.read" }).decision, "allow");
     assert.equal(decide({ actor, granted: ["secrets.use"], capability: "secrets.use" }).decision, "deny");
   }
+});
+
+test("records.create (M3-2): a visitor creates one record through a published form, and nothing more", () => {
+  const visitor = { type: "external-agent" as const, id: "anonymous", tier: "anonymous" as const };
+  const create = (extra: Partial<Parameters<typeof decide>[0]> = {}) =>
+    decide({ actor: visitor, granted: ["records.create"], capability: "records.create", ...extra });
+  assert.deepEqual([create().decision, create().reason], ["allow", "record_create"]);
+  assert.equal(create({ projectFrozen: true }).decision, "allow", "a freeze stops changes to the app, not incoming leads");
+  assert.equal(create({ tainted: true }).decision, "allow", "it is not revoked by taint: it changes nothing in the app");
+  assert.deepEqual(
+    [decide({ actor: visitor, granted: [], capability: "records.create" }).reason],
+    ["capability_not_granted"],
+    "only when a published form grants it",
+  );
+  // Holding records.create grants nothing else: every other capability is still refused or approved as before.
+  for (const capability of ["data.write", "pages.write", "publish", "leads.read", "data.read", "secrets.use"] as const) {
+    assert.deepEqual(decide({ actor: visitor, granted: ["records.create"], capability }).reason, "capability_not_granted", capability);
+  }
+  assert.equal(decide({ actor: visitor, granted: ["data.write"], capability: "data.write" }).decision, "require_approval", "other outside writes still wait");
+  assert.ok(!(TAINT_REVOKED as ReadonlySet<string>).has("records.create"));
 });
 
 test("viewer cannot write; editor is limited; admin needs step-up for sensitive changes", () => {

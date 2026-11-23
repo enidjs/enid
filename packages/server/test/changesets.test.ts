@@ -197,7 +197,9 @@ await test("an unknown component, prop, or slot makes the proposal invalid, with
 
 await test("an editor's data change waits for approval; an editor cannot approve, and an admin needs step-up", async () => {
   const w = await world();
-  const r = await propose(w, w.editor, [{ op: "createNode", nodeId: "leads", type: "collection", data: { fields: ["name"] } }]);
+  const r = await propose(w, w.editor, [
+    { op: "createNode", nodeId: "leads", type: "collection", data: { name: "leads", fields: { name: { type: "text", label: "Name" } } } },
+  ]);
   assert.deepEqual([r.status, r.reason], ["awaiting_approval", "editor_needs_admin"]);
   await assert.rejects(w.svc.approve(P, r.id, w.editor), (e: Error) => e instanceof PolicyDeniedError);
   await assert.rejects(w.svc.approve(P, r.id, w.admin), (e: Error) => e instanceof PolicyDeniedError && e.reason === "step_up_required");
@@ -343,7 +345,9 @@ await test("one change set cannot be published twice, even by two runners at onc
 await test("every decision is audited, denials included", async () => {
   const w = await world();
   const start = w.store.audit.length;
-  const r = await propose(w, w.editor, [{ op: "createNode", nodeId: "leads", type: "collection", data: {} }]);
+  const r = await propose(w, w.editor, [
+    { op: "createNode", nodeId: "leads", type: "collection", data: { name: "leads", fields: { name: { type: "text", label: "Name" } } } },
+  ]);
   await assert.rejects(w.svc.approve(P, r.id, w.editor));
   await w.svc.approve(P, r.id, w.owner);
   await w.svc.publish(P, r.id, "production");

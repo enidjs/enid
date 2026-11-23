@@ -224,8 +224,8 @@ export const hostManifest = (registry: Registry, provides: HostProvides = {}): H
   agents: [...(provides.agents ?? [])].sort(),
 });
 
-/** Node types the drift check reads: component trees, and installed agents. */
-export const DRIFT_TYPES: readonly NodeType[] = [...TREE_TYPES, "agent"];
+/** Node types the drift check reads: component trees, installed agents, and collections and forms (M3-2). */
+export const DRIFT_TYPES: readonly NodeType[] = [...TREE_TYPES, "agent", "collection", "form"];
 
 /** One node of a version, as a whole-version check reads it. */
 export interface ScannedNode {

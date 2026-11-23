@@ -24,6 +24,7 @@ test("the primitives register as box, button, grid, icon, image, input, link, ri
   assert.deepEqual(createRegistry(PRIMITIVES).refs(), [
     "box@1",
     "button@1",
+    "form@1",
     "grid@1",
     "icon@1",
     "image@1",
@@ -174,10 +175,16 @@ test("the base stylesheet has a rule for every class any primitive emits", () =>
       string,
       { def?: { type?: string }; options?: unknown; unwrap?: () => unknown }
     >;
-    const base = { text: "x", label: "x", name: "n", href: "/", src: "/i.png", alt: "", doc: { type: "doc", content: [] } } as Record<
-      string,
-      unknown
-    >;
+    const base = {
+      text: "x",
+      label: "x",
+      name: "n",
+      href: "/",
+      src: "/i.png",
+      alt: "",
+      doc: { type: "doc", content: [] },
+      form: "form:contact",
+    } as Record<string, unknown>;
     const props = Object.fromEntries(Object.entries(base).filter(([k]) => k in shape));
     if (def.id === "icon") props.name = "check";
     collect(html(def, props, { children: "x" }));

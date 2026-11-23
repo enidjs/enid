@@ -3,3 +3,4 @@ export * from "./render";
 export * from "./csp";
 export * from "./styles";
 export * from "./icons";
+export * from "./forms";

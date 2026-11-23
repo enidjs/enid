@@ -40,6 +40,11 @@ import {
   type StorageAdapter,
   type GraphScanner,
   buildComposites,
+  buildForms,
+  CollectionData,
+  collectionChange,
+  formRefs,
+  missingForms,
   treeRefs,
   type StoredClassification,
   TREE_FIELD,
@@ -244,6 +249,49 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     const treeFindings = [...pages].flatMap(([id, slots]) => validateTree(versionRegistry, slots, id));
     if (compositeFindings.length || treeFindings.length)
       return { ok: false, findings: [...compositeFindings, ...treeFindings].slice(0, 50), types };
+    // Collections and forms (M3-2; rung 3): checked together; a collection only expands (T-34).
+    const isFormType = (type: NodeType | undefined) => type === "collection" || type === "form";
+    const formNodes = new Map((await storage.listNodes(projectId, base, ["collection", "form"])).map((n) => [n.id, n]));
+    for (const id of named) {
+      const n = result.graph.get(id);
+      if (n && isFormType(n.type)) formNodes.set(id, { id, type: n.type, data: n.data });
+      else formNodes.delete(id);
+    }
+    const formSet = buildForms([...formNodes.values()]);
+    const formFindings: Finding[] = [];
+    const touched = named.filter((id) => isFormType(graph.get(id)?.type) || isFormType(result.graph.get(id)?.type));
+    if (touched.length) {
+      const names = new Set<string>();
+      for (const id of touched) {
+        for (const n of [graph.get(id), result.graph.get(id)]) {
+          const name = n?.type === "collection" ? (n.data as { name?: unknown }).name : undefined;
+          if (typeof name === "string") names.add(name);
+        }
+        const before = graph.get(id);
+        if (before?.type !== "collection") continue;
+        const after = result.graph.get(id);
+        const contract = (message: string) =>
+          formFindings.push({ level: "error", step: "structural", code: "collection.contract", nodeId: id, message });
+        if (!after) {
+          contract(`Deleting collection "${id}" would separate its stored records from the site. Deprecate its fields instead.`);
+          continue;
+        }
+        const b = CollectionData.safeParse(before.data);
+        const a = CollectionData.safeParse(after.data);
+        if (b.success && a.success) for (const m of collectionChange(b.data, a.data)) contract(m);
+      }
+      const affected = new Set(touched);
+      for (const n of formNodes.values())
+        if (n.type === "form" && names.has(String((n.data as { collection?: unknown }).collection))) affected.add(n.id);
+      formFindings.push(...formSet.findings.filter((f) => f.nodeId !== undefined && affected.has(f.nodeId)));
+      for (const pg of await storage.listNodes(projectId, base, ["page"])) {
+        if (pages.has(pg.id) || named.includes(pg.id)) continue;
+        const slots = pg.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined;
+        if (formRefs(slots).some((r) => affected.has(r.formId))) pages.set(pg.id, slots);
+      }
+    }
+    for (const [id, slots] of pages) formFindings.push(...missingForms(id, slots, formSet.forms));
+    if (formFindings.length) return { ok: false, findings: formFindings.slice(0, 50), types };
     // A theme is tokens of closed types with readable text (BUILD_PLAN M3-1; rung 2).
     const themeFindings = named.flatMap((id) => {
       const node = result.graph.get(id);

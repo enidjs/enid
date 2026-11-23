@@ -1,0 +1,518 @@
+/**
+ * Collections and forms (BUILD_PLAN M3-2; SPEC §4 rung 3, §5.5; threats T-13, T-15, T-34).
+ *
+ * A `collection` node is a data model: named, typed fields. Text, email, phone, and URL fields
+ * are personal unless marked otherwise, so personal data is the safe default (T-15). Records are
+ * stored by collection name and are never rolled back with content.
+ *
+ * A `form` node asks for a collection's fields over one or more steps. Each step may branch:
+ * its `next` rules are tried in order and the first whose condition holds says where to go. A
+ * rule may only jump forward (or to "submit"), so every path ends. Consent, when the form asks
+ * for it, is shown on the final step and stored with the record: its wording, version, and time.
+ *
+ * Collections change by expand, migrate, contract (SPEC §5.5; T-34): a field may be added or
+ * deprecated (forms stop asking for it; stored records keep it), but not removed, retyped, or
+ * made non-personal, and a collection is not renamed. collectionChange says what to do instead.
+ *
+ * Storage goes through RecordStore and DraftStore, implemented by each host's storage.
+ */
+import { z } from "zod";
+import { PlainText } from "./components";
+import type { Finding, Id, NodeType } from "./contracts";
+
+/* ------------------------------------------------------------------------------------------ */
+/* Collections                                                                                */
+/* ------------------------------------------------------------------------------------------ */
+
+const FIELD_NAME = /^[a-z][a-zA-Z0-9]{0,31}$/;
+const FieldName = z.string().regex(FIELD_NAME, "Field names start with a lowercase letter, then letters and digits (at most 32).");
+const CollectionName = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/, "Collection names are lowercase letters, digits, and dashes.");
+const OptionValue = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "Option values are lowercase letters, digits, and dashes.");
+
+const fieldCommon = {
+  /** Shown to visitors. */
+  label: PlainText(200),
+  /** Personal data: stored encrypted (M3-3), never sent to a model or shown to the public. */
+  personal: z.boolean().optional(),
+  /** No longer asked for by forms; stored records keep it. The way to retire a field. */
+  deprecated: z.boolean().optional(),
+};
+
+export const FieldSpec = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("text"), max: z.number().int().min(1).max(2000).optional(), ...fieldCommon }).strict(),
+  z.object({ type: z.literal("longtext"), max: z.number().int().min(1).max(20_000).optional(), ...fieldCommon }).strict(),
+  z.object({ type: z.literal("email"), ...fieldCommon }).strict(),
+  z.object({ type: z.literal("tel"), ...fieldCommon }).strict(),
+  z.object({ type: z.literal("url"), ...fieldCommon }).strict(),
+  z
+    .object({
+      type: z.literal("number"),
+      min: z.number().finite().optional(),
+      max: z.number().finite().optional(),
+      integer: z.boolean().optional(),
+      ...fieldCommon,
+    })
+    .strict(),
+  z.object({ type: z.literal("date"), ...fieldCommon }).strict(),
+  z.object({ type: z.literal("boolean"), ...fieldCommon }).strict(),
+  z
+    .object({
+      type: z.literal("enum"),
+      options: z
+        .array(z.object({ value: OptionValue, label: PlainText(200) }).strict())
+        .min(1)
+        .max(50),
+      ...fieldCommon,
+    })
+    .strict(),
+]);
+export type FieldSpec = z.infer<typeof FieldSpec>;
+
+/** Whether a field holds personal data: as marked, else true for free text, email, phone, and URL. */
+export const isPersonal = (f: FieldSpec): boolean => f.personal ?? ["text", "longtext", "email", "tel", "url"].includes(f.type);
+
+export const CollectionData = z
+  .object({
+    /** Records are stored under this name. It does not change. */
+    name: CollectionName,
+    label: PlainText(200).optional(),
+    fields: z.record(FieldName, FieldSpec).refine((f) => Object.keys(f).length >= 1 && Object.keys(f).length <= 100, "1 to 100 fields."),
+    /** Records are deleted after this many days. */
+    retentionDays: z.number().int().min(1).max(3650).optional(),
+  })
+  .strict();
+export type CollectionData = z.infer<typeof CollectionData>;
+
+/** Why a collection change is not an expansion, as fix instructions. Empty when it is one. */
+export function collectionChange(before: CollectionData, after: CollectionData): string[] {
+  const out: string[] = [];
+  if (before.name !== after.name)
+    out.push(
+      `Renaming collection "${before.name}" to "${after.name}" would separate it from its stored records. Keep the name; change its label instead.`,
+    );
+  for (const [name, was] of Object.entries(before.fields)) {
+    const now = Object.hasOwn(after.fields, name) ? after.fields[name] : undefined;
+    if (!now) {
+      out.push(`Removing field "${name}" would drop it from stored records and from forms open now. Mark it "deprecated": true instead.`);
+      continue;
+    }
+    if (now.type !== was.type)
+      out.push(
+        `Changing field "${name}" from ${was.type} to ${now.type} would leave stored records of the old type. Add a new field and deprecate "${name}".`,
+      );
+    else if (isPersonal(was) && !isPersonal(now))
+      out.push(`Field "${name}" is personal, and its stored values are kept as personal data. Add a new, non-personal field instead.`);
+  }
+  return out;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Forms                                                                                      */
+/* ------------------------------------------------------------------------------------------ */
+
+const StepId = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/, "Step ids are lowercase letters, digits, and dashes.");
+/** Where a form goes when it is done. */
+export const SUBMIT = "submit";
+
+export const Condition = z
+  .object({
+    field: FieldName,
+    equals: z.union([z.string().max(200), z.number().finite(), z.boolean()]).optional(),
+    in: z.array(z.string().max(200)).min(1).max(50).optional(),
+    filled: z.boolean().optional(),
+  })
+  .strict()
+  .refine((c) => [c.equals, c.in, c.filled].filter((x) => x !== undefined).length === 1, "Give exactly one of equals, in, or filled.");
+export type Condition = z.infer<typeof Condition>;
+
+export const FormData = z
+  .object({
+    title: PlainText(200).optional(),
+    /** The collection submissions are stored in, by name. */
+    collection: CollectionName,
+    steps: z
+      .array(
+        z
+          .object({
+            id: StepId,
+            title: PlainText(200).optional(),
+            description: PlainText(1000).optional(),
+            fields: z
+              .array(
+                z
+                  .object({
+                    field: FieldName,
+                    required: z.boolean().optional(),
+                    /** Overrides the collection's label on this form. */
+                    label: PlainText(200).optional(),
+                    help: PlainText(500).optional(),
+                    placeholder: PlainText(200).optional(),
+                  })
+                  .strict(),
+              )
+              .min(1)
+              .max(30),
+            /** Tried in order; the first whose condition holds wins. Without a match, the next step. */
+            next: z
+              .array(z.object({ if: Condition.optional(), goto: z.union([StepId, z.literal(SUBMIT)]) }).strict())
+              .max(20)
+              .optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(10),
+    /** Shown on the final step; the visitor must agree unless required is false. */
+    consent: z
+      .object({
+        text: PlainText(2000),
+        version: z.string().regex(/^[A-Za-z0-9._-]{1,32}$/, "A short version label, like 2026-11 or v2."),
+        required: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    submitLabel: PlainText(60).optional(),
+    successMessage: PlainText(1000).optional(),
+    /** A same-site path to go to after a submission, instead of showing the message. */
+    successPath: z
+      .string()
+      .max(512)
+      .regex(/^\/(?!\/)[A-Za-z0-9._~\-/]*$/, "A same-site path starting with /.")
+      .optional(),
+    /** How long after this form is replaced a visitor who opened it may still submit it (A3.7). */
+    graceHours: z.number().int().min(1).max(720).optional(),
+  })
+  .strict();
+export type FormData = z.infer<typeof FormData>;
+export type FormStep = FormData["steps"][number];
+
+export const DEFAULT_GRACE_HOURS = 72;
+export const DEFAULT_SUCCESS = "Thank you. We received your message.";
+
+/** Answers as the visitor typed them: strings, and "on" for a ticked box. */
+export type Answers = Record<string, string>;
+
+/** Whether a branch condition holds for these answers. */
+export function holds(c: Condition, answers: Answers): boolean {
+  const raw = Object.hasOwn(answers, c.field) ? (answers[c.field] ?? "") : "";
+  const value = raw.trim();
+  if (c.filled !== undefined) return c.filled === (value !== "" && value !== "off");
+  if (c.in !== undefined) return c.in.includes(value);
+  if (typeof c.equals === "boolean") return c.equals === (value === "on" || value === "true");
+  if (typeof c.equals === "number") return value !== "" && Number(value) === c.equals;
+  return value === c.equals;
+}
+
+/** The step after this one for these answers, or SUBMIT. */
+export function nextStep(form: FormData, stepId: string, answers: Answers): string {
+  const i = form.steps.findIndex((s) => s.id === stepId);
+  const step = form.steps[i];
+  if (!step) return SUBMIT;
+  for (const rule of step.next ?? []) if (!rule.if || holds(rule.if, answers)) return rule.goto;
+  return form.steps[i + 1]?.id ?? SUBMIT;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Values                                                                                     */
+/* ------------------------------------------------------------------------------------------ */
+
+const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]{2,}$/;
+const TEL = /^\+?[0-9 ()\-.]{3,32}$/;
+const WEB = /^https?:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?([/?#][^\s"<>\\`]*)?$/i;
+
+/** A visitor's answer as a stored value, or why it is not valid. Empty answers are undefined. */
+export function parseAnswer(
+  f: FieldSpec,
+  raw: string | undefined,
+): { ok: true; value: string | number | boolean | undefined } | { ok: false; error: string } {
+  if (f.type === "boolean") return { ok: true, value: raw === "on" || raw === "true" };
+  const v = (raw ?? "").trim();
+  if (v === "") return { ok: true, value: undefined };
+  switch (f.type) {
+    case "text":
+    case "longtext": {
+      const max = f.max ?? (f.type === "text" ? 200 : 5000);
+      return v.length <= max ? { ok: true, value: v } : { ok: false, error: `Use at most ${max} characters.` };
+    }
+    case "email":
+      return v.length <= 254 && EMAIL.test(v)
+        ? { ok: true, value: v }
+        : { ok: false, error: "Enter an email address, like name@example.com." };
+    case "tel":
+      return TEL.test(v) && (v.match(/[0-9]/g)?.length ?? 0) >= 3 ? { ok: true, value: v } : { ok: false, error: "Enter a phone number." };
+    case "url":
+      return v.length <= 2048 && WEB.test(v) ? { ok: true, value: v } : { ok: false, error: "Enter a web address starting with https://." };
+    case "number": {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return { ok: false, error: "Enter a number." };
+      if (f.integer && !Number.isInteger(n)) return { ok: false, error: "Enter a whole number." };
+      if (f.min !== undefined && n < f.min) return { ok: false, error: `Enter ${f.min} or more.` };
+      if (f.max !== undefined && n > f.max) return { ok: false, error: `Enter ${f.max} or less.` };
+      return { ok: true, value: n };
+    }
+    case "date": {
+      const ok =
+        /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+        !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) &&
+        new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
+      return ok ? { ok: true, value: v } : { ok: false, error: "Enter a date as YYYY-MM-DD." };
+    }
+    case "enum":
+      return f.options.some((o) => o.value === v) ? { ok: true, value: v } : { ok: false, error: "Choose one of the options." };
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* A version's collections and forms                                                          */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface FormSet {
+  /** Valid collections by name. */
+  collections: ReadonlyMap<string, { nodeId: Id; data: CollectionData }>;
+  /** Valid forms by node id. */
+  forms: ReadonlyMap<Id, FormData>;
+  findings: Finding[];
+}
+
+/** Checks every collection and form in a version together. */
+export function buildForms(nodes: readonly { id: Id; type: NodeType; data: unknown }[]): FormSet {
+  const findings: Finding[] = [];
+  const add = (nodeId: Id, code: string, message: string) => {
+    if (findings.length < 50) findings.push({ level: "error", step: "structural", code, message, nodeId });
+  };
+  const issues = (nodeId: Id, code: string, what: string, error: z.ZodError) => {
+    for (const i of error.issues.slice(0, 5))
+      add(nodeId, code, `${what} "${nodeId}" ${i.path.length ? i.path.join(".") : "(data)"}: ${i.message}`);
+  };
+  const sorted = [...nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  const collections = new Map<string, { nodeId: Id; data: CollectionData }>();
+  for (const n of sorted.filter((x) => x.type === "collection")) {
+    const p = CollectionData.safeParse(n.data);
+    if (!p.success) {
+      issues(n.id, "collection.invalid", "Collection", p.error);
+      continue;
+    }
+    const other = collections.get(p.data.name);
+    if (other) {
+      add(
+        n.id,
+        "collection.duplicate",
+        `Collection "${n.id}" uses the name "${p.data.name}", which "${other.nodeId}" already has. Names are unique.`,
+      );
+      continue;
+    }
+    let ok = true;
+    for (const [name, f] of Object.entries(p.data.fields)) {
+      if (f.type === "number" && f.min !== undefined && f.max !== undefined && f.min > f.max) {
+        add(n.id, "collection.invalid", `Collection "${n.id}" field "${name}": min is above max.`);
+        ok = false;
+      }
+      if (f.type === "enum" && new Set(f.options.map((o) => o.value)).size !== f.options.length) {
+        add(n.id, "collection.invalid", `Collection "${n.id}" field "${name}": option values repeat.`);
+        ok = false;
+      }
+    }
+    if (ok) collections.set(p.data.name, { nodeId: n.id, data: p.data });
+  }
+
+  const forms = new Map<Id, FormData>();
+  for (const n of sorted.filter((x) => x.type === "form")) {
+    const p = FormData.safeParse(n.data);
+    if (!p.success) {
+      issues(n.id, "form.invalid", "Form", p.error);
+      continue;
+    }
+    const form = p.data;
+    const before = findings.length;
+    const coll = collections.get(form.collection);
+    if (!coll) {
+      add(
+        n.id,
+        "form.collection",
+        `Form "${n.id}" stores into collection "${form.collection}", which does not exist. Create it, or use one of: ${[...collections.keys()].join(", ") || "(none)"}.`,
+      );
+      continue;
+    }
+    const ids = form.steps.map((s) => s.id);
+    if (new Set(ids).size !== ids.length) add(n.id, "form.steps", `Form "${n.id}" has steps with the same id. Each step id is unique.`);
+    const seen = new Set<string>();
+    form.steps.forEach((step, i) => {
+      for (const entry of step.fields) {
+        const f = Object.hasOwn(coll.data.fields, entry.field) ? coll.data.fields[entry.field] : undefined;
+        if (!f)
+          add(
+            n.id,
+            "form.field",
+            `Form "${n.id}" step "${step.id}" asks for "${entry.field}", which collection "${form.collection}" does not have. Add it to the collection first.`,
+          );
+        else if (f.deprecated)
+          add(
+            n.id,
+            "form.field",
+            `Form "${n.id}" step "${step.id}" asks for "${entry.field}", which is deprecated. Remove it from the form.`,
+          );
+        if (seen.has(entry.field)) add(n.id, "form.field", `Form "${n.id}" asks for "${entry.field}" twice. Ask once.`);
+        seen.add(entry.field);
+      }
+      for (const rule of step.next ?? []) {
+        if (rule.goto !== SUBMIT) {
+          const j = ids.indexOf(rule.goto);
+          if (j < 0)
+            add(
+              n.id,
+              "form.branch",
+              `Form "${n.id}" step "${step.id}" goes to "${rule.goto}", which is not a step. Use a step id or "submit".`,
+            );
+          else if (j <= i)
+            add(
+              n.id,
+              "form.branch",
+              `Form "${n.id}" step "${step.id}" goes back to "${rule.goto}". A step may only go forward, so every path ends.`,
+            );
+        }
+        if (rule.if && !seen.has(rule.if.field))
+          add(
+            n.id,
+            "form.branch",
+            `Form "${n.id}" step "${step.id}" branches on "${rule.if.field}", which is not asked for by then. Branch on a field from this step or an earlier one.`,
+          );
+      }
+    });
+    if (findings.length === before) forms.set(n.id, form);
+  }
+  return { collections, forms, findings };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Storage                                                                                    */
+/* ------------------------------------------------------------------------------------------ */
+
+export type FieldValue = string | number | boolean;
+
+export interface NewRecord {
+  projectId: Id;
+  collection: string;
+  /** Fields that are not personal. */
+  data: Record<string, FieldValue>;
+  /** Personal fields: stored encrypted, never in data (T-15). */
+  personal: Record<string, FieldValue>;
+  /** What the visitor agreed to: the wording, its version, and when. */
+  consent: { text: string; version: string; acceptedAt: string } | null;
+  /** Where it came from, e.g. "form:contact@<version>". */
+  source: string;
+  /** The same key stores one record, however often it is sent (T-14). */
+  idempotencyKey: string;
+  deleteAfter: string | null;
+}
+
+export interface RecordStore {
+  /** Stores a record once per idempotency key; created is false for a repeat. */
+  insertRecord(record: NewRecord): Promise<{ id: string; created: boolean }>;
+  /** Whether personal fields can be stored (encrypted). Without it, forms with personal fields refuse. */
+  readonly acceptsPersonal: boolean;
+}
+
+/** A visitor's form in progress (save and resume), kept on the server; the browser holds only its id. */
+export interface FormDraft {
+  id: string;
+  projectId: Id;
+  formId: Id;
+  /** The version the visitor opened the form at. */
+  version: string;
+  step: string;
+  /** Steps visited, for Back. */
+  history: string[];
+  answers: Answers;
+  /** Field name to message, from the last attempt. */
+  errors: Record<string, string>;
+  notice: "saved" | "changed" | "done" | null;
+  idempotencyKey: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface DraftStore {
+  getDraft(projectId: Id, id: string): Promise<FormDraft | null>;
+  putDraft(draft: FormDraft): Promise<void>;
+  deleteDraft(projectId: Id, id: string): Promise<void>;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Forms on pages                                                                             */
+/* ------------------------------------------------------------------------------------------ */
+
+/** The component that places a form on a page: { "form": "<form node id>" }. */
+export const FORM_COMPONENT = "form@1";
+
+/** Every form a tree places, with the instance that places it. */
+export function formRefs(
+  slots:
+    | Readonly<
+        Record<string, readonly { id: string; component: string; props: Record<string, unknown>; slots?: Record<string, unknown[]> }[]>
+      >
+    | undefined,
+): { instanceId: string; formId: string }[] {
+  const out: { instanceId: string; formId: string }[] = [];
+  const visit = (list: readonly unknown[]) => {
+    for (const raw of list) {
+      const inst = raw as { id: string; component: string; props: Record<string, unknown>; slots?: Record<string, unknown[]> };
+      if (inst.component === FORM_COMPONENT && typeof inst.props.form === "string")
+        out.push({ instanceId: inst.id, formId: inst.props.form });
+      for (const children of Object.values(inst.slots ?? {})) visit(children);
+    }
+  };
+  for (const list of Object.values(slots ?? {})) visit(list);
+  return out;
+}
+
+/** A page instance that places a form the version does not have. */
+export function missingForms(pageId: Id, slots: Parameters<typeof formRefs>[0], forms: ReadonlyMap<Id, unknown>): Finding[] {
+  return formRefs(slots)
+    .filter((r) => !forms.has(r.formId))
+    .map((r) => ({
+      level: "error" as const,
+      step: "structural" as const,
+      code: "form.unknown",
+      message: `Instance "${r.instanceId}" places form "${r.formId}", which is not a valid form in this version. Create it, or point "form" at an existing one.`,
+      nodeId: pageId,
+      instanceId: r.instanceId,
+    }));
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* What a form shows                                                                          */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface FieldView {
+  name: string;
+  label: string;
+  type: FieldSpec["type"];
+  required: boolean;
+  help?: string;
+  placeholder?: string;
+  /** What the visitor typed, to show again. */
+  value: string;
+  error?: string;
+  options?: { value: string; label: string }[];
+}
+
+export interface FormView {
+  formId: Id;
+  /** Where the form posts. */
+  action: string;
+  title?: string;
+  /** The version the form was opened at; sent back so the grace window can apply. */
+  version: string;
+  /** The idempotency key for this visitor's submission. */
+  key: string;
+  step: { id: string; title?: string; description?: string; number: number };
+  first: boolean;
+  /** The last step on the current path: it shows consent and Submit. */
+  final: boolean;
+  fields: FieldView[];
+  consent?: { text: string; required: boolean; error?: string };
+  submitLabel: string;
+  notice: "saved" | "changed" | null;
+  done: { message: string } | null;
+}

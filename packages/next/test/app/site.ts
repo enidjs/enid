@@ -28,6 +28,7 @@ import {
   changeSetService,
   freezeService,
   graphService,
+  formService,
   memoryIdempotencyStore,
   readCookie,
   ROLE_CAPABILITIES,
@@ -227,11 +228,55 @@ const DARK = {
       accent: "#60a5fa",
       accentText: "#0b0d12",
       border: "#2a3140",
+      danger: "#f97066",
     },
     font: { heading: "serif" },
     radius: "lg",
   },
 };
+
+/** A two-step contact form (M3-2): a choice that branches, then contact details and consent. */
+const leads = {
+  type: "collection" as const,
+  data: {
+    name: "leads",
+    fields: {
+      kind: {
+        type: "enum",
+        label: "What is it about?",
+        options: [
+          { value: "quote", label: "A quote" },
+          { value: "question", label: "A question" },
+        ],
+      },
+      budget: { type: "number", label: "Budget", min: 0, personal: false },
+      name: { type: "text", label: "Your name" },
+      email: { type: "email", label: "Email" },
+    },
+  },
+};
+const contactForm = {
+  type: "form" as const,
+  data: {
+    title: "Contact us",
+    collection: "leads",
+    steps: [
+      { id: "about", fields: [{ field: "kind", required: true }], next: [{ if: { field: "kind", equals: "question" }, goto: "you" }] },
+      { id: "budget", fields: [{ field: "budget" }] },
+      {
+        id: "you",
+        title: "About you",
+        fields: [
+          { field: "name", required: true },
+          { field: "email", required: true },
+        ],
+      },
+    ],
+    consent: { text: "You may reply to me about this message.", version: "v1" },
+    successMessage: "Thanks, we got your message.",
+  } as unknown as JsonObject,
+};
+const contact = { type: "page" as const, data: { title: "Contact", slots: { main: [box("f", "form@1", { form: "form:contact" })] } } };
 
 const about = {
   type: "page" as const,
@@ -339,6 +384,10 @@ function seed(): MemoryStore {
       "route:/about": route("about"),
       gallery,
       "route:/gallery": route("gallery"),
+      "collection:leads": leads,
+      "form:contact": contactForm,
+      contact,
+      "route:/contact": route("contact"),
       ...xssPages(),
     }),
     changeSetId: null,
@@ -453,6 +502,7 @@ export const site = createEnidSite({
   versions: versionService({ storage: store, history: store, policy, registry, provides: hostProvides }),
   changeSets: changes,
   graph: graphService({ storage: store, policy, control: store }),
+  forms: formService({ storage: store, records: store, drafts: store, control: store }),
   actions: {
     runner: actionRunner({
       projectId: PROJECT,

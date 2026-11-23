@@ -20,6 +20,9 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
   createRegistry,
+  type DraftStore,
+  type NewRecord,
+  type RecordStore,
   type AuthAdapter,
   type ChangeSetStore,
   type Conventions,
@@ -35,6 +38,9 @@ import {
 } from "@enidjs/core";
 import { PRIMITIVES, type SitePolicy } from "@enidjs/react";
 import {
+  formService,
+  memoryDrafts,
+  unavailableRecords,
   actionRunner,
   changeSetService,
   devAuth,
@@ -200,6 +206,29 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   // Pages and handlers read through this one, so the first request waits for the setup above.
   const readyStorage = lazy(ready.then(() => raw));
 
+  // Forms (M3-2): records and drafts go to the storage when it stores them (the dev store does;
+  // the Postgres adapter does from M3-3). Otherwise drafts stay in this process's memory and
+  // submissions are refused with what to do, never lost silently.
+  const fallbackDrafts = memoryDrafts();
+  const draftsOf = (s: AppStorage): DraftStore =>
+    typeof (s as Partial<DraftStore>).getDraft === "function" ? (s as unknown as DraftStore) : fallbackDrafts;
+  const records = {
+    acceptsPersonal: false,
+    async insertRecord(r: NewRecord) {
+      const s = (await raw) as Partial<RecordStore>;
+      return typeof s.insertRecord === "function" ? s.insertRecord.call(s, r) : unavailableRecords.insertRecord(r);
+    },
+  };
+  void raw.then(
+    (s) => (records.acceptsPersonal = (s as Partial<RecordStore>).acceptsPersonal === true),
+    () => undefined,
+  );
+  const drafts: DraftStore = {
+    getDraft: async (project, id) => draftsOf(await raw).getDraft(project, id),
+    putDraft: async (draft) => draftsOf(await raw).putDraft(draft),
+    deleteDraft: async (project, id) => draftsOf(await raw).deleteDraft(project, id),
+  };
+
   const site = createEnidSite({
     projectId,
     storage: readyStorage,
@@ -213,6 +242,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     tokens: tokenService({ tokens: storage, policy, control: storage, audience: resource, audit }),
     changeSets: changeSetService({ storage: readyStorage, changeSets: readyStorage, control: readyStorage, policy, registry }),
     graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
+    forms: formService({ storage: readyStorage, records, drafts, control: readyStorage }),
     actions: {
       runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
