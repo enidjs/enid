@@ -22,6 +22,7 @@ import {
   createRegistry,
   type DraftStore,
   type NewRecord,
+  type OutboxStore,
   type RecordStore,
   type StoredRecord,
   type AuthAdapter,
@@ -43,8 +44,10 @@ import {
   formService,
   KeyError,
   memoryDrafts,
+  outboxWorker,
   sealedDrafts,
   staticKeys,
+  type DeliveryHandler,
   unavailableRecords,
   type KeyProvider,
   actionRunner,
@@ -89,7 +92,15 @@ export interface EnidAppOptions {
    * older records still open. With the dev store and no key, a key that lives in this process.
    */
   keys?: KeyProvider;
+  /**
+   * Delivery handlers by job kind (M3-3): each record stored in one of the collections gets a job
+   * of that kind, written with it, and delivered at least once by the outbox worker, right after
+   * the submission. Pass the job id on as an idempotency key. See Forms in the docs.
+   */
+  deliveries?: Readonly<Record<string, { collections: readonly string[]; deliver: DeliveryHandler }>>;
 }
+
+const JOB_KIND = /^[a-z][a-z0-9._-]{0,63}$/;
 
 /** The records key from the environment; a set but malformed key is an error, never ignored. */
 function keysFrom(vars: Record<string, string | undefined>, dev: boolean): Promise<KeyProvider | null> {
@@ -271,6 +282,35 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     keys,
   );
 
+  // Deliveries (M3-3): the jobs each collection's records get, and the worker that delivers them.
+  const deliveries = options.deliveries ?? {};
+  for (const [kind, d] of Object.entries(deliveries)) {
+    if (!JOB_KIND.test(kind))
+      throw new Error(`Delivery kind "${kind}" is not valid: use lowercase letters, digits, ".", "_" and "-", starting with a letter.`);
+    if (!d.collections.length) throw new Error(`Delivery "${kind}" lists no collections. Name the collections whose records it delivers.`);
+  }
+  const jobsFor = (collection: string) =>
+    Object.entries(deliveries)
+      .filter(([, d]) => d.collections.includes(collection))
+      .map(([kind]) => kind);
+  const outboxOf = async (): Promise<OutboxStore> => {
+    const s = (await raw) as Partial<OutboxStore>;
+    if (typeof s.claimJobs !== "function") throw new Error("This storage has no outbox. Use the Postgres adapter or the dev store.");
+    return s as OutboxStore;
+  };
+  const worker = outboxWorker({
+    outbox: {
+      claimJobs: async (project, query) => (await outboxOf()).claimJobs(project, query),
+      completeJob: async (project, id, attempt) => (await outboxOf()).completeJob(project, id, attempt),
+      failJob: async (project, id, attempt, outcome) => (await outboxOf()).failJob(project, id, attempt, outcome),
+      listJobs: async (project, query) => (await outboxOf()).listJobs(project, query),
+      retryJob: async (project, id) => (await outboxOf()).retryJob(project, id),
+    },
+    records,
+    keys,
+    handlers: Object.fromEntries(Object.entries(deliveries).map(([kind, d]) => [kind, d.deliver])),
+  });
+
   const site = createEnidSite({
     projectId,
     storage: readyStorage,
@@ -284,13 +324,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     tokens: tokenService({ tokens: storage, policy, control: storage, audience: resource, audit }),
     changeSets: changeSetService({ storage: readyStorage, changeSets: readyStorage, control: readyStorage, policy, registry }),
     graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
-    forms: formService({ storage: readyStorage, records, drafts, control: readyStorage, keys }),
+    forms: formService({ storage: readyStorage, records, drafts, control: readyStorage, keys, jobsFor }),
+    deliver: () => worker.runDue(projectId),
     actions: {
       runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
     },
   });
-  return { ...site, ready, resource, projectId };
+  return { ...site, ready, resource, projectId, outbox: worker };
 }
 
 export type EnidApp = ReturnType<typeof createEnidApp>;

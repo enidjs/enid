@@ -1,0 +1,183 @@
+/**
+ * Delivering outbox jobs (BUILD_PLAN M3-3; acceptance A3.5; invariant I6; threat T-14).
+ *
+ * A record's delivery jobs are stored with it (RecordStore.insertRecord). This worker delivers
+ * them, at least once each, through handlers written in the app's code, by job kind:
+ *
+ *   deliveries: { "lead.notify": async ({ record, idempotencyKey }) => { ... } }
+ *
+ * - Each run leases due jobs (OutboxStore.claimJobs). A worker that stops mid-delivery (a crash,
+ *   a deploy, a killed process) leaves its jobs leased; once the lease runs out another run
+ *   claims them again. Nothing is lost, and the record is never written twice.
+ * - A job may therefore be delivered more than once. Every delivery carries the job id as its
+ *   idempotency key: pass it on (an Idempotency-Key header, a unique column) so the receiver
+ *   drops a repeat. A late finish from a stopped worker's claim is ignored.
+ * - A failed delivery is retried with exponential backoff (30 s, 1 min, 2 min, ... at most 1 h).
+ *   After maxAttempts (default 8) the job is dead: it stays in the outbox, listed for an operator
+ *   to read and retry (GET /_enid/api/outbox?status=dead).
+ * - A job of a kind with no handler is dead at once, with what to add.
+ * - The handler gets the record with its personal fields opened; last_error keeps the handler's
+ *   error message, cut to 500 characters, so a handler should not put personal data in errors.
+ *
+ * Runs use no model and spend no tokens. Webhook deliveries to outside addresses come with the
+ * egress guard (M3-9); a handler that calls out today uses the host's own fetch.
+ */
+import type { FieldValue, Id, OutboxJob, OutboxStore, RecordStore, StoredRecord } from "@enidjs/core";
+import { KeyError, open, recordContext, type KeyProvider } from "./keys";
+
+/** A record as a delivery handler gets it: personal fields opened. */
+export interface DeliveredRecord {
+  id: string;
+  collection: string;
+  /** Every field: the non-personal ones and the opened personal ones. */
+  fields: Record<string, FieldValue>;
+  consent: StoredRecord["consent"];
+  source: string | null;
+  createdAt: string;
+}
+
+export interface Delivery {
+  job: OutboxJob;
+  /** The job id. Pass it on, so the receiver can drop a repeat of the same delivery. */
+  idempotencyKey: string;
+  /** The record the job belongs to, or null if it has none. */
+  record: DeliveredRecord | null;
+  /** Aborted when the delivery runs past its time limit. */
+  signal: AbortSignal;
+}
+
+export type DeliveryHandler = (delivery: Delivery) => Promise<void>;
+
+export interface OutboxWorkerDeps {
+  outbox: OutboxStore;
+  records: RecordStore;
+  /** Opens personal fields for handlers. Without it, a record with personal fields is not delivered. */
+  keys?: KeyProvider;
+  /** Handlers by job kind. */
+  handlers: Readonly<Record<string, DeliveryHandler>>;
+  /** Attempts before a job is dead. Default 8. */
+  maxAttempts?: number;
+  /** How long a claimed job is held before another run may claim it. Default 5 minutes. */
+  leaseMs?: number;
+  /** A delivery's time limit; it must be shorter than the lease. Default 30 seconds. */
+  timeoutMs?: number;
+  /** Delay before attempt n + 1, after attempt n failed. Default backoffMs. */
+  backoff?: (attempt: number) => number;
+  /** The worker's clock, for the next attempt's time. Default the system clock. */
+  now?: () => Date;
+}
+
+export interface RunResult {
+  sent: number;
+  failed: number;
+  dead: number;
+  /**
+   * Claims this run no longer held: its lease ran out before a job's turn (left to whoever holds
+   * it now), or another run took the job over first (a late finish, ignored).
+   */
+  stale: number;
+}
+
+/** 30 s after the first failure, doubling, at most an hour. */
+export const backoffMs = (attempt: number) => Math.min(30_000 * 2 ** Math.max(0, attempt - 1), 3_600_000);
+
+const ERROR_KEPT = 500;
+const describe = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, ERROR_KEPT);
+
+export function outboxWorker(deps: OutboxWorkerDeps) {
+  const maxAttempts = deps.maxAttempts ?? 8;
+  const leaseMs = deps.leaseMs ?? 300_000;
+  const timeoutMs = deps.timeoutMs ?? 30_000;
+  const backoff = deps.backoff ?? backoffMs;
+  const now = deps.now ?? (() => new Date());
+  if (!(Number.isInteger(maxAttempts) && maxAttempts >= 1 && maxAttempts <= 50))
+    throw new Error("maxAttempts must be a whole number from 1 to 50.");
+  if (!(timeoutMs > 0 && timeoutMs < leaseMs))
+    throw new Error(`timeoutMs (${timeoutMs}) must be shorter than leaseMs (${leaseMs}), or a slow delivery would be claimed twice.`);
+
+  async function recordOf(projectId: Id, job: OutboxJob): Promise<DeliveredRecord | null> {
+    if (!job.recordId) return null;
+    const r = await deps.records.getRecord(projectId, job.recordId);
+    if (!r) throw new Error(`Record ${job.recordId} was not found.`);
+    let personal: Record<string, FieldValue> = {};
+    if (r.pii) {
+      if (!deps.keys) throw new KeyError("This record has personal fields and the worker has no records key. Set ENID_RECORDS_KEY.");
+      personal = JSON.parse(await open(deps.keys, r.pii, recordContext(projectId, r.collection, r.idempotencyKey))) as typeof personal;
+    }
+    return {
+      id: r.id,
+      collection: r.collection,
+      fields: { ...r.data, ...personal },
+      consent: r.consent,
+      source: r.source,
+      createdAt: r.createdAt,
+    };
+  }
+
+  async function deliver(projectId: Id, job: OutboxJob, handler: DeliveryHandler): Promise<void> {
+    const record = await recordOf(projectId, job);
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error(`The delivery took longer than ${timeoutMs} ms.`));
+      }, timeoutMs);
+    });
+    try {
+      await Promise.race([handler({ job, idempotencyKey: job.id, record, signal: controller.signal }), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+    // A handler that returns once it is aborted has not delivered: the time limit decides.
+    if (controller.signal.aborted) throw new Error(`The delivery took longer than ${timeoutMs} ms.`);
+  }
+
+  return {
+    /** Claims and delivers up to limit due jobs of a project, one at a time. */
+    async runDue(projectId: Id, options: { limit?: number } = {}): Promise<RunResult> {
+      const result: RunResult = { sent: 0, failed: 0, dead: 0, stale: 0 };
+      const claimedAt = now().getTime();
+      const jobs = await deps.outbox.claimJobs(projectId, { limit: options.limit ?? 20, leaseMs });
+      for (const job of jobs) {
+        // Deliver only while this claim's lease still covers a whole delivery; otherwise another
+        // run may hold the job by now, and delivering it here would send it twice.
+        if (now().getTime() - claimedAt + timeoutMs >= leaseMs) {
+          result.stale++;
+          continue;
+        }
+        const fail = async (error: string, dead: boolean) => {
+          const ok = await deps.outbox.failJob(projectId, job.id, job.attempts, {
+            dead,
+            nextAttemptAt: new Date(now().getTime() + backoff(job.attempts)),
+            error,
+          });
+          if (!ok) result.stale++;
+          else if (dead) result.dead++;
+          else result.failed++;
+        };
+        const handler = Object.hasOwn(deps.handlers, job.kind) ? deps.handlers[job.kind] : undefined;
+        if (!handler) {
+          await fail(`No delivery handler for kind "${job.kind}". Add one to deliveries in createEnidApp, then retry the job.`, true);
+          continue;
+        }
+        if (job.attempts > maxAttempts) {
+          // Counted at claim: the attempts past the limit were claims whose worker stopped.
+          await fail(`Stopped after ${maxAttempts} attempts; the last ones ended without a result (the worker stopped).`, true);
+          continue;
+        }
+        try {
+          await deliver(projectId, job, handler);
+        } catch (e) {
+          await fail(describe(e), job.attempts >= maxAttempts);
+          continue;
+        }
+        if (await deps.outbox.completeJob(projectId, job.id, job.attempts)) result.sent++;
+        else result.stale++;
+      }
+      return result;
+    },
+  };
+}
+
+export type OutboxWorker = ReturnType<typeof outboxWorker>;

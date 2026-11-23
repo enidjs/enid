@@ -90,7 +90,14 @@ export interface FormsDeps {
 export type { FieldView, FormView } from "@enidjs/core";
 
 export type FormOutcome =
-  { status: 303; location: string; draftId: string | null } | { status: 400 | 403 | 404 | 429 | 503; error: string };
+  | {
+      status: 303;
+      location: string;
+      draftId: string | null;
+      /** A record was stored with delivery jobs: the host runs the outbox once the response is sent. */
+      deliver?: true;
+    }
+  | { status: 400 | 403 | 404 | 429 | 503; error: string };
 
 export interface SubmitInput {
   formId: Id;
@@ -419,9 +426,14 @@ export function formService(deps: FormsDeps) {
       });
       if (decision.decision !== "allow") return { status: 403, error: "This form cannot take submissions right now." };
 
+      let deliver = false;
       if (!previewing) {
         try {
-          await deps.records.insertRecord({
+          const jobs = (deps.jobsFor?.(collection.name) ?? []).map((kind) => ({
+            kind,
+            payload: { formId: input.formId, collection: collection.name },
+          }));
+          const stored = await deps.records.insertRecord({
             projectId,
             collection: collection.name,
             data,
@@ -433,11 +445,9 @@ export function formService(deps: FormsDeps) {
             source: `form:${input.formId}@${judged.version}`,
             idempotencyKey: draft.idempotencyKey,
             deleteAfter: collection.retentionDays ? new Date(at.getTime() + collection.retentionDays * 86_400_000).toISOString() : null,
-            jobs: (deps.jobsFor?.(collection.name) ?? []).map((kind) => ({
-              kind,
-              payload: { formId: input.formId, collection: collection.name },
-            })),
+            jobs,
           });
+          deliver = stored.created && jobs.length > 0;
         } catch {
           // The visitor's answers stay in the draft; nothing is half-stored (the key makes a retry safe).
           await deps.drafts.putDraft(draft);
@@ -451,7 +461,8 @@ export function formService(deps: FormsDeps) {
       draft.answers = {};
       draft.history = [];
       await deps.drafts.putDraft({ ...draft, notice: "done" });
-      return form.successPath ? back(draft.id, form.successPath) : back(draft.id);
+      const done = form.successPath ? back(draft.id, form.successPath) : back(draft.id);
+      return deliver && done.status === 303 ? { ...done, deliver: true } : done;
     },
   };
 }

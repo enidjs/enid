@@ -139,6 +139,8 @@ export interface EnidSiteConfig {
   graph?: GraphService;
   /** Forms (M3-2): renders form@1 and takes POST /_enid/forms/<id>. Without it, forms show a notice. */
   forms?: FormService;
+  /** Delivers due outbox jobs (an outboxWorker run); called after a response that stored a record with jobs. */
+  deliver?: () => Promise<unknown>;
   /** The visitor's address, for the form rate limit. Default: the first X-Forwarded-For entry. */
   clientAddress?: (request: Request) => string;
 }
@@ -560,6 +562,16 @@ export function createEnidSite(config: EnidSiteConfig) {
     const secure = new URL(request.url).protocol === "https:";
     if (out.draftId) jar.set(name, out.draftId, { path: "/", httpOnly: true, sameSite: "lax", secure, maxAge: 7 * 86_400 });
     else jar.delete(name);
+    // The record and its jobs are stored; deliver them once the visitor has the response. If this
+    // run fails or the process stops, the jobs stay due for the next run (M3-8 adds the tick).
+    const deliver = config.deliver;
+    if (out.deliver && deliver)
+      after(() =>
+        deliver().then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
     return new Response(null, { status: 303, headers: { Location: out.location, "Cache-Control": "no-store" } });
   }
 
