@@ -18,10 +18,12 @@ Open http://localhost:3000. You see "Welcome to your Enid site": a page from the
 Your app must use the App Router (`app/` or `src/app/`). In its directory:
 
 ```bash
-npx enid init
+npx @enid/cli init
 npm install
 npm run dev
 ```
+
+Use the scoped name here: the app does not have the CLI yet, and `npx enid` would look for a different package called `enid`. Once `init` has added `@enid/cli` to the app, `npx enid` runs the installed one.
 
 `enid init` adds files and never overwrites one. It edits only `package.json` (the `@enid` packages, and `enid generate` in `predev` and `prebuild`), `next.config` (wrapping your export in `withEnid`), and `.gitignore` (`.enid/`). If your app has its own `app/page.tsx`, your home page stays yours and Enid serves the other paths. It does not add Enid's proxy unless you pass `--with-proxy`, because the proxy sets a strict Content-Security-Policy on every route (see [Security](security.md)).
 

@@ -3,6 +3,8 @@
 The Next.js adapter (App Router, Next.js 16). Read against the docs bundled with the installed
 `next` package.
 
+**Pre-1.0.** Enid is in early development. Any 0.x release may make breaking changes, including to the graph format and the database schema, and the code has not had an independent security review. Do not use it in production or with data you cannot afford to lose. Report vulnerabilities privately, as SECURITY.md in the repository describes.
+
 ## Setup
 
 ```ts

@@ -423,7 +423,7 @@ Agent visits are recorded (`agent_visits`): tier, surface, question, whether it 
 
 ```bash
 npx create-enid-app my-site --template marketing     # new project
-npx enid init                                         # existing Next.js app
+npx @enid/cli init                                    # existing Next.js app (scoped: npx enid would fetch another package)
 ```
 
 ```text

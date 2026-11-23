@@ -1,0 +1,76 @@
+name: release
+
+# BUILD_PLAN M2-9: publish the packages to npm with provenance. npm authenticates this workflow
+# through trusted publishing (OIDC), so no npm token is stored anywhere. Pushing a tag v<x.y.z>
+# publishes; running it by hand only rehearses (pack, check, npm publish --dry-run).
+# RELEASING.md has the procedure, including the one-time npm and GitHub settings.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# T-26: every action is pinned to a commit SHA (tools/supply-chain.test.mjs checks this).
+
+jobs:
+  verify:
+    name: checks before publishing
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+      # O1 closed, version matches the tag, repository exact for provenance, SECURITY.md complete.
+      - run: node tools/release-check.mjs --publish
+      # The tarballs, installed with npm into a fresh app: create-enid-app, next build, next dev, the CLI.
+      - run: node tools/pack-install.test.mjs
+
+  publish:
+    name: publish to npm
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Add a required reviewer to this environment in the repository settings (RELEASING.md).
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing, and the provenance attestation
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install --global npm@11.14.1
+      - run: pnpm install --frozen-lockfile
+      - run: node tools/release-check.mjs --publish
+      - name: Pack and publish
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+          # Only for the very first release: npm cannot attach a trusted publisher to a package
+          # that does not exist yet. A short-lived token in the npm environment publishes 0.1.0;
+          # then trusted publishing is set up and the secret deleted (RELEASING.md). Unset, npm
+          # authenticates through OIDC. Provenance comes from OIDC either way.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: node tools/publish.mjs

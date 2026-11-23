@@ -3,6 +3,14 @@
   "version": "0.0.0",
   "private": true,
   "license": "Apache-2.0",
+  "files": [
+    "bin",
+    "src",
+    "!src/**/*.test.*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "type": "module",
   "bin": {
     "create-enid-app": "./bin/create-enid-app.mjs"

@@ -3,6 +3,14 @@
   "version": "0.0.0",
   "private": true,
   "license": "Apache-2.0",
+  "files": [
+    "src",
+    "docs",
+    "!src/**/*.test.*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -11,11 +19,6 @@
       "default": "./src/config.js"
     }
   },
-  "files": [
-    "src",
-    "docs",
-    "README.md"
-  ],
   "scripts": {
     "test": "tsx test/docs.test.ts",
     "typecheck": "tsc -p tsconfig.json",

@@ -51,6 +51,24 @@ jobs:
       # The real eval (A2.2) runs in docs-eval.yml.
       - run: pnpm --filter docs-site eval:selftest
 
+  # M2-9: the packages as npm will ship them, installed with npm into a fresh app outside the
+  # workspace: create-enid-app, next build (type-check, then fail closed), next dev, the CLI.
+  packages:
+    name: packages as published
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:pack
+
   # A0.1: the schema invariants must hold on a real PostgreSQL server, not only the embedded one.
   postgres:
     name: database tests on PostgreSQL ${{ matrix.pg }}

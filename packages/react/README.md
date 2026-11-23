@@ -2,6 +2,8 @@
 
 React bindings: the primitives, the page-tree renderer, and the Content-Security-Policy.
 
+**Pre-1.0.** Enid is in early development. Any 0.x release may make breaking changes, including to the graph format and the database schema, and the code has not had an independent security review. Do not use it in production or with data you cannot afford to lose. Report vulnerabilities privately, as SECURITY.md in the repository describes.
+
 ## Primitives
 
 `box@1`, `stack@1`, `text@1`, `image@1`, `link@1`, `button@1`, `richtext@1`, exported together as `PRIMITIVES`

@@ -8,7 +8,9 @@
   },
   "scripts": {
     "typecheck": "turbo run typecheck",
-    "test": "turbo run test && pnpm test:lint-rules && pnpm test:repo && pnpm test:supply-chain",
+    "test": "turbo run test && pnpm test:lint-rules && pnpm test:repo && pnpm test:supply-chain && pnpm test:release",
+    "test:release": "node tools/release-check.mjs",
+    "test:pack": "node tools/pack-install.test.mjs",
     "test:security": "turbo run test:security",
     "lint": "eslint .",
     "format": "prettier --write .",

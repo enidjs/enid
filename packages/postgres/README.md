@@ -3,6 +3,8 @@
 Storage for Enid on standard PostgreSQL 14+: the SQL migrations, a migration runner, and the
 only code allowed to open a database connection.
 
+**Pre-1.0.** Enid is in early development. Any 0.x release may make breaking changes, including to the graph format and the database schema, and the code has not had an independent security review. Do not use it in production or with data you cannot afford to lose. Report vulnerabilities privately, as SECURITY.md in the repository describes.
+
 ## Migrations
 
 `migrations/NNNN_name.sql`, numbered from `0001` with no gaps. `0001_core.sql` is the core

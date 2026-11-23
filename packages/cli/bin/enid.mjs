@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// The enid command. Runs the TypeScript sources through tsx until the release build (M2-9).
+// The enid command. The packages ship TypeScript source, and tsx runs it; tools/pack-install.test.mjs
+// checks this from a real npm install (M2-9).
 import { register } from "tsx/esm/api";
 
 register();

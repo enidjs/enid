@@ -1,0 +1,60 @@
+# Enid
+
+A framework layered on Next.js in which the application is live, versioned data. Pages,
+components, and actions live in a graph; every change to it is a change set that is
+proposed, checked, approved, and published, and can be rolled back. Coding agents and people
+operate the site through the same typed, permissioned actions: the `enid` CLI, an operator
+API, and an MCP endpoint.
+
+**Pre-1.0.** Enid is in early development. Any 0.x release may make breaking changes, including to the graph format and the database schema, and the code has not had an independent security review. Do not use it in production or with data you cannot afford to lose. Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
+
+## Start
+
+You need Node.js 24 or later. A new app:
+
+```bash
+npx create-enid-app my-site
+cd my-site
+npm install
+npm run dev
+```
+
+Or in an existing Next.js app (App Router):
+
+```bash
+npx @enid/cli init
+npm install
+npm run dev
+```
+
+Development needs no database: a dev store and development sign-in run out of the box.
+Production needs PostgreSQL and your own sign-in.
+
+## Documentation
+
+The docs ship inside `@enid/next`, matched to the installed version, at
+`node_modules/@enid/next/docs/` (start with `llms.txt`; `npx enid docs` prints the path). The
+same pages are in [packages/next/docs](packages/next/docs), and `apps/docs` builds them into a
+site.
+
+## Packages
+
+| Package | What it is |
+|---|---|
+| `@enid/core` | The graph, change sets, classification, and authorization. No host dependencies. |
+| `@enid/react` | Primitives, the page-tree renderer, and the Content-Security-Policy. |
+| `@enid/server` | Web-standard handlers: operator API, MCP, actions, history, tokens. |
+| `@enid/postgres` | Storage on PostgreSQL 14+, with row-level security per tenant. |
+| `@enid/next` | The Next.js adapter, and the bundled docs. |
+| `@enid/cli` | The `enid` command. |
+| `create-enid-app` | Creates a new app. |
+
+## Contributing and security
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the setup and the checks. [SPEC.md](SPEC.md) describes
+the framework, [SECURITY-MODEL.md](SECURITY-MODEL.md) the threats and the rules that answer
+them, and [SECURITY.md](SECURITY.md) how to report a vulnerability.
+
+## License
+
+[Apache-2.0](LICENSE).

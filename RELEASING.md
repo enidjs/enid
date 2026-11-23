@@ -1,0 +1,97 @@
+# Releasing
+
+How the packages reach npm (BUILD_PLAN M2-9): with provenance, from GitHub Actions, through npm
+trusted publishing, by maintainers whose accounts use two-factor authentication. The tools are
+`tools/release-prepare.mjs`, `tools/release-check.mjs`, `tools/publish.mjs`,
+`tools/pack-install.test.mjs`, and `.github/workflows/release.yml`.
+
+Steps 1 and 2 happen once. Steps marked **(you)** need an account, a purchase, or a legal
+decision, and are not automated.
+
+## 1. Close open item O1: the name (you)
+
+Checked on 2026-11-23, without accounts:
+
+| What | Finding |
+|---|---|
+| npm scope `@enid` | Not available unless you own it: the registry has an `enid` organization or user, with no public packages. |
+| npm `create-enid-app`, `enid` | Unclaimed. The first release claims `create-enid-app`. |
+| GitHub `enid` | A personal account (since 2011). `enid-dev`, `enidjs`, and `enid-framework` were free. |
+| Domains | `enid.dev`, `enid.sh`, `enid.io`, `enid.ai` registered; `enid.app` parked on a marketplace; `enidjs.com`, `getenid.com`, `useenid.com` had no registration. |
+| Trademark | Not cleared. Search the USPTO (and other markets you will sell in) in classes 9 and 42, ideally with counsel (open item O6). |
+
+Then:
+
+1. Settle the name and the npm scope. If either changes, change
+   `packages/core/src/constants.ts` and run `pnpm test`: it names every file that still
+   disagrees, and the rename is one commit.
+2. Register the domain, create the GitHub organization, and create the npm organization for
+   the scope.
+3. Consider claiming the unscoped npm name `enid` too, so `npx enid` can never fetch a
+   stranger's package (the docs use `npx @enid/cli init` for this reason).
+4. Update the note at the top of `packages/core/src/constants.ts` (the publish check refuses
+   while it says the name is pending) and the O1 row in SPEC.md §18.
+
+## 2. Accounts and settings (you)
+
+- **npm:** every maintainer turns on two-factor authentication for authorization and writes.
+  Add the maintainers to the npm organization.
+- **GitHub:** require two-factor authentication in the organization. Protect `main` (CI must
+  pass). Turn on private vulnerability reporting (Settings, Security). Create the environment
+  `npm` with a required reviewer, and allow only tags `v*` to deploy to it.
+- **Disclosure address:** create the mailbox (for example `security@` your domain) and put it
+  in SECURITY.md as a `mailto:` link, replacing `<disclosure address>`.
+
+## 3. Prepare the release
+
+```bash
+node tools/release-prepare.mjs --version 0.1.0 --repo <owner>/<repo>
+```
+
+This sets the version on every package, makes them publishable, and names the repository
+exactly (npm provenance requires the match). Check it:
+
+```bash
+GITHUB_REPOSITORY=<owner>/<repo> RELEASE_TAG=v0.1.0 node tools/release-check.mjs --publish
+```
+
+```bash
+pnpm test:pack
+```
+
+Open a pull request, and merge it when CI passes. To rehearse on GitHub, run the `release`
+workflow by hand: it runs every check and `npm publish --dry-run`.
+
+## 4. Publish
+
+**The first release only.** npm cannot attach a trusted publisher to a package that does not
+exist yet, so 0.1.0 goes out with a short-lived token:
+
+1. On npmjs.com, create a granular access token that can publish to the scope, with the
+   shortest expiry, and add it as the secret `NPM_TOKEN` of the `npm` environment (not as a
+   repository secret).
+2. Tag and push, then approve the `npm` environment when the workflow asks:
+
+   ```bash
+   git tag v0.1.0
+   ```
+
+   ```bash
+   git push origin v0.1.0
+   ```
+
+3. For each of the seven packages on npmjs.com: add a trusted publisher (GitHub Actions, your
+   organization and repository, workflow `release.yml`, environment `npm`), then set
+   publishing access to "Require two-factor authentication and disallow tokens".
+4. Revoke the token on npmjs.com and delete the `NPM_TOKEN` secret.
+
+**Every later release:** prepare (step 3), merge, tag, push the tag, approve. No token exists.
+
+## 5. Check what was published
+
+- Each package's npm page shows provenance from the repository's `release.yml`.
+- In a fresh app, `npm audit signatures` verifies the signatures and attestations.
+- `npx create-enid-app my-site` and the quickstart work from the registry.
+
+If a publish fails part-way, fix the cause and re-run the workflow: versions already on the
+registry are skipped. A published version is never changed; release a new one.

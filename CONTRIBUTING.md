@@ -67,6 +67,12 @@ checksum changed.
 **Dependencies.** Do not add one to `core`. Elsewhere, prefer the standard library, and explain
 any new dependency in the pull request.
 
+## Releases
+
+Maintainers publish from GitHub Actions with provenance; [`RELEASING.md`](RELEASING.md) has the
+procedure. `pnpm test` includes the release check, and `pnpm test:pack` installs the packages
+from their tarballs into a fresh app, as npm users will get them.
+
 ## License
 
 Enid is licensed under the [Apache License 2.0](LICENSE), pending legal review (SPEC D14). By
