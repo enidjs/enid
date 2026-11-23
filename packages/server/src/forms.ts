@@ -9,8 +9,9 @@
  *   draft lives on the server (DraftStore) for draftDays; the browser holds only its random id.
  * - Submit validates every step on the path taken and drops answers from steps a branch
  *   skipped. The record is created through decide() (records.create), audited without any of
- *   the input, and stored once per idempotency key. Personal fields go only to a store that
- *   encrypts them (RecordStore.acceptsPersonal); otherwise the form refuses, with what to do.
+ *   the input, and stored once per idempotency key, with its delivery jobs in the same
+ *   transaction (M3-3, I6). Personal fields are sealed with the records key before they reach
+ *   the store (keys.ts); without a key, a form with personal fields refuses, with what to do.
  * - Consent, when the form asks for it, is stored with its wording, version, and time.
  * - Grace window (A3.7): a submission from a version replaced less than graceHours ago is judged
  *   by that version's form. Older ones see the current form, with their answers kept.
@@ -38,9 +39,11 @@ import {
   type Id,
   type ProjectControl,
   type RecordStore,
+  type Sealed,
   type StorageAdapter,
   type VersionHistory,
 } from "@enidjs/core";
+import { KeyError, recordContext, seal, type KeyProvider } from "./keys";
 
 export interface RateLimiter {
   /** Counts one request for key; false when the key is over its limit. */
@@ -73,6 +76,10 @@ export interface FormsDeps {
   records: RecordStore;
   drafts: DraftStore;
   control: ProjectControl;
+  /** Seals personal fields (T-15). Without it, a form with personal fields refuses to submit. */
+  keys?: KeyProvider;
+  /** The delivery jobs each record of a collection gets, by kind (M3-3; see outbox.ts). */
+  jobsFor?: (collection: string) => readonly string[];
   limiter?: RateLimiter;
   now?: () => Date;
   /** How long a saved draft is kept. Default 7. */
@@ -378,12 +385,19 @@ export function formService(deps: FormsDeps) {
           (isPersonal(spec) ? personal : data)[e.field] = r.value;
         }
       }
-      if (Object.keys(personal).length && !deps.records.acceptsPersonal) {
-        return {
-          status: 503,
-          error:
-            "This form collects personal data, and this site's storage cannot encrypt it yet, so nothing was stored. The site owner can mark those fields personal: false, or upgrade to storage with field-level encryption (BUILD_PLAN M3-3).",
-        };
+      let pii: Sealed | null = null;
+      if (Object.keys(personal).length) {
+        try {
+          if (!deps.keys) throw new KeyError("no key");
+          pii = await seal(deps.keys, JSON.stringify(personal), recordContext(projectId, collection.name, draft.idempotencyKey));
+        } catch (e) {
+          if (!(e instanceof KeyError)) throw e;
+          return {
+            status: 503,
+            error:
+              "This form collects personal data, and this site has no key to encrypt it, so nothing was stored. The site owner sets ENID_RECORDS_KEY (see Forms in the docs).",
+          };
+        }
       }
 
       const decision = decide({
@@ -411,7 +425,7 @@ export function formService(deps: FormsDeps) {
             projectId,
             collection: collection.name,
             data,
-            personal,
+            pii,
             consent:
               form.consent && f._consent === "on"
                 ? { text: form.consent.text, version: form.consent.version, acceptedAt: at.toISOString() }
@@ -419,6 +433,10 @@ export function formService(deps: FormsDeps) {
             source: `form:${input.formId}@${judged.version}`,
             idempotencyKey: draft.idempotencyKey,
             deleteAfter: collection.retentionDays ? new Date(at.getTime() + collection.retentionDays * 86_400_000).toISOString() : null,
+            jobs: (deps.jobsFor?.(collection.name) ?? []).map((kind) => ({
+              kind,
+              payload: { formId: input.formId, collection: collection.name },
+            })),
           });
         } catch {
           // The visitor's answers stay in the draft; nothing is half-stored (the key makes a retry safe).
@@ -458,10 +476,11 @@ export function memoryDrafts(limit = 10_000): DraftStore {
   };
 }
 
-/** For a host whose storage cannot store records yet: every submission is refused, nothing is lost silently. */
+/** For a host whose storage cannot store records: every submission is refused, nothing is lost silently. */
 export const unavailableRecords: RecordStore = {
-  acceptsPersonal: false,
   async insertRecord() {
-    throw new Error("This storage does not store form submissions yet (BUILD_PLAN M3-3).");
+    throw new Error("This storage does not store form submissions.");
   },
+  listRecords: async () => [],
+  getRecord: async () => null,
 };

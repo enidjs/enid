@@ -6,7 +6,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { classify, conflicts, type Instance, type NodeType, type Operation } from "@enidjs/core";
-import { CommitRefusedError, connectAsApp, migrate, postgresAdapter, StorageError, verifyAudit } from "../src/index";
+import type { NewJob, OutboxJob } from "@enidjs/core";
+import { CommitRefusedError, connectAsApp, migrate, postgresAdapter, RecordStorageError, StorageError, verifyAudit } from "../src/index";
 import { openTestDb } from "./harness.mjs";
 
 const db = await openTestDb();
@@ -351,6 +352,152 @@ try {
   await assert.rejects(store.trySpend(pA, "project", -1), /non-negative/);
   assert.equal(await storeB.trySpend(pA, "project", 0.1), false, "another organization cannot spend this project's budget");
   ok("trySpend charges today's and this month's budgets together or not at all; no budget means no spend");
+
+  /* ---------- M3-3: records, the outbox, and drafts ---------- */
+  const SEALED = { ciphertext: Buffer.alloc(120, 9).toString("base64"), keyId: "k_0123456789abcdef" };
+  const lead = (key: string, jobs: NewJob[] = [{ kind: "notify", payload: { formId: "form:quote", collection: "leads" } }]) => ({
+    projectId: pA,
+    collection: "leads",
+    data: { service: "plumbing", budget: 500 },
+    pii: SEALED,
+    consent: { text: "You may contact me.", version: "1", acceptedAt: "2026-11-23T12:00:00.000Z" },
+    source: "form:form:quote@v1",
+    idempotencyKey: key,
+    deleteAfter: null,
+    jobs,
+  });
+  const k1 = "lead-key-000000000001";
+  const both = await Promise.all([store.insertRecord(lead(k1)), store.insertRecord(lead(k1)), store.insertRecord(lead(k1))]);
+  assert.equal(both.filter((r) => r.created).length, 1, "three racing sends of one key store one record");
+  assert.equal(new Set(both.map((r) => r.id)).size, 1, "and all of them get its id");
+  const rid = both[0]?.id as string;
+  assert.equal(await count(`records where idempotency_key = $1`, [k1]), 1);
+  assert.equal(await count(`outbox where record_id = $1`, [rid]), 1, "one job, written with the record (I6)");
+  const got = await store.getRecord(pA, rid);
+  assert.deepEqual(got?.pii, SEALED, "personal fields come back exactly as sealed");
+  assert.deepEqual(got?.data, { service: "plumbing", budget: 500 });
+  assert.deepEqual(
+    (await store.listRecords(pA, { collection: "leads", limit: 10 })).map((r) => r.id),
+    [rid],
+  );
+  assert.equal(await storeB.getRecord(pA, rid), null, "another organization does not see it");
+  await assert.rejects(storeB.insertRecord(lead("lead-key-000000000002")), /not found in this organization/, "nor write to the project");
+  await assert.rejects(
+    store.insertRecord({ ...lead("lead-key-000000000003"), pii: { ciphertext: "plain text!", keyId: "k_0123456789abcdef" } }),
+    RecordStorageError,
+  );
+  await assert.rejects(
+    store.insertRecord(
+      lead("lead-key-000000000004", [
+        { kind: "notify", payload: {} },
+        { kind: "Bad Kind", payload: {} },
+      ]),
+    ),
+    /Job kind/,
+  );
+  assert.equal(
+    await count(`records where idempotency_key in ('lead-key-000000000003','lead-key-000000000004')`),
+    0,
+    "a refused record stores nothing",
+  );
+  // A failure after the record's insert rolls the whole transaction back: no record without its jobs.
+  await assert.rejects(
+    store.insertRecord(lead("lead-key-000000000005", [{ kind: "notify", payload: undefined as never }])),
+    /payload|null value|violates/i,
+  );
+  assert.equal(await count(`records where idempotency_key = 'lead-key-000000000005'`), 0, "the record went with its failed job (I6)");
+  ok(
+    "a record and its outbox jobs are written in one transaction, once per key, even when sends race (I6, T-14); personal fields stay sealed",
+  );
+
+  // Leases: claimed jobs are hidden until the lease runs out; a stale claim cannot finish a job.
+  for (let i = 0; i < 6; i++) await store.insertRecord(lead(`lead-key-batch-0000${i}`));
+  const claims = await Promise.all([1, 2, 3].map(() => store.claimJobs(pA, { limit: 3, leaseMs: 1000 })));
+  const claimed = claims.flat().map((j) => j.id);
+  assert.equal(claimed.length, 7, "seven due jobs, each claimed once across three racing workers");
+  assert.equal(new Set(claimed).size, 7, "no job is claimed twice (FOR UPDATE SKIP LOCKED)");
+  assert.deepEqual(await store.claimJobs(pA, { limit: 10, leaseMs: 1000 }), [], "leased jobs are not due");
+  const job = claims.flat()[0] as (typeof claims)[number][number];
+  assert.equal(job.attempts, 1);
+  await new Promise((r) => setTimeout(r, 1300)); // the worker "dies": its lease runs out
+  const again = await store.claimJobs(pA, { limit: 10, leaseMs: 60_000 });
+  assert.equal(again.length, 7, "every job of the stopped worker is claimed again");
+  const retaken = again.find((j) => j.id === job.id);
+  assert.equal(retaken?.attempts, 2);
+  assert.equal(await store.completeJob(pA, job.id, 1), false, "the stopped worker's claim is stale");
+  assert.equal(await store.completeJob(pA, job.id, 2), true);
+  assert.equal(await store.completeJob(pA, job.id, 2), false, "a sent job stays sent");
+  const failing = again.find((j) => j.id !== job.id) as OutboxJob;
+  assert.equal(
+    await store.failJob(pA, failing.id, 2, { dead: false, nextAttemptAt: new Date(Date.now() - 1000), error: "503 from the CRM" }),
+    true,
+  );
+  const retried = (await store.claimJobs(pA, { limit: 10, leaseMs: 60_000 })).find((j) => j.id === failing.id);
+  assert.deepEqual([retried?.status, retried?.attempts, retried?.lastError], ["failed", 3, "503 from the CRM"]);
+  assert.equal(await store.failJob(pA, failing.id, 3, { dead: true, nextAttemptAt: new Date(), error: "x".repeat(5000) }), true);
+  const dead = await store.listJobs(pA, { status: "dead", limit: 10 });
+  assert.deepEqual([dead.length, dead[0]?.id, dead[0]?.lastError?.length], [1, failing.id, 2000]);
+  assert.deepEqual(await storeB.listJobs(pA, { limit: 10 }), [], "another organization sees no jobs");
+  assert.equal(await storeB.retryJob(pA, failing.id), false);
+  assert.equal(await store.retryJob(pA, job.id), false, "only a dead job is retried");
+  assert.equal(await store.retryJob(pA, failing.id), true);
+  const back = (await store.listJobs(pA, { limit: 50 })).find((j) => j.id === failing.id);
+  assert.deepEqual([back?.status, back?.attempts], ["pending", 0]);
+  await assert.rejects(
+    storage.withTenant(A, (tx) => tx.query(`delete from outbox`)),
+    /permission denied/,
+  );
+  ok(
+    "outbox jobs are leased once each across racing workers, reclaimed after a stopped worker's lease, retried, dead-lettered, and retried by hand",
+  );
+
+  // Drafts: answers only sealed; deleting closes; no delete grant; per tenant.
+  const draft = {
+    id: "draft-id-0000000000000001",
+    projectId: pA,
+    formId: "form:quote",
+    version: "v1",
+    step: "budget",
+    history: ["service"],
+    answers: {},
+    sealed: SEALED,
+    errors: { budget: "Enter 0 or more." },
+    notice: "saved" as const,
+    idempotencyKey: "lead-key-000000000009",
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 7 * 86_400_000).toISOString(),
+  };
+  await store.putDraft(draft);
+  assert.deepEqual(await store.getDraft(pA, draft.id), draft, "a draft reads back as it was put");
+  await store.putDraft({ ...draft, step: "contact", history: ["service", "budget"] });
+  assert.equal((await store.getDraft(pA, draft.id))?.step, "contact", "a save replaces the draft");
+  await assert.rejects(store.putDraft({ ...draft, answers: { name: "Ada" } }), /must be sealed/);
+  assert.equal(await storeB.getDraft(pA, draft.id), null, "another organization does not see it");
+  await assert.rejects(
+    storeB.putDraft({ ...draft, projectId: pA, id: "draft-id-0000000000000003" }),
+    /not found in this organization/,
+    "nor write one",
+  );
+  await store.deleteDraft(pA, draft.id);
+  assert.equal(await store.getDraft(pA, draft.id), null, "a deleted draft is gone");
+  const closed = await first<{ state: object; sealed: unknown; closed: boolean }>(
+    `select state, sealed, closed_at is not null as closed from form_drafts where id = $1`,
+    [draft.id],
+  );
+  assert.deepEqual(closed, { state: {}, sealed: null, closed: true }, "closing clears what it held");
+  await store.putDraft(draft);
+  assert.equal(await store.getDraft(pA, draft.id), null, "a closed draft does not come back");
+  await assert.rejects(
+    storage.withTenant(A, (tx) => tx.query(`delete from form_drafts`)),
+    /permission denied/,
+  );
+  await store.putDraft({ ...draft, id: "draft-id-0000000000000002" });
+  await assert.rejects(
+    storage.withTenant(A, (tx) => tx.query(`update form_drafts set closed_at = now() where id = $1`, ["draft-id-0000000000000002"])),
+    /form_drafts_closed_is_empty/,
+    "a closed draft holds nothing",
+  );
+  ok("form drafts are stored only sealed, per tenant; deleting closes and clears them; the application role cannot delete rows");
 } finally {
   await storage.close();
 }

@@ -23,6 +23,7 @@ import {
   type DraftStore,
   type NewRecord,
   type RecordStore,
+  type StoredRecord,
   type AuthAdapter,
   type ChangeSetStore,
   type Conventions,
@@ -38,9 +39,14 @@ import {
 } from "@enidjs/core";
 import { PRIMITIVES, type SitePolicy } from "@enidjs/react";
 import {
+  ephemeralKeys,
   formService,
+  KeyError,
   memoryDrafts,
+  sealedDrafts,
+  staticKeys,
   unavailableRecords,
+  type KeyProvider,
   actionRunner,
   changeSetService,
   devAuth,
@@ -77,6 +83,27 @@ export interface EnidAppOptions {
   seed?: boolean;
   /** Where the dev store is saved. Default .enid/dev-store.json under the working directory. */
   devStoreFile?: string;
+  /**
+   * The key that seals personal fields and form drafts (T-15). Default: ENID_RECORDS_KEY (32
+   * random bytes in base64), with retired keys in ENID_RECORDS_OLD_KEYS (comma-separated) so
+   * older records still open. With the dev store and no key, a key that lives in this process.
+   */
+  keys?: KeyProvider;
+}
+
+/** The records key from the environment; a set but malformed key is an error, never ignored. */
+function keysFrom(vars: Record<string, string | undefined>, dev: boolean): Promise<KeyProvider | null> {
+  const current = vars.ENID_RECORDS_KEY?.trim();
+  const old = (vars.ENID_RECORDS_OLD_KEYS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (current) return staticKeys([current, ...old]);
+  if (old.length)
+    return Promise.reject(
+      new KeyError("ENID_RECORDS_OLD_KEYS is set without ENID_RECORDS_KEY. Set ENID_RECORDS_KEY to the key new records use."),
+    );
+  return dev ? ephemeralKeys() : Promise.resolve(null);
 }
 
 const env = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
@@ -192,8 +219,13 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const changeSets = changeSetService({ storage, changeSets: storage, control: storage, policy, registry });
   const provides = { actions: actions.map((a) => a.id), agents: conventions?.provides.agents ?? [] };
 
+  // The records key (T-15): read once; a malformed one fails every request through `ready`.
+  const keysReady = options.keys ? Promise.resolve(options.keys) : keysFrom(env(), !options.storage && !production);
+  keysReady.catch(() => undefined);
+
   /** First use: create the project's first version if needed, then the welcome page. */
   const ready = raw.then(async (s) => {
+    await keysReady; // a malformed ENID_RECORDS_KEY stops the app here, with what to fix
     if (await s.getPublishedVersion(projectId, "production")) return;
     const b = (s as Bootstrappable).bootstrap;
     if (!b) throw new Error(`Project ${projectId} has no published version. Bootstrap it first (the Postgres adapter's bootstrap).`);
@@ -206,28 +238,38 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   // Pages and handlers read through this one, so the first request waits for the setup above.
   const readyStorage = lazy(ready.then(() => raw));
 
-  // Forms (M3-2): records and drafts go to the storage when it stores them (the dev store does;
-  // the Postgres adapter does from M3-3). Otherwise drafts stay in this process's memory and
-  // submissions are refused with what to do, never lost silently.
+  // Forms (M3-2, M3-3): records, their delivery jobs, and drafts go to the storage when it
+  // stores them (the dev store and the Postgres adapter do). Otherwise drafts stay in this
+  // process's memory and submissions are refused with what to do, never lost silently.
+  // Personal fields and draft answers are sealed with the records key before they get there.
+  const keys: KeyProvider = {
+    async current() {
+      const k = await keysReady;
+      if (!k) throw new KeyError("No records key. Set ENID_RECORDS_KEY to 32 random bytes in base64 (openssl rand -base64 32).");
+      return k.current();
+    },
+    byId: async (id) => (await keysReady)?.byId(id) ?? null,
+  };
   const fallbackDrafts = memoryDrafts();
   const draftsOf = (s: AppStorage): DraftStore =>
     typeof (s as Partial<DraftStore>).getDraft === "function" ? (s as unknown as DraftStore) : fallbackDrafts;
-  const records = {
-    acceptsPersonal: false,
-    async insertRecord(r: NewRecord) {
-      const s = (await raw) as Partial<RecordStore>;
-      return typeof s.insertRecord === "function" ? s.insertRecord.call(s, r) : unavailableRecords.insertRecord(r);
+  const recordsOf = async (): Promise<RecordStore> => {
+    const s = (await raw) as Partial<RecordStore>;
+    return typeof s.insertRecord === "function" ? (s as RecordStore) : unavailableRecords;
+  };
+  const records: RecordStore = {
+    insertRecord: async (r: NewRecord) => (await recordsOf()).insertRecord(r),
+    listRecords: async (project, query): Promise<StoredRecord[]> => (await recordsOf()).listRecords(project, query),
+    getRecord: async (project, id) => (await recordsOf()).getRecord(project, id),
+  };
+  const drafts = sealedDrafts(
+    {
+      getDraft: async (project, id) => draftsOf(await raw).getDraft(project, id),
+      putDraft: async (draft) => draftsOf(await raw).putDraft(draft),
+      deleteDraft: async (project, id) => draftsOf(await raw).deleteDraft(project, id),
     },
-  };
-  void raw.then(
-    (s) => (records.acceptsPersonal = (s as Partial<RecordStore>).acceptsPersonal === true),
-    () => undefined,
+    keys,
   );
-  const drafts: DraftStore = {
-    getDraft: async (project, id) => draftsOf(await raw).getDraft(project, id),
-    putDraft: async (draft) => draftsOf(await raw).putDraft(draft),
-    deleteDraft: async (project, id) => draftsOf(await raw).deleteDraft(project, id),
-  };
 
   const site = createEnidSite({
     projectId,
@@ -242,7 +284,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     tokens: tokenService({ tokens: storage, policy, control: storage, audience: resource, audit }),
     changeSets: changeSetService({ storage: readyStorage, changeSets: readyStorage, control: readyStorage, policy, registry }),
     graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
-    forms: formService({ storage: readyStorage, records, drafts, control: readyStorage }),
+    forms: formService({ storage: readyStorage, records, drafts, control: readyStorage, keys }),
     actions: {
       runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,

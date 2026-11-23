@@ -390,13 +390,25 @@ export function buildForms(nodes: readonly { id: Id; type: NodeType; data: unkno
 
 export type FieldValue = string | number | boolean;
 
+/** Encrypted bytes (AES-256-GCM, base64: nonce then ciphertext) and the id of the key that sealed them. */
+export interface Sealed {
+  ciphertext: string;
+  keyId: string;
+}
+
+/** A delivery job, committed in the same transaction as its record (I6). Never holds personal data. */
+export interface NewJob {
+  kind: string;
+  payload: Record<string, string>;
+}
+
 export interface NewRecord {
   projectId: Id;
   collection: string;
   /** Fields that are not personal. */
   data: Record<string, FieldValue>;
-  /** Personal fields: stored encrypted, never in data (T-15). */
-  personal: Record<string, FieldValue>;
+  /** Personal fields, encrypted as one JSON object (T-15); null when there are none. */
+  pii: Sealed | null;
   /** What the visitor agreed to: the wording, its version, and when. */
   consent: { text: string; version: string; acceptedAt: string } | null;
   /** Where it came from, e.g. "form:contact@<version>". */
@@ -404,13 +416,69 @@ export interface NewRecord {
   /** The same key stores one record, however often it is sent (T-14). */
   idempotencyKey: string;
   deleteAfter: string | null;
+  /** Delivery jobs, stored with the record or not at all. A repeat stores neither. */
+  jobs: NewJob[];
+}
+
+/** A record as stored. Personal fields stay sealed until a reader with the key opens them. */
+export interface StoredRecord {
+  id: string;
+  collection: string;
+  data: Record<string, FieldValue>;
+  pii: Sealed | null;
+  consent: NewRecord["consent"];
+  source: string | null;
+  idempotencyKey: string;
+  createdAt: string;
 }
 
 export interface RecordStore {
-  /** Stores a record once per idempotency key; created is false for a repeat. */
+  /** Stores a record and its jobs in one transaction, once per idempotency key; created is false for a repeat. */
   insertRecord(record: NewRecord): Promise<{ id: string; created: boolean }>;
-  /** Whether personal fields can be stored (encrypted). Without it, forms with personal fields refuse. */
-  readonly acceptsPersonal: boolean;
+  /** Records of a collection, newest first. */
+  listRecords(projectId: Id, query: { collection: string; limit: number }): Promise<StoredRecord[]>;
+  /** One record by id, or null. */
+  getRecord(projectId: Id, id: string): Promise<StoredRecord | null>;
+}
+
+/**
+ * The transactional outbox (BUILD_PLAN M3-3; invariant I6). A record's delivery jobs are written
+ * in the same transaction as the record, then delivered at least once by a worker that leases
+ * them: claiming a job counts the attempt and moves its next attempt past the lease, so a worker
+ * that stops mid-delivery leaves the job to be claimed again once the lease runs out. The job id
+ * is the idempotency key a delivery passes on, so a receiver can drop a repeat.
+ */
+export type JobStatus = "pending" | "sent" | "failed" | "dead";
+
+export interface OutboxJob {
+  id: string;
+  projectId: Id;
+  recordId: string | null;
+  kind: string;
+  payload: Record<string, string>;
+  status: JobStatus;
+  /** Attempts claimed so far, including one in progress. */
+  attempts: number;
+  nextAttemptAt: string;
+  lastError: string | null;
+  createdAt: string;
+}
+
+export interface OutboxStore {
+  /**
+   * Leases up to limit due jobs (pending or failed, next attempt at or before the store's clock),
+   * oldest first. Each claimed job has attempts + 1 and its next attempt at now + leaseMs.
+   * Concurrent claims never return the same job.
+   */
+  claimJobs(projectId: Id, query: { limit: number; leaseMs: number }): Promise<OutboxJob[]>;
+  /** Marks a job sent. False if the claim is stale: another claim counted an attempt since. */
+  completeJob(projectId: Id, id: string, attempt: number): Promise<boolean>;
+  /** Records a failed attempt: failed, due again at nextAttemptAt, or dead. False if the claim is stale. */
+  failJob(projectId: Id, id: string, attempt: number, outcome: { dead: boolean; nextAttemptAt: Date; error: string }): Promise<boolean>;
+  /** Jobs, newest first, optionally of one status. */
+  listJobs(projectId: Id, query: { status?: JobStatus; limit: number }): Promise<OutboxJob[]>;
+  /** Puts a dead job back to pending, due now; attempts start again from 0. False if it is not dead. */
+  retryJob(projectId: Id, id: string): Promise<boolean>;
 }
 
 /** A visitor's form in progress (save and resume), kept on the server; the browser holds only its id. */
@@ -424,6 +492,8 @@ export interface FormDraft {
   /** Steps visited, for Back. */
   history: string[];
   answers: Answers;
+  /** At rest, the answers are sealed here and answers is empty (they can hold personal data). */
+  sealed?: Sealed;
   /** Field name to message, from the last attempt. */
   errors: Record<string, string>;
   notice: "saved" | "changed" | "done" | null;

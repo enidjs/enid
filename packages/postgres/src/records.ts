@@ -1,0 +1,399 @@
+/**
+ * Form records, their delivery jobs, and form drafts in PostgreSQL (BUILD_PLAN M3-3; invariant
+ * I6; threats T-14, T-15). Merged into postgresAdapter; every method runs in one withTenant
+ * transaction.
+ *
+ * - insertRecord writes the record and its outbox rows in the same transaction, once per
+ *   (project, collection, idempotency key): a repeat writes neither and returns the first id.
+ * - Personal fields arrive sealed (the application encrypts them); this module stores and returns
+ *   ciphertext and key ids, never anything it could read.
+ * - claimJobs leases due jobs with FOR UPDATE SKIP LOCKED, so concurrent workers never claim
+ *   the same job, and a worker that stops mid-delivery leaves its jobs to be claimed again when
+ *   the lease runs out. A completion or failure counts only for the attempt that claimed it.
+ * - Drafts store their answers only sealed. Deleting closes a draft (no delete grant): its state
+ *   and ciphertext are cleared and it is never read again.
+ */
+import type { DraftStore, FormDraft, JobStatus, NewRecord, OutboxJob, OutboxStore, RecordStore, Sealed, StoredRecord } from "@enidjs/core";
+import type { Tx } from "./connect";
+
+export class RecordStorageError extends Error {
+  override name = "RecordStorageError";
+}
+
+type Run = <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>;
+
+/**
+ * Refuses a project this organization does not own. Row-level security checks the org_id of a
+ * new row, and the foreign key to projects is checked without it, so a row naming another
+ * organization's project would otherwise be accepted. projects is itself confined by row-level
+ * security, so another tenant's project is simply not found here.
+ */
+async function ownProject(tx: Tx, projectId: string): Promise<void> {
+  const found = (await tx.query(`select 1 from projects where id = $1`, [projectId])).rows.length;
+  if (!found)
+    throw new RecordStorageError(
+      `Project ${projectId} was not found in this organization. Use a project this adapter's organization owns.`,
+    );
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const KEY = /^[A-Za-z0-9_-]{16,64}$/;
+const KEY_ID = /^k_[0-9a-f]{16}$/;
+const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const KIND = /^[a-z][a-z0-9._-]{0,63}$/;
+const COLLECTION = /^[a-z][a-z0-9_]{0,63}$/;
+const STATUSES: readonly JobStatus[] = ["pending", "sent", "failed", "dead"];
+
+const iso = (column: string) => `to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+const b64 = (column: string) => `translate(encode(${column}, 'base64'), E'\\n', '')`;
+
+function project(id: string): string {
+  if (!UUID.test(id)) throw new RecordStorageError(`projectId must be a UUID (the database id), got ${JSON.stringify(id)}.`);
+  return id.toLowerCase();
+}
+function sealed(s: Sealed | null | undefined, what: string): Sealed | null {
+  if (!s) return null;
+  if (!B64.test(s.ciphertext) || !KEY_ID.test(s.keyId))
+    throw new RecordStorageError(
+      `${what} must be sealed with the records key (seal() from @enidjs/server): base64 ciphertext and a k_ key id.`,
+    );
+  return s;
+}
+function limit(n: number, max: number): number {
+  if (!Number.isInteger(n) || n < 1 || n > max) throw new RecordStorageError(`limit must be a whole number from 1 to ${max}, got ${n}.`);
+  return n;
+}
+
+interface RecordRow {
+  id: string;
+  collection: string;
+  data: StoredRecord["data"];
+  pii: string | null;
+  pii_key_id: string | null;
+  consent: StoredRecord["consent"];
+  source: string | null;
+  idempotency_key: string;
+  created_at: string;
+}
+const RECORD_COLUMNS = `id::text, collection, data, ${b64("pii_ciphertext")} as pii, pii_key_id, consent, source, idempotency_key,
+  ${iso("created_at")} as created_at`;
+const toStored = (r: RecordRow): StoredRecord => ({
+  id: r.id,
+  collection: r.collection,
+  data: r.data,
+  pii: r.pii && r.pii_key_id ? { ciphertext: r.pii, keyId: r.pii_key_id } : null,
+  consent: r.consent,
+  source: r.source,
+  idempotencyKey: r.idempotency_key,
+  createdAt: r.created_at,
+});
+
+interface JobRow {
+  id: string;
+  project_id: string;
+  record_id: string | null;
+  kind: string;
+  payload: Record<string, string>;
+  status: JobStatus;
+  attempts: number;
+  next_attempt_at: string;
+  last_error: string | null;
+  created_at: string;
+}
+/** The job columns, from a table alias (an update ... from needs them qualified). */
+const jobColumns = (t: string) => `${t}.id::text as id, ${t}.project_id::text as project_id, ${t}.record_id::text as record_id,
+  ${t}.kind, ${t}.payload, ${t}.status, ${t}.attempts, ${iso(`${t}.next_attempt_at`)} as next_attempt_at, ${t}.last_error,
+  ${iso(`${t}.created_at`)} as created_at`;
+const toJob = (r: JobRow): OutboxJob => ({
+  id: r.id,
+  projectId: r.project_id,
+  recordId: r.record_id,
+  kind: r.kind,
+  payload: r.payload,
+  status: r.status,
+  attempts: r.attempts,
+  nextAttemptAt: r.next_attempt_at,
+  lastError: r.last_error,
+  createdAt: r.created_at,
+});
+
+/** What a draft keeps besides its sealed answers. Never an answer. */
+type DraftState = Pick<FormDraft, "version" | "step" | "history" | "errors" | "notice" | "idempotencyKey">;
+
+export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore {
+  return {
+    /* ---------- RecordStore ---------- */
+
+    async insertRecord(r: NewRecord) {
+      const p = project(r.projectId);
+      if (!COLLECTION.test(r.collection)) throw new RecordStorageError(`Collection name ${JSON.stringify(r.collection)} is not valid.`);
+      if (!KEY.test(r.idempotencyKey))
+        throw new RecordStorageError("idempotencyKey must be 16 to 64 characters of A-Z, a-z, 0-9, _ and -.");
+      if (r.jobs.length > 16) throw new RecordStorageError("A record has at most 16 delivery jobs.");
+      for (const j of r.jobs)
+        if (!KIND.test(j.kind))
+          throw new RecordStorageError(`Job kind ${JSON.stringify(j.kind)} is not valid: use lowercase letters, digits, ".", "_" and "-".`);
+      const pii = sealed(r.pii, "Personal fields");
+      return run(async (tx) => {
+        await ownProject(tx, p);
+        const row = (
+          await tx.query<{ id: string }>(
+            `insert into records (org_id, project_id, collection, data, pii_ciphertext, pii_key_id, consent, source, idempotency_key, delete_after)
+             values ($1, $2, $3, $4::jsonb, decode($5, 'base64'), $6, $7::jsonb, $8, $9, $10)
+             on conflict (project_id, collection, idempotency_key) do nothing
+             returning id::text as id`,
+            [
+              tx.orgId,
+              p,
+              r.collection,
+              JSON.stringify(r.data),
+              pii?.ciphertext ?? null,
+              pii?.keyId ?? null,
+              r.consent ? JSON.stringify(r.consent) : null,
+              r.source,
+              r.idempotencyKey,
+              r.deleteAfter,
+            ],
+          )
+        ).rows[0];
+        if (!row) {
+          const same = (
+            await tx.query<{ id: string }>(
+              `select id::text as id from records where project_id = $1 and collection = $2 and idempotency_key = $3`,
+              [p, r.collection, r.idempotencyKey],
+            )
+          ).rows[0];
+          if (!same) throw new RecordStorageError("The record was neither stored nor found. Send it again.");
+          return { id: same.id, created: false };
+        }
+        if (r.jobs.length) {
+          await tx.query(
+            `insert into outbox (org_id, project_id, record_id, kind, payload)
+             select $1, $2, $3::uuid, t.j->>'kind', t.j->'payload'
+               from jsonb_array_elements($4::jsonb) with ordinality as t(j, n) order by t.n`,
+            [tx.orgId, p, row.id, JSON.stringify(r.jobs)],
+          );
+        }
+        return { id: row.id, created: true };
+      });
+    },
+
+    async listRecords(projectId, query) {
+      const p = project(projectId);
+      const n = limit(query.limit, 500);
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<RecordRow & Record<string, unknown>>(
+              `select ${RECORD_COLUMNS} from records where project_id = $1 and collection = $2 order by created_at desc, id desc limit $3`,
+              [p, query.collection, n],
+            )
+          ).rows,
+      );
+      return rows.map(toStored);
+    },
+
+    async getRecord(projectId, id) {
+      const p = project(projectId);
+      if (!UUID.test(id)) return null;
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<RecordRow & Record<string, unknown>>(`select ${RECORD_COLUMNS} from records where id = $1 and project_id = $2`, [
+              id,
+              p,
+            ])
+          ).rows[0],
+      );
+      return row ? toStored(row) : null;
+    },
+
+    /* ---------- OutboxStore ---------- */
+
+    async claimJobs(projectId, query) {
+      const p = project(projectId);
+      const n = limit(query.limit, 100);
+      if (!Number.isInteger(query.leaseMs) || query.leaseMs < 1000 || query.leaseMs > 3_600_000)
+        throw new RecordStorageError("leaseMs must be a whole number of milliseconds from 1000 to 3600000.");
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<JobRow & Record<string, unknown>>(
+              `with due as (
+                 select id from outbox
+                  where project_id = $1 and status in ('pending', 'failed') and next_attempt_at <= now()
+                  order by created_at, id
+                  limit $2
+                  for update skip locked
+               )
+               update outbox o set attempts = o.attempts + 1, next_attempt_at = now() + make_interval(secs => $3::double precision)
+                 from due where o.id = due.id
+               returning ${jobColumns("o")}`,
+              [p, n, query.leaseMs / 1000],
+            )
+          ).rows,
+      );
+      return rows.map(toJob).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    },
+
+    async completeJob(projectId, id, attempt) {
+      const p = project(projectId);
+      if (!UUID.test(id)) return false;
+      const n = await run(
+        async (tx) =>
+          (
+            await tx.query(
+              `update outbox set status = 'sent', last_error = null
+                where id = $1 and project_id = $2 and attempts = $3 and status in ('pending', 'failed') returning id`,
+              [id, p, attempt],
+            )
+          ).rows.length,
+      );
+      return n === 1;
+    },
+
+    async failJob(projectId, id, attempt, outcome) {
+      const p = project(projectId);
+      if (!UUID.test(id)) return false;
+      const n = await run(
+        async (tx) =>
+          (
+            await tx.query(
+              `update outbox set status = case when $4::boolean then 'dead' else 'failed' end, next_attempt_at = $5, last_error = left($6, 2000)
+                where id = $1 and project_id = $2 and attempts = $3 and status in ('pending', 'failed') returning id`,
+              [id, p, attempt, outcome.dead, outcome.nextAttemptAt.toISOString(), outcome.error],
+            )
+          ).rows.length,
+      );
+      return n === 1;
+    },
+
+    async listJobs(projectId, query) {
+      const p = project(projectId);
+      if (query.status !== undefined && !STATUSES.includes(query.status))
+        throw new RecordStorageError(`status must be one of ${STATUSES.join(", ")}.`);
+      const n = limit(query.limit, 500);
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<JobRow & Record<string, unknown>>(
+              `select ${jobColumns("o")} from outbox o where o.project_id = $1 and ($2::text is null or o.status = $2)
+                order by o.created_at desc, o.id desc limit $3`,
+              [p, query.status ?? null, n],
+            )
+          ).rows,
+      );
+      return rows.map(toJob);
+    },
+
+    async retryJob(projectId, id) {
+      const p = project(projectId);
+      if (!UUID.test(id)) return false;
+      const n = await run(
+        async (tx) =>
+          (
+            await tx.query(
+              `update outbox set status = 'pending', attempts = 0, next_attempt_at = now()
+                where id = $1 and project_id = $2 and status = 'dead' returning id`,
+              [id, p],
+            )
+          ).rows.length,
+      );
+      return n === 1;
+    },
+
+    /* ---------- DraftStore ---------- */
+
+    async getDraft(projectId, id) {
+      const p = project(projectId);
+      if (!KEY.test(id)) return null;
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<{
+              form_id: string;
+              state: DraftState;
+              sealed: string | null;
+              sealed_key_id: string | null;
+              created_at: string;
+              expires_at: string;
+            }>(
+              `select form_id, state, ${b64("sealed")} as sealed, sealed_key_id, ${iso("created_at")} as created_at, ${iso("expires_at")} as expires_at
+                 from form_drafts where project_id = $1 and id = $2 and closed_at is null`,
+              [p, id],
+            )
+          ).rows[0],
+      );
+      if (!row) return null;
+      const s = row.state;
+      const draft: FormDraft = {
+        id,
+        projectId,
+        formId: row.form_id,
+        version: s.version,
+        step: s.step,
+        history: s.history,
+        answers: {},
+        errors: s.errors,
+        notice: s.notice,
+        idempotencyKey: s.idempotencyKey,
+        createdAt: row.created_at,
+        expiresAt: row.expires_at,
+      };
+      if (row.sealed && row.sealed_key_id) draft.sealed = { ciphertext: row.sealed, keyId: row.sealed_key_id };
+      return draft;
+    },
+
+    async putDraft(draft) {
+      const p = project(draft.projectId);
+      if (!KEY.test(draft.id)) throw new RecordStorageError("A draft id is 16 to 64 characters of A-Z, a-z, 0-9, _ and -.");
+      if (Object.keys(draft.answers).length)
+        throw new RecordStorageError(
+          "Draft answers must be sealed before they are stored: wrap this draft store in sealedDrafts(store, keys) from @enidjs/server.",
+        );
+      const seal = sealed(draft.sealed, "Draft answers");
+      const state: DraftState = {
+        version: draft.version,
+        step: draft.step,
+        history: draft.history,
+        errors: draft.errors,
+        notice: draft.notice,
+        idempotencyKey: draft.idempotencyKey,
+      };
+      await run(async (tx) => {
+        await ownProject(tx, p);
+        return tx.query(
+          `insert into form_drafts (org_id, project_id, id, form_id, state, sealed, sealed_key_id, created_at, expires_at)
+           values ($1, $2, $3, $4, $5::jsonb, decode($6, 'base64'), $7, $8, $9)
+           on conflict (project_id, id) do update
+             set form_id = excluded.form_id, state = excluded.state, sealed = excluded.sealed,
+                 sealed_key_id = excluded.sealed_key_id, expires_at = excluded.expires_at, updated_at = now()
+             where form_drafts.closed_at is null`,
+          [
+            tx.orgId,
+            p,
+            draft.id,
+            draft.formId,
+            JSON.stringify(state),
+            seal?.ciphertext ?? null,
+            seal?.keyId ?? null,
+            draft.createdAt,
+            draft.expiresAt,
+          ],
+        );
+      });
+    },
+
+    async deleteDraft(projectId, id) {
+      const p = project(projectId);
+      if (!KEY.test(id)) return;
+      await run(async (tx) =>
+        tx.query(
+          `update form_drafts set state = '{}'::jsonb, sealed = null, sealed_key_id = null, closed_at = now(), updated_at = now()
+            where project_id = $1 and id = $2 and closed_at is null`,
+          [p, id],
+        ),
+      );
+    },
+  };
+}

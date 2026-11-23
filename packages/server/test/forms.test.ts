@@ -5,8 +5,19 @@
  * Run: tsx test/forms.test.ts
  */
 import assert from "node:assert/strict";
-import type { FormDraft, Operation, RecordStore, VersionId } from "@enidjs/core";
-import { formService, memoryLimiter, type FormOutcome, type SubmitInput } from "../src/index";
+import type { FormDraft, Operation, RecordStore, Sealed, VersionId } from "@enidjs/core";
+import {
+  ephemeralKeys,
+  formService,
+  KeyError,
+  memoryLimiter,
+  open,
+  recordContext,
+  sealedDrafts,
+  type FormOutcome,
+  type KeyProvider,
+  type SubmitInput,
+} from "../src/index";
 import { MemoryStore } from "./memory";
 
 let passed = 0;
@@ -60,14 +71,16 @@ const quote = {
 
 interface World {
   store: MemoryStore;
+  keys: KeyProvider;
   v1: VersionId;
   clock: { t: number };
   svc: ReturnType<typeof formService>;
   post: (fields: Record<string, string>, draftId?: string | null, extra?: Partial<SubmitInput>) => Promise<FormOutcome>;
 }
 
-async function world(options: { records?: RecordStore; limit?: number } = {}): Promise<World> {
+async function world(options: { records?: RecordStore; limit?: number; noKeys?: boolean; jobs?: readonly string[] } = {}): Promise<World> {
   const store = new MemoryStore();
+  const keys = await ephemeralKeys();
   const clock = { t: Date.parse("2026-11-23T12:00:00Z") };
   store.clock = () => new Date(clock.t);
   const v0 = store.bootstrap(P);
@@ -80,10 +93,12 @@ async function world(options: { records?: RecordStore; limit?: number } = {}): P
   const svc = formService({
     storage: store,
     records: options.records ?? store,
-    drafts: store,
+    drafts: sealedDrafts(store, keys),
     control: store,
     now: () => new Date(clock.t),
     limiter: memoryLimiter({ limit: options.limit ?? 1000 }),
+    ...(options.noKeys ? {} : { keys }),
+    ...(options.jobs ? { jobsFor: () => options.jobs ?? [] } : {}),
   });
   const post = (fields: Record<string, string>, draftId: string | null = null, extra: Partial<SubmitInput> = {}) =>
     svc.submit(P, {
@@ -96,8 +111,11 @@ async function world(options: { records?: RecordStore; limit?: number } = {}): P
       returnPath: "/quote",
       ...extra,
     });
-  return { store, v1, clock, svc, post };
+  return { store, keys, v1, clock, svc, post };
 }
+/** A record's personal fields, opened with the world's key. */
+const personalOf = async (w: World, r: { pii: Sealed | null; collection: string; idempotencyKey: string }) =>
+  r.pii ? (JSON.parse(await open(w.keys, r.pii, recordContext(P, r.collection, r.idempotencyKey))) as unknown) : null;
 const draftOf = (o: FormOutcome) => {
   assert.equal(o.status, 303, JSON.stringify(o));
   return (o as { draftId: string | null }).draftId;
@@ -157,7 +175,8 @@ await test("steps branch on the answers; Next validates; the last step asks for 
     { service: "plumbing", budget: 500, newsletter: true },
     "non-personal fields; nothing from the skipped details step",
   );
-  assert.deepEqual(r.personal, { name: "Ada", email: "ada@example.com" }, "personal fields kept apart");
+  assert.deepEqual(await personalOf(w, r), { name: "Ada", email: "ada@example.com" }, "personal fields kept apart");
+  assert.ok(r.pii && !r.pii.ciphertext.includes("Ada") && !JSON.stringify(r).includes("ada@example.com"), "and sealed at rest");
   assert.deepEqual([r.collection, r.source, r.idempotencyKey], ["leads", `form:${FORM}@${w.v1}`, KEY]);
   assert.deepEqual(
     [r.consent?.text, r.consent?.version, r.consent?.acceptedAt],
@@ -167,6 +186,7 @@ await test("steps branch on the answers; Next validates; the last step asks for 
   const done = await view(w, id);
   assert.deepEqual(done?.done, { message: "Thanks! We will be in touch." });
   assert.deepEqual(w.store.drafts.get(id as string)?.answers, {}, "the draft forgets the answers once sent");
+  assert.ok(!JSON.stringify([...w.store.drafts.values()]).includes("Ada"), "drafts hold answers only sealed");
 });
 
 await test("the other branch: details instead of budget, and no budget in the record", async () => {
@@ -176,7 +196,7 @@ await test("the other branch: details instead of budget, and no budget in the re
   draftOf(await w.post({ _action: "next", _step: "details", details: "A leaking roof" }, id));
   draftOf(await w.post({ _action: "next", _step: "contact", _final: "1", _consent: "on", name: "Bo", email: "bo@example.com" }, id));
   assert.deepEqual(w.store.records[0]?.data, { service: "other", newsletter: false });
-  assert.deepEqual(w.store.records[0]?.personal, { details: "A leaking roof", name: "Bo", email: "bo@example.com" });
+  assert.deepEqual(await personalOf(w, w.store.records[0] as never), { details: "A leaking roof", name: "Bo", email: "bo@example.com" });
 });
 
 await test("Back keeps the answers; save and resume picks up where the visitor left, from a new process", async () => {
@@ -187,7 +207,7 @@ await test("Back keeps the answers; save and resume picks up where the visitor l
   const later = formService({
     storage: w.store,
     records: w.store,
-    drafts: w.store,
+    drafts: sealedDrafts(w.store, w.keys),
     control: w.store,
     now: () => new Date(w.clock.t + 3 * 86_400_000),
   });
@@ -226,16 +246,55 @@ await test("spam (T-13): a filled honeypot is answered as a success and stored n
   assert.equal(other.status, 303, "another address is not limited");
 });
 
-await test("personal fields go only to a store that encrypts them (T-15)", async () => {
-  const stored: unknown[] = [];
-  const plain: RecordStore = { acceptsPersonal: false, insertRecord: async (r) => (stored.push(r), { id: "x", created: true }) };
-  const w = await world({ records: plain });
+await test("personal fields are stored only sealed, and without a key the form stores nothing (T-15)", async () => {
+  const w = await world({ noKeys: true });
   const id = draftOf(await w.post({ _action: "next", _step: "service", _v: w.v1, _key: KEY, service: "plumbing" }));
   draftOf(await w.post({ _action: "next", _step: "budget", budget: "1" }, id));
   const refused = await w.post({ _action: "next", _step: "contact", _final: "1", _consent: "on", name: "D", email: "d@example.com" }, id);
   assert.equal(refused.status, 503);
-  assert.match((refused as { error: string }).error, /cannot encrypt it yet, so nothing was stored/);
-  assert.deepEqual(stored, []);
+  assert.match((refused as { error: string }).error, /no key to encrypt it, so nothing was stored.*ENID_RECORDS_KEY/);
+  assert.equal(w.store.records.length, 0);
+
+  // A sealed value opens only where it belongs, and only with its key.
+  const k = await world();
+  const kid = draftOf(await k.post({ _action: "next", _step: "service", _v: k.v1, _key: KEY, service: "plumbing" }));
+  draftOf(await k.post({ _action: "next", _step: "budget", budget: "1" }, kid));
+  draftOf(await k.post({ _action: "next", _step: "contact", _final: "1", _consent: "on", name: "E", email: "e@example.com" }, kid));
+  const r = k.store.records[0] as (typeof k.store.records)[number];
+  await assert.rejects(
+    open(k.keys, r.pii as Sealed, recordContext(P, "leads", "another-key-0000000000000")),
+    KeyError,
+    "moved to another record",
+  );
+  await assert.rejects(open(await ephemeralKeys(), r.pii as Sealed, recordContext(P, "leads", KEY)), /No key k_/, "another key");
+  const bytes = Buffer.from((r.pii as Sealed).ciphertext, "base64");
+  bytes[20] = (bytes[20] ?? 0) ^ 1;
+  await assert.rejects(
+    open(k.keys, { ...(r.pii as Sealed), ciphertext: bytes.toString("base64") }, recordContext(P, "leads", KEY)),
+    KeyError,
+    "altered",
+  );
+});
+
+await test("a record and its delivery jobs are stored together, once (I6, T-14)", async () => {
+  const w = await world({ jobs: ["notify", "crm"] });
+  const send = async () => {
+    const id = draftOf(await w.post({ _action: "next", _step: "service", _v: w.v1, _key: KEY, service: "plumbing" }));
+    draftOf(await w.post({ _action: "next", _step: "budget", budget: "9" }, id));
+    draftOf(await w.post({ _action: "next", _step: "contact", _final: "1", _consent: "on", name: "F", email: "f@example.com" }, id));
+  };
+  await send();
+  await send();
+  assert.equal(w.store.records.length, 1);
+  const rid = w.store.records[0]?.id;
+  assert.deepEqual(
+    w.store.outbox.map((j) => [j.kind, j.recordId, j.status, j.attempts, j.payload]),
+    [
+      ["notify", rid, "pending", 0, { formId: FORM, collection: "leads" }],
+      ["crm", rid, "pending", 0, { formId: FORM, collection: "leads" }],
+    ],
+    "one job per kind, and none for the repeat; the payload holds no answers",
+  );
 });
 
 await test("A3.7: a form opened before a change still submits within the grace window; after it, the visitor sees the new form", async () => {

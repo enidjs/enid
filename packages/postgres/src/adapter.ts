@@ -42,9 +42,13 @@ import {
   type VersionHistory,
   type CostEntry,
   type CostLedger,
+  type DraftStore,
+  type OutboxStore,
+  type RecordStore,
   type VersionId,
 } from "@enidjs/core";
 import { appendAudit } from "./audit";
+import { recordMethods } from "./records";
 import type { Storage, Tx } from "./connect";
 
 export class StorageError extends Error {
@@ -148,7 +152,17 @@ const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
 });
 
 export interface PostgresStorageAdapter
-  extends StorageAdapter, ChangeSetStore, VersionHistory, CostLedger, GraphScanner, ProjectControl, TokenStore {
+  extends
+    StorageAdapter,
+    ChangeSetStore,
+    VersionHistory,
+    CostLedger,
+    GraphScanner,
+    ProjectControl,
+    TokenStore,
+    RecordStore,
+    OutboxStore,
+    DraftStore {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -160,6 +174,9 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
   const run = <T>(fn: (tx: Tx) => Promise<T>) => storage.withTenant(orgId, fn);
 
   return {
+    // Form records, their outbox jobs, and drafts (M3-3): records.ts.
+    ...recordMethods(run),
+
     async bootstrap(projectId) {
       const project = uuid("projectId", projectId);
       return run(async (tx) => {

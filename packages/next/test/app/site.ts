@@ -30,11 +30,14 @@ import {
   graphService,
   formService,
   memoryIdempotencyStore,
+  sealedDrafts,
+  staticKeys,
   readCookie,
   ROLE_CAPABILITIES,
   tokenScoped,
   tokenService,
   versionService,
+  type KeyProvider,
 } from "@enidjs/server";
 import { compileTree, PRIMITIVES, type SitePolicy } from "@enidjs/react";
 import { MemoryStore } from "../../../server/test/memory";
@@ -431,6 +434,9 @@ function seed(): MemoryStore {
 }
 const g = globalThis as { __enidTestStore?: MemoryStore };
 const store = (g.__enidTestStore ??= seed());
+/** A fixed test key (not a secret: it seals only test records), so every route bundle opens what another sealed. */
+const testKeys = staticKeys([Buffer.alloc(32, 7).toString("base64")]);
+const keys: KeyProvider = { current: async () => (await testKeys).current(), byId: async (id) => (await testKeys).byId(id) };
 
 /** Test users. The AuthAdapter below maps the x-test-user header to one of them. */
 const PEOPLE: Record<string, Role> = { olive: "owner", oscar: "owner", eddie: "editor", vic: "viewer" };
@@ -502,7 +508,7 @@ export const site = createEnidSite({
   versions: versionService({ storage: store, history: store, policy, registry, provides: hostProvides }),
   changeSets: changes,
   graph: graphService({ storage: store, policy, control: store }),
-  forms: formService({ storage: store, records: store, drafts: store, control: store }),
+  forms: formService({ storage: store, records: store, drafts: sealedDrafts(store, keys), control: store, keys }),
   actions: {
     runner: actionRunner({
       projectId: PROJECT,

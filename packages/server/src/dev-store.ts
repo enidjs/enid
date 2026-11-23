@@ -21,8 +21,12 @@ import {
   type CostLedger,
   type DraftStore,
   type FormDraft,
+  type JobStatus,
   type NewRecord,
+  type OutboxJob,
+  type OutboxStore,
   type RecordStore,
+  type StoredRecord,
   type Graph,
   type GraphNode,
   type GraphScanner,
@@ -54,7 +58,17 @@ const uuid = () => globalThis.crypto.randomUUID();
 const AUDIT_KEPT = 5_000;
 
 export class DevStore
-  implements StorageAdapter, ChangeSetStore, VersionHistory, GraphScanner, ProjectControl, TokenStore, CostLedger, RecordStore, DraftStore
+  implements
+    StorageAdapter,
+    ChangeSetStore,
+    VersionHistory,
+    GraphScanner,
+    ProjectControl,
+    TokenStore,
+    CostLedger,
+    RecordStore,
+    OutboxStore,
+    DraftStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
@@ -63,11 +77,13 @@ export class DevStore
   readonly costs: CostEntry[] = [];
   readonly frozen = new Set<Id>();
   readonly tokens = new Map<Id, OperatorToken & { hash: string }>();
-  /** Form submissions (M3-2). Kept in memory only, so personal data never reaches the snapshot file. */
-  readonly records: (NewRecord & { id: string; createdAt: string })[] = [];
+  /**
+   * Form submissions (M3-2), their delivery jobs, and drafts (M3-3). Kept in memory only, so
+   * records never reach the snapshot file; personal fields are sealed even here.
+   */
+  readonly records: (Omit<NewRecord, "jobs"> & { id: string; createdAt: string })[] = [];
+  readonly outbox: OutboxJob[] = [];
   readonly drafts = new Map<string, FormDraft>();
-  /** In memory, in development only: personal fields never leave this process. */
-  readonly acceptsPersonal = true;
   commits = 0;
   private seq = 0;
   /** Runs just before each compare-and-swap; tests use it to publish something else first. */
@@ -247,8 +263,106 @@ export class DevStore
     );
     if (same) return { id: same.id, created: false };
     const id = uuid();
-    this.records.push({ ...structuredClone(record), id, createdAt: new Date().toISOString() });
+    const at = this.clock().toISOString();
+    const { jobs, ...rest } = structuredClone(record);
+    // One step, nothing awaited in between: the record and its jobs are stored together or not at all.
+    this.records.push({ ...rest, id, createdAt: at });
+    for (const job of jobs) {
+      this.outbox.push({
+        id: uuid(),
+        projectId: record.projectId,
+        recordId: id,
+        kind: job.kind,
+        payload: job.payload,
+        status: "pending",
+        attempts: 0,
+        nextAttemptAt: at,
+        lastError: null,
+        createdAt: at,
+      });
+    }
     return { id, created: true };
+  }
+
+  private stored(r: (typeof this.records)[number]): StoredRecord {
+    return structuredClone({
+      id: r.id,
+      collection: r.collection,
+      data: r.data,
+      pii: r.pii,
+      consent: r.consent,
+      source: r.source,
+      idempotencyKey: r.idempotencyKey,
+      createdAt: r.createdAt,
+    });
+  }
+
+  async listRecords(project: Id, query: { collection: string; limit: number }) {
+    return this.records
+      .filter((r) => r.projectId === project && r.collection === query.collection)
+      .reverse()
+      .slice(0, query.limit)
+      .map((r) => this.stored(r));
+  }
+
+  async getRecord(project: Id, id: string) {
+    const r = this.records.find((x) => x.id === id && x.projectId === project);
+    return r ? this.stored(r) : null;
+  }
+
+  async claimJobs(project: Id, query: { limit: number; leaseMs: number }) {
+    const now = this.clock();
+    const due = this.outbox
+      .filter(
+        (j) => j.projectId === project && (j.status === "pending" || j.status === "failed") && Date.parse(j.nextAttemptAt) <= now.getTime(),
+      )
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(0, query.limit);
+    for (const j of due) {
+      j.attempts++;
+      j.nextAttemptAt = new Date(now.getTime() + query.leaseMs).toISOString();
+    }
+    return structuredClone(due);
+  }
+
+  private claimed(project: Id, id: string, attempt: number) {
+    const j = this.outbox.find((x) => x.id === id && x.projectId === project);
+    return j && j.attempts === attempt && (j.status === "pending" || j.status === "failed") ? j : null;
+  }
+
+  async completeJob(project: Id, id: string, attempt: number) {
+    const j = this.claimed(project, id, attempt);
+    if (!j) return false;
+    j.status = "sent";
+    j.lastError = null;
+    return true;
+  }
+
+  async failJob(project: Id, id: string, attempt: number, outcome: { dead: boolean; nextAttemptAt: Date; error: string }) {
+    const j = this.claimed(project, id, attempt);
+    if (!j) return false;
+    j.status = outcome.dead ? "dead" : "failed";
+    j.nextAttemptAt = outcome.nextAttemptAt.toISOString();
+    j.lastError = outcome.error.slice(0, 2000);
+    return true;
+  }
+
+  async listJobs(project: Id, query: { status?: JobStatus; limit: number }) {
+    return structuredClone(
+      this.outbox
+        .filter((j) => j.projectId === project && (!query.status || j.status === query.status))
+        .reverse()
+        .slice(0, query.limit),
+    );
+  }
+
+  async retryJob(project: Id, id: string) {
+    const j = this.outbox.find((x) => x.id === id && x.projectId === project);
+    if (!j || j.status !== "dead") return false;
+    j.status = "pending";
+    j.attempts = 0;
+    j.nextAttemptAt = this.clock().toISOString();
+    return true;
   }
 
   async getDraft(project: Id, id: string) {

@@ -35,3 +35,4 @@ export {
   type AuditTx,
 } from "./audit";
 export { postgresAdapter, CommitRefusedError, StorageError, type PostgresStorageAdapter } from "./adapter";
+export { RecordStorageError } from "./records";
