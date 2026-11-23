@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createRegistry, validateTree, type ComponentDef, type Instance } from "@enid/core";
+import { createRegistry, validateTree, type ComponentDef, type Instance } from "@enidjs/core";
 import { box, button, image, link, PRIMITIVES, stack, text } from "../src/index";
 
 let passed = 0;

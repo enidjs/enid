@@ -1,8 +1,12 @@
 /**
  * Every externally visible name in one place (BUILD_PLAN M0-2, open item O1).
  *
- * "Enid" is pending domain, trademark, and GitHub-organization checks. Renaming the
- * framework must be one commit: change it here, then run `pnpm test`, which fails on any
+ * O1: pending. Done: the npm organization `enidjs` (scope @enidjs; `enid` belongs to another
+ * account), 2026-11-23. Still to do: the GitHub organization (`enidjs`, repository
+ * enidjs/enid), the domain, and the trademark search. The publish check refuses while the
+ * line above says pending; when all are done, change it to "O1: closed" (RELEASING.md).
+ *
+ * Renaming must be one commit: change it here, then run `pnpm test`, which fails on any
  * file that still disagrees (package manifests and SQL migrations cannot import this file,
  * so tests check them against it).
  */
@@ -10,7 +14,7 @@ export const NAMES = {
   /** Human-facing framework name. */
   product: "Enid",
   /** npm scope for every published package. */
-  packageScope: "@enid",
+  packageScope: "@enidjs",
   /** The CLI binary. */
   cli: "enid",
   /** The project generator. */
@@ -29,7 +33,7 @@ export const NAMES = {
 
 export type Names = typeof NAMES;
 
-/** Package name inside the scope, e.g. pkg("core") === "@enid/core". */
+/** Package name inside the scope, e.g. pkg("core") === "@enidjs/core". */
 export const pkg = (name: string): string => `${NAMES.packageScope}/${name}`;
 
 /** Framework route under the prefix, e.g. route("tick") === "/_enid/tick". */

@@ -36,14 +36,14 @@ export async function runClaude(
   const agentTools = [
     betaTool({
       name: "list_files",
-      description: "List a directory in the app (relative to the app root). The bundled Enid docs are in node_modules/@enid/next/docs/.",
+      description: "List a directory in the app (relative to the app root). The bundled Enid docs are in node_modules/@enidjs/next/docs/.",
       inputSchema: { type: "object", properties: { path: str }, required: ["path"], additionalProperties: false },
       strict: true,
       run: ({ path }) => t.listFiles(path),
     }),
     betaTool({
       name: "read_file",
-      description: "Read a file in the app, or a doc in node_modules/@enid/next/docs/.",
+      description: "Read a file in the app, or a doc in node_modules/@enidjs/next/docs/.",
       inputSchema: { type: "object", properties: { path: str }, required: ["path"], additionalProperties: false },
       strict: true,
       run: ({ path }) => t.readFile(path),

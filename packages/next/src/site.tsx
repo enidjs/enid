@@ -26,7 +26,7 @@
  * (decide() for graph.read and rollback). Rollback refuses a version that fails the check.
  *
  * Actions. POST /_enid/api/actions/<id> runs an action through the shared runner (validation, decide(),
- * idempotency, audit); see @enid/server actions.ts.
+ * idempotency, audit); see @enidjs/server actions.ts.
  *
  * Freeze. GET /_enid/api/freeze reads the kill switch; POST /_enid/api/freeze {"frozen": true | false}
  * flips it through the freeze service (decide() for policy.manage; unfreezing needs step-up).
@@ -40,7 +40,7 @@
  * RFC 9728 metadata at /.well-known/oauth-protected-resource/_enid/mcp.
  *
  * Session security (BUILD_PLAN M2-5; threats T-06, T-18). Every POST under /_enid passes the
- * cross-site check first (@enid/server csrf.ts: Sec-Fetch-Site, Origin, and the per-session token
+ * cross-site check first (@enidjs/server csrf.ts: Sec-Fetch-Site, Origin, and the per-session token
  * the proxy issues), so a new mutation route is covered without opting in. A refusal for
  * "step_up_required" carries the AuthAdapter's stepUpUrl, so the caller can re-authenticate.
  *
@@ -64,8 +64,8 @@ import {
   type HostProvides,
   type Registry,
   type StorageAdapter,
-} from "@enid/core";
-import { compileTree, renderPlan, type Plan, type SitePolicy } from "@enid/react";
+} from "@enidjs/core";
+import { compileTree, renderPlan, type Plan, type SitePolicy } from "@enidjs/react";
 import {
   actionRouter,
   ChangeSetError,
@@ -85,7 +85,7 @@ import {
   type GraphService,
   type TokenService,
   type VersionService,
-} from "@enid/server";
+} from "@enidjs/server";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
 const SLOT_ORDER = ["header", "main", "footer"];
@@ -392,7 +392,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     });
   const stepUpUrl = config.actions?.stepUpUrl ?? ((request: Request) => config.auth?.stepUpUrl?.(request) ?? null);
   const handleAction = config.actions ? actionRouter(config.actions.runner, { ...config.actions, authenticate, stepUpUrl }) : null;
-  /** The two MCP endpoints, built from separate tool lists (@enid/server mcp.ts). */
+  /** The two MCP endpoints, built from separate tool lists (@enidjs/server mcp.ts). */
   const operatorMcp = mcpServer({
     name: "enid-operator",
     version: "0.1.0",

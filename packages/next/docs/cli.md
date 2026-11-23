@@ -1,6 +1,6 @@
 # CLI
 
-`enid` talks to a running site through the [operator API](operator-api.md). Install it with the app (`@enid/cli`), and run it with `npx enid` or from package scripts.
+`enid` talks to a running site through the [operator API](operator-api.md). Install it with the app (`@enidjs/cli`), and run it with `npx enid` or from package scripts.
 
 ## Configuration
 

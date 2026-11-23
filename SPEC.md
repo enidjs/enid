@@ -41,7 +41,7 @@ Three properties follow from that one choice:
 
 - **Enid** is the framework. The name is a human first name, usually traced to Welsh *enaid*, "soul" or "life": an app with a life of its own.
 - **Products are named plainly:** Enid Studio, Enid Cloud, Enid Network.
-- **Packages and commands:** `@enid/core`, `@enid/next`, `create-enid-app`, and the `enid` CLI.
+- **Packages and commands:** `@enidjs/core`, `@enidjs/next`, `create-enid-app`, and the `enid` CLI.
 - **Autonomy levels carry editorial names** so an owner can read the trust level from the word (§9): Reader, Proofreader, Copy Editor, Editor. The owner is the Publisher.
 - **Edition** is the owner-facing word for a published version; rollback is "restore an edition." Code and APIs keep `version`.
 
@@ -423,7 +423,7 @@ Agent visits are recorded (`agent_visits`): tier, surface, question, whether it 
 
 ```bash
 npx create-enid-app my-site --template marketing     # new project
-npx @enid/cli init                                    # existing Next.js app (scoped: npx enid would fetch another package)
+npx @enidjs/cli init                                    # existing Next.js app (scoped: npx enid would fetch another package)
 ```
 
 ```text
@@ -447,7 +447,7 @@ my-site/
 | `enid init [--with-proxy]` | Add Enid to an existing Next.js app: adds files and never overwrites one; edits only package.json, next.config, and .gitignore. The proxy (CSP on every route) is opt-in for an existing app |
 | `enid token --dev-user <id>` | Mint an operator token on a local development site (development sign-in only) |
 | `enid generate [--check]` | Write `enid.gen.ts` from the convention folders; `--check` fails CI when it is stale |
-| `enid docs` | Print where the installed version's docs are (`node_modules/@enid/next/docs/`, indexed by `llms.txt`) |
+| `enid docs` | Print where the installed version's docs are (`node_modules/@enidjs/next/docs/`, indexed by `llms.txt`) |
 | `enid agents-md [--check]` | Write or refresh Enid's managed section in `AGENTS.md`, naming the installed version; `--check` fails CI when it is stale |
 | `enid graph inspect \| query \| diff` | Read the graph |
 | `enid propose \| approve \| reject \| preview \| publish \| rollback \| history` | Change-set lifecycle |
@@ -554,7 +554,7 @@ The reference application and first hosted product. Built only on public APIs.
 
 | # | Open item | Needed by |
 |---|---|---|
-| O1 | Confirm Enid: domain, trademark, GitHub organization; claim the npm scope | Before M2 (public release) |
+| O1 | Confirm Enid: domain, trademark, GitHub organization; claim the npm scope. Done: npm organization `enidjs` (scope `@enidjs`), 2026-11-23. Open: GitHub organization `enidjs`, domain, trademark. | Before M2 (public release) |
 | O2 | Whether the portfolio's existing products are the first network (sites as apps, an existing MCP server as a peer) | M4 |
 | O3 | Model provider and model choices for tiers 3 and 4 | M4 |
 | O4 | Hosting target for the hosted starter | M5 |

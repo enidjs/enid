@@ -43,7 +43,7 @@ import {
   TREE_TYPES,
   validateTree,
   type Instance,
-} from "@enid/core";
+} from "@enidjs/core";
 import { frozenAware } from "./policy";
 
 export class ChangeSetError extends Error {

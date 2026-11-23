@@ -1,5 +1,5 @@
 /**
- * Builds the docs site (BUILD_PLAN M2-8) from the docs that ship in @enid/next, so the site and the
+ * Builds the docs site (BUILD_PLAN M2-8) from the docs that ship in @enidjs/next, so the site and the
  * bundled docs are the same text:
  *
  *   <page>.html     each doc, with navigation in llms.txt order and an on-page table of contents

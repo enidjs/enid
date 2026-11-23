@@ -1,5 +1,5 @@
 /** An agent declared through the agents/ convention (BUILD_PLAN M2-3). Declared, not installed. */
-import { defineAgent } from "@enid/core";
+import { defineAgent } from "@enidjs/core";
 
 export default defineAgent({
   id: "greeter",

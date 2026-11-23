@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { createRegistry, defineComponent } from "@enid/core";
+import { createRegistry, defineComponent } from "@enidjs/core";
 import { changeSetService, runScriptedAgent, type ScriptedAgent } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 

@@ -1,6 +1,6 @@
 /** A coded component loaded through the components/ convention (BUILD_PLAN M2-3). */
 import { z } from "zod";
-import { defineComponent, PlainText } from "@enid/core";
+import { defineComponent, PlainText } from "@enidjs/core";
 
 export const badge = defineComponent({
   id: "test.badge",

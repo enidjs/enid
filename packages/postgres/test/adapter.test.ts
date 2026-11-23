@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { classify, conflicts, type Instance, type NodeType, type Operation } from "@enid/core";
+import { classify, conflicts, type Instance, type NodeType, type Operation } from "@enidjs/core";
 import { CommitRefusedError, connectAsApp, migrate, postgresAdapter, StorageError, verifyAudit } from "../src/index";
 import { openTestDb } from "./harness.mjs";
 

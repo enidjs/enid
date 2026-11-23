@@ -2,7 +2,7 @@
  * Test doubles for the service tests: the dev store (as MemoryStore) and a policy provider
  * whose grants tests change between calls.
  */
-import { actorKey, type ActorRef, type Id, type PolicyContext, type PolicyContextProvider } from "@enid/core";
+import { actorKey, type ActorRef, type Id, type PolicyContext, type PolicyContextProvider } from "@enidjs/core";
 
 /** The service tests' store is the dev store (src/dev-store.ts). */
 export { DevStore as MemoryStore } from "../src/dev-store";

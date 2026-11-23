@@ -5,7 +5,7 @@ An action is a typed, permissioned function. One definition serves every surface
 ```ts
 // actions/leads.ts
 import { z } from "zod";
-import { defineAction } from "@enid/core";
+import { defineAction } from "@enidjs/core";
 
 export const refer = defineAction({
   id: "leads.refer",

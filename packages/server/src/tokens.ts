@@ -26,7 +26,7 @@ import {
   type PolicyContextProvider,
   type ProjectControl,
   type TokenStore,
-} from "@enid/core";
+} from "@enidjs/core";
 import { PolicyDeniedError } from "./changesets";
 import { frozenAware, TOKEN_AWARE, type TokenAwareProvider } from "./policy";
 

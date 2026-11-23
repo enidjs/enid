@@ -1,3 +1,3 @@
-import { withEnid } from "@enid/next/config";
+import { withEnid } from "@enidjs/next/config";
 
 export default withEnid({});

@@ -17,7 +17,7 @@ import {
   type RequestHeaders,
   type Role,
   type Session,
-} from "@enid/core";
+} from "@enidjs/core";
 
 export const DEV_USER_COOKIE = "enid_dev_user";
 

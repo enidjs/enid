@@ -1,7 +1,7 @@
 /**
  * `audit verify` (BUILD_PLAN M0-9, acceptance A0.5): recomputes each organization's audit chain.
  *
- *   DATABASE_URL=<the application's login> pnpm --filter @enid/postgres audit verify <org-uuid> [...]
+ *   DATABASE_URL=<the application's login> pnpm --filter @enidjs/postgres audit verify <org-uuid> [...]
  *
  * Runs as the application role through withTenant, one organization at a time, so it needs no
  * privileged login. Exit codes: 0 every chain intact, 1 a chain was altered, 2 usage or connection error.

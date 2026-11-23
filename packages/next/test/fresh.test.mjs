@@ -49,7 +49,7 @@ try {
     mkdirSync(join(app, "node_modules", name, ".."), { recursive: true });
     symlinkSync(realpathSync(target), join(app, "node_modules", name), "dir");
   };
-  for (const p of ["core", "react", "server", "next", "cli"]) link(`@enid/${p}`, join(pkgs, p));
+  for (const p of ["core", "react", "server", "next", "cli"]) link(`@enidjs/${p}`, join(pkgs, p));
   for (const p of ["next", "react", "react-dom", "zod"]) link(p, join(pkgs, "next/node_modules", p));
 
   /* ---------- next dev: dev store, development sign-in ---------- */

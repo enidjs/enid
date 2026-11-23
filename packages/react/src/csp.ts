@@ -7,7 +7,7 @@
  * framing of the site by others. Every value going into the header is validated, so a host name
  * cannot inject a directive.
  */
-import { HOST } from "@enid/core";
+import { HOST } from "@enidjs/core";
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const NONCE = /^[A-Za-z0-9+/]{22,}={0,2}$/;

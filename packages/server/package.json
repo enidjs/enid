@@ -1,5 +1,5 @@
 {
-  "name": "@enid/server",
+  "name": "@enidjs/server",
   "version": "0.0.0",
   "private": true,
   "license": "Apache-2.0",
@@ -19,7 +19,7 @@
     "test": "tsx test/changesets.test.ts && tsx test/site.test.ts && tsx test/actions.test.ts && tsx test/auth.test.ts && tsx test/history.test.ts && tsx test/freeze.test.ts && tsx test/csrf.test.ts && tsx test/tokens.test.ts && tsx test/mcp.test.ts && tsx test/dev-store.test.ts && tsx test/agent.test.ts && tsx test/matrix.test.ts && tsx test/live-loop.test.ts"
   },
   "dependencies": {
-    "@enid/core": "workspace:*",
+    "@enidjs/core": "workspace:*",
     "zod": "^4.1.0"
   }
 }

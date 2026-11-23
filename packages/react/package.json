@@ -1,5 +1,5 @@
 {
-  "name": "@enid/react",
+  "name": "@enidjs/react",
   "version": "0.0.0",
   "private": true,
   "license": "Apache-2.0",
@@ -19,7 +19,7 @@
     "test": "tsx --tsconfig tsconfig.test.json test/primitives.test.tsx && tsx --tsconfig tsconfig.test.json test/render.test.tsx && tsx --tsconfig tsconfig.test.json test/xss.test.tsx"
   },
   "dependencies": {
-    "@enid/core": "workspace:*",
+    "@enidjs/core": "workspace:*",
     "zod": "^4.1.0"
   },
   "peerDependencies": {

@@ -34,7 +34,7 @@ import {
   type TokenStore,
   type VersionHistory,
   type VersionId,
-} from "@enid/core";
+} from "@enidjs/core";
 
 interface Version {
   project: Id;

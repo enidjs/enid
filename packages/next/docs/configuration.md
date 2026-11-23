@@ -5,7 +5,7 @@
 `enid init` and `create-enid-app` write this file; it is yours to change.
 
 ```ts
-import { createEnidApp } from "@enid/next";
+import { createEnidApp } from "@enidjs/next";
 import { conventions } from "../enid.gen";
 
 export const enid = createEnidApp({ conventions });
@@ -35,8 +35,8 @@ The dev store keeps the site in memory and saves it to `.enid/dev-store.json` af
 Production needs PostgreSQL and your own sign-in:
 
 ```ts
-import { createEnidApp } from "@enid/next";
-import { connectAsApp, postgresAdapter } from "@enid/postgres";
+import { createEnidApp } from "@enidjs/next";
+import { connectAsApp, postgresAdapter } from "@enidjs/postgres";
 import { conventions } from "../enid.gen";
 import { auth } from "./auth"; // your AuthAdapter and policy provider
 
@@ -55,4 +55,4 @@ export const enid = createEnidApp({
 
 ## next.config
 
-`withEnid` (from `@enid/next/config`) adds Enid's security headers and checks the settings Enid relies on. It refuses `cacheComponents`, because a nonce-based Content-Security-Policy needs every page rendered per request.
+`withEnid` (from `@enidjs/next/config`) adds Enid's security headers and checks the settings Enid relies on. It refuses `cacheComponents`, because a nonce-based Content-Security-Policy needs every page rendered per request.

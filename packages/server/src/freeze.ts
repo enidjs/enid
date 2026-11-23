@@ -20,7 +20,7 @@ import {
   type Id,
   type PolicyContextProvider,
   type ProjectControl,
-} from "@enid/core";
+} from "@enidjs/core";
 import { PolicyDeniedError } from "./changesets";
 import { tokenGuard } from "./policy";
 

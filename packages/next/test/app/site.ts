@@ -22,7 +22,7 @@ import {
   type AuthAdapter,
   type PolicyContextProvider,
   type Role,
-} from "@enid/core";
+} from "@enidjs/core";
 import {
   actionRunner,
   changeSetService,
@@ -34,8 +34,8 @@ import {
   tokenScoped,
   tokenService,
   versionService,
-} from "@enid/server";
-import { compileTree, PRIMITIVES, type SitePolicy } from "@enid/react";
+} from "@enidjs/server";
+import { compileTree, PRIMITIVES, type SitePolicy } from "@enidjs/react";
 import { MemoryStore } from "../../../server/test/memory";
 import { OTHER, STRINGS } from "../../../react/test/corpus";
 import { createEnidSite } from "../../src/index";

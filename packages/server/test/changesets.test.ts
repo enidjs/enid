@@ -12,7 +12,7 @@ import {
   type Instance,
   type JsonObject,
   type Operation,
-} from "@enid/core";
+} from "@enidjs/core";
 import { ChangeSetError, changeSetService, PolicyDeniedError, type ChangeSetService } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 

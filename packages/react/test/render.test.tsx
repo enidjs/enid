@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createRegistry, type Instance } from "@enid/core";
+import { createRegistry, type Instance } from "@enidjs/core";
 import {
   compileTree,
   contentSecurityPolicy,

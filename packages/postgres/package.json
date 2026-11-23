@@ -1,5 +1,5 @@
 {
-  "name": "@enid/postgres",
+  "name": "@enidjs/postgres",
   "version": "0.0.0",
   "private": true,
   "license": "Apache-2.0",
@@ -22,12 +22,12 @@
     "audit": "tsx src/audit-cli.ts"
   },
   "dependencies": {
-    "@enid/core": "workspace:*",
+    "@enidjs/core": "workspace:*",
     "pg": "^8.23.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.3.0",
-    "@enid/server": "workspace:*",
+    "@enidjs/server": "workspace:*",
     "@types/pg": "^8.23.1",
     "zod": "^4.6.7"
   }

@@ -1,4 +1,4 @@
-# @enid/cli
+# @enidjs/cli
 
 The `enid` command: set up Enid in a Next.js app, generate the conventions file, mint tokens,
 and change a running site through change sets (`pull`, `push`, `propose`, `preview`,
@@ -9,7 +9,7 @@ and change a running site through change sets (`pull`, `push`, `propose`, `previ
 In an existing Next.js app, before the CLI is installed, use the scoped name:
 
 ```bash
-npx @enid/cli init
+npx @enidjs/cli init
 ```
 
 After that, `npx enid <command>` runs the installed CLI. `npx enid docs` prints where the

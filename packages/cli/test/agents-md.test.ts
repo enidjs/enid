@@ -18,8 +18,8 @@ const test = async (name: string, fn: () => Promise<void>) => {
 const here = fileURLToPath(new URL(".", import.meta.url));
 const root = await mkdtemp(join(here, "tmp-app-agents-"));
 const installVersion = async (version: string) => {
-  await mkdir(join(root, "node_modules/@enid/next"), { recursive: true });
-  await writeFile(join(root, "node_modules/@enid/next/package.json"), JSON.stringify({ name: "@enid/next", version }));
+  await mkdir(join(root, "node_modules/@enidjs/next"), { recursive: true });
+  await writeFile(join(root, "node_modules/@enidjs/next/package.json"), JSON.stringify({ name: "@enidjs/next", version }));
 };
 const read = () => readFile(join(root, "AGENTS.md"), "utf8");
 const io = (out: string[] = []) => ({ env: {}, cwd: root, out: (l: string) => out.push(l), err: () => undefined });
@@ -33,7 +33,7 @@ try {
     assert.match(text, /^# AGENTS\.md\n/);
     assert.ok(text.includes(BEGIN) && text.includes(END));
     assert.match(text, /This app uses Enid 0\.3\.1/);
-    assert.match(text, /node_modules\/@enid\/next\/docs\/`, starting with `llms\.txt`/);
+    assert.match(text, /node_modules\/@enidjs\/next\/docs\/`, starting with `llms\.txt`/);
     assert.equal((await updateAgentsMd(root)).upToDate, true, "running it again changes nothing");
   });
 
@@ -69,7 +69,7 @@ try {
   await test("enid docs prints where this version's docs are", async () => {
     const out: string[] = [];
     assert.equal(await main(["docs"], io(out)), 0);
-    assert.match(out.join("\n"), /node_modules\/@enid\/next\/docs\nStart with .*llms\.txt \(Enid 0\.4\.0\)/);
+    assert.match(out.join("\n"), /node_modules\/@enidjs\/next\/docs\nStart with .*llms\.txt \(Enid 0\.4\.0\)/);
   });
 } finally {
   await rm(root, { recursive: true, force: true });

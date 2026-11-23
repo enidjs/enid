@@ -7,7 +7,7 @@
  * person). A refused proposal is recorded and the run continues. With a ledger, the run's compute
  * time is recorded as a compute_ms cost entry charged to the agent (M1-12).
  */
-import { AgentManifest, type CostLedger, type Id, type Operation } from "@enid/core";
+import { AgentManifest, type CostLedger, type Id, type Operation } from "@enidjs/core";
 import { PolicyDeniedError, type ChangeSetService, type ProposeResult } from "./changesets";
 
 export interface AgentProposal {

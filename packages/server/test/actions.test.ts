@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { defineAction, type AuditEvent } from "@enid/core";
+import { defineAction, type AuditEvent } from "@enidjs/core";
 import { ActionError, actionRouter, actionRunner, memoryIdempotencyStore, MAX_ACTION_BODY } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 

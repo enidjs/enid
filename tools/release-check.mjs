@@ -87,7 +87,7 @@ for (const file of docs) {
   assert.deepEqual(
     bad.map(([n]) => `${file}:${n}`),
     [],
-    "Before the CLI is installed, write `npx @enid/cli init`: `npx enid` would fetch whatever package is called enid.",
+    "Before the CLI is installed, write `npx @enidjs/cli init`: `npx enid` would fetch whatever package is called enid.",
   );
 }
 ok("the docs run init through the scoped package");
@@ -96,7 +96,7 @@ ok("the docs run init through the scoped package");
 if (publish) {
   assert.doesNotMatch(
     read("packages/core/src/constants.ts"),
-    /pending domain, trademark/i,
+    /O1: pending/,
     "Open item O1 is still open (packages/core/src/constants.ts says the name is pending). Confirm the domain, trademark, GitHub organization, and npm scope, then update that note and the Open table in SPEC.md §18.",
   );
   assert.ok(
@@ -110,7 +110,7 @@ if (publish) {
   assert.equal(
     range,
     expected,
-    `packages/cli/src/init.ts writes "${range}" for the @enid packages; for ${version} it must be "${expected}".`,
+    `packages/cli/src/init.ts writes "${range}" for the @enidjs packages; for ${version} it must be "${expected}".`,
   );
   const tag = process.env.RELEASE_TAG ?? (process.env.GITHUB_REF_TYPE === "tag" ? process.env.GITHUB_REF_NAME : undefined);
   if (tag)

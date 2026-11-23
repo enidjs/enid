@@ -1,4 +1,4 @@
-# @enid/react
+# @enidjs/react
 
 React bindings: the primitives, the page-tree renderer, and the Content-Security-Policy.
 
@@ -7,7 +7,7 @@ React bindings: the primitives, the page-tree renderer, and the Content-Security
 ## Primitives
 
 `box@1`, `stack@1`, `text@1`, `image@1`, `link@1`, `button@1`, `richtext@1`, exported together as `PRIMITIVES`
-for `createRegistry` (from `@enid/core`).
+for `createRegistry` (from `@enidjs/core`).
 
 | Primitive | Props | Slots |
 |---|---|---|
@@ -22,11 +22,11 @@ for `createRegistry` (from `@enid/core`).
 Every prop is an enum, plain text, a safe URL, a boolean, or a bounded number (SPEC §7, T-05).
 There is no class, style, HTML, or event-handler prop: styling comes from fixed `enid-*` class
 names chosen by enum values, and text is always rendered as text. URL props accept `https:`,
-`mailto:`, `tel:`, same-site paths, and anchors only (`SafeUrl` in `@enid/core`).
+`mailto:`, `tel:`, same-site paths, and anchors only (`SafeUrl` in `@enidjs/core`).
 
 ## Rich text
 
-`RichText` (in `@enid/core`) is the sanitizer: a strict schema for a structured document with an
+`RichText` (in `@enidjs/core`) is the sanitizer: a strict schema for a structured document with an
 allowlist of nodes (paragraph, heading 2 to 4, list, list item, quote, text, line break) and marks
 (bold, italic, code, link). Anything else is rejected, never dropped. Link targets must pass
 `SafeUrl`. Depth, node count, and text length are capped.
@@ -59,7 +59,7 @@ are validated so they cannot inject a directive.
 ## Tests
 
 ```bash
-pnpm --filter @enid/react test
+pnpm --filter @enidjs/react test
 ```
 
 `test/xss.test.tsx` runs an XSS corpus through every prop of every primitive: each payload is

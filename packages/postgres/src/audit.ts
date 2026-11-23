@@ -18,7 +18,7 @@
  *      or "-" for null, so text cannot move between fields unnoticed.
  */
 import { createHash } from "node:crypto";
-import { AuditEvent } from "@enid/core";
+import { AuditEvent } from "@enidjs/core";
 import type { Row } from "./connect";
 
 /** The part of a withTenant transaction the audit functions need. */

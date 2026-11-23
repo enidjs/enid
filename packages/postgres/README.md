@@ -1,4 +1,4 @@
-# @enid/postgres
+# @enidjs/postgres
 
 Storage for Enid on standard PostgreSQL 14+: the SQL migrations, a migration runner, and the
 only code allowed to open a database connection.
@@ -11,7 +11,7 @@ only code allowed to open a database connection.
 schema and enforces invariants I1–I7 (SPEC §14).
 
 ```ts
-import { migrateDatabase } from "@enid/postgres";
+import { migrateDatabase } from "@enidjs/postgres";
 await migrateDatabase(process.env.MIGRATION_DATABASE_URL); // the schema owner, never enid_app
 ```
 
@@ -79,7 +79,7 @@ hash, and each hash must match its fields. Removing or rewriting the newest entr
 detectable against an anchor, a head recorded earlier, so pass anchors when you have them.
 
 ```bash
-DATABASE_URL=<the application login> pnpm --filter @enid/postgres audit verify <org-uuid> [...]
+DATABASE_URL=<the application login> pnpm --filter @enidjs/postgres audit verify <org-uuid> [...]
 ```
 
 Exit code 0 means every chain is intact, 1 that one was altered, 2 a usage or connection error.
@@ -97,7 +97,7 @@ create role my_app login password '...' in role enid_app;
 ```
 
 ```ts
-import { connectAsApp } from "@enid/postgres";
+import { connectAsApp } from "@enidjs/postgres";
 
 const storage = await connectAsApp(process.env.DATABASE_URL);
 const projects = await storage.withTenant(orgId, async (tx) => {

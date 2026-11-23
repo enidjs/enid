@@ -20,7 +20,7 @@ const NODE_BUILTINS = ["fs", "path", "os", "crypto", "http", "https", "net", "ch
  * transaction from withTenant(orgId, fn). Tests may use drivers to set up databases.
  * (core has its own, stricter list below, which takes precedence for core files.)
  */
-// Anchored regex: a gitignore-style "postgres" pattern would also match "@enid/postgres".
+// Anchored regex: a gitignore-style "postgres" pattern would also match "@enidjs/postgres".
 const DB_DRIVERS = String.raw`^(pg|pg-[^/]+|postgres|kysely|drizzle-orm|mysql2?|better-sqlite3|@vercel/postgres)(/.*)?$|^@(electric-sql|neondatabase|prisma)/`;
 
 export default tseslint.config(
@@ -38,7 +38,7 @@ export default tseslint.config(
             {
               regex: DB_DRIVERS,
               message:
-                "Only packages/postgres/src/connect.ts opens database connections. Run queries through withTenant(orgId, fn) from @enid/postgres.",
+                "Only packages/postgres/src/connect.ts opens database connections. Run queries through withTenant(orgId, fn) from @enidjs/postgres.",
             },
           ],
         },

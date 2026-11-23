@@ -52,7 +52,7 @@ Put each in `components/` (subfolders are fine; files starting with `_` or `.` a
 // components/hero.tsx
 import type { ReactNode } from "react";
 import { z } from "zod";
-import { defineComponent, PlainText, SafeUrl } from "@enid/core";
+import { defineComponent, PlainText, SafeUrl } from "@enidjs/core";
 
 export const hero = defineComponent({
   id: "marketing.hero",

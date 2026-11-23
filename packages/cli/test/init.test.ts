@@ -118,11 +118,11 @@ try {
     await init(root, { enidVersion: "^0.1.0" });
     const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
     assert.deepEqual(pkg.scripts, { dev: "next dev", test: "node --test", predev: "enid generate", prebuild: "enid generate" });
-    assert.deepEqual(Object.keys(pkg.dependencies), ["next", "react", "@enid/core", "@enid/react", "@enid/server", "@enid/next"]);
-    assert.equal(pkg.devDependencies["@enid/cli"], "^0.1.0");
+    assert.deepEqual(Object.keys(pkg.dependencies), ["next", "react", "@enidjs/core", "@enidjs/react", "@enidjs/server", "@enidjs/next"]);
+    assert.equal(pkg.devDependencies["@enidjs/cli"], "^0.1.0");
     assert.equal(
       await readFile(join(root, "next.config.mjs"), "utf8"),
-      'import { withEnid } from "@enid/next/config";\n/** their config */\nconst nextConfig = { poweredByHeader: false };\n\nexport default withEnid(nextConfig);\n',
+      'import { withEnid } from "@enidjs/next/config";\n/** their config */\nconst nextConfig = { poweredByHeader: false };\n\nexport default withEnid(nextConfig);\n',
     );
     assert.equal(await readFile(join(root, ".gitignore"), "utf8"), "node_modules\n.next\n# Enid's local dev store\n.enid/\n");
     assert.match(await readFile(join(root, "enid/site.ts"), "utf8"), /import \{ conventions \} from "\.\.\/enid\.gen";/);

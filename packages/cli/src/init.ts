@@ -29,7 +29,7 @@ export class InitError extends Error {
 }
 
 export interface InitOptions {
-  /** Version range for the @enid packages added to package.json. */
+  /** Version range for the @enidjs packages added to package.json. */
   enidVersion?: string;
   /** Also add proxy.ts (CSP, cross-site token) when the app has no proxy or middleware. */
   withProxy?: boolean;
@@ -46,7 +46,7 @@ const exists = (p: string) =>
     () => true,
     () => false,
   );
-const PACKAGES = ["@enid/core", "@enid/react", "@enid/server", "@enid/next"];
+const PACKAGES = ["@enidjs/core", "@enidjs/react", "@enidjs/server", "@enidjs/next"];
 const PAGE = /^page\.(tsx|ts|jsx|js)$/;
 
 /** A relative import specifier from one file to a module path (no extension). */
@@ -97,7 +97,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
  * Enid for this app (enid init). In development it uses the dev store (.enid/dev-store.json) and
  * development sign-in (owner, editor, viewer). For production, pass storage and auth.
  */
-import { createEnidApp } from "@enid/next";
+import { createEnidApp } from "@enidjs/next";
 import { conventions } from "${importFrom(sitePath, join(root, "enid.gen"))}";
 
 export const enid = createEnidApp({ conventions });
@@ -161,7 +161,7 @@ export const generateMetadata = enid.generateMetadata;
   } else {
     await create(
       join(base, "proxy.ts"),
-      `import { enidProxy } from "@enid/next";
+      `import { enidProxy } from "@enidjs/next";
 
 export const proxy = enidProxy({ imageHosts: [] });
 export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
@@ -193,7 +193,7 @@ export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)
   const devDeps = (next.devDependencies ??= {}) as Record<string, string>;
   const scripts = (next.scripts ??= {}) as Record<string, string>;
   for (const p of PACKAGES) if (!deps[p] && !devDeps[p]) deps[p] = version;
-  if (!deps["@enid/cli"] && !devDeps["@enid/cli"]) devDeps["@enid/cli"] = version;
+  if (!deps["@enidjs/cli"] && !devDeps["@enidjs/cli"]) devDeps["@enidjs/cli"] = version;
   for (const hook of ["predev", "prebuild"]) {
     const current = scripts[hook];
     if (!current) scripts[hook] = "enid generate";
@@ -212,7 +212,7 @@ export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)
   if (!configFile) {
     await create(
       join(root, "next.config.ts"),
-      `import { withEnid } from "@enid/next/config";
+      `import { withEnid } from "@enidjs/next/config";
 
 export default withEnid({});
 `,
@@ -225,15 +225,15 @@ export default withEnid({});
     if (text.includes("withEnid")) {
       report.skipped.push({ file: configFile, why: "already uses withEnid" });
     } else if (esm.test(text)) {
-      await writeFile(path, `import { withEnid } from "@enid/next/config";\n${text.replace(esm, "export default withEnid($1);")}`);
+      await writeFile(path, `import { withEnid } from "@enidjs/next/config";\n${text.replace(esm, "export default withEnid($1);")}`);
       report.changed.push(configFile);
     } else if (cjs.test(text)) {
-      await writeFile(path, `const { withEnid } = require("@enid/next/config");\n${text.replace(cjs, "module.exports = withEnid($1);")}`);
+      await writeFile(path, `const { withEnid } = require("@enidjs/next/config");\n${text.replace(cjs, "module.exports = withEnid($1);")}`);
       report.changed.push(configFile);
     } else {
       report.skipped.push({
         file: configFile,
-        why: 'not changed: its export is not a plain name. Wrap it yourself: import { withEnid } from "@enid/next/config" and export withEnid(yourConfig).',
+        why: 'not changed: its export is not a plain name. Wrap it yourself: import { withEnid } from "@enidjs/next/config" and export withEnid(yourConfig).',
       });
     }
   }

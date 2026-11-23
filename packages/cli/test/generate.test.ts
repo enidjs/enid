@@ -1,13 +1,13 @@
 /**
  * enid generate: the convention folders become one importable module (BUILD_PLAN M2-3).
- * The fixture app lives inside this package so its imports of @enid/core and zod resolve.
+ * The fixture app lives inside this package so its imports of @enidjs/core and zod resolve.
  * Run: tsx test/generate.test.ts
  */
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ConventionError } from "@enid/core";
+import { ConventionError } from "@enidjs/core";
 import { generate, GENERATED_FILE, GenerateError, scanConventions } from "../src/generate";
 import { main } from "../src/main";
 
@@ -23,7 +23,7 @@ const put = async (file: string, content: string) => {
   await mkdir(join(app, file, ".."), { recursive: true });
   await writeFile(join(app, file), content);
 };
-const AGENT = (id: string) => `import { defineAgent } from "@enid/core";
+const AGENT = (id: string) => `import { defineAgent } from "@enidjs/core";
 export default defineAgent({
   id: "${id}", version: "1.0.0", description: "test agent", triggers: [{ type: "manual" }], capabilities: ["graph.read"],
   autonomy: { start: "L1", max: "L1" }, limits: { maxTurns: 1, maxToolCalls: 1, maxSeconds: 10, maxConcurrency: 1 }, egress: [],
@@ -37,7 +37,7 @@ try {
   await put(
     "components/hero.tsx",
     `import { z } from "zod";
-import { defineComponent } from "@enid/core";
+import { defineComponent } from "@enidjs/core";
 export const hero = defineComponent({ id: "marketing.hero", version: 1, props: z.object({ title: z.string() }), render: () => null });
 export const LABEL = "not a component";
 `,
@@ -45,7 +45,7 @@ export const LABEL = "not a component";
   await put(
     "components/cards/card.ts",
     `import { z } from "zod";
-import { defineComponent } from "@enid/core";
+import { defineComponent } from "@enidjs/core";
 export default defineComponent({ id: "marketing.card", version: 2, props: z.object({}), slots: ["body"], render: () => null });
 `,
   );
@@ -54,7 +54,7 @@ export default defineComponent({ id: "marketing.card", version: 2, props: z.obje
   await put(
     "actions/leads.ts",
     `import { z } from "zod";
-import { defineAction } from "@enid/core";
+import { defineAction } from "@enidjs/core";
 export const refer = defineAction({ id: "leads.refer", description: "Refer", input: z.object({}), requires: "data.write", run: () => ({}) });
 `,
   );

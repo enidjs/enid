@@ -11,7 +11,7 @@
  */
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { graphFrom, NodeType, type Graph, type JsonObject } from "@enid/core";
+import { graphFrom, NodeType, type Graph, type JsonObject } from "@enidjs/core";
 
 export const BASE_FILE = "enid-base.json";
 

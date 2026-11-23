@@ -19,7 +19,7 @@ import {
   type ProjectControl,
   type StorageAdapter,
   type VersionId,
-} from "@enid/core";
+} from "@enidjs/core";
 import { ChangeSetError, PolicyDeniedError, type Environment } from "./changesets";
 import { frozenAware } from "./policy";
 

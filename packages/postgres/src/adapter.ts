@@ -43,7 +43,7 @@ import {
   type CostEntry,
   type CostLedger,
   type VersionId,
-} from "@enid/core";
+} from "@enidjs/core";
 import { appendAudit } from "./audit";
 import type { Storage, Tx } from "./connect";
 

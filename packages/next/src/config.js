@@ -2,14 +2,14 @@
  * withEnid(nextConfig): the Next.js config wrapper (BUILD_PLAN M1-6).
  *
  * Plain JavaScript on purpose: Next.js loads next.config with Node, which does not strip types
- * from files inside node_modules. Import it as "@enid/next/config".
+ * from files inside node_modules. Import it as "@enidjs/next/config".
  *
- * - Compiles the @enid packages, which ship TypeScript source.
+ * - Compiles the @enidjs packages, which ship TypeScript source.
  * - Adds baseline security headers on every route, and no-store / noindex on /_enid routes.
  * - Refuses cacheComponents: it turns on Partial Prerendering, which the Next.js docs call
  *   incompatible with a nonce-based Content-Security-Policy (guides/content-security-policy.md).
  */
-const ENID_PACKAGES = ["@enid/core", "@enid/react", "@enid/server", "@enid/next"];
+const ENID_PACKAGES = ["@enidjs/core", "@enidjs/react", "@enidjs/server", "@enidjs/next"];
 
 /**
  * @param {import("next").NextConfig} [config]

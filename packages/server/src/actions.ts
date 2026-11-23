@@ -23,7 +23,7 @@ import {
   type Classification,
   type PolicyContextProvider,
   type ProjectControl,
-} from "@enid/core";
+} from "@enidjs/core";
 import { frozenAware } from "./policy";
 
 export class ActionError extends Error {

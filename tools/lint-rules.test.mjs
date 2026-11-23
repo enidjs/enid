@@ -44,7 +44,7 @@ ok("M0-5 outside the storage module, every database driver import is refused");
 
 await allows("packages/postgres/src/connect.ts", `import pg from "pg";\nexport const x = pg;`);
 await allows("packages/postgres/test/probe.test.ts", `import pg from "pg";\nexport const x = pg;`);
-await allows("packages/server/src/probe.ts", `import { connectAsApp } from "@enid/postgres";\nexport const x = connectAsApp;`);
-ok("M0-5 the storage module, tests, and @enid/postgres users are allowed");
+await allows("packages/server/src/probe.ts", `import { connectAsApp } from "@enidjs/postgres";\nexport const x = connectAsApp;`);
+ok("M0-5 the storage module, tests, and @enidjs/postgres users are allowed");
 
 console.log(`\n${passed} checks passed`);

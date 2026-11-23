@@ -30,7 +30,7 @@ import {
   type VersionEntry,
   type VersionHistory,
   type VersionId,
-} from "@enid/core";
+} from "@enidjs/core";
 import { PolicyDeniedError, ChangeSetError, type Environment } from "./changesets";
 import { frozenAware } from "./policy";
 

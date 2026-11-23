@@ -22,7 +22,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@enid/cli": "workspace:*",
+    "@enidjs/cli": "workspace:*",
     "tsx": "^4.23.15"
   }
 }

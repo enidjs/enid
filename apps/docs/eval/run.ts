@@ -55,7 +55,7 @@ if (!o.scripted) {
 }
 
 const task = (base: string) => `You are working in a Next.js app that uses Enid. Its dev server is running at ${base}.
-You have never used Enid. Everything you need is in its bundled documentation at node_modules/@enid/next/docs/; start with llms.txt there. Do not guess how Enid works: read the docs.
+You have never used Enid. Everything you need is in its bundled documentation at node_modules/@enidjs/next/docs/; start with llms.txt there. Do not guess how Enid works: read the docs.
 The enid CLI is installed and configured for this site (ENID_URL and ENID_TOKEN are set); run it with the run_enid tool.
 
 Complete this task on the site:

@@ -1,6 +1,6 @@
-# @enid/server
+# @enidjs/server
 
-Web-standard services and handlers. Depends on `@enid/core` and adapter interfaces only.
+Web-standard services and handlers. Depends on `@enidjs/core` and adapter interfaces only.
 
 **Pre-1.0.** Enid is in early development. Any 0.x release may make breaking changes, including to the graph format and the database schema, and the code has not had an independent security review. Do not use it in production or with data you cannot afford to lose. Report vulnerabilities privately, as SECURITY.md in the repository describes.
 
@@ -24,7 +24,7 @@ error frees the key so a retry can run, and its details never reach the caller.
 `actionRouter(runner, { authenticate, exposure })` is the HTTP surface: `POST
 /_enid/actions/<id>` with `{"input": {...}}`, `Content-Type: application/json`, an
 `Idempotency-Key` header, and at most 64 KB. A caller must be signed in unless the action is
-exposed to anonymous callers. `@enid/next` mounts it.
+exposed to anonymous callers. `@enidjs/next` mounts it.
 
 `memoryIdempotencyStore()` keeps keys in memory, for tests and single-process development; a
 durable store is still to come.
@@ -47,11 +47,11 @@ durable store is still to come.
 Grants are fetched from the `PolicyContextProvider` for every decision, never cached. Every
 decision, denials included, writes an audit entry.
 
-Interfaces it needs, from `@enid/core`: `StorageAdapter`, `ChangeSetStore`,
-`PolicyContextProvider`. `@enid/postgres` implements the first two.
+Interfaces it needs, from `@enidjs/core`: `StorageAdapter`, `ChangeSetStore`,
+`PolicyContextProvider`. `@enidjs/postgres` implements the first two.
 
 ```bash
-pnpm --filter @enid/server test    # against in-memory fakes
+pnpm --filter @enidjs/server test    # against in-memory fakes
 ```
 
 `packages/postgres/test/service.test.ts` runs it against PostgreSQL with real concurrency.

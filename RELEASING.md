@@ -14,23 +14,23 @@ Checked on 2026-11-23, without accounts:
 
 | What | Finding |
 |---|---|
-| npm scope `@enid` | Not available unless you own it: the registry has an `enid` organization or user, with no public packages. |
+| npm scope | `@enidjs`: the npm organization `enidjs` was created on 2026-11-23. (`@enid` belongs to another account.) |
 | npm `create-enid-app`, `enid` | Unclaimed. The first release claims `create-enid-app`. |
-| GitHub `enid` | A personal account (since 2011). `enid-dev`, `enidjs`, and `enid-framework` were free. |
+| GitHub | To create: the organization `enidjs` (free on 2026-11-23), with the repository `enidjs/enid`. `enid` is someone's personal account. |
 | Domains | `enid.dev`, `enid.sh`, `enid.io`, `enid.ai` registered; `enid.app` parked on a marketplace; `enidjs.com`, `getenid.com`, `useenid.com` had no registration. |
 | Trademark | Not cleared. Search the USPTO (and other markets you will sell in) in classes 9 and 42, ideally with counsel (open item O6). |
 
 Then:
 
-1. Settle the name and the npm scope. If either changes, change
-   `packages/core/src/constants.ts` and run `pnpm test`: it names every file that still
-   disagrees, and the rename is one commit.
-2. Register the domain, create the GitHub organization, and create the npm organization for
-   the scope.
+1. Done: the npm organization `enidjs`. Names live in `packages/core/src/constants.ts`; if
+   one changes again, change it there and run `pnpm test`, which names every file that
+   still disagrees.
+2. Create the GitHub organization `enidjs` and the repository `enidjs/enid`, register the
+   domain, and do the trademark search.
 3. Consider claiming the unscoped npm name `enid` too, so `npx enid` can never fetch a
-   stranger's package (the docs use `npx @enid/cli init` for this reason).
-4. Update the note at the top of `packages/core/src/constants.ts` (the publish check refuses
-   while it says the name is pending) and the O1 row in SPEC.md §18.
+   stranger's package (the docs use `npx @enidjs/cli init` for this reason).
+4. Change "O1: pending" to "O1: closed" at the top of `packages/core/src/constants.ts` (the
+   publish check refuses until then) and update the O1 row in SPEC.md §18.
 
 ## 2. Accounts and settings (you)
 
@@ -45,14 +45,14 @@ Then:
 ## 3. Prepare the release
 
 ```bash
-node tools/release-prepare.mjs --version 0.1.0 --repo <owner>/<repo>
+node tools/release-prepare.mjs --version 0.1.0 --repo enidjs/enid
 ```
 
 This sets the version on every package, makes them publishable, and names the repository
 exactly (npm provenance requires the match). Check it:
 
 ```bash
-GITHUB_REPOSITORY=<owner>/<repo> RELEASE_TAG=v0.1.0 node tools/release-check.mjs --publish
+GITHUB_REPOSITORY=enidjs/enid RELEASE_TAG=v0.1.0 node tools/release-check.mjs --publish
 ```
 
 ```bash

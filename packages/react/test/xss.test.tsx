@@ -12,7 +12,7 @@
 import assert from "node:assert/strict";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ComponentDef } from "@enid/core";
+import type { ComponentDef } from "@enidjs/core";
 import { PRIMITIVES } from "../src/index";
 import { OTHER, STRINGS } from "./corpus";
 

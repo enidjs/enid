@@ -41,7 +41,7 @@ importers:
 
   packages/cli:
     dependencies:
-      '@enid/core':
+      '@enidjs/core':
         specifier: workspace:*
         version: link:../core
       tsx:
@@ -60,7 +60,7 @@ importers:
 
   packages/create-enid-app:
     dependencies:
-      '@enid/cli':
+      '@enidjs/cli':
         specifier: workspace:*
         version: link:../cli
       tsx:
@@ -69,13 +69,13 @@ importers:
 
   packages/next:
     dependencies:
-      '@enid/core':
+      '@enidjs/core':
         specifier: workspace:*
         version: link:../core
-      '@enid/react':
+      '@enidjs/react':
         specifier: workspace:*
         version: link:../react
-      '@enid/server':
+      '@enidjs/server':
         specifier: workspace:*
         version: link:../server
     devDependencies:
@@ -103,7 +103,7 @@ importers:
 
   packages/postgres:
     dependencies:
-      '@enid/core':
+      '@enidjs/core':
         specifier: workspace:*
         version: link:../core
       pg:
@@ -113,7 +113,7 @@ importers:
       '@electric-sql/pglite':
         specifier: ^0.3.0
         version: 0.3.16
-      '@enid/server':
+      '@enidjs/server':
         specifier: workspace:*
         version: link:../server
       '@types/pg':
@@ -125,7 +125,7 @@ importers:
 
   packages/react:
     dependencies:
-      '@enid/core':
+      '@enidjs/core':
         specifier: workspace:*
         version: link:../core
       zod:
@@ -147,7 +147,7 @@ importers:
 
   packages/server:
     dependencies:
-      '@enid/core':
+      '@enidjs/core':
         specifier: workspace:*
         version: link:../core
       zod:

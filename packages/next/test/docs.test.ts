@@ -7,9 +7,9 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CAPABILITIES } from "@enid/core";
-import { PRIMITIVES } from "@enid/react";
-import { operatorTools, ROLE_CAPABILITIES } from "@enid/server";
+import { CAPABILITIES } from "@enidjs/core";
+import { PRIMITIVES } from "@enidjs/react";
+import { operatorTools, ROLE_CAPABILITIES } from "@enidjs/server";
 import { main as cli } from "../../cli/src/main";
 
 let passed = 0;

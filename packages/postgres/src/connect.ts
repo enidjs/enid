@@ -9,7 +9,7 @@
  *   The tx passed to fn is the only way to query; it stops working when fn returns.
  */
 import pg from "pg";
-import { NAMES } from "@enid/core";
+import { NAMES } from "@enidjs/core";
 import { assertTenantStatement } from "./guard";
 import { loadMigrations, migrate, type MigrateResult, type Migration, type MigrationSession } from "./migrate";
 

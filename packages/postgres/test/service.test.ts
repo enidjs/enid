@@ -14,8 +14,8 @@ import {
   type Instance,
   type Operation,
   type PolicyContext,
-} from "@enid/core";
-import { changeSetService } from "@enid/server";
+} from "@enidjs/core";
+import { changeSetService } from "@enidjs/server";
 import { connectAsApp, migrate, postgresAdapter, verifyAudit } from "../src/index";
 import { openTestDb } from "./harness.mjs";
 

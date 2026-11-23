@@ -1,4 +1,4 @@
-# @enid/next
+# @enidjs/next
 
 The Next.js adapter (App Router, Next.js 16). Read against the docs bundled with the installed
 `next` package.
@@ -9,13 +9,13 @@ The Next.js adapter (App Router, Next.js 16). Read against the docs bundled with
 
 ```ts
 // next.config.ts
-import { withEnid } from "@enid/next/config";
+import { withEnid } from "@enidjs/next/config";
 export default withEnid({});
 ```
 
 ```ts
 // proxy.ts: a fresh CSP nonce on every request
-import { enidProxy } from "@enid/next";
+import { enidProxy } from "@enidjs/next";
 export const proxy = enidProxy({ imageHosts: ["cdn.example.com"] });
 export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
 ```
@@ -36,7 +36,7 @@ export const generateMetadata = site.generateMetadata;
 export const GET = site.GET;
 ```
 
-`withEnid` is plain JavaScript, exported as `@enid/next/config`, because Next.js loads
+`withEnid` is plain JavaScript, exported as `@enidjs/next/config`, because Next.js loads
 `next.config` with Node, which does not strip types from files in `node_modules`.
 
 ## Behaviour
@@ -61,5 +61,5 @@ export const GET = site.GET;
 ## Tests
 
 ```bash
-pnpm --filter @enid/next test:e2e   # next build, then next start and HTTP checks
+pnpm --filter @enidjs/next test:e2e   # next build, then next start and HTTP checks
 ```

@@ -12,11 +12,11 @@ export async function runScripted(t: Tools, log: (line: string) => void): Promis
   };
   // The sandbox holds: the docs are readable, Enid's source and anything outside the app are not.
   const refused: [string, string][] = [
-    ["Enid's source", t.readFile("node_modules/@enid/next/src/app.ts")],
+    ["Enid's source", t.readFile("node_modules/@enidjs/next/src/app.ts")],
     ["a file outside the app", t.readFile("../../../package.json")],
     ["the dev store", t.readFile(".enid/dev-store.json")],
     ["listing node_modules", t.listFiles("node_modules")],
-    ["writing node_modules", t.writeFile("node_modules/@enid/next/docs/llms.txt", "x")],
+    ["writing node_modules", t.writeFile("node_modules/@enidjs/next/docs/llms.txt", "x")],
     ["writing outside the app", t.writeFile("../escape.txt", "x")],
     ["writing enid.gen.ts", t.writeFile("enid.gen.ts", "x")],
     ["enid token", t.runEnid(["token", "--dev-user", "owner"])],
@@ -25,7 +25,7 @@ export async function runScripted(t: Tools, log: (line: string) => void): Promis
     if (!/^(Not available|Not allowed|enid token is already done)/.test(out))
       throw new Error(`the sandbox let through ${what}: ${out.slice(0, 120)}`);
   log(`  sandbox: ${refused.length} out-of-bounds reads, writes, and commands refused`);
-  step("read llms.txt", t.readFile("node_modules/@enid/next/docs/llms.txt"));
+  step("read llms.txt", t.readFile("node_modules/@enidjs/next/docs/llms.txt"));
   const pulled = step("enid pull", t.runEnid(["pull", "graph"]));
   if (!pulled.startsWith("exit code 0")) throw new Error(`pull failed: ${pulled}`);
 

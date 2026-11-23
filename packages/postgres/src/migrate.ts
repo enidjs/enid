@@ -15,7 +15,7 @@
  */
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-import { NAMES } from "@enid/core";
+import { NAMES } from "@enidjs/core";
 
 export interface Migration {
   readonly version: number;

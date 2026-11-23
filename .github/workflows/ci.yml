@@ -38,13 +38,13 @@ jobs:
       # Unit and schema tests, plus lint-rule, repository-file, and supply-chain checks.
       - run: pnpm test
       # The Next.js adapter end to end: next build, then next start and HTTP checks (M1-6).
-      - run: pnpm --filter @enid/next test:e2e
+      - run: pnpm --filter @enidjs/next test:e2e
       # In Chromium: the XSS corpus executes nothing (A1.5); edit to live and rollback (A1.1, A1.2).
       # The browser build matches the pinned playwright version in packages/next.
-      - run: pnpm --filter @enid/next exec playwright install --with-deps chromium
-      - run: pnpm --filter @enid/next test:browser
+      - run: pnpm --filter @enidjs/next exec playwright install --with-deps chromium
+      - run: pnpm --filter @enidjs/next test:browser
       # create-enid-app to an agent-authored change, live, on next dev (M2-2; A2.1 rehearsal).
-      - run: pnpm --filter @enid/next test:fresh
+      - run: pnpm --filter @enidjs/next test:fresh
       # The docs site builds from the bundled docs (M2-8).
       - run: pnpm --filter docs-site build
       # The docs eval's harness and grading, with a scripted stand-in for the model: no API cost.

@@ -1,5 +1,5 @@
 {
-  "name": "@enid/next",
+  "name": "@enidjs/next",
   "version": "0.0.0",
   "private": true,
   "license": "Apache-2.0",
@@ -27,9 +27,9 @@
     "test:fresh": "node test/fresh.test.mjs"
   },
   "dependencies": {
-    "@enid/core": "workspace:*",
-    "@enid/react": "workspace:*",
-    "@enid/server": "workspace:*"
+    "@enidjs/core": "workspace:*",
+    "@enidjs/react": "workspace:*",
+    "@enidjs/server": "workspace:*"
   },
   "peerDependencies": {
     "next": "^16.4.0",

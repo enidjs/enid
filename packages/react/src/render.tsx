@@ -10,7 +10,7 @@
  * A plan depends only on the tree, so a host compiles it once per version and reuses it.
  */
 import { createElement, Fragment, type ReactNode } from "react";
-import { imageHostReason, urlKindOf, validateTree, type ComponentDef, type Finding, type Instance, type Registry } from "@enid/core";
+import { imageHostReason, urlKindOf, validateTree, type ComponentDef, type Finding, type Instance, type Registry } from "@enidjs/core";
 import type { z } from "zod";
 
 export interface SitePolicy {

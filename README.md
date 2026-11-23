@@ -22,7 +22,7 @@ npm run dev
 Or in an existing Next.js app (App Router):
 
 ```bash
-npx @enid/cli init
+npx @enidjs/cli init
 npm install
 npm run dev
 ```
@@ -32,8 +32,8 @@ Production needs PostgreSQL and your own sign-in.
 
 ## Documentation
 
-The docs ship inside `@enid/next`, matched to the installed version, at
-`node_modules/@enid/next/docs/` (start with `llms.txt`; `npx enid docs` prints the path). The
+The docs ship inside `@enidjs/next`, matched to the installed version, at
+`node_modules/@enidjs/next/docs/` (start with `llms.txt`; `npx enid docs` prints the path). The
 same pages are in [packages/next/docs](packages/next/docs), and `apps/docs` builds them into a
 site.
 
@@ -41,12 +41,12 @@ site.
 
 | Package | What it is |
 |---|---|
-| `@enid/core` | The graph, change sets, classification, and authorization. No host dependencies. |
-| `@enid/react` | Primitives, the page-tree renderer, and the Content-Security-Policy. |
-| `@enid/server` | Web-standard handlers: operator API, MCP, actions, history, tokens. |
-| `@enid/postgres` | Storage on PostgreSQL 14+, with row-level security per tenant. |
-| `@enid/next` | The Next.js adapter, and the bundled docs. |
-| `@enid/cli` | The `enid` command. |
+| `@enidjs/core` | The graph, change sets, classification, and authorization. No host dependencies. |
+| `@enidjs/react` | Primitives, the page-tree renderer, and the Content-Security-Policy. |
+| `@enidjs/server` | Web-standard handlers: operator API, MCP, actions, history, tokens. |
+| `@enidjs/postgres` | Storage on PostgreSQL 14+, with row-level security per tenant. |
+| `@enidjs/next` | The Next.js adapter, and the bundled docs. |
+| `@enidjs/cli` | The `enid` command. |
 | `create-enid-app` | Creates a new app. |
 
 ## Contributing and security

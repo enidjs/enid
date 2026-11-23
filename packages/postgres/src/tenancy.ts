@@ -19,7 +19,7 @@
  *
  * Exemptions are tables that hold no tenant data. Each must be unreachable by enid_app.
  */
-import { NAMES } from "@enid/core";
+import { NAMES } from "@enidjs/core";
 
 export interface CatalogSession {
   query<R = Record<string, unknown>>(sql: string, params?: readonly unknown[]): Promise<R[]>;

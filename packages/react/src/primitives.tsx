@@ -18,7 +18,7 @@ import {
   type RichTextBlock,
   type RichTextDoc,
   type RichTextInline,
-} from "@enid/core";
+} from "@enidjs/core";
 
 const Space = z.enum(["none", "xs", "sm", "md", "lg", "xl"]);
 const Align = z.enum(["start", "center", "end", "stretch"]);

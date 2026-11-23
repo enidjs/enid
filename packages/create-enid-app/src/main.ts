@@ -9,7 +9,7 @@
  */
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { init, InitError } from "@enid/cli/init";
+import { init, InitError } from "@enidjs/cli/init";
 
 export interface Io {
   cwd: string;
@@ -18,7 +18,7 @@ export interface Io {
 }
 
 export interface CreateOptions {
-  /** Version range for the @enid packages. */
+  /** Version range for the @enidjs packages. */
   enidVersion?: string;
 }
 

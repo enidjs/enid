@@ -3,7 +3,7 @@
  * and create-enid-app set an app up:
  *
  *   // enid/site.ts
- *   import { createEnidApp } from "@enid/next";
+ *   import { createEnidApp } from "@enidjs/next";
  *   import { conventions } from "../enid.gen";
  *   export const enid = createEnidApp({ conventions });
  *
@@ -32,8 +32,8 @@ import {
   type TokenStore,
   type VersionHistory,
   type VersionId,
-} from "@enid/core";
-import { PRIMITIVES, type SitePolicy } from "@enid/react";
+} from "@enidjs/core";
+import { PRIMITIVES, type SitePolicy } from "@enidjs/react";
 import {
   actionRunner,
   changeSetService,
@@ -46,7 +46,7 @@ import {
   tokenService,
   versionService,
   type Environment,
-} from "@enid/server";
+} from "@enidjs/server";
 import { createEnidSite } from "./site";
 
 /** Storage that serves every part of the app: the Postgres adapter and the dev store both do. */

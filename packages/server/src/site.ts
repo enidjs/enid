@@ -9,7 +9,7 @@
  * read uses that version id, so one response never mixes two versions.
  */
 import { z } from "zod";
-import { Id, type Instance, type StorageAdapter, type VersionId } from "@enid/core";
+import { Id, type Instance, type StorageAdapter, type VersionId } from "@enidjs/core";
 import type { Environment } from "./changesets";
 
 export const ROUTE_PREFIX = "route:";

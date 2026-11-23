@@ -14,4 +14,4 @@ npm run dev
 
 You need Node.js 24 or later. Development runs on a built-in dev store and development
 sign-in; production needs PostgreSQL and your own sign-in. The documentation ships with
-`@enid/next`, in `node_modules/@enid/next/docs/`. License: Apache-2.0.
+`@enidjs/next`, in `node_modules/@enidjs/next/docs/`. License: Apache-2.0.

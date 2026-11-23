@@ -7,7 +7,7 @@
  *   unless the provider is token-scoped (tokenScoped in tokens.ts), so a host that forgets to scope
  *   tokens never lets one act with its user's full grants.
  */
-import type { PolicyContextProvider, ProjectControl } from "@enid/core";
+import type { PolicyContextProvider, ProjectControl } from "@enidjs/core";
 
 /** Marks a provider that applies operator-token scopes itself. */
 export const TOKEN_AWARE: unique symbol = Symbol.for("enid.policy.tokenAware");

@@ -4,7 +4,7 @@ An agent is declared in code and installed by an owner. Declaring says what the 
 
 ```ts
 // agents/seo/agent.ts
-import { defineAgent } from "@enid/core";
+import { defineAgent } from "@enidjs/core";
 
 export default defineAgent({
   id: "seo",

@@ -2,7 +2,7 @@
 
 Enid is a framework on Next.js in which the site is live, versioned data. Pages are trees of components stored in a graph. Every change is a **change set**: proposed, validated, authorized, and published as a new immutable version, with one-step rollback. People, the `enid` CLI, and AI agents (over MCP) all change the site the same way, under the same rules.
 
-These docs ship inside the `@enid/next` package, so they always match the version you installed. Read them from `node_modules/@enid/next/docs/`; `enid docs` prints the path.
+These docs ship inside the `@enidjs/next` package, so they always match the version you installed. Read them from `node_modules/@enidjs/next/docs/`; `enid docs` prints the path.
 
 ## Start here
 

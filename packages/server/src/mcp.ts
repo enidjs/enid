@@ -18,11 +18,11 @@
  *   operator token; every call goes through the same services and decide() as the HTTP API.
  * - public (/_enid/mcp/public): only actions exposed to anonymous callers. A stub until the front
  *   door (ask, trust tiers) arrives.
- * Authentication happens before handle() is called (see @enid/next site.tsx); this module only
+ * Authentication happens before handle() is called (see @enidjs/next site.tsx); this module only
  * speaks the protocol and checks Origin (DNS rebinding).
  */
 import { z } from "zod";
-import type { ActorRef, Id } from "@enid/core";
+import type { ActorRef, Id } from "@enidjs/core";
 import type { ActionRunner } from "./actions";
 import { ChangeSetError, PolicyDeniedError, type ChangeSetService, type Environment } from "./changesets";
 import { originAllowed } from "./csrf";

@@ -3,7 +3,7 @@
  *
  * Each run gets a fresh app from create-enid-app (the workspace packages linked in place of an
  * npm install), `next dev` on its own port, and a development operator token. The agent can only:
- *   - read the app's own files and the bundled docs (node_modules/@enid/next/docs/), nothing
+ *   - read the app's own files and the bundled docs (node_modules/@enidjs/next/docs/), nothing
  *     else in node_modules: the eval measures the docs, so Enid's source is out of reach;
  *   - write the app's files (not node_modules, .next, .enid, or enid.gen.ts);
  *   - run the enid CLI, already configured for the site;
@@ -58,7 +58,7 @@ export async function createSandbox(label: string): Promise<Sandbox> {
     mkdirSync(dirname(join(root, "node_modules", name)), { recursive: true });
     symlinkSync(realpathSync(target), join(root, "node_modules", name), "dir");
   };
-  for (const p of ["core", "react", "server", "next", "cli"]) link(`@enid/${p}`, join(pkgs, p));
+  for (const p of ["core", "react", "server", "next", "cli"]) link(`@enidjs/${p}`, join(pkgs, p));
   for (const p of ["next", "react", "react-dom", "zod"]) link(p, join(pkgs, "next/node_modules", p));
 
   const port = 41000 + Math.floor(Math.random() * 9000);
@@ -115,12 +115,12 @@ export interface Tools {
 const DENIED_COMMANDS = new Set(["init", "dev", "token"]);
 
 export function tools(sb: Sandbox): Tools {
-  const docs = realpathSync(join(sb.root, "node_modules/@enid/next/docs"));
+  const docs = realpathSync(join(sb.root, "node_modules/@enidjs/next/docs"));
   const inside = (p: string, dir: string) => p === dir || p.startsWith(dir + sep);
   /** Where a path the agent names really is, if it may read it. */
   const readable = (path: string): string | null => {
     const abs = resolve(sb.root, path);
-    const viaDocs = join(sb.root, "node_modules/@enid/next/docs");
+    const viaDocs = join(sb.root, "node_modules/@enidjs/next/docs");
     if (inside(abs, viaDocs)) return join(docs, relative(viaDocs, abs));
     if (!inside(abs, sb.root)) return null;
     const rel = relative(sb.root, abs).split(sep);
@@ -128,7 +128,7 @@ export function tools(sb: Sandbox): Tools {
     return abs;
   };
   const deny = (path: string) =>
-    `Not available in this task: ${path}. You may read the app's own files and node_modules/@enid/next/docs/, and nothing else in node_modules.`;
+    `Not available in this task: ${path}. You may read the app's own files and node_modules/@enidjs/next/docs/, and nothing else in node_modules.`;
 
   return {
     listFiles(path) {

@@ -2,7 +2,7 @@
  * The managed section of an app's AGENTS.md (BUILD_PLAN M2-7; SPEC §13), for coding agents.
  *
  * enid init writes it and `enid agents-md` refreshes it after an upgrade, so the version it names
- * and the docs it points to always match the installed @enid/next. Only the text between the
+ * and the docs it points to always match the installed @enidjs/next. Only the text between the
  * BEGIN and END markers is Enid's; everything else in AGENTS.md is the app's and is never touched.
  * `enid agents-md --check` fails CI when the section is missing or stale.
  */
@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 
 export const BEGIN = "<!-- BEGIN ENID: managed by `enid agents-md`; edits inside are replaced -->";
 export const END = "<!-- END ENID -->";
-export const DOCS_PATH = "node_modules/@enid/next/docs/";
+export const DOCS_PATH = "node_modules/@enidjs/next/docs/";
 
 const exists = (p: string) =>
   stat(p).then(
@@ -19,11 +19,11 @@ const exists = (p: string) =>
     () => false,
   );
 
-/** The installed @enid/next: its version and docs folder, looked up from root upwards. */
+/** The installed @enidjs/next: its version and docs folder, looked up from root upwards. */
 export async function installedEnid(root: string): Promise<{ version: string; docs: string } | null> {
   let dir = root;
   for (;;) {
-    const pkg = join(dir, "node_modules", "@enid", "next", "package.json");
+    const pkg = join(dir, "node_modules", "@enidjs", "next", "package.json");
     if (await exists(pkg)) {
       const version = (JSON.parse(await readFile(pkg, "utf8")) as { version?: string }).version ?? "unknown";
       return { version, docs: join(dirname(pkg), "docs") };
@@ -38,7 +38,7 @@ export function managedSection(version: string | null): string {
   return `${BEGIN}
 ## Enid
 
-This app uses Enid${version ? ` ${version}` : ""} (\`@enid/next\`). Its pages are data in a versioned graph, changed only through change sets.
+This app uses Enid${version ? ` ${version}` : ""} (\`@enidjs/next\`). Its pages are data in a versioned graph, changed only through change sets.
 
 - Read the docs for this exact version in \`${DOCS_PATH}\`, starting with \`llms.txt\`, rather than relying on memory. \`npx enid docs\` prints the path.
 - Change the site only through change sets: \`npx enid pull\`, edit the files, \`npx enid push --intent "..."\`; or \`npx enid propose\`; or the MCP tools at \`/_enid/mcp\`. Never edit \`.enid/dev-store.json\` or write to storage directly.

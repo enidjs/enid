@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { createRegistry, defineAction } from "@enid/core";
+import { createRegistry, defineAction } from "@enidjs/core";
 import {
   actionRunner,
   freezeService,

@@ -15,7 +15,7 @@ import { watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { diffGraphs, GRAPH_LIMITS, type Graph, type GraphNode } from "@enid/core";
+import { diffGraphs, GRAPH_LIMITS, type Graph, type GraphNode } from "@enidjs/core";
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
@@ -248,7 +248,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     if (command === "docs") {
       const installed = await installedEnid(io.cwd);
       if (!installed)
-        throw new Exit(2, `@enid/next is not installed here, so its docs are not either. Install it; the docs are in ${DOCS_PATH}.`);
+        throw new Exit(2, `@enidjs/next is not installed here, so its docs are not either. Install it; the docs are in ${DOCS_PATH}.`);
       print(`${installed.docs}\nStart with ${join(installed.docs, "llms.txt")} (Enid ${installed.version}).`, installed);
       return 0;
     }

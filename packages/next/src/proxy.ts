@@ -15,8 +15,8 @@
  * echoes it in the X-Enid-CSRF header on mutations. Secure cookies work on http://localhost.
  */
 import { NextResponse, type NextRequest } from "next/server";
-import { contentSecurityPolicy, createNonce } from "@enid/react";
-import { CSRF_COOKIE, newCsrfToken } from "@enid/server";
+import { contentSecurityPolicy, createNonce } from "@enidjs/react";
+import { CSRF_COOKIE, newCsrfToken } from "@enidjs/server";
 
 export interface EnidProxyOptions {
   /** The site's image hosts; the same list the renderer enforces (SitePolicy.imageHosts). */

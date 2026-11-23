@@ -1,6 +1,6 @@
 /** An action loaded through the actions/ convention (BUILD_PLAN M2-3). */
 import { z } from "zod";
-import { defineAction } from "@enid/core";
+import { defineAction } from "@enidjs/core";
 
 export const greet = defineAction({
   id: "site.greet",

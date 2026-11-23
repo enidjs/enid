@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { createRegistry, defineComponent, GRAPH_LIMITS, type Instance, type Operation } from "@enid/core";
+import { createRegistry, defineComponent, GRAPH_LIMITS, type Instance, type Operation } from "@enidjs/core";
 import { changeSetService, resolvePublished } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 

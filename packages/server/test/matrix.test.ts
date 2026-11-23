@@ -16,7 +16,7 @@ import {
   type Classification,
   type Operation,
   type PolicyContext,
-} from "@enid/core";
+} from "@enidjs/core";
 import {
   actionRunner,
   changeSetService,

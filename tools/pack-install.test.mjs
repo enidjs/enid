@@ -68,7 +68,7 @@ try {
   }
   ok(`pnpm pack: ${PACKAGES.length} tarballs, no tests or build logs, no workspace: ranges left`);
 
-  // Every @enid package (and create-enid-app) comes from its tarball, wherever it is required.
+  // Every @enidjs package (and create-enid-app) comes from its tarball, wherever it is required.
   const local = Object.fromEntries(Object.entries(tarball).map(([name, file]) => [name, `file:${file}`]));
   const pin = (pkgPath, direct) => {
     const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
@@ -95,10 +95,10 @@ try {
   run("npm", ["install", "--loglevel=error"], app);
   for (const name of Object.keys(tarball).filter((n) => n.startsWith("@"))) {
     const dir = join(app, "node_modules", name);
-    if (!existsSync(dir)) continue; // e.g. @enid/postgres, which a dev-store app does not use
+    if (!existsSync(dir)) continue; // e.g. @enidjs/postgres, which a dev-store app does not use
     assert.ok(!lstatSync(dir).isSymbolicLink(), `${name} is a real install, not a link`);
   }
-  assert.ok(existsSync(join(app, "node_modules/@enid/next/docs/llms.txt")), "the docs ship in @enid/next");
+  assert.ok(existsSync(join(app, "node_modules/@enidjs/next/docs/llms.txt")), "the docs ship in @enidjs/next");
   ok("npm installs the app from the tarballs: real files in node_modules, docs included");
 
   /* ---------- next build: type-checks against the installed packages, then fails closed ---------- */
@@ -140,7 +140,7 @@ try {
   assert.ok(Array.isArray(history) && history.length >= 1, "the installed CLI reads the version history");
   const docs = run(enid, ["docs"], app).trim();
   const docsDir = docs.split("\n")[0];
-  assert.ok(docsDir.includes(join("node_modules", "@enid", "next", "docs")), `enid docs should point into node_modules: ${docs}`);
+  assert.ok(docsDir.includes(join("node_modules", "@enidjs", "next", "docs")), `enid docs should point into node_modules: ${docs}`);
   assert.ok(existsSync(join(docsDir, "llms.txt")), `enid docs points at the installed docs: ${docs}`);
   ok("the installed enid CLI mints a token, reads the history, and finds the docs");
 } finally {

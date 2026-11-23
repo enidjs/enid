@@ -3,7 +3,7 @@
  * Run: tsx test/auth.test.ts
  */
 import assert from "node:assert/strict";
-import { decide, isSteppedUp, STEP_UP_WINDOW_MS, type Classification } from "@enid/core";
+import { decide, isSteppedUp, STEP_UP_WINDOW_MS, type Classification } from "@enidjs/core";
 import { DEV_USER_COOKIE, devAuth, readCookie } from "../src/index";
 
 let passed = 0;
