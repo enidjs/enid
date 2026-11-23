@@ -43,6 +43,8 @@ jobs:
       # The browser build matches the pinned playwright version in packages/next.
       - run: pnpm --filter @enid/next exec playwright install --with-deps chromium
       - run: pnpm --filter @enid/next test:browser
+      # create-enid-app to an agent-authored change, live, on next dev (M2-2; A2.1 rehearsal).
+      - run: pnpm --filter @enid/next test:fresh
 
   # A0.1: the schema invariants must hold on a real PostgreSQL server, not only the embedded one.
   postgres:

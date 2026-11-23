@@ -1,0 +1,224 @@
+/**
+ * createEnidApp (BUILD_PLAN M2-2): the whole framework wired in one call, the way `enid init`
+ * and create-enid-app set an app up:
+ *
+ *   // enid/site.ts
+ *   import { createEnidApp } from "@enid/next";
+ *   import { conventions } from "../enid.gen";
+ *   export const enid = createEnidApp({ conventions });
+ *
+ * It builds the registry (primitives and the app's components/), the action runner (actions/),
+ * the host manifest (agents/), operator tokens, the change-set, version, graph, and freeze
+ * services, and the site handlers, all sharing one storage and one policy.
+ *
+ * In development it needs nothing else: storage defaults to the dev store, saved to
+ * .enid/dev-store.json, and auth to devAuth (owner, editor, viewer; sign in by setting the
+ * enid_dev_user cookie, or mint a token with `enid token --dev-user owner`). Both refuse to run
+ * in production: pass storage (postgresAdapter) and your AuthAdapter there.
+ */
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import {
+  createRegistry,
+  type AuthAdapter,
+  type ChangeSetStore,
+  type Conventions,
+  type GraphScanner,
+  type Id,
+  type JsonObject,
+  type PolicyContextProvider,
+  type ProjectControl,
+  type StorageAdapter,
+  type TokenStore,
+  type VersionHistory,
+  type VersionId,
+} from "@enid/core";
+import { PRIMITIVES, type SitePolicy } from "@enid/react";
+import {
+  actionRunner,
+  changeSetService,
+  devAuth,
+  devStore,
+  freezeService,
+  graphService,
+  memoryIdempotencyStore,
+  tokenScoped,
+  tokenService,
+  versionService,
+  type Environment,
+} from "@enid/server";
+import { createEnidSite } from "./site";
+
+/** Storage that serves every part of the app: the Postgres adapter and the dev store both do. */
+export type AppStorage = StorageAdapter & ChangeSetStore & VersionHistory & GraphScanner & ProjectControl & TokenStore;
+type Bootstrappable = AppStorage & { bootstrap?(projectId: Id): VersionId | Promise<VersionId> };
+
+export interface EnidAppOptions {
+  /** The project this deployment serves. Default "site". */
+  projectId?: string;
+  /** From enid.gen.ts (`enid generate`): the app's components, actions, and agents. */
+  conventions?: Conventions;
+  /** Default in development: the dev store at .enid/dev-store.json. Required in production. */
+  storage?: AppStorage | (() => AppStorage | Promise<AppStorage>);
+  /** Who is signed in, and what they may do. Default in development: devAuth. Required in production. */
+  auth?: AuthAdapter & PolicyContextProvider;
+  /** This deployment's address, the audience of its operator tokens. Default ENID_RESOURCE, else http://localhost:$PORT. */
+  resource?: string;
+  /** Rendering policy: allowed image hosts. */
+  policy?: SitePolicy;
+  env?: Environment;
+  /** On a project with nothing published yet, publish a welcome page at "/". Default true. */
+  seed?: boolean;
+  /** Where the dev store is saved. Default .enid/dev-store.json under the working directory. */
+  devStoreFile?: string;
+}
+
+const env = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
+const SYSTEM = { type: "system" as const, id: "enid.setup" };
+
+/** A storage object whose methods wait for the real storage; the services can be built at once. */
+function lazy(ready: Promise<AppStorage>): AppStorage {
+  return new Proxy({} as AppStorage, {
+    // Not a promise itself: `await storage` must give back the storage, not call a "then" method.
+    get: (_t, prop) =>
+      prop === "then"
+        ? undefined
+        : async (...args: unknown[]) => {
+            const s = (await ready) as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>;
+            const fn = s[prop];
+            if (typeof fn !== "function") throw new Error(`The storage has no ${String(prop)}. Use the Postgres adapter or the dev store.`);
+            return fn.apply(s, args);
+          },
+  });
+}
+
+/** One dev store per file per process, so every route bundle and hot reload shares it. */
+function sharedDevStore(file: string): Promise<AppStorage> {
+  const g = globalThis as { __enidDevStores?: Map<string, Promise<AppStorage>> };
+  const all = (g.__enidDevStores ??= new Map());
+  let store = all.get(file);
+  if (!store) {
+    store = devStore({
+      persistence: {
+        load: () => readFile(file, "utf8").catch(() => null),
+        async save(text) {
+          await mkdir(dirname(file), { recursive: true });
+          const tmp = `${file}.${process.pid}.tmp`;
+          await writeFile(tmp, text);
+          await rename(tmp, file);
+        },
+      },
+    });
+    all.set(file, store);
+  }
+  return store;
+}
+
+const WELCOME: Record<Id, { type: "page" | "route"; data: JsonObject }> = {
+  home: {
+    type: "page",
+    data: {
+      title: "Welcome",
+      slots: {
+        main: [
+          {
+            id: "hero",
+            component: "box@1",
+            props: { as: "section" },
+            slots: {
+              children: [
+                { id: "headline", component: "text@1", props: { text: "Welcome to your Enid site", as: "h1" } },
+                {
+                  id: "next",
+                  component: "text@1",
+                  props: { text: "Change this page with enid pull and enid push, or ask an agent through MCP." },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    } as unknown as JsonObject,
+  },
+  "route:/": { type: "route", data: { page: "home" } },
+};
+
+export function createEnidApp(options: EnidAppOptions = {}) {
+  const projectId = options.projectId ?? "site";
+  const production = env().NODE_ENV === "production";
+  const conventions = options.conventions;
+  const registry = createRegistry([...PRIMITIVES, ...(conventions?.components ?? [])]);
+  const actions = conventions?.actions ?? [];
+
+  if (production && (!options.storage || !options.auth)) {
+    throw new Error(
+      "createEnidApp needs storage and auth in production: pass storage (postgresAdapter) and an AuthAdapter backed by your sign-in. The dev store and devAuth run only in development.",
+    );
+  }
+  const auth =
+    options.auth ??
+    devAuth({
+      users: [
+        { id: "owner", role: "owner", stepUp: true },
+        { id: "editor", role: "editor" },
+        { id: "viewer", role: "viewer" },
+      ],
+    });
+  const resource = (options.resource ?? env().ENID_RESOURCE ?? `http://localhost:${env().PORT ?? "3000"}`).replace(/\/+$/, "");
+
+  const raw: Promise<AppStorage> =
+    typeof options.storage === "function"
+      ? Promise.resolve(options.storage())
+      : options.storage
+        ? Promise.resolve(options.storage)
+        : sharedDevStore(resolve(options.devStoreFile ?? ".enid/dev-store.json"));
+  const storage = lazy(raw);
+  // The setup actor (in-process only: no request authenticates as a system actor) seeds the
+  // welcome page through the normal pipeline; everyone else is the host's auth to decide.
+  const people: PolicyContextProvider = {
+    policyContext: (project, actor, classification) =>
+      actor.type === SYSTEM.type && actor.id === SYSTEM.id && !actor.token
+        ? Promise.resolve({ actor: { type: SYSTEM.type, id: SYSTEM.id }, granted: [] })
+        : auth.policyContext(project, actor, classification),
+  };
+  const policy = tokenScoped(people, storage);
+  const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
+  const changeSets = changeSetService({ storage, changeSets: storage, control: storage, policy, registry });
+  const provides = { actions: actions.map((a) => a.id), agents: conventions?.provides.agents ?? [] };
+
+  /** First use: create the project's first version if needed, then the welcome page. */
+  const ready = raw.then(async (s) => {
+    if (await s.getPublishedVersion(projectId, "production")) return;
+    const b = (s as Bootstrappable).bootstrap;
+    if (!b) throw new Error(`Project ${projectId} has no published version. Bootstrap it first (the Postgres adapter's bootstrap).`);
+    await b.call(s, projectId);
+    if (options.seed === false) return;
+    const ops = Object.entries(WELCOME).map(([nodeId, n]) => ({ op: "createNode" as const, nodeId, type: n.type, data: n.data }));
+    const proposed = await changeSets.propose({ projectId, intent: "Welcome page", ops }, SYSTEM);
+    if (proposed.status === "approved") await changeSets.publish(projectId, proposed.id, "production");
+  });
+  // Pages and handlers read through this one, so the first request waits for the setup above.
+  const readyStorage = lazy(ready.then(() => raw));
+
+  const site = createEnidSite({
+    projectId,
+    storage: readyStorage,
+    registry,
+    provides,
+    policy: options.policy ?? { imageHosts: [] },
+    ...(options.env ? { env: options.env } : {}),
+    auth,
+    versions: versionService({ storage: readyStorage, history: readyStorage, policy, registry, provides }),
+    freeze: freezeService({ control: storage, policy, audit }),
+    tokens: tokenService({ tokens: storage, policy, control: storage, audience: resource, audit }),
+    changeSets: changeSetService({ storage: readyStorage, changeSets: readyStorage, control: readyStorage, policy, registry }),
+    graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
+    actions: {
+      runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit }),
+      exposure: (id) => actions.find((a) => a.id === id)?.expose,
+    },
+  });
+  return { ...site, ready, resource, projectId };
+}
+
+export type EnidApp = ReturnType<typeof createEnidApp>;

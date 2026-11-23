@@ -1,0 +1,331 @@
+/**
+ * The dev store (BUILD_PLAN M2-2): every storage contract in memory, for development and tests.
+ * Same contracts as packages/postgres, kept small and deterministic.
+ *
+ * devStore() is the supported entry point: it refuses to run in production, and saves a JSON
+ * snapshot through the persistence hook after every change (the Next adapter writes it to
+ * .enid/dev-store.json), so a restart keeps the graph. The class itself is also the fake the
+ * service tests use; it has a few test hooks (beforePublish, clock).
+ *
+ * There is no tenant isolation, row-level security, or append-only enforcement here: those are
+ * the database's job. Use PostgreSQL for anything shared or deployed.
+ */
+import {
+  applyOperations,
+  AuditEvent,
+  type ChangeSetRecord,
+  type ChangeSetStatus,
+  type ChangeSetStore,
+  type ChangeSetUpdate,
+  type CostEntry,
+  type CostLedger,
+  type Graph,
+  type GraphNode,
+  type GraphScanner,
+  type Id,
+  type JsonObject,
+  type NewChangeSet,
+  type NewOperatorToken,
+  type NodeType,
+  type Operation,
+  type OperatorToken,
+  type ProjectControl,
+  type StorageAdapter,
+  type TokenStore,
+  type VersionHistory,
+  type VersionId,
+} from "@enid/core";
+
+interface Version {
+  project: Id;
+  graph: Graph;
+  changeSetId: Id | null;
+  seq: number;
+  createdAt: string;
+}
+
+const uuid = () => globalThis.crypto.randomUUID();
+const AUDIT_KEPT = 5_000;
+
+export class DevStore implements StorageAdapter, ChangeSetStore, VersionHistory, GraphScanner, ProjectControl, TokenStore, CostLedger {
+  readonly versions = new Map<VersionId, Version>();
+  readonly envs = new Map<string, VersionId>();
+  readonly sets = new Map<Id, ChangeSetRecord>();
+  readonly audit: AuditEvent[] = [];
+  readonly costs: CostEntry[] = [];
+  readonly frozen = new Set<Id>();
+  readonly tokens = new Map<Id, OperatorToken & { hash: string }>();
+  commits = 0;
+  private seq = 0;
+  /** Runs just before each compare-and-swap; tests use it to publish something else first. */
+  beforePublish?: () => Promise<void>;
+  /** The store's clock; tests move it to expire tokens. */
+  clock = () => new Date();
+  /** Called after every change; devStore() saves the snapshot from here. */
+  onChange?: () => void;
+
+  private changed() {
+    this.onChange?.();
+  }
+
+  /** Creates a project's first version (an empty graph) and points both environments at it. */
+  bootstrap(project: Id): VersionId {
+    const id = uuid();
+    this.versions.set(id, { project, graph: new Map(), changeSetId: null, seq: this.seq++, createdAt: this.clock().toISOString() });
+    this.envs.set(`${project}:production`, id);
+    this.envs.set(`${project}:staging`, id);
+    this.changed();
+    return id;
+  }
+
+  private version(project: Id, id: VersionId): Version {
+    const v = this.versions.get(id);
+    if (!v || v.project !== project) throw new Error(`Version ${id} is not in project ${project}.`);
+    return v;
+  }
+
+  async getPublishedVersion(project: Id, env: string) {
+    return this.envs.get(`${project}:${env}`) ?? null;
+  }
+
+  async readNode(project: Id, version: VersionId, nodeId: Id) {
+    const n = this.version(project, version).graph.get(nodeId);
+    return n ? { type: n.type, data: n.data } : null;
+  }
+
+  async now() {
+    return this.clock();
+  }
+
+  async createToken(t: NewOperatorToken) {
+    const created = this.clock();
+    const token = {
+      id: uuid(),
+      projectId: t.projectId,
+      actor: { ...t.actor },
+      scopes: [...t.scopes],
+      audience: t.audience,
+      label: t.label,
+      createdAt: created.toISOString(),
+      expiresAt: new Date(created.getTime() + Math.min(t.ttlSeconds, 86_400) * 1000).toISOString(),
+      revokedAt: null,
+    };
+    this.tokens.set(token.id, { ...token, hash: t.hash });
+    this.changed();
+    return structuredClone(token);
+  }
+
+  private view(t: (OperatorToken & { hash: string }) | undefined): OperatorToken | null {
+    if (!t) return null;
+    const copy: Partial<typeof t> = structuredClone(t);
+    delete copy.hash;
+    return copy as OperatorToken;
+  }
+
+  async findTokenByHash(hash: string) {
+    return this.view([...this.tokens.values()].find((t) => t.hash === hash));
+  }
+
+  async getToken(project: Id, id: Id) {
+    const t = this.tokens.get(id);
+    return t && t.projectId === project ? this.view(t) : null;
+  }
+
+  async listTokens(project: Id, actorId: Id) {
+    return [...this.tokens.values()]
+      .filter((t) => t.projectId === project && t.actor.id === actorId)
+      .reverse()
+      .map((t) => this.view(t) as OperatorToken);
+  }
+
+  async revokeToken(project: Id, id: Id) {
+    const t = this.tokens.get(id);
+    if (!t || t.projectId !== project || t.revokedAt) return false;
+    t.revokedAt = this.clock().toISOString();
+    this.changed();
+    return true;
+  }
+
+  async isFrozen(project: Id) {
+    return this.frozen.has(project);
+  }
+
+  async setFrozen(project: Id, frozen: boolean) {
+    if (frozen) this.frozen.add(project);
+    else this.frozen.delete(project);
+    this.changed();
+  }
+
+  async listNodes(project: Id, version: VersionId, types: readonly NodeType[]) {
+    return [...this.version(project, version).graph.entries()]
+      .filter(([, n]) => types.includes(n.type))
+      .map(([id, n]) => ({ id, type: n.type, data: structuredClone(n.data) as JsonObject }));
+  }
+
+  async commit(project: Id, base: VersionId, changeSetId: Id, ops: Operation[]) {
+    if (!this.sets.has(changeSetId)) throw new Error(`Change set ${changeSetId} is not recorded.`);
+    const r = applyOperations(this.version(project, base).graph, ops);
+    if (!r.ok) throw new Error(r.finding.message);
+    const id = uuid();
+    this.versions.set(id, { project, graph: r.graph, changeSetId, seq: this.seq++, createdAt: this.clock().toISOString() });
+    this.commits++;
+    this.changed();
+    return id;
+  }
+
+  async publish(project: Id, env: string, next: VersionId, expected: VersionId | null) {
+    await this.beforePublish?.();
+    const key = `${project}:${env}`;
+    if (this.frozen.has(project) || this.versions.get(next)?.project !== project) return false;
+    if ((this.envs.get(key) ?? null) !== expected) return false;
+    this.envs.set(key, next);
+    this.changed();
+    return true;
+  }
+
+  async changeSetsSince(project: Id, base: VersionId) {
+    const from = this.version(project, base).seq;
+    const ids = [...this.versions.values()]
+      .filter((v) => v.project === project && v.seq > from && v.changeSetId)
+      .sort((a, b) => a.seq - b.seq)
+      .map((v) => v.changeSetId as Id);
+    return [...new Set(ids)].map((id) => ({ id, touched: this.sets.get(id)?.classification.touched ?? [] }));
+  }
+
+  async appendAudit(event: AuditEvent) {
+    this.audit.push(AuditEvent.parse(event));
+    if (this.audit.length > AUDIT_KEPT) this.audit.splice(0, this.audit.length - AUDIT_KEPT);
+    this.changed();
+  }
+
+  async trySpend() {
+    return false;
+  }
+
+  async recordCost(entry: CostEntry) {
+    if (!(entry.quantity >= 0 && entry.costUsd >= 0)) throw new Error("Cost quantity and amount must be non-negative.");
+    this.costs.push({ ...entry });
+    this.changed();
+  }
+
+  async createChangeSet(cs: NewChangeSet) {
+    const id = uuid();
+    this.sets.set(id, { ...structuredClone(cs), id, resultVersion: null, decidedBy: null, createdAt: this.clock().toISOString() });
+    this.changed();
+    return id;
+  }
+
+  async getChangeSet(project: Id, id: Id) {
+    const cs = this.sets.get(id);
+    return cs && cs.projectId === project ? structuredClone(cs) : null;
+  }
+
+  async transitionChangeSet(project: Id, id: Id, from: readonly ChangeSetStatus[], to: ChangeSetStatus, update: ChangeSetUpdate = {}) {
+    const cs = this.sets.get(id);
+    if (!cs || cs.projectId !== project || !from.includes(cs.status)) return false;
+    Object.assign(cs, structuredClone(update), { status: to });
+    this.changed();
+    return true;
+  }
+
+  async listVersions(project: Id, limit: number) {
+    return [...this.versions.entries()]
+      .filter(([, v]) => v.project === project)
+      .sort(([, a], [, b]) => b.seq - a.seq)
+      .slice(0, limit)
+      .map(([id, v]) => ({
+        id,
+        parent: null,
+        changeSetId: v.changeSetId,
+        intent: v.changeSetId ? (this.sets.get(v.changeSetId)?.intent ?? null) : null,
+        createdAt: v.createdAt,
+      }));
+  }
+
+  /** The graph production is serving. */
+  live(project: Id): Graph {
+    const v = this.envs.get(`${project}:production`);
+    if (!v) throw new Error("not bootstrapped");
+    return this.version(project, v).graph;
+  }
+
+  /** Everything, as JSON text. */
+  snapshot(): string {
+    return JSON.stringify({
+      format: 1,
+      seq: this.seq,
+      versions: [...this.versions].map(([id, v]) => [id, { ...v, graph: [...v.graph] }]),
+      envs: [...this.envs],
+      sets: [...this.sets],
+      audit: this.audit,
+      costs: this.costs,
+      frozen: [...this.frozen],
+      tokens: [...this.tokens],
+    });
+  }
+
+  /** Replaces everything with a snapshot written by snapshot(). */
+  restore(text: string): void {
+    const s = JSON.parse(text) as {
+      format: number;
+      seq: number;
+      versions: [VersionId, Omit<Version, "graph"> & { graph: [Id, GraphNode][] }][];
+      envs: [string, VersionId][];
+      sets: [Id, ChangeSetRecord][];
+      audit: AuditEvent[];
+      costs?: CostEntry[];
+      frozen: Id[];
+      tokens: [Id, OperatorToken & { hash: string }][];
+    };
+    if (s.format !== 1)
+      throw new Error(`The dev store snapshot has format ${String(s.format)}; this version reads format 1. Delete it to start over.`);
+    this.versions.clear();
+    for (const [id, v] of s.versions) this.versions.set(id, { ...v, graph: new Map(v.graph) });
+    this.envs.clear();
+    for (const [k, v] of s.envs) this.envs.set(k, v);
+    this.sets.clear();
+    for (const [k, v] of s.sets) this.sets.set(k, v);
+    this.audit.splice(0, this.audit.length, ...s.audit);
+    this.costs.splice(0, this.costs.length, ...(s.costs ?? []));
+    this.frozen.clear();
+    for (const p of s.frozen) this.frozen.add(p);
+    this.tokens.clear();
+    for (const [k, v] of s.tokens) this.tokens.set(k, v);
+    this.seq = s.seq;
+  }
+}
+
+export interface DevStorePersistence {
+  load(): string | null | Promise<string | null>;
+  save(text: string): void | Promise<void>;
+}
+
+/**
+ * A dev store for local development. Refuses production. With persistence, it loads the last
+ * snapshot and saves a new one after each change (writes are serialized, latest wins).
+ */
+export async function devStore(options: { persistence?: DevStorePersistence; nodeEnv?: string } = {}): Promise<DevStore> {
+  const mode = options.nodeEnv ?? (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.NODE_ENV;
+  if (mode === "production") {
+    throw new Error(
+      "The dev store is for development only and refuses to run in production. Use PostgreSQL: set ENID_DATABASE_URL and pass postgresAdapter(...) as storage.",
+    );
+  }
+  const store = new DevStore();
+  const persistence = options.persistence;
+  if (persistence) {
+    const text = await persistence.load();
+    if (text) store.restore(text);
+    let pending = false;
+    let chain: Promise<void> = Promise.resolve();
+    store.onChange = () => {
+      if (pending) return;
+      pending = true;
+      chain = chain.then(async () => {
+        pending = false;
+        await persistence.save(store.snapshot());
+      });
+    };
+  }
+  return store;
+}

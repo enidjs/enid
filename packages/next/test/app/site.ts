@@ -174,12 +174,14 @@ function seed(): MemoryStore {
     graph: build({ home: home("Welcome to Enid"), pricing, "route:/": route("home"), "route:/pricing": route("pricing"), ...xssPages() }),
     changeSetId: null,
     seq: -2,
+    createdAt: "2026-01-01T00:00:00.000Z",
   });
   store.versions.set("v-draft", {
     project: PROJECT,
     graph: build({ home: home("Draft headline"), "route:/": route("home") }),
     changeSetId: null,
     seq: -1,
+    createdAt: "2026-01-01T00:00:00.000Z",
   });
   // Drift (A2.6): a version whose page uses a component this deployment does not provide.
   store.versions.set("v-drift", {
@@ -192,6 +194,7 @@ function seed(): MemoryStore {
     }),
     changeSetId: null,
     seq: -1.5,
+    createdAt: "2026-01-01T00:00:00.000Z",
   });
   store.envs.set(`${PROJECT}:production`, "v-published");
   return store;

@@ -1,0 +1,20 @@
+{
+  "name": "create-enid-app",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "create-enid-app": "./bin/create-enid-app.mjs"
+  },
+  "exports": {
+    ".": "./src/main.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@enid/cli": "workspace:*",
+    "tsx": "^4.23.15"
+  }
+}

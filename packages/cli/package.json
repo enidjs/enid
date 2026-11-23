@@ -8,11 +8,12 @@
     "enid": "./bin/enid.mjs"
   },
   "exports": {
-    ".": "./src/main.ts"
+    ".": "./src/main.ts",
+    "./init": "./src/init.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "tsx test/files.test.ts && tsx test/main.test.ts && tsx test/generate.test.ts"
+    "test": "tsx test/files.test.ts && tsx test/main.test.ts && tsx test/generate.test.ts && tsx test/init.test.ts"
   },
   "dependencies": {
     "@enid/core": "workspace:*",

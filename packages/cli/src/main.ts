@@ -18,6 +18,7 @@ import { parseArgs } from "node:util";
 import { diffGraphs, GRAPH_LIMITS, type Graph, type GraphNode } from "@enid/core";
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
+import { init, InitError } from "./init";
 
 export interface Io {
   env: Readonly<Record<string, string | undefined>>;
@@ -45,6 +46,10 @@ Change it
   publish <change set> [--env production|staging]
   rollback <version> [--env production|staging]
   freeze  |  unfreeze                          the kill switch
+
+Set up
+  init [--with-proxy]                          add Enid to this Next.js app (adds files; never overwrites)
+  token --dev-user <id> [--scope <cap>]...     mint an operator token on a local dev site (prints it)
 
 Develop
   generate [--check]                           write enid.gen.ts from components/, actions/, agents/
@@ -139,6 +144,11 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         limit: { type: "string" },
         help: { type: "boolean", short: "h" },
         check: { type: "boolean" },
+        "with-proxy": { type: "boolean" },
+        "enid-version": { type: "string" },
+        "dev-user": { type: "string" },
+        scope: { type: "string", multiple: true },
+        ttl: { type: "string" },
       },
     });
   } catch (e) {
@@ -163,6 +173,73 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     if (!command || o.help || command === "help") {
       io.out(USAGE);
       return command || o.help ? 0 : 2;
+    }
+
+    if (command === "init") {
+      const r = await init(io.cwd, {
+        withProxy: Boolean(o["with-proxy"]),
+        ...(o["enid-version"] ? { enidVersion: o["enid-version"] } : {}),
+      });
+      const lines = [
+        ...r.created.map((f) => `  created  ${f}`),
+        ...r.changed.map((f) => `  changed  ${f}`),
+        ...r.skipped.map((s) => `  skipped  ${s.file}: ${s.why}`),
+        "",
+        "Next: install the new dependencies, then run enid dev (or your dev script).",
+        "Mint a token for the CLI and MCP: export ENID_TOKEN=$(enid token --dev-user owner)",
+      ];
+      print(["Enid added to this app.", ...lines].join("\n"), r);
+      return 0;
+    }
+
+    if (command === "token") {
+      const user = need(o["dev-user"], "--dev-user <id> (owner, editor, or viewer on a dev site)");
+      const raw = o.url ?? io.env.ENID_URL ?? "http://localhost:3000";
+      let site: URL;
+      try {
+        site = new URL(raw);
+      } catch {
+        throw new Exit(2, `"${raw}" is not a URL.`);
+      }
+      if (!["localhost", "127.0.0.1", "[::1]"].includes(site.hostname))
+        throw new Exit(
+          2,
+          `enid token --dev-user works only against a development site on this machine, not ${site.origin}. Mint tokens for other sites while signed in there.`,
+        );
+      const ttl = o.ttl === undefined ? undefined : Number(o.ttl);
+      if (ttl !== undefined && !Number.isInteger(ttl)) throw usage("--ttl must be a whole number of seconds.");
+      const csrf = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))))
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+      let res: Response;
+      try {
+        res = await (io.fetch ?? fetch)(`${site.origin}/_enid/api/tokens`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: site.origin,
+            cookie: `enid_dev_user=${encodeURIComponent(user)}; __Host-enid-csrf=${csrf}`,
+            "x-enid-csrf": csrf,
+          },
+          body: JSON.stringify({
+            scopes: o.scope ?? ["graph.read", "pages.write", "publish", "rollback"],
+            label: `enid token --dev-user ${user}`,
+            ...(ttl === undefined ? {} : { ttlSeconds: ttl }),
+          }),
+        });
+      } catch (e) {
+        throw new Exit(1, `Could not reach ${site.origin} (${(e as Error).message}). Is enid dev running?`);
+      }
+      const body = (await res.json().catch(() => ({}))) as Json;
+      if (res.status !== 201 || typeof body.token !== "string")
+        throw new Exit(
+          1,
+          `${typeof body.error === "string" ? body.error : `HTTP ${res.status}`}${body.reason ? ` (${String(body.reason)})` : ""}`,
+        );
+      io.out(body.token);
+      io.err(`Token for ${user} on ${site.origin}, scopes ${(body.scopes as string[]).join(" ")}, expires ${String(body.expiresAt)}.`);
+      return 0;
     }
 
     if (command === "generate") {
@@ -359,7 +436,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       io.err(e.message);
       return e.code;
     }
-    if (e instanceof SnapshotError || e instanceof GenerateError) {
+    if (e instanceof SnapshotError || e instanceof GenerateError || e instanceof InitError) {
       io.err(e.message);
       return 2;
     }

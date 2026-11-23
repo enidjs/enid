@@ -1,0 +1,242 @@
+/**
+ * enid init (BUILD_PLAN M2-2; SPEC §13): adds Enid to an existing Next.js App Router app.
+ *
+ * It adds files and never overwrites one: an existing file is reported and left alone. It edits
+ * only package.json (dependencies and the predev/prebuild scripts), next.config (wrapping the
+ * export in withEnid, when the export is a plain `export default name;` or
+ * `module.exports = name;`), and .gitignore (.enid/). Everything else in the app is untouched,
+ * so the app's own tests pass unchanged (acceptance A2.3). Running it again only fills gaps.
+ *
+ * Added:
+ *   enid/site.ts                                    createEnidApp({ conventions })
+ *   app/%5Fenid/[...path]/route.ts                  the /_enid handlers (API, preview, MCP)
+ *   app/.well-known/oauth-protected-resource/...    MCP authorization metadata
+ *   app/[[...slug]]/page.tsx                        Enid's pages (app/[...slug] when app/page.* exists)
+ *   components/ actions/ agents/  and enid.gen.ts   the file conventions (enid generate)
+ *   proxy.ts                                        only with --with-proxy: the CSP and per-session
+ *                                                   token for every route, which can affect the
+ *                                                   app's own inline scripts
+ */
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { dirname, join, relative, sep } from "node:path";
+import { generate } from "./generate";
+
+export class InitError extends Error {
+  override name = "InitError";
+}
+
+export interface InitOptions {
+  /** Version range for the @enid packages added to package.json. */
+  enidVersion?: string;
+  /** Also add proxy.ts (CSP, cross-site token) when the app has no proxy or middleware. */
+  withProxy?: boolean;
+}
+
+export interface InitReport {
+  created: string[];
+  changed: string[];
+  skipped: { file: string; why: string }[];
+}
+
+const exists = (p: string) =>
+  stat(p).then(
+    () => true,
+    () => false,
+  );
+const PACKAGES = ["@enid/core", "@enid/react", "@enid/server", "@enid/next"];
+const PAGE = /^page\.(tsx|ts|jsx|js)$/;
+
+/** A relative import specifier from one file to a module path (no extension). */
+function importFrom(fromFile: string, target: string): string {
+  const rel = relative(dirname(fromFile), target).split(sep).join("/");
+  return rel.startsWith(".") ? rel : `./${rel}`;
+}
+
+export async function init(root: string, options: InitOptions = {}): Promise<InitReport> {
+  const report: InitReport = { created: [], changed: [], skipped: [] };
+  const rel = (p: string) => relative(root, p).split(sep).join("/");
+
+  /* ---------- is this a Next.js App Router app? ---------- */
+  const pkgPath = join(root, "package.json");
+  let pkgText: string;
+  try {
+    pkgText = await readFile(pkgPath, "utf8");
+  } catch {
+    throw new InitError(
+      `There is no package.json in ${root}. Run enid init in your Next.js app's directory, or create one with npx create-enid-app.`,
+    );
+  }
+  const pkg = JSON.parse(pkgText) as Record<string, Record<string, string> | undefined>;
+  if (!pkg.dependencies?.next && !pkg.devDependencies?.next)
+    throw new InitError("This is not a Next.js app: package.json does not depend on next. For a new app, run npx create-enid-app.");
+  const appDir = (await exists(join(root, "app")))
+    ? join(root, "app")
+    : (await exists(join(root, "src", "app")))
+      ? join(root, "src", "app")
+      : null;
+  if (!appDir) throw new InitError("Enid needs the App Router: there is no app/ or src/app/ directory.");
+
+  const create = async (path: string, content: string) => {
+    if (await exists(path)) {
+      report.skipped.push({ file: rel(path), why: "already exists; left as it is" });
+      return;
+    }
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, content);
+    report.created.push(rel(path));
+  };
+
+  /* ---------- enid/site.ts and the routes ---------- */
+  const sitePath = join(root, "enid", "site.ts");
+  await create(
+    sitePath,
+    `/**
+ * Enid for this app (enid init). In development it uses the dev store (.enid/dev-store.json) and
+ * development sign-in (owner, editor, viewer). For production, pass storage and auth.
+ */
+import { createEnidApp } from "@enid/next";
+import { conventions } from "${importFrom(sitePath, join(root, "enid.gen"))}";
+
+export const enid = createEnidApp({ conventions });
+`,
+  );
+  const siteModule = join(root, "enid", "site");
+
+  const handlers = join(appDir, "%5Fenid", "[...path]", "route.ts");
+  await create(
+    handlers,
+    `import { enid } from "${importFrom(handlers, siteModule)}";
+
+export const GET = enid.GET;
+export const POST = enid.POST;
+`,
+  );
+  const metadata = join(appDir, ".well-known", "oauth-protected-resource", "[...path]", "route.ts");
+  await create(
+    metadata,
+    `import { enid } from "${importFrom(metadata, siteModule)}";
+
+export const GET = enid.protectedResource;
+`,
+  );
+
+  const entries = await readdir(appDir);
+  const catchAll = entries.find((e) => /^\[\[?\.\.\./.test(e));
+  if (catchAll) {
+    report.skipped.push({
+      file: rel(join(appDir, catchAll)),
+      why: `the app already has a catch-all route, so Enid's pages were not added. Mount them under a segment instead, e.g. ${rel(join(appDir, "site", "[...slug]", "page.tsx"))} exporting enid.Page.`,
+    });
+  } else {
+    const ownHome = entries.some((e) => PAGE.test(e));
+    const page = join(appDir, ownHome ? "[...slug]" : "[[...slug]]", "page.tsx");
+    await create(
+      page,
+      `import { enid } from "${importFrom(page, siteModule)}";
+
+export default enid.Page;
+export const generateMetadata = enid.generateMetadata;
+`,
+    );
+  }
+
+  /* ---------- proxy (opt-in for an existing app) ---------- */
+  const base = appDir === join(root, "app") ? root : join(root, "src");
+  const proxies = ["proxy.ts", "proxy.js", "middleware.ts", "middleware.js"];
+  const existing = [];
+  for (const f of proxies) if (await exists(join(base, f))) existing.push(f);
+  if (!options.withProxy) {
+    report.skipped.push({
+      file: rel(join(base, "proxy.ts")),
+      why: "not added: Enid's proxy sets a nonce Content-Security-Policy on every route, which can block the app's own inline scripts. Add it with enid init --with-proxy, or call enidProxy from your own proxy for Enid's routes.",
+    });
+  } else if (existing.length) {
+    report.skipped.push({
+      file: rel(join(base, existing[0] as string)),
+      why: "the app already has a proxy or middleware; call enidProxy from it (see the Enid docs) instead of adding another.",
+    });
+  } else {
+    await create(
+      join(base, "proxy.ts"),
+      `import { enidProxy } from "@enid/next";
+
+export const proxy = enidProxy({ imageHosts: [] });
+export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
+`,
+    );
+  }
+
+  /* ---------- conventions ---------- */
+  for (const dir of ["components", "actions", "agents"]) {
+    const keep = join(root, dir, ".gitkeep");
+    if (!(await exists(join(root, dir)))) {
+      await mkdir(join(root, dir), { recursive: true });
+      await writeFile(keep, "");
+      report.created.push(`${dir}/`);
+    }
+  }
+  const gen = await generate(root);
+  if (!gen.upToDate) report.created.push(rel(gen.path));
+
+  /* ---------- package.json ---------- */
+  const version = options.enidVersion ?? "^0.1.0";
+  const indent = /^\{\n(\s+)"/.exec(pkgText)?.[1] ?? "  ";
+  const next = JSON.parse(pkgText) as Record<string, unknown>;
+  const deps = (next.dependencies ??= {}) as Record<string, string>;
+  const devDeps = (next.devDependencies ??= {}) as Record<string, string>;
+  const scripts = (next.scripts ??= {}) as Record<string, string>;
+  for (const p of PACKAGES) if (!deps[p] && !devDeps[p]) deps[p] = version;
+  if (!deps["@enid/cli"] && !devDeps["@enid/cli"]) devDeps["@enid/cli"] = version;
+  for (const hook of ["predev", "prebuild"]) {
+    const current = scripts[hook];
+    if (!current) scripts[hook] = "enid generate";
+    else if (!current.includes("enid generate")) scripts[hook] = `enid generate && ${current}`;
+  }
+  const pkgOut = `${JSON.stringify(next, null, indent)}\n`;
+  if (pkgOut !== pkgText) {
+    await writeFile(pkgPath, pkgOut);
+    report.changed.push("package.json");
+  }
+
+  /* ---------- next.config ---------- */
+  const configs = ["next.config.ts", "next.config.mjs", "next.config.js", "next.config.mts"];
+  let configFile: string | undefined;
+  for (const f of configs) if (await exists(join(root, f))) configFile = configFile ?? f;
+  if (!configFile) {
+    await create(
+      join(root, "next.config.ts"),
+      `import { withEnid } from "@enid/next/config";
+
+export default withEnid({});
+`,
+    );
+  } else {
+    const path = join(root, configFile);
+    const text = await readFile(path, "utf8");
+    const esm = /^export default ([A-Za-z_$][\w$]*);?[ \t]*$/m;
+    const cjs = /^module\.exports = ([A-Za-z_$][\w$]*);?[ \t]*$/m;
+    if (text.includes("withEnid")) {
+      report.skipped.push({ file: configFile, why: "already uses withEnid" });
+    } else if (esm.test(text)) {
+      await writeFile(path, `import { withEnid } from "@enid/next/config";\n${text.replace(esm, "export default withEnid($1);")}`);
+      report.changed.push(configFile);
+    } else if (cjs.test(text)) {
+      await writeFile(path, `const { withEnid } = require("@enid/next/config");\n${text.replace(cjs, "module.exports = withEnid($1);")}`);
+      report.changed.push(configFile);
+    } else {
+      report.skipped.push({
+        file: configFile,
+        why: 'not changed: its export is not a plain name. Wrap it yourself: import { withEnid } from "@enid/next/config" and export withEnid(yourConfig).',
+      });
+    }
+  }
+
+  /* ---------- .gitignore ---------- */
+  const ignore = join(root, ".gitignore");
+  const ignored = (await readFile(ignore, "utf8").catch(() => null)) ?? "";
+  if (!ignored.split("\n").some((l) => l.trim() === ".enid/" || l.trim() === ".enid")) {
+    await writeFile(ignore, `${ignored}${ignored && !ignored.endsWith("\n") ? "\n" : ""}# Enid's local dev store\n.enid/\n`);
+    report.changed.push(".gitignore");
+  }
+  return report;
+}
