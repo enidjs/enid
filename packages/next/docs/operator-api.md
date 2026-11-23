@@ -24,6 +24,9 @@ Bodies are JSON with exactly the listed keys; unknown keys are rejected. Errors 
 | `GET /_enid/api/tokens` | | your tokens (never the token values) |
 | `POST /_enid/api/tokens` | `{scopes, ttlSeconds?, label?}` | 201 with `token` (shown once) |
 | `POST /_enid/api/tokens/revoke` | `{id}` | `{revoked}` |
+| `GET /_enid/api/records` | `?collection=<name>`, `?limit=` (at most 200) | `{records: [{id, collection, fields, personal, consent, source, createdAt}]}`; personal fields only with `leads.read` |
+| `GET /_enid/api/outbox` | `?status=pending\|sent\|failed\|dead`, `?limit=` | `{jobs: [{id, recordId, kind, status, attempts, nextAttemptAt, lastError}]}` |
+| `POST /_enid/api/outbox/<id>/retry` | `{}` | `{retried: true}`; 409 unless the job is dead |
 
 Other routes under `/_enid`:
 

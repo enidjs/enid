@@ -25,6 +25,8 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `policy` | `{ imageHosts: [] }` | `imageHosts`: the hosts `image@1` may load `https:` images from, e.g. `["cdn.example.com"]`. |
 | `seed` | `true` | On an empty project, publish a welcome page at `/`. |
 | `devStoreFile` | `.enid/dev-store.json` | Where the dev store saves. |
+| `keys` | `ENID_RECORDS_KEY` and `ENID_RECORDS_OLD_KEYS` | The key that encrypts personal fields and form drafts. See [Forms](forms.md#encryption). |
+| `deliveries` | none | Handlers that deliver each submission, by kind. See [Forms](forms.md#delivery). |
 
 ## Development
 
@@ -52,6 +54,7 @@ export const enid = createEnidApp({
 - Run the migrations with a privileged connection (`migrateDatabase`), and connect the app as the least-privileged `enid_app` role: `connectAsApp` refuses a superuser or the tables' owner, because row-level security must apply.
 - `auth` maps your verified session to an actor with a role (`authenticate(request)`), returns each actor's current grants (`policyContext`), and may say where to step up (`stepUpUrl`).
 - Set `ENID_RESOURCE` (or `resource`) to the site's public URL.
+- Set `ENID_RECORDS_KEY` if any form collects personal data (`openssl rand -base64 32`). It is read on the server only. See [Forms](forms.md#encryption).
 
 ## next.config
 

@@ -84,6 +84,7 @@ import {
   TokenError,
   normalizePath,
   PolicyDeniedError,
+  RecordsError,
   resolveInVersion,
   type ActionRouterDeps,
   type ActionRunner,
@@ -91,6 +92,7 @@ import {
   type ChangeSetService,
   type FormService,
   type FreezeService,
+  type RecordsService,
   type GraphService,
   type TokenService,
   type VersionService,
@@ -125,6 +127,8 @@ export interface EnidSiteConfig {
   actions?: Omit<ActionRouterDeps, "authenticate"> & Partial<Pick<ActionRouterDeps, "authenticate">> & { runner: ActionRunner };
   /** The kill switch at GET and POST /_enid/api/freeze, for signed-in callers. */
   freeze?: FreezeService;
+  /** Form records and the outbox, for signed-in callers (M3-3): GET /_enid/api/records, /_enid/api/outbox. */
+  records?: RecordsService;
   /** Other origins whose pages may call the mutation routes from a browser. Default: this site only. */
   allowedOrigins?: readonly string[];
   /**
@@ -365,6 +369,31 @@ export function createEnidSite(config: EnidSiteConfig) {
         return json(200, await config.freeze.status(config.projectId, by));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+
+    if (route === "api/records" || route === "api/outbox") {
+      const by = await operator(request, Boolean(config.records), "Sign in to read form records.");
+      if (by instanceof Response || !config.records) return by as Response;
+      const limitParam = url.searchParams.get("limit");
+      const limit = limitParam === null ? undefined : Number(limitParam);
+      try {
+        if (route === "api/records") {
+          const collection = url.searchParams.get("collection") ?? "";
+          return json(200, await config.records.list(config.projectId, by, { collection, ...(limit === undefined ? {} : { limit }) }));
+        }
+        const status = url.searchParams.get("status");
+        return json(
+          200,
+          await config.records.jobs(config.projectId, by, {
+            ...(status === null ? {} : { status }),
+            ...(limit === undefined ? {} : { limit }),
+          }),
+        );
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof RecordsError) return json(400, { error: e.message });
         throw e;
       }
     }
@@ -627,6 +656,25 @@ export function createEnidSite(config: EnidSiteConfig) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof ChangeSetError)
           return json(e.code === "changeset.missing" ? 404 : e.code === "changeset.state" ? 409 : 400, { error: e.message, code: e.code });
+        throw e;
+      }
+    }
+    if (first === "outbox" && id && rest.length === 1 && rest[0] === "retry") {
+      const by = await operator(request, Boolean(config.records), "Sign in to retry a delivery.");
+      if (by instanceof Response || !config.records) return by as Response;
+      try {
+        const result = await config.records.retry(config.projectId, id, by);
+        const deliver = config.deliver;
+        if (result.retried && deliver)
+          after(() =>
+            deliver().then(
+              () => undefined,
+              () => undefined,
+            ),
+          );
+        return json(result.retried ? 200 : 409, result.retried ? result : { ...result, error: "Only a dead job can be retried." });
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
       }
     }

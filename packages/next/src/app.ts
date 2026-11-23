@@ -45,6 +45,7 @@ import {
   KeyError,
   memoryDrafts,
   outboxWorker,
+  recordsService,
   sealedDrafts,
   staticKeys,
   type DeliveryHandler,
@@ -298,14 +299,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     if (typeof s.claimJobs !== "function") throw new Error("This storage has no outbox. Use the Postgres adapter or the dev store.");
     return s as OutboxStore;
   };
+  const outbox: OutboxStore = {
+    claimJobs: async (project, query) => (await outboxOf()).claimJobs(project, query),
+    completeJob: async (project, id, attempt) => (await outboxOf()).completeJob(project, id, attempt),
+    failJob: async (project, id, attempt, outcome) => (await outboxOf()).failJob(project, id, attempt, outcome),
+    listJobs: async (project, query) => (await outboxOf()).listJobs(project, query),
+    retryJob: async (project, id) => (await outboxOf()).retryJob(project, id),
+  };
   const worker = outboxWorker({
-    outbox: {
-      claimJobs: async (project, query) => (await outboxOf()).claimJobs(project, query),
-      completeJob: async (project, id, attempt) => (await outboxOf()).completeJob(project, id, attempt),
-      failJob: async (project, id, attempt, outcome) => (await outboxOf()).failJob(project, id, attempt, outcome),
-      listJobs: async (project, query) => (await outboxOf()).listJobs(project, query),
-      retryJob: async (project, id) => (await outboxOf()).retryJob(project, id),
-    },
+    outbox,
     records,
     keys,
     handlers: Object.fromEntries(Object.entries(deliveries).map(([kind, d]) => [kind, d.deliver])),
@@ -326,6 +328,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
     forms: formService({ storage: readyStorage, records, drafts, control: readyStorage, keys, jobsFor }),
     deliver: () => worker.runDue(projectId),
+    records: recordsService({ records, outbox, keys, policy, audit }),
     actions: {
       runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,

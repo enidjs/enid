@@ -159,6 +159,28 @@ try {
   assert.equal((await postForm({ kind: "quote" }, {}, "form%3Anope")).status, 404);
   ok("forms: a two-step form posts without JavaScript, branches, keeps a draft by cookie, asks for consent, and refuses cross-site posts");
 
+  /* M3-3: the submission is stored with its personal fields sealed and its delivery job, delivered after the response. */
+  assert.equal((await get("/_enid/api/records?collection=leads")).status, 401, "records need a session");
+  assert.equal((await get("/_enid/api/records?collection=leads", { "x-test-user": "viewer" })).status, 403, "a viewer may not read leads");
+  const listed = await (await get("/_enid/api/records?collection=leads", { "x-test-user": "editor" })).json();
+  const ada = listed.records.find((r) => r.fields.email === "ada@example.com");
+  assert.ok(ada, JSON.stringify(listed));
+  assert.deepEqual([ada.fields.name, ada.fields.kind, ada.personal], ["Ada", "question", "opened"]);
+  let sent = false;
+  for (let i = 0; i < 50 && !sent; i++) {
+    const { jobs } = await (await get("/_enid/api/outbox", { "x-test-user": "editor" })).json();
+    sent = jobs.some((j) => j.recordId === ada.id && j.kind === "lead.notify" && j.status === "sent");
+    if (!sent) await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(sent, "the delivery job ran after the response");
+  assert.equal((await get("/_enid/api/outbox?status=lost", { "x-test-user": "editor" })).status, 400);
+  const retry = await fetch(`${base}/_enid/api/outbox/00000000-0000-4000-8000-000000000000/retry`, {
+    method: "POST",
+    headers: { "x-test-user": "editor", origin: base, "sec-fetch-site": "same-origin", "x-enid-csrf": "1" },
+  });
+  assert.equal(retry.status, 409, await retry.clone().text());
+  ok("M3-3: a submission is stored sealed with its delivery job, delivered after the response, and readable with leads.read only");
+
   const call = (key) =>
     fetch(`${base}/_enid/api/actions/site.echo`, {
       method: "POST",
@@ -264,6 +286,7 @@ try {
     ["/_enid/api/actions/site.publish-headline", { input: { text: "Pwned" } }],
     ["/_enid/api/rollback", { version: "v-draft", env: "production" }],
     ["/_enid/api/freeze", { frozen: true }],
+    ["/_enid/api/outbox/00000000-0000-4000-8000-000000000000/retry", {}],
     ["/_enid/not-a-route", {}],
   ];
   const send = (path, body, headers) =>

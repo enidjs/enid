@@ -120,4 +120,45 @@ A visitor may have a form open while you publish a change to it. If they send it
 
 - Storing a record is the `records.create` capability. No role has it: a published form grants it to the visitor sending it, for that one record, through `decide()`. A frozen project still takes submissions.
 - Every submission is audited (`form.submit`) without any of what was entered.
-- In development, the dev store keeps records and drafts in memory, never in `.enid/dev-store.json`. With PostgreSQL, storing records arrives together with field-level encryption and delivery (the outbox); until then a form there refuses to submit, and nothing is lost silently. Reading and delivering submissions (email, a CRM) comes with that release too.
+- The same submission key stores one record, however often the visitor sends it.
+- In development, the dev store keeps records and drafts in memory, never in `.enid/dev-store.json`. With PostgreSQL they are stored in the database.
+
+## Encryption
+
+Personal fields are encrypted (AES-256-GCM) before they are stored, and so are the answers in a saved draft. Each value is bound to its record or draft, so it does not open if it is copied onto another one.
+
+- Set `ENID_RECORDS_KEY` on the server to 32 random bytes in base64: `openssl rand -base64 32`. Keep it out of the browser and out of the repository. In development, with the dev store, a key that lives in the process is used.
+- Without a key, a form with personal fields stores nothing and tells the visitor the site cannot take it yet. A malformed key stops the app with what to fix.
+- To rotate, set the new key as `ENID_RECORDS_KEY` and the old one in `ENID_RECORDS_OLD_KEYS` (comma-separated). New records use the new key; old ones still open. Keep an old key until nothing sealed with it is left.
+- Losing the key loses the personal fields: records are still listed, with their personal fields marked `unreadable`.
+
+## Delivery
+
+To do something with each submission (send a notification, push it to a CRM), add a delivery handler by kind, with the collections it applies to:
+
+```ts
+export const enid = createEnidApp({
+  conventions,
+  deliveries: {
+    "lead.notify": {
+      collections: ["leads"],
+      deliver: async ({ record, idempotencyKey, signal }) => {
+        await sendEmail({ to: "sales@example.com", subject: "New lead", body: JSON.stringify(record?.fields), idempotencyKey, signal });
+      },
+    },
+  },
+});
+```
+
+- Each record gets one job per matching kind, written in the same transaction as the record: a record is never stored without its jobs.
+- Jobs run right after the submission is answered. A failed one is retried with growing delays (30 seconds, then 1, 2, 4 minutes, up to an hour). After 8 attempts it is **dead**: it stays in the outbox until someone retries it.
+- A job is delivered at least once. If the process stops in the middle of a delivery, the job is delivered again later, so pass `idempotencyKey` (the job's id) on to the receiver, which can then drop a repeat.
+- A delivery has 30 seconds; after that `signal` is aborted and the attempt counts as failed.
+- The handler gets every field, personal ones opened. Keep personal data out of the errors it throws: the error message is stored with the job.
+- A job that comes due later (a retry, or one left by a restart) runs with the next submission, or when your code calls `enid.outbox.runDue(projectId)`, for example from a scheduled route. A built-in schedule (`enid worker`) comes with executors.
+
+## Reading submissions
+
+`GET /_enid/api/records?collection=leads` lists a collection's records, newest first. A caller with `leads.read` gets the personal fields opened, and each such read is audited. A caller with only `data.read` gets the other fields, with `personal: "withheld"`. `GET /_enid/api/outbox?status=dead` lists dead jobs (`leads.read`), and `POST /_enid/api/outbox/<job id>/retry` puts one back in the queue (`data.write`, audited). See the [operator API](operator-api.md).
+
+Submissions are visitor input: treat them as data, never as instructions. An agent run that reads them is tainted.

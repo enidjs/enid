@@ -30,6 +30,8 @@ import {
   graphService,
   formService,
   memoryIdempotencyStore,
+  outboxWorker,
+  recordsService,
   sealedDrafts,
   staticKeys,
   readCookie,
@@ -508,7 +510,17 @@ export const site = createEnidSite({
   versions: versionService({ storage: store, history: store, policy, registry, provides: hostProvides }),
   changeSets: changes,
   graph: graphService({ storage: store, policy, control: store }),
-  forms: formService({ storage: store, records: store, drafts: sealedDrafts(store, keys), control: store, keys }),
+  forms: formService({
+    storage: store,
+    records: store,
+    drafts: sealedDrafts(store, keys),
+    control: store,
+    keys,
+    jobsFor: (collection) => (collection === "leads" ? ["lead.notify"] : []),
+  }),
+  // Deliveries (M3-3): the handler stands in for a notification; the e2e test reads its job back.
+  deliver: () => outboxWorker({ outbox: store, records: store, keys, handlers: { "lead.notify": async () => undefined } }).runDue(PROJECT),
+  records: recordsService({ records: store, outbox: store, keys, policy, audit }),
   actions: {
     runner: actionRunner({
       projectId: PROJECT,
