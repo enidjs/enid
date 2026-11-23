@@ -15,11 +15,12 @@ import {
   checkAgainstHost,
   decide,
   hostManifest,
-  TREE_TYPES,
+  DRIFT_TYPES,
   type ActorRef,
   type Classification,
   type Finding,
   type GraphScanner,
+  type HostProvides,
   type HostManifest,
   type Id,
   type PolicyContextProvider,
@@ -42,6 +43,8 @@ export interface VersionServiceDeps {
   history: VersionHistory;
   /** What this deployment provides. Versions are checked against it before they are served. */
   registry: Registry;
+  /** Its actions and agents, from loadConventions().provides (BUILD_PLAN M2-3). Default: none. */
+  provides?: HostProvides;
   policy: PolicyContextProvider;
   now?: () => Date;
 }
@@ -67,11 +70,11 @@ export function versionService(deps: VersionServiceDeps) {
   async function drift(projectId: Id, version: VersionId): Promise<Finding[]> {
     let nodes;
     try {
-      nodes = await deps.storage.listNodes(projectId, version, [...TREE_TYPES]);
+      nodes = await deps.storage.listNodes(projectId, version, DRIFT_TYPES);
     } catch {
       throw new ChangeSetError("version.missing", `Version ${version} is not in project ${projectId}. Pick one from the version history.`);
     }
-    return checkAgainstHost(deps.registry, nodes);
+    return checkAgainstHost(deps.registry, nodes, deps.provides);
   }
 
   async function authorize(projectId: Id, by: ActorRef, capability: "graph.read" | "rollback") {
@@ -105,7 +108,7 @@ export function versionService(deps: VersionServiceDeps) {
       if (!version)
         throw new ChangeSetError("version.missing", `Nothing is published to ${"env" in target ? target.env : "that environment"} yet.`);
       const findings = await drift(projectId, version);
-      return { version, ok: findings.length === 0, findings, host: hostManifest(deps.registry) };
+      return { version, ok: findings.length === 0, findings, host: hostManifest(deps.registry, deps.provides) };
     },
 
     /** Points env at an earlier version. Needs rollback; a frozen project allows only the system. */

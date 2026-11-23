@@ -56,11 +56,12 @@ import {
   CAPABILITIES,
   checkAgainstHost,
   NodeType,
-  TREE_TYPES,
+  DRIFT_TYPES,
   type ActorRef,
   VersionId,
   type AuthAdapter,
   type GraphScanner,
+  type HostProvides,
   type Registry,
   type StorageAdapter,
 } from "@enid/core";
@@ -98,6 +99,8 @@ export interface EnidSiteConfig {
   /** The project's storage, or a function returning it (for lazy connection). */
   storage: SiteStorage | (() => SiteStorage | Promise<SiteStorage>);
   registry: Registry;
+  /** The host's actions and agents, from loadConventions().provides; the drift check reads them. */
+  provides?: HostProvides;
   policy: SitePolicy;
   /** The environment this deployment serves. Default "production". */
   env?: Environment;
@@ -354,11 +357,11 @@ export function createEnidSite(config: EnidSiteConfig) {
       if (!version.success || !target) return json(400, { error: "Pass ?version=<version id>&path=/<page path>." });
       let nodes;
       try {
-        nodes = await (await getStorage()).listNodes(config.projectId, version.data, [...TREE_TYPES]);
+        nodes = await (await getStorage()).listNodes(config.projectId, version.data, DRIFT_TYPES);
       } catch {
         return json(404, { error: `Version ${version.data} is not in this project.` });
       }
-      const findings = checkAgainstHost(config.registry, nodes);
+      const findings = checkAgainstHost(config.registry, nodes, config.provides);
       if (findings.length) {
         return json(409, {
           error: `Version ${version.data} does not validate against this deployment. Deploy a host that provides its components, or preview another version.`,

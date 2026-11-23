@@ -11,11 +11,13 @@
  * Exit codes: 0 done; 1 refused, failed, or found problems; 2 usage or configuration error.
  */
 import { spawn } from "node:child_process";
+import { watch } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { diffGraphs, GRAPH_LIMITS, type Graph, type GraphNode } from "@enid/core";
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
+import { generate, GenerateError, GENERATED_FILE } from "./generate";
 
 export interface Io {
   env: Readonly<Record<string, string | undefined>>;
@@ -45,7 +47,8 @@ Change it
   freeze  |  unfreeze                          the kill switch
 
 Develop
-  dev [-- <next dev options>]                  run the app with next dev
+  generate [--check]                           write enid.gen.ts from components/, actions/, agents/
+  dev [-- <next dev options>]                  generate, then run next dev (regenerating on changes)
 
 Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.`;
 
@@ -135,6 +138,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         type: { type: "string", multiple: true },
         limit: { type: "string" },
         help: { type: "boolean", short: "h" },
+        check: { type: "boolean" },
       },
     });
   } catch (e) {
@@ -161,8 +165,37 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       return command || o.help ? 0 : 2;
     }
 
+    if (command === "generate") {
+      const r = await generate(io.cwd, { check: Boolean(o.check) });
+      if (o.check) {
+        print(r.upToDate ? `${GENERATED_FILE} is up to date.` : `${GENERATED_FILE} is out of date. Run enid generate.`, r);
+        return r.upToDate ? 0 : 1;
+      }
+      print(`${r.upToDate ? "Unchanged" : "Wrote"} ${GENERATED_FILE} (${r.files} file${r.files === 1 ? "" : "s"}).`, r);
+      return 0;
+    }
+
     if (command === "dev") {
       const bin = resolve(io.cwd, "node_modules/.bin/next");
+      await generate(io.cwd);
+      // Regenerate when a convention folder changes; next dev picks up the new enid.gen.ts.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const regenerate = () => {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          generate(io.cwd).then(
+            (r) => !r.upToDate && io.out(`Regenerated ${GENERATED_FILE}.`),
+            (e: Error) => io.err(e.message),
+          );
+        }, 100);
+      };
+      for (const dir of ["components", "actions", "agents"]) {
+        try {
+          watch(join(io.cwd, dir), { recursive: true }, regenerate);
+        } catch {
+          /* the folder does not exist yet */
+        }
+      }
       io.out("Starting next dev. Operator MCP: <site>/_enid/mcp (Authorization: Bearer <operator token>).");
       return await new Promise<number>((done) => {
         const child = spawn(bin, ["dev", ...passthrough], { cwd: io.cwd, stdio: "inherit", env: { ...io.env } as NodeJS.ProcessEnv });
@@ -326,7 +359,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       io.err(e.message);
       return e.code;
     }
-    if (e instanceof SnapshotError) {
+    if (e instanceof SnapshotError || e instanceof GenerateError) {
       io.err(e.message);
       return 2;
     }

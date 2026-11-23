@@ -432,7 +432,10 @@ my-site/
 ├── app/[[...page]]/page.tsx  renders published page trees
 ├── components/               defineComponent
 ├── actions/                  defineAction
-├── agents/<name>/agent.ts    defineAgent
+├── agents/<name>/agent.ts    defineAgent (declared here; installed later by an owner)
+├── enid.gen.ts               written by `enid generate`: imports every file in components/,
+│                             actions/, and agents/; the app builds its registry, actions,
+│                             and host manifest from it
 ├── collections/  tools/  facts/  evals/
 ├── policy.ts
 └── AGENTS.md                 managed section for coding agents
@@ -441,6 +444,7 @@ my-site/
 | Command | Purpose |
 |---|---|
 | `enid dev` | Host dev server, inline executor, operator MCP endpoint, graph explorer |
+| `enid generate [--check]` | Write `enid.gen.ts` from the convention folders; `--check` fails CI when it is stale |
 | `enid graph inspect \| query \| diff` | Read the graph |
 | `enid propose \| approve \| reject \| preview \| publish \| rollback \| history` | Change-set lifecycle |
 | `enid pull \| push` | Snapshot the graph to files; turn file edits into a change set |

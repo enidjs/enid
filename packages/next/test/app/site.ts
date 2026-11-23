@@ -39,9 +39,12 @@ import { compileTree, PRIMITIVES, type SitePolicy } from "@enid/react";
 import { MemoryStore } from "../../../server/test/memory";
 import { OTHER, STRINGS } from "../../../react/test/corpus";
 import { createEnidSite } from "../../src/index";
+// Components, actions, and agents from this app's convention folders (enid generate, M2-3).
+import { actions as appActions, components as appComponents, provides } from "./enid.gen";
 
 const PROJECT = "test-site";
-const registry = createRegistry(PRIMITIVES);
+const COMPONENTS = [...PRIMITIVES, ...appComponents];
+const registry = createRegistry(COMPONENTS);
 const sitePolicy: SitePolicy = { imageHosts: ["cdn.example.com"] };
 const box = (id: string, component: string, props: JsonObject, children?: JsonObject[]) =>
   (children ? { id, component, props, slots: { children } } : { id, component, props }) as JsonObject;
@@ -57,6 +60,7 @@ const home = (headline: string) => ({
           box("h", "text@1", { text: headline, as: "h1" }),
           box("img", "image@1", { src: "https://cdn.example.com/hero.jpg", alt: "Hero" }),
           box("go", "link@1", { href: "/pricing", text: "Pricing" }),
+          box("badge", "test.badge@1", { label: "Built from components/" }),
         ]),
       ],
     },
@@ -92,6 +96,7 @@ const BASELINE: Record<string, JsonObject> = {
   link: { href: "/ok", text: "ok" },
   button: { label: "ok", href: "/ok" },
   richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
+  "test.badge": { label: "ok" },
 };
 /** Graph data is JSON; payloads that do not survive a JSON round trip cannot be stored at all. */
 const isJson = (v: unknown) => {
@@ -105,7 +110,7 @@ const isJson = (v: unknown) => {
 /** Every hostile instance the platform would accept: it parses and it compiles under the site policy. */
 function hostileInstances(): Instance[] {
   const candidates: { component: string; props: JsonObject }[] = [];
-  for (const def of PRIMITIVES) {
+  for (const def of COMPONENTS) {
     const shape = (def.props as unknown as { shape: Record<string, unknown> }).shape;
     for (const prop of Object.keys(shape)) {
       for (const payload of [...STRINGS, ...OTHER]) {
@@ -182,6 +187,8 @@ function seed(): MemoryStore {
     graph: build({
       home: { type: "page", data: { slots: { main: [box("c", "carousel@1", { speed: 2 })] } } },
       "route:/": route("home"),
+      // An installed agent this deployment does not provide (greeter@1.0.0 is what it declares).
+      "agent:old": { type: "agent", data: { agent: "greeter@0.1.0" } },
     }),
     changeSetId: null,
     seq: -1.5,
@@ -246,27 +253,32 @@ const auth: AuthAdapter = {
   stepUpUrl: () => "/sign-in?step-up=1",
 };
 
+const ACTIONS = [echo, publishHeadline, ...appActions];
+/** What this deployment provides beyond its components (the drift check reads it). */
+const hostProvides = { actions: ACTIONS.map((a) => a.id), agents: provides.agents };
+
 export const site = createEnidSite({
   projectId: PROJECT,
   storage: store,
   registry,
+  provides: hostProvides,
   policy: sitePolicy,
   auth,
   freeze: freezeService({ control: store, policy, audit }),
   tokens: tokenService({ tokens: store, policy, control: store, audience: AUDIENCE, audit }),
-  versions: versionService({ storage: store, history: store, policy, registry }),
+  versions: versionService({ storage: store, history: store, policy, registry, provides: hostProvides }),
   changeSets: changes,
   graph: graphService({ storage: store, policy, control: store }),
   actions: {
     runner: actionRunner({
       projectId: PROJECT,
-      actions: [echo, publishHeadline],
+      actions: ACTIONS,
       policy,
       control: store,
       idempotency: memoryIdempotencyStore(),
       audit: (event) => store.appendAudit(event),
     }),
-    exposure: (id) => (id === "site.echo" ? "anonymous" : undefined),
+    exposure: (id) => ACTIONS.find((a) => a.id === id)?.expose,
   },
 });
 
@@ -277,8 +289,9 @@ export const otherSite = createEnidSite({
   projectId: OTHER_PROJECT,
   storage: store,
   registry,
+  provides: hostProvides,
   policy: sitePolicy,
   auth,
-  versions: versionService({ storage: store, history: store, policy, registry }),
+  versions: versionService({ storage: store, history: store, policy, registry, provides: hostProvides }),
   tokens: tokenService({ tokens: store, policy, control: store, audience: AUDIENCE, audit }),
 });

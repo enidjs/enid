@@ -9,3 +9,4 @@ coverage/
 .next/
 next-env.d.ts
 *.tsbuildinfo
+packages/cli/test/tmp-app-*/

@@ -52,7 +52,8 @@ try {
   );
   assert.match(html, /<title>Home<\/title>/);
   assert.match(html, /<meta name="description" content="The Enid test site"\/>/);
-  ok("the catch-all page renders the published version's page tree and metadata");
+  assert.match(html, /<span class="enid-badge">Built from components\/<\/span>/, "a component from components/ renders");
+  ok("the catch-all page renders the published version's page tree and metadata, including a component from components/");
 
   const nonce = nonceOf(home);
   assert.ok(nonce, "the response carries a Content-Security-Policy with a nonce");
@@ -95,6 +96,13 @@ try {
   assert.equal((await call("e2e-key-0000-0001")).headers.get("idempotent-replayed"), "true");
   assert.equal((await call("short")).status, 400);
   ok("POST /_enid/api/actions/<id> runs an action through the shared runner, with idempotent replay");
+  const greeted = await fetch(`${base}/_enid/api/actions/site.greet`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": "e2e-greet-0000-0001" },
+    body: JSON.stringify({ input: { name: "Ada" } }),
+  });
+  assert.deepEqual(await greeted.json(), { output: { greeting: "Hello, Ada." } });
+  ok("an action from actions/ runs through the same runner, exposed as it declares");
 
   const who = { "x-test-user": "editor" };
   assert.equal((await get("/_enid/preview?version=v-draft&path=/")).status, 403, "preview is denied without a session");
@@ -135,17 +143,26 @@ try {
   const liveBody = await live.json();
   assert.deepEqual([liveBody.version, liveBody.ok, liveBody.findings], ["v-published", true, []]);
   assert.ok(liveBody.host.components.includes("text@1"), "the host manifest lists the registered components");
+  assert.ok(liveBody.host.components.includes("test.badge@1"), "including those from components/");
+  assert.ok(liveBody.host.actions.includes("site.greet"), "and the actions from actions/");
+  assert.deepEqual(liveBody.host.agents, ["greeter@1.0.0"], "and the agents declared in agents/");
   const drift = await (await get("/_enid/api/check?version=v-drift", { "x-test-user": "viewer" })).json();
   assert.equal(drift.ok, false);
   assert.deepEqual(
     drift.findings.map((f) => [f.nodeId, f.instanceId, f.code]),
-    [["home", "c", "component.unknown"]],
+    [
+      ["agent:old", undefined, "agent.unknown"],
+      ["home", "c", "component.unknown"],
+    ],
   );
   assert.equal((await get("/_enid/api/check?version=v-nope", { "x-test-user": "viewer" })).status, 404);
   assert.equal((await get("/_enid/api/check?version=", { "x-test-user": "viewer" })).status, 400);
   const driftPreview = await get("/_enid/preview?version=v-drift&path=/", who);
   assert.equal(driftPreview.status, 409, "preview refuses a version that does not validate here");
-  assert.equal((await driftPreview.json()).findings[0]?.code, "component.unknown");
+  assert.deepEqual(
+    (await driftPreview.json()).findings.map((f) => f.code),
+    ["agent.unknown", "component.unknown"],
+  );
   const driftRollback = await fetch(`${base}/_enid/api/rollback`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-test-user": "owner" },
@@ -327,7 +344,7 @@ try {
   const pubList = await (await rpc("/_enid/mcp/public", "tools/list")).json();
   assert.deepEqual(
     pubList.result.tools.map((t) => t.name),
-    ["action.site.echo"],
+    ["action.site.echo", "action.site.greet"],
   );
   const pubCall = await (
     await rpc("/_enid/mcp/public", "tools/call", { name: "action.site.echo", arguments: { message: "hello" } })

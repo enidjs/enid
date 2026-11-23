@@ -127,7 +127,7 @@ await test("A2.6: check reports a version that references a component this host 
   const w = await world();
   const v3 = await drifted(w);
   const live = await w.svc.check(P, { env: "production" }, w.editor);
-  assert.deepEqual([live.version, live.ok, live.findings, live.host], [w.v2, true, [], { components: ["box@1"] }]);
+  assert.deepEqual([live.version, live.ok, live.findings, live.host], [w.v2, true, [], { components: ["box@1"], actions: [], agents: [] }]);
   const bad = await w.svc.check(P, { version: v3 }, w.editor);
   assert.equal(bad.ok, false);
   assert.deepEqual(

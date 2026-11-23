@@ -206,9 +206,26 @@ export function validateTree(
 export interface HostManifest {
   /** Every registered "id@version", sorted. */
   components: string[];
+  /** Action ids, sorted. */
+  actions: string[];
+  /** Agents as "id@version", sorted (BUILD_PLAN M2-3). */
+  agents: string[];
 }
 
-export const hostManifest = (registry: Registry): HostManifest => ({ components: registry.refs() });
+/** What else the host provides besides its components: from loadConventions().provides. */
+export interface HostProvides {
+  actions?: readonly string[];
+  agents?: readonly string[];
+}
+
+export const hostManifest = (registry: Registry, provides: HostProvides = {}): HostManifest => ({
+  components: registry.refs(),
+  actions: [...(provides.actions ?? [])].sort(),
+  agents: [...(provides.agents ?? [])].sort(),
+});
+
+/** Node types the drift check reads: component trees, and installed agents. */
+export const DRIFT_TYPES: readonly NodeType[] = [...TREE_TYPES, "agent"];
 
 /** One node of a version, as a whole-version check reads it. */
 export interface ScannedNode {
@@ -220,12 +237,38 @@ export interface ScannedNode {
 /**
  * Checks every component tree in a version (every page and composite component node) against
  * this host's registry: each referenced component exists here, and its props and slots still
- * validate. Run before a version is served by this deployment for the first time: rollback,
+ * validate. Installed agent nodes must name an agent this host provides. Run before a version is served by this deployment for the first time: rollback,
  * preview, and the deploy check. At most 50 findings.
  */
-export function checkAgainstHost(registry: Registry, nodes: readonly ScannedNode[]): Finding[] {
+export function checkAgainstHost(registry: Registry, nodes: readonly ScannedNode[], provides: HostProvides = {}): Finding[] {
   const findings: Finding[] = [];
+  const agents = new Set(provides.agents ?? []);
   for (const node of [...nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    if (node.type === "agent") {
+      // An installed agent names the agent it runs; this deployment must provide that exact one.
+      const ref = node.data.agent;
+      if (findings.length >= MAX_FINDINGS) return findings;
+      if (typeof ref !== "string") {
+        findings.push({
+          level: "error",
+          step: "structural",
+          code: "agent.invalid",
+          nodeId: node.id,
+          message: `Agent node "${node.id}" must name its agent as "agent": "<id>@<version>".`,
+        });
+      } else if (!agents.has(ref)) {
+        const id = ref.split("@")[0] ?? "";
+        const known = [...agents].filter((a) => a.startsWith(`${id}@`));
+        findings.push({
+          level: "error",
+          step: "structural",
+          code: "agent.unknown",
+          nodeId: node.id,
+          message: `Agent node "${node.id}" runs "${ref}", which this deployment does not provide. ${known.length ? `It provides ${known.join(", ")}; update the install.` : "Deploy code with agents/<name>/agent.ts for it, or uninstall it."}`,
+        });
+      }
+      continue;
+    }
     if (!TREE_TYPES.has(node.type)) continue;
     const slots = node.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined;
     for (const f of validateTree(registry, slots, node.id)) {
