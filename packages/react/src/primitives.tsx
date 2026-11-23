@@ -19,6 +19,7 @@ import {
   type RichTextDoc,
   type RichTextInline,
 } from "@enidjs/core";
+import { ICON_NAMES, ICONS } from "./icons";
 
 const Space = z.enum(["none", "xs", "sm", "md", "lg", "xl"]);
 const Align = z.enum(["start", "center", "end", "stretch"]);
@@ -41,9 +42,25 @@ export const box = defineComponent({
     as: z.enum(["div", "section", "article", "header", "footer", "main", "aside", "nav"]).default("div"),
     padding: Space.optional(),
     background: z.enum(["none", "surface", "muted", "accent"]).optional(),
+    /** "content" centers it at the theme's content width; "narrow" at about 60% of that. */
+    width: z.enum(["full", "content", "narrow"]).optional(),
+    /** A border in the theme's border colour and radius. */
+    border: z.boolean().optional(),
   }),
   slots: ["children"],
-  render: (p, slots) => createElement(p.as, { className: cls("box", { padding: p.padding, background: p.background }) }, children(slots)),
+  render: (p, slots) =>
+    createElement(
+      p.as,
+      {
+        className: cls("box", {
+          padding: p.padding,
+          background: p.background,
+          width: p.width === "full" ? undefined : p.width,
+          border: p.border,
+        }),
+      },
+      children(slots),
+    ),
 });
 
 export const stack = defineComponent({
@@ -74,8 +91,140 @@ export const text = defineComponent({
     size: z.enum(["sm", "md", "lg", "xl", "2xl"]).optional(),
     weight: z.enum(["regular", "medium", "bold"]).optional(),
     align: z.enum(["start", "center", "end"]).optional(),
+    /** "muted" uses the theme's secondary text colour. */
+    tone: z.enum(["default", "muted"]).optional(),
   }),
-  render: (p) => createElement(p.as, { className: cls("text", { size: p.size, weight: p.weight, align: p.align }) }, p.text),
+  render: (p) =>
+    createElement(
+      p.as,
+      { className: cls("text", { size: p.size, weight: p.weight, align: p.align, tone: p.tone === "default" ? undefined : p.tone }) },
+      p.text,
+    ),
+});
+
+export const grid = defineComponent({
+  id: "grid",
+  version: 1,
+  props: z.object({
+    /** Columns on small screens. */
+    columns: z.number().int().min(1).max(12).default(1),
+    /** Columns from 768px wide. */
+    columnsMd: z.number().int().min(1).max(12).optional(),
+    /** Columns from 1024px wide. */
+    columnsLg: z.number().int().min(1).max(12).optional(),
+    gap: Space.optional(),
+    align: Align.optional(),
+  }),
+  slots: ["children"],
+  render: (p, slots) =>
+    createElement(
+      "div",
+      {
+        className: cls("grid", {
+          columns: String(p.columns),
+          "columns-md": p.columnsMd?.toString(),
+          "columns-lg": p.columnsLg?.toString(),
+          gap: p.gap,
+          align: p.align,
+        }),
+      },
+      children(slots),
+    ),
+});
+
+/** Field names: letters, digits, and underscores, starting with a letter. */
+const FieldName = z
+  .string()
+  .regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/, "Use letters, digits, and underscores, starting with a letter (at most 64).");
+
+export const input = defineComponent({
+  id: "input",
+  version: 1,
+  props: z.object({
+    /** The field's name in the submitted data. */
+    name: FieldName,
+    /** Always shown; the field has no placeholder-only label. */
+    label: PlainText(200),
+    type: z.enum(["text", "email", "tel", "number", "url", "date", "textarea"]).default("text"),
+    required: z.boolean().optional(),
+    placeholder: PlainText(200).optional(),
+    /** Shown under the field. */
+    help: PlainText(500).optional(),
+    autocomplete: z
+      .enum([
+        "off",
+        "name",
+        "given-name",
+        "family-name",
+        "email",
+        "tel",
+        "organization",
+        "street-address",
+        "postal-code",
+        "address-level2",
+        "address-level1",
+        "country",
+      ])
+      .optional(),
+    /** Visible lines, for type "textarea". */
+    rows: z.number().int().min(2).max(20).optional(),
+  }),
+  render: (p) => {
+    const common = {
+      name: p.name,
+      className: "enid-input-control",
+      required: p.required ?? false,
+      ...(p.placeholder !== undefined ? { placeholder: p.placeholder } : {}),
+      ...(p.autocomplete !== undefined ? { autoComplete: p.autocomplete } : {}),
+    };
+    const control =
+      p.type === "textarea"
+        ? createElement("textarea", { ...common, rows: p.rows ?? 4 })
+        : createElement("input", { ...common, type: p.type });
+    // The control sits inside its <label>, so the label names it without an id.
+    return createElement(
+      "label",
+      { className: "enid-input" },
+      createElement(
+        "span",
+        { className: "enid-input-label" },
+        p.label,
+        p.required ? createElement("span", { className: "enid-input-required" }, " (required)") : null,
+      ),
+      control,
+      p.help !== undefined ? createElement("span", { className: "enid-input-help" }, p.help) : null,
+    );
+  },
+});
+
+export const icon = defineComponent({
+  id: "icon",
+  version: 1,
+  props: z.object({
+    /** One of the built-in icons (ICON_NAMES). The graph names an icon; it never supplies SVG. */
+    name: z.enum(ICON_NAMES),
+    size: z.enum(["sm", "md", "lg", "xl"]).optional(),
+    tone: z.enum(["default", "accent", "muted"]).optional(),
+    /** For an icon that means something on its own. Without it the icon is decorative and hidden from screen readers. */
+    label: PlainText(200).optional(),
+  }),
+  render: (p) =>
+    createElement(
+      "svg",
+      {
+        xmlns: "http://www.w3.org/2000/svg",
+        viewBox: "0 0 24 24",
+        fill: "none",
+        stroke: "currentColor",
+        strokeWidth: 2,
+        strokeLinecap: "round",
+        strokeLinejoin: "round",
+        className: cls("icon", { size: p.size, tone: p.tone === "default" ? undefined : p.tone }),
+        focusable: "false",
+        ...(p.label ? { role: "img", "aria-label": p.label } : { "aria-hidden": "true" }),
+      },
+      ...ICONS[p.name].map(([tag, attrs], i) => createElement(tag, { key: i, ...attrs })),
+    ),
 });
 
 export const image = defineComponent({
@@ -184,4 +333,4 @@ export const richtext = defineComponent({
 
 /** Every primitive, ready for createRegistry. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each definition has its own prop type
-export const PRIMITIVES: readonly ComponentDef<any>[] = [box, stack, text, image, link, button, richtext];
+export const PRIMITIVES: readonly ComponentDef<any>[] = [box, stack, grid, text, image, link, button, input, icon, richtext];

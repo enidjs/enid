@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRegistry, validateTree, type ComponentDef, type Instance } from "@enidjs/core";
-import { box, button, image, link, PRIMITIVES, stack, text } from "../src/index";
+import { BASE_CSS, box, button, grid, icon, ICON_NAMES, image, input, link, PRIMITIVES, stack, text } from "../src/index";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -20,8 +20,19 @@ const test = (name: string, fn: () => void) => {
 const html = (def: ComponentDef<any>, props: Record<string, unknown>, slots: Record<string, unknown> = {}) =>
   renderToStaticMarkup(def.render(def.props.parse(props), slots) as ReactElement);
 
-test("the primitives register as box@1, button@1, image@1, link@1, richtext@1, stack@1, text@1", () => {
-  assert.deepEqual(createRegistry(PRIMITIVES).refs(), ["box@1", "button@1", "image@1", "link@1", "richtext@1", "stack@1", "text@1"]);
+test("the primitives register as box, button, grid, icon, image, input, link, richtext, stack, text (all @1)", () => {
+  assert.deepEqual(createRegistry(PRIMITIVES).refs(), [
+    "box@1",
+    "button@1",
+    "grid@1",
+    "icon@1",
+    "image@1",
+    "input@1",
+    "link@1",
+    "richtext@1",
+    "stack@1",
+    "text@1",
+  ]);
 });
 
 test("text renders as text, never as HTML", () => {
@@ -105,6 +116,84 @@ test("a page tree of primitives validates; class, style, handler, and HTML props
     bad.map((f) => `${f.instanceId}:${f.code}`),
     ["a:prop.unknown", "a:prop.unknown", "a:prop.unknown", "a:prop.unknown", "b:slot.unknown", "d:prop.invalid"],
   );
+});
+
+/* ---------- M3-1: grid, input, icon, and the base stylesheet ---------- */
+
+test("grid: responsive columns as fixed classes", () => {
+  assert.equal(
+    html(grid, { columns: 1, columnsMd: 2, columnsLg: 3, gap: "md" }, { children: "x" }),
+    '<div class="enid-grid enid-columns-1 enid-columns-md-2 enid-columns-lg-3 enid-gap-md">x</div>',
+  );
+  assert.equal(grid.props.safeParse({ columns: 13 }).success, false, "at most 12 columns");
+  assert.equal(grid.props.safeParse({ columns: 2.5 }).success, false, "whole columns only");
+});
+
+test("input: the control sits inside its visible label; textarea; required; help", () => {
+  assert.equal(
+    html(input, { name: "email", label: "Email", type: "email", required: true, autocomplete: "email", help: "We reply within a day." }),
+    '<label class="enid-input"><span class="enid-input-label">Email<span class="enid-input-required"> (required)</span></span><input class="enid-input-control" required="" autoComplete="email" type="email" name="email"/><span class="enid-input-help">We reply within a day.</span></label>',
+  );
+  assert.match(
+    html(input, { name: "message", label: "Message", type: "textarea", rows: 6 }),
+    /<textarea name="message" class="enid-input-control" rows="6"><\/textarea>/,
+  );
+  for (const name of ["1abc", "a-b", "a b", "a".repeat(65), ""])
+    assert.equal(input.props.safeParse({ name, label: "x" }).success, false, `field name ${name}`);
+  assert.equal(input.props.safeParse({ name: "a", label: "x", type: "password" }).success, false, "no password fields");
+  assert.equal(input.props.safeParse({ name: "a" }).success, false, "a label is required");
+});
+
+test("icon: built-in shapes only; decorative unless labelled", () => {
+  const decorative = html(icon, { name: "check" });
+  assert.match(decorative, /^<svg [^>]*aria-hidden="true"[^>]*><path d="M20 6 9 17l-5-5"><\/path><\/svg>$/);
+  assert.match(html(icon, { name: "phone", label: "Phone", tone: "accent", size: "lg" }), /role="img" aria-label="Phone"/);
+  assert.match(html(icon, { name: "phone", size: "lg", tone: "accent" }), /class="enid-icon enid-size-lg enid-tone-accent"/);
+  assert.equal(ICON_NAMES.length, 24);
+  for (const name of ["<script>", "../x", "javascript:alert(1)", "not-an-icon"])
+    assert.equal(icon.props.safeParse({ name }).success, false, name);
+});
+
+test("box and text: width, border, and tone", () => {
+  assert.equal(
+    html(box, { width: "content", border: true }, { children: "x" }),
+    '<div class="enid-box enid-width-content enid-border">x</div>',
+  );
+  assert.equal(html(box, { width: "full" }, { children: "x" }), '<div class="enid-box">x</div>');
+  assert.equal(html(text, { text: "x", tone: "muted" }), '<p class="enid-text enid-tone-muted">x</p>');
+});
+
+test("the base stylesheet has a rule for every class any primitive emits", () => {
+  // Render each primitive across its enum props, collect the classes, and look each one up.
+  const classes = new Set<string>();
+  const collect = (markup: string) => {
+    for (const m of markup.matchAll(/class="([^"]+)"/g)) for (const c of (m[1] ?? "").split(" ")) classes.add(c);
+  };
+  for (const def of PRIMITIVES) {
+    const shape = (def.props as unknown as { shape: Record<string, unknown> }).shape as Record<
+      string,
+      { def?: { type?: string }; options?: unknown; unwrap?: () => unknown }
+    >;
+    const base = { text: "x", label: "x", name: "n", href: "/", src: "/i.png", alt: "", doc: { type: "doc", content: [] } } as Record<
+      string,
+      unknown
+    >;
+    const props = Object.fromEntries(Object.entries(base).filter(([k]) => k in shape));
+    if (def.id === "icon") props.name = "check";
+    collect(html(def, props, { children: "x" }));
+    for (const [key, field] of Object.entries(shape)) {
+      let f = field as unknown as { options?: readonly string[]; unwrap?: () => unknown; def?: { innerType?: unknown } };
+      for (let i = 0; i < 3 && !f.options && f.unwrap; i++) f = f.unwrap() as typeof f;
+      if (Array.isArray(f.options) && def.id !== "icon")
+        for (const option of f.options) collect(html(def, { ...props, [key]: option }, { children: "x" }));
+    }
+  }
+  collect(html(grid, { columns: 3, columnsMd: 4, columnsLg: 6 }, { children: "x" }));
+  collect(html(box, { border: true }, { children: "x" }));
+  collect(html(stack, { wrap: true }, { children: "x" }));
+  const missing = [...classes].filter((c) => !new RegExp(`\\.${c.replace(/[-]/g, "\\-")}(?![\\w-])`).test(BASE_CSS));
+  assert.deepEqual(missing, [], "classes with no rule in BASE_CSS");
+  assert.ok(classes.size > 40, `checked ${classes.size} classes`);
 });
 
 console.log(`\n${passed} tests passed`);

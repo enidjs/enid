@@ -92,7 +92,7 @@ async function world(): Promise<World> {
           type: "page",
           data: { title: "Home", seo: { title: "Home" }, slots: { main: [box("hero", { tone: "warm" }), box("cta")] } },
         },
-        { op: "createNode", nodeId: "theme", type: "theme", data: { accent: "#0a7" } },
+        { op: "createNode", nodeId: "theme", type: "theme", data: { tokens: { color: { accent: "#047857" } } } },
       ],
     },
     w.owner,
@@ -217,7 +217,7 @@ await test("agents: L1 waits for approval, L3 publishes content, and design chan
     ["awaiting_approval", "autonomy_propose"],
   );
   assert.equal((await propose(w, w.agentL3, [setProp("cta", "label", "Go")])).status, "approved");
-  const design = await propose(w, w.agentL3, [{ op: "setField", nodeId: "theme", path: ["accent"], value: "#f00" }]);
+  const design = await propose(w, w.agentL3, [{ op: "setField", nodeId: "theme", path: ["tokens", "color", "accent"], value: "#b91c1c" }]);
   assert.deepEqual([design.status, design.reason], ["awaiting_approval", "autonomy_l3_limit"]);
   await assert.rejects(
     propose(w, w.agentL3, [{ op: "createNode", nodeId: "p", type: "policy", data: {} }]),
@@ -352,6 +352,22 @@ await test("every decision is audited, denials included", async () => {
     ["change.propose:require_approval", "change.approve:deny", "change.approve:allow", "change.publish:allow"],
   );
   assert.ok(w.store.audit.slice(start).every((a) => a.changeSetId === r.id));
+});
+
+await test("theme tokens (M3-1): an unreadable or malformed theme is refused; a valid one is rung 2 and waits for approval", async () => {
+  const w = await world();
+  const unreadable = await propose(w, w.owner, [{ op: "setField", nodeId: "theme", path: ["tokens", "color", "text"], value: "#d4d4d4" }]);
+  assert.equal(unreadable.status, "invalid");
+  assert.ok(unreadable.findings.length > 0 && unreadable.findings.every((f) => f.code === "theme.contrast" && f.nodeId === "theme"));
+  const css = await propose(w, w.owner, [
+    { op: "setField", nodeId: "theme", path: ["tokens", "color", "accent"], value: "#000;}body{x:y}" },
+  ]);
+  assert.deepEqual([css.status, css.findings[0]?.code], ["invalid", "theme.invalid"]);
+  const second = await propose(w, w.owner, [{ op: "createNode", nodeId: "dark", type: "theme", data: { tokens: {} } }]);
+  assert.deepEqual([second.status, second.findings[0]?.code], ["invalid", "theme.id"]);
+  const ok = await propose(w, w.agentL3, [{ op: "setField", nodeId: "theme", path: ["tokens", "radius"], value: "lg" }]);
+  assert.equal(ok.status, "awaiting_approval", "design (rung 2) is never automatic for an agent");
+  assert.deepEqual(live(w, "theme"), { tokens: { color: { accent: "#047857" } } }, "nothing refused or waiting reached the live theme");
 });
 
 console.log(`\n${passed} tests passed`);

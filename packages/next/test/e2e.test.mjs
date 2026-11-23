@@ -84,6 +84,21 @@ try {
   assert.equal((await get("/_enid/nope")).status, 404);
   ok("handlers are mounted under /_enid, uncached and noindex");
 
+  // Theme tokens (M3-1): the page links the stylesheet of the version it rendered.
+  const link = /<link rel="stylesheet" href="(\/_enid\/theme\.css\?v=v-published)"/.exec(html);
+  assert.ok(link, "the page links the theme stylesheet for its version");
+  const sheet = await get(link[1]);
+  assert.equal(sheet.status, 200);
+  assert.match(sheet.headers.get("content-type") ?? "", /^text\/css/);
+  assert.equal(sheet.headers.get("cache-control"), "public, max-age=31536000, immutable", "a version's stylesheet never changes");
+  const css = await sheet.text();
+  assert.match(css, /^:root\{[^}]*--enid-color-accent:#047857;/, "the published theme's tokens");
+  assert.match(css, /\.enid-box\.enid-padding-md\{/, "and the primitives' rules");
+  const unpublished = await get("/_enid/theme.css?v=v-draft");
+  assert.match(await unpublished.text(), /--enid-color-accent:#047857;/, "?v= never selects an unpublished version");
+  assert.equal(unpublished.headers.get("cache-control"), "public, max-age=60");
+  ok("the theme stylesheet: linked per version, served from /_enid/theme.css, immutable per version, never an unpublished one");
+
   const call = (key) =>
     fetch(`${base}/_enid/api/actions/site.echo`, {
       method: "POST",
@@ -127,6 +142,9 @@ try {
   assert.match(draft, /<meta name="robots" content="noindex, nofollow"\/>/);
   assert.equal((await get("/pricing", jar)).status, 404, "the draft version has no pricing page: one version per request");
   assert.match(await (await get("/")).text(), /Welcome to Enid/, "visitors without the cookies still see the published version");
+  const draftSheet = await get("/_enid/theme.css?v=v-draft", jar);
+  assert.match(await draftSheet.text(), /--enid-color-accent:#b91c1c;/, "in preview the stylesheet is the draft's theme");
+  assert.equal(draftSheet.headers.get("cache-control"), "no-store");
   const exit = await get("/_enid/preview/exit", jar);
   assert.equal(exit.status, 307);
   const cleared = exit.headers.getSetCookie();

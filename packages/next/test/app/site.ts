@@ -171,14 +171,25 @@ function seed(): MemoryStore {
   // Fixed ids, ordered before anything the tests publish (the store numbers new versions from 0).
   store.versions.set("v-published", {
     project: PROJECT,
-    graph: build({ home: home("Welcome to Enid"), pricing, "route:/": route("home"), "route:/pricing": route("pricing"), ...xssPages() }),
+    graph: build({
+      home: home("Welcome to Enid"),
+      pricing,
+      "route:/": route("home"),
+      "route:/pricing": route("pricing"),
+      theme: { type: "theme", data: { tokens: { color: { accent: "#047857" } } } },
+      ...xssPages(),
+    }),
     changeSetId: null,
     seq: -2,
     createdAt: "2026-01-01T00:00:00.000Z",
   });
   store.versions.set("v-draft", {
     project: PROJECT,
-    graph: build({ home: home("Draft headline"), "route:/": route("home") }),
+    graph: build({
+      home: home("Draft headline"),
+      "route:/": route("home"),
+      theme: { type: "theme", data: { tokens: { color: { accent: "#b91c1c" } } } },
+    }),
     changeSetId: null,
     seq: -1,
     createdAt: "2026-01-01T00:00:00.000Z",

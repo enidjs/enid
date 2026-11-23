@@ -37,7 +37,8 @@ export function withEnid(config = {}) {
           ],
         },
         {
-          source: "/_enid/:path*",
+          // Every handler is uncached and noindex, except the stylesheet, which sets its own caching.
+          source: "/_enid/:path((?!theme\\.css$).*)",
           headers: [
             { key: "Cache-Control", value: "no-store" },
             { key: "X-Robots-Tag", value: "noindex" },

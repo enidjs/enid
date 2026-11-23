@@ -6,13 +6,20 @@ A component is referenced from a page as `"name@version"`. Pages may use the pri
 
 | Component | Props | Slots |
 |---|---|---|
-| `box@1` | `as`: div, section, article, header, footer, main, aside, nav (default div); `padding`: none, xs, sm, md, lg, xl; `background`: none, surface, muted, accent | `children` |
+| `box@1` | `as`: div, section, article, header, footer, main, aside, nav (default div); `padding`: none, xs, sm, md, lg, xl; `background`: none, surface, muted, accent; `width`: full, content, narrow (content and narrow center it at the theme's content width); `border`: boolean | `children` |
 | `stack@1` | `direction`: vertical, horizontal (default vertical); `gap`: none, xs, sm, md, lg, xl; `align`: start, center, end, stretch; `justify`: start, center, end, between; `wrap`: boolean | `children` |
-| `text@1` | `text` (required, plain text, up to 10,000 characters); `as`: p, span, h1 to h6, strong, em, small (default p); `size`: sm, md, lg, xl, 2xl; `weight`: regular, medium, bold; `align`: start, center, end | none |
+| `text@1` | `text` (required, plain text, up to 10,000 characters); `as`: p, span, h1 to h6, strong, em, small (default p); `size`: sm, md, lg, xl, 2xl; `weight`: regular, medium, bold; `align`: start, center, end; `tone`: default, muted | none |
+| `grid@1` | `columns`: 1 to 12 (default 1); `columnsMd`: 1 to 12, from 768px wide; `columnsLg`: 1 to 12, from 1024px wide; `gap`: none, xs, sm, md, lg, xl; `align`: start, center, end, stretch | `children` |
 | `image@1` | `src` (required, an image URL); `alt` (required, plain text; "" only for decoration); `width`, `height`: 1 to 4096; `fit`: cover, contain; `loading`: lazy, eager (default lazy) | none |
 | `link@1` | `href` (required, a safe URL); `text` (plain text); `newTab`: boolean | `children` |
 | `button@1` | `label` (required, plain text); `href` (a safe URL; renders a link styled as a button); `variant`: primary, secondary, ghost; `size`: sm, md, lg | none |
+| `input@1` | `name` (required: letters, digits, and underscores, starting with a letter); `label` (required, plain text; always shown); `type`: text, email, tel, number, url, date, textarea (default text); `required`: boolean; `placeholder`, `help` (plain text); `autocomplete`: off, name, given-name, family-name, email, tel, organization, street-address, postal-code, address-level2, address-level1, country; `rows`: 2 to 20, for textarea | none |
+| `icon@1` | `name` (required, one of the icons below); `size`: sm, md, lg, xl; `tone`: default, accent, muted; `label` (plain text: give it when the icon means something on its own; without it the icon is decorative) | none |
 | `richtext@1` | `doc` (required, a rich-text document, below); `size`: sm, md, lg | none |
+
+### Icons
+
+`icon@1` draws one of these by name: arrow-left, arrow-right, calendar, check, chevron-down, chevron-right, circle-alert, clock, download, external-link, heart, info, mail, map-pin, menu, minus, phone, plus, quote, search, shield-check, star, user, x. They come from Lucide (ISC license). The graph only ever names an icon; it never supplies SVG.
 
 ### URLs
 
@@ -43,6 +50,38 @@ Rich text is a structured document, never HTML:
 ```
 
 Blocks: `paragraph`, `heading` (levels 2 to 4), `list` (with `listItem`s), `quote`. Inline: `text` (with marks `bold`, `italic`, `code`, `link`; each at most once per run) and `break`. Up to 6 levels of nesting, 2,000 nodes, and 50,000 characters.
+
+## Theme
+
+The site's look comes from one `theme` node, with id `theme`. Its data is `{ "tokens": { ... } }`; every token is optional and falls back to the default:
+
+```json
+{
+  "tokens": {
+    "color": { "accent": "#0f766e", "accentText": "#ffffff" },
+    "font": { "heading": "serif" },
+    "type": { "base": 17, "scale": "1.25" },
+    "space": { "unit": 4 },
+    "radius": "lg",
+    "contentWidth": 1200
+  }
+}
+```
+
+| Token | Values |
+|---|---|
+| `color.background`, `surface`, `muted`, `text`, `textMuted`, `accent`, `accentText`, `border` | Six-digit hex colours, like `#1d4ed8` |
+| `font.body`, `font.heading` | sans, serif, mono, rounded, humanist (installed system fonts; no web fonts are loaded) |
+| `type.base` | Body text size, 14 to 20 (pixels) |
+| `type.scale` | Ratio between heading sizes: "1.125", "1.2", "1.25", "1.333" |
+| `space.unit` | Spacing unit, 2 to 8 (pixels); xs to xl are 1, 2, 4, 6, and 10 units |
+| `radius` | none, sm, md, lg, full |
+| `contentWidth` | 640 to 1600 (pixels), used by boxes with `width` content or narrow |
+
+- Create it with `createNode` (type `theme`, id `theme`) or change one token with `setField`, for example path `["tokens", "color", "accent"]`. Another theme id, an unknown token, or a value of the wrong type is refused.
+- Text must stay readable: text, secondary text, and accent text each need a contrast of at least 4.5:1 against what they sit on (WCAG 2 AA). The finding gives the ratio and which colour to change.
+- A theme change is design (rung 2): an agent's theme change always waits for approval. Preview it before approving, with `enid preview <change set id>` (see [CLI](cli.md)).
+- The site serves the theme and the primitives' styles at `/_enid/theme.css`, from its own origin, and every page links the stylesheet of the version it shows.
 
 ## Your own components
 

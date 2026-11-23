@@ -64,8 +64,11 @@ import {
   type HostProvides,
   type Registry,
   type StorageAdapter,
+  resolveTheme,
+  route,
+  THEME_NODE_ID,
 } from "@enidjs/core";
-import { compileTree, renderPlan, type Plan, type SitePolicy } from "@enidjs/react";
+import { compileTree, renderPlan, stylesheet, type Plan, type SitePolicy } from "@enidjs/react";
 import {
   actionRouter,
   ChangeSetError,
@@ -152,17 +155,23 @@ export function createEnidSite(config: EnidSiteConfig) {
     return compiled.plan;
   }
 
+  /** The version this request reads: the preview version in draft mode, else the published one. */
+  async function requestVersion(): Promise<{ version: string | null; preview: boolean }> {
+    const storage = await getStorage();
+    const draft = await draftMode();
+    const preview = draft.isEnabled ? (await cookies()).get(PREVIEW_COOKIE)?.value || null : null;
+    return { version: preview ?? (await storage.getPublishedVersion(config.projectId, env)), preview: preview !== null };
+  }
+
   /** One version for the whole request: the preview version in draft mode, else the published one. */
   async function load(slug: string[] | undefined) {
     await connection();
     const storage = await getStorage();
     const path = `/${(slug ?? []).join("/")}`;
-    const draft = await draftMode();
-    const preview = draft.isEnabled ? (await cookies()).get(PREVIEW_COOKIE)?.value || null : null;
-    const version = preview ?? (await storage.getPublishedVersion(config.projectId, env));
+    const { version, preview } = await requestVersion();
     if (!version) return null;
     const page = await resolveInVersion(storage, config.projectId, version, path);
-    return page ? { ...page, preview: preview !== null } : null;
+    return page ? { ...page, preview } : null;
   }
 
   async function Page({ params }: { params: Promise<{ slug?: string[] }> }) {
@@ -177,6 +186,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     ];
     return (
       <>
+        {/* The theme and the primitives' styles, from this site (style-src 'self'); React hoists it into <head>. */}
+        <link rel="stylesheet" href={`${route("theme.css")}?v=${encodeURIComponent(page.version)}`} precedence="enid" />
         {names.map((name) => (
           <Fragment key={name}>{slots[name] as ReactNode}</Fragment>
         ))}
@@ -253,6 +264,22 @@ export function createEnidSite(config: EnidSiteConfig) {
     const secure = url.protocol === "https:";
 
     if (route === "health") return json(200, { ok: true });
+
+    if (route === "theme.css") {
+      // The version comes from the request, as for a page: the preview version in draft mode,
+      // else the published one. ?v= only busts caches; it never selects an unpublished version.
+      const { version, preview } = await requestVersion();
+      const node = version ? await (await getStorage()).readNode(config.projectId, version, THEME_NODE_ID) : null;
+      const css = stylesheet(resolveTheme(node?.type === "theme" ? node.data : undefined));
+      const immutable = !preview && version !== null && url.searchParams.get("v") === version;
+      return new Response(css, {
+        headers: {
+          "Content-Type": "text/css; charset=utf-8",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": preview ? "no-store" : immutable ? "public, max-age=31536000, immutable" : "public, max-age=60",
+        },
+      });
+    }
 
     if (route === "api/versions") {
       const by = await operator(request, Boolean(config.versions), "Sign in to see the version history.");

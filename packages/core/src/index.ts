@@ -7,3 +7,4 @@ export * from "./richtext";
 export * from "./auth";
 export * from "./diff";
 export * from "./conventions";
+export * from "./theme";

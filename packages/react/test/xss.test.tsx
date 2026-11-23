@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ComponentDef } from "@enidjs/core";
-import { PRIMITIVES } from "../src/index";
+import { icon, ICONS, PRIMITIVES } from "../src/index";
 import { OTHER, STRINGS } from "./corpus";
 
 let passed = 0;
@@ -29,8 +29,34 @@ const test = (name: string, fn: () => void) => {
 const ELEMENTS = new Set([
   ...["div", "section", "article", "header", "footer", "main", "aside", "nav", "p", "span", "h1", "h2", "h3", "h4", "h5", "h6"],
   ...["strong", "em", "small", "img", "a", "button", "ul", "ol", "li", "blockquote", "code", "br"],
+  // input@1 (M3-1): the control inside its label.
+  ...["label", "input", "textarea"],
 ]);
-const ATTRIBUTES = new Set(["class", "href", "src", "alt", "width", "height", "loading", "decoding", "target", "rel", "type"]);
+const ATTRIBUTES = new Set([
+  ...["class", "href", "src", "alt", "width", "height", "loading", "decoding", "target", "rel", "type"],
+  ...["name", "required", "placeholder", "autocomplete", "rows"],
+]);
+
+/**
+ * icon@1 (M3-1) renders an SVG. SVG stays a vector in general; it is accepted only as a built-in
+ * icon: an <svg> with exactly the icon primitive's attributes, holding only shapes whose
+ * geometry is, attribute for attribute, one of the shapes in ICONS.
+ */
+const ICON_ELEMENTS = new Set(["svg", "path", "circle", "rect", "line", "polyline", "polygon", "ellipse"]);
+const ICON_SVG_ATTRIBUTES = new Set([
+  ...["xmlns", "viewbox", "fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "class", "focusable"],
+  ...["role", "aria-label", "aria-hidden"],
+]);
+const ICON_SHAPES = new Set(
+  Object.values(ICONS).flatMap((shapes) =>
+    shapes.map(
+      ([tag, attrs]) =>
+        `${tag} ${Object.entries(attrs)
+          .map(([k, v]) => `${k}="${v}"`)
+          .join(" ")}`,
+    ),
+  ),
+);
 const URL_ATTRIBUTES = new Set(["href", "src"]);
 
 function decodeEntities(s: string): string {
@@ -48,10 +74,32 @@ function decodeEntities(s: string): string {
 /** Every script vector in a piece of markup. */
 function vectors(html: string): string[] {
   const found: string[] = [];
-  for (const tag of html.matchAll(/<\/?\s*([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g)) {
-    const name = (tag[1] ?? "").toLowerCase();
+  let inIcon = false;
+  for (const tag of html.matchAll(/<(\/?)\s*([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g)) {
+    const closing = tag[1] === "/";
+    const name = (tag[2] ?? "").toLowerCase();
+    const attrs = (tag[3] ?? "").replace(/\/$/, "").trim();
+    if (ICON_ELEMENTS.has(name)) {
+      if (closing) {
+        if (name === "svg") inIcon = false;
+        continue;
+      }
+      if (name === "svg") {
+        const names = [...attrs.matchAll(/([^\s"'=/]+)(?:\s*=\s*"([^"]*)")?/g)].map((a) => (a[1] ?? "").toLowerCase());
+        const ok: boolean =
+          names.every((a) => ICON_SVG_ATTRIBUTES.has(a)) &&
+          /viewBox="0 0 24 24"/.test(attrs) &&
+          /class="enid-icon[ "]/.test(attrs) &&
+          !inIcon;
+        if (!ok) found.push(`an <svg> that is not a built-in icon: ${attrs.slice(0, 80)}`);
+        inIcon = ok;
+      } else if (!inIcon || !ICON_SHAPES.has(`${name} ${attrs}`)) {
+        found.push(`a <${name}> that is not a built-in icon shape: ${attrs.slice(0, 80)}`);
+      }
+      continue;
+    }
     if (!ELEMENTS.has(name)) found.push(`element <${name}>`);
-    for (const attr of (tag[2] ?? "").matchAll(/([^\s"'=/]+)(?:\s*=\s*"([^"]*)")?/g)) {
+    for (const attr of attrs.matchAll(/([^\s"'=/]+)(?:\s*=\s*"([^"]*)")?/g)) {
       const a = (attr[1] ?? "").toLowerCase();
       if (/^on/.test(a)) found.push(`event handler ${a}`);
       else if (!ATTRIBUTES.has(a)) found.push(`attribute ${a}`);
@@ -81,6 +129,15 @@ test("the checker catches the vectors it is meant to catch", () => {
   caught('<a href="//evil.example">x</a>');
   caught('<div style="x"></div>');
   caught("<svg></svg>");
+  caught('<svg viewBox="0 0 24 24" class="enid-icon"><script>alert(1)</script></svg>');
+  caught('<svg viewBox="0 0 24 24" class="enid-icon" onload="alert(1)"></svg>');
+  caught('<svg viewBox="0 0 24 24" class="enid-icon"><path d="M0 0L9 9"></path></svg>');
+  caught('<svg viewBox="0 0 24 24" class="enid-icon"><image href="x"></image></svg>');
+  caught('<path d="M20 6 9 17l-5-5"></path>');
+  assert.deepEqual(
+    vectors(renderToStaticMarkup(createElement(() => icon.render(icon.props.parse({ name: "check", label: "Done" }), {}) as ReactElement))),
+    [],
+  );
   assert.deepEqual(vectors('<a href="/pricing" class="enid-link">&lt;script&gt;</a>'), []);
 });
 
@@ -99,6 +156,9 @@ const BASELINE: Record<string, Record<string, unknown>> = {
   image: { src: "/a.jpg", alt: "ok" },
   link: { href: "/ok", text: "ok" },
   button: { label: "ok", href: "/ok" },
+  grid: {},
+  input: { name: "ok", label: "ok" },
+  icon: { name: "check", label: "ok" },
   richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
 };
 

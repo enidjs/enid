@@ -41,6 +41,7 @@ import {
   type StoredClassification,
   TREE_FIELD,
   TREE_TYPES,
+  validateTheme,
   validateTree,
   type Instance,
 } from "@enidjs/core";
@@ -183,6 +184,12 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       return validateTree(registry, node.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined, id);
     });
     if (treeFindings.length) return { ok: false, findings: treeFindings, types };
+    // A theme is tokens of closed types with readable text (BUILD_PLAN M3-1; rung 2).
+    const themeFindings = named.flatMap((id) => {
+      const node = result.graph.get(id);
+      return node?.type === "theme" ? validateTheme(id, node.data) : [];
+    });
+    if (themeFindings.length) return { ok: false, findings: themeFindings, types };
     return { ok: true, classification: classify(ops, (id) => graph.get(id)?.type), types };
   }
 
