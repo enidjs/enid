@@ -1,0 +1,3 @@
+# Reviewed false positives only: one exact finding per line (commit:file:rule:line).
+# A sample Idempotency-Key (a request id, not a credential) in the actions doc's example request.
+bcd72ace416c37a3fcd451129e7d403b0dccf0d0:packages/next/docs/actions.md:generic-api-key:35
