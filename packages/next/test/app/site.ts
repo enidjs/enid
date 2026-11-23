@@ -102,6 +102,137 @@ const callout = {
     },
   },
 };
+/** Every primitive in its variants, for the visual baseline (M3-1). No images: nothing is fetched. */
+const ICON_NAMES = [
+  "arrow-left",
+  "arrow-right",
+  "calendar",
+  "check",
+  "chevron-down",
+  "chevron-right",
+  "circle-alert",
+  "clock",
+  "download",
+  "external-link",
+  "heart",
+  "info",
+  "mail",
+  "map-pin",
+  "menu",
+  "minus",
+  "phone",
+  "plus",
+  "quote",
+  "search",
+  "shield-check",
+  "star",
+  "user",
+  "x",
+];
+const gallery = {
+  type: "page" as const,
+  data: {
+    title: "Gallery",
+    slots: {
+      main: [
+        box("g", "box@1", { as: "main", padding: "lg", width: "content" }, [
+          box("g-stack", "stack@1", { gap: "lg" }, [
+            box("g-h1", "text@1", { text: "Heading one", as: "h1" }),
+            box("g-h2", "text@1", { text: "Heading two", as: "h2" }),
+            box("g-h3", "text@1", { text: "Heading three", as: "h3" }),
+            box("g-p", "text@1", { text: "Body text in the theme's body font, at its base size, with secondary text below." }),
+            box("g-muted", "text@1", { text: "Secondary text, smaller.", tone: "muted", size: "sm" }),
+            box("g-buttons", "stack@1", { direction: "horizontal", gap: "sm", wrap: true, align: "center" }, [
+              box("g-b1", "button@1", { label: "Primary", variant: "primary" }),
+              box("g-b2", "button@1", { label: "Secondary", variant: "secondary" }),
+              box("g-b3", "button@1", { label: "Ghost", variant: "ghost" }),
+              box("g-b4", "button@1", { label: "Small", size: "sm" }),
+              box("g-b5", "button@1", { label: "Large", size: "lg", href: "/gallery" }),
+              box("g-l", "link@1", { href: "/gallery", text: "A link" }),
+            ]),
+            box("g-grid", "grid@1", { columns: 1, columnsMd: 3, gap: "md" }, [
+              box("g-c1", "box@1", { padding: "md", background: "surface", border: true }, [box("g-c1t", "text@1", { text: "Surface" })]),
+              box("g-c2", "box@1", { padding: "md", background: "muted" }, [box("g-c2t", "text@1", { text: "Muted" })]),
+              box("g-c3", "box@1", { padding: "md", background: "accent" }, [box("g-c3t", "text@1", { text: "Accent" })]),
+            ]),
+            box(
+              "g-icons",
+              "stack@1",
+              { direction: "horizontal", gap: "sm", wrap: true },
+              ICON_NAMES.map((name, i) =>
+                box(`g-i${i}`, "icon@1", {
+                  name,
+                  tone: i % 3 === 0 ? "accent" : i % 3 === 1 ? "muted" : "default",
+                  size: i % 2 ? "md" : "lg",
+                }),
+              ),
+            ),
+            box("g-form", "stack@1", { gap: "md" }, [
+              box("g-f1", "input@1", { name: "name", label: "Your name", required: true, autocomplete: "name" }),
+              box("g-f2", "input@1", {
+                name: "email",
+                label: "Email",
+                type: "email",
+                help: "We reply within a day.",
+                placeholder: "you@example.com",
+              }),
+              box("g-f3", "input@1", { name: "message", label: "Message", type: "textarea", rows: 3 }),
+            ]),
+            box("g-rt", "richtext@1", {
+              doc: {
+                type: "doc",
+                content: [
+                  { type: "heading", level: 2, content: [{ type: "text", text: "Rich text" }] },
+                  {
+                    type: "paragraph",
+                    content: [
+                      { type: "text", text: "With " },
+                      { type: "text", text: "bold", marks: [{ type: "bold" }] },
+                      { type: "text", text: ", " },
+                      { type: "text", text: "code", marks: [{ type: "code" }] },
+                      { type: "text", text: ", and a " },
+                      { type: "text", text: "link", marks: [{ type: "link", href: "/gallery" }] },
+                      { type: "text", text: "." },
+                    ],
+                  },
+                  {
+                    type: "list",
+                    ordered: false,
+                    items: [
+                      { type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "One" }] }] },
+                      { type: "listItem", content: [{ type: "paragraph", content: [{ type: "text", text: "Two" }] }] },
+                    ],
+                  },
+                  { type: "quote", content: [{ type: "paragraph", content: [{ type: "text", text: "A quotation." }] }] },
+                ],
+              },
+            }),
+            box("g-callout", "site.callout@1", { title: "A composite" }, [
+              box("g-ct", "text@1", { text: "Its children come from the page." }),
+            ]),
+          ]),
+        ]),
+      ],
+    },
+  },
+};
+const DARK = {
+  tokens: {
+    color: {
+      background: "#0b0d12",
+      surface: "#151922",
+      muted: "#1d2230",
+      text: "#f3f4f6",
+      textMuted: "#a7adba",
+      accent: "#60a5fa",
+      accentText: "#0b0d12",
+      border: "#2a3140",
+    },
+    font: { heading: "serif" },
+    radius: "lg",
+  },
+};
+
 const about = {
   type: "page" as const,
   data: {
@@ -206,6 +337,8 @@ function seed(): MemoryStore {
       "component:callout": callout,
       about,
       "route:/about": route("about"),
+      gallery,
+      "route:/gallery": route("gallery"),
       ...xssPages(),
     }),
     changeSetId: null,
@@ -221,6 +354,14 @@ function seed(): MemoryStore {
     }),
     changeSetId: null,
     seq: -1,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  // The visual baseline's second theme (M3-1): the gallery under a dark theme.
+  store.versions.set("v-gallery-dark", {
+    project: PROJECT,
+    graph: build({ gallery, "route:/gallery": route("gallery"), "component:callout": callout, theme: { type: "theme", data: DARK } }),
+    changeSetId: null,
+    seq: -1.25,
     createdAt: "2026-01-01T00:00:00.000Z",
   });
   // Drift (A2.6): a version whose page uses a component this deployment does not provide.

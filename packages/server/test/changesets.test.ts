@@ -367,6 +367,11 @@ await test("theme tokens (M3-1): an unreadable or malformed theme is refused; a 
   assert.deepEqual([second.status, second.findings[0]?.code], ["invalid", "theme.id"]);
   const ok = await propose(w, w.agentL3, [{ op: "setField", nodeId: "theme", path: ["tokens", "radius"], value: "lg" }]);
   assert.equal(ok.status, "awaiting_approval", "design (rung 2) is never automatic for an agent");
+  assert.deepEqual(
+    ok.findings.map((f) => [f.level, f.code]),
+    [["warning", "visual.review"]],
+    "it tells the approver to compare the pages visually",
+  );
   assert.deepEqual(live(w, "theme"), { tokens: { color: { accent: "#047857" } } }, "nothing refused or waiting reached the live theme");
 });
 
@@ -439,6 +444,7 @@ await test("composites (M3-1): a page can use one; a change that would break a p
     { op: "setField", nodeId: "component:banner", path: ["description"], value: "The top banner" },
   ]);
   assert.equal(byAgent.status, "awaiting_approval");
+  assert.match(byAgent.findings[0]?.message ?? "", /enid preview <change set id> --visual/);
   assert.equal((live(w, "component:banner") as { description?: string }).description, undefined, "nothing waiting reached the live graph");
 });
 

@@ -24,7 +24,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test:e2e": "(cd test/app && node ../../../cli/bin/enid.mjs generate) && NEXT_TELEMETRY_DISABLED=1 next build test/app && node test/e2e.test.mjs",
     "test:browser": "(cd test/app && node ../../../cli/bin/enid.mjs generate) && NEXT_TELEMETRY_DISABLED=1 next build test/app && node test/browser.test.mjs",
-    "test:fresh": "node test/fresh.test.mjs"
+    "test:fresh": "node test/fresh.test.mjs",
+    "test:visual": "(cd test/app && node ../../../cli/bin/enid.mjs generate) && NEXT_TELEMETRY_DISABLED=1 next build test/app && tsx test/visual.test.mjs"
   },
   "dependencies": {
     "@enidjs/core": "workspace:*",

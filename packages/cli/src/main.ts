@@ -20,6 +20,7 @@ import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from ".
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
 import { DOCS_PATH, installedEnid, updateAgentsMd } from "./agents-md";
+import { visualDiff, VisualError } from "./visual";
 
 export interface Io {
   env: Readonly<Record<string, string | undefined>>;
@@ -44,6 +45,8 @@ Change it
   push [dir] --intent "..."                    turn file edits into one change set
   approve <change set>  |  reject <change set> --reason "..."
   preview <change set>                         prints a preview link (open it signed in)
+    [--visual] [--paths /,/about] [--out <dir>] [--fail-over <percent>]
+                                               screenshot each page live and at the preview, and diff them
   publish <change set> [--env production|staging]
   rollback <version> [--env production|staging]
   freeze  |  unfreeze                          the kill switch
@@ -116,7 +119,7 @@ function client(io: Io, urlFlag: string | undefined) {
     const hint = res.status === 401 ? " Mint a new token and set ENID_TOKEN." : "";
     throw new Exit(1, `${typeof parsed.error === "string" ? parsed.error : `HTTP ${res.status}`}${reason}${hint}`);
   }
-  return { call, origin };
+  return { call, origin, token };
 }
 
 const asGraph = (nodes: readonly SnapshotNode[]): Graph => new Map(nodes.map((n) => [n.id, { type: n.type, data: n.data } as GraphNode]));
@@ -152,6 +155,10 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         "dev-user": { type: "string" },
         scope: { type: "string", multiple: true },
         ttl: { type: "string" },
+        visual: { type: "boolean" },
+        paths: { type: "string" },
+        out: { type: "string" },
+        "fail-over": { type: "string" },
       },
     });
   } catch (e) {
@@ -419,12 +426,54 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         );
 
       case "preview": {
-        const r = await api.call("POST", `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/preview`, {});
+        const id = need(args[0], "the change set id");
+        const r = await api.call("POST", `change-sets/${encodeURIComponent(id)}/preview`, {});
+        if (!o.visual) {
+          print(
+            `${api.origin}${String(r.url)}\nOpen it in a browser where you are signed in. Version ${String(r.version)} is not published.`,
+            r,
+          );
+          return 0;
+        }
+        // The visual-regression diff (M3-1): every page, live and at the preview, compared.
+        const version = String(r.version);
+        let paths = o.paths
+          ?.split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (!paths) {
+          const routes = (await api.call("GET", `graph/nodes${q({ type: ["route"], version })}`)).nodes as { id: string }[];
+          paths = routes
+            .map((n) => n.id)
+            .filter((n) => n.startsWith("route:/"))
+            .map((n) => n.slice("route:".length))
+            .sort()
+            .slice(0, 20);
+        }
+        const bad = paths.find((p) => !/^\/(?!\/)[A-Za-z0-9._~\-/]*$/.test(p));
+        if (bad !== undefined) throw new Exit(2, `--paths takes same-site paths like /about, separated by commas; "${bad}" is not one.`);
+        const failOver = o["fail-over"] === undefined ? null : Number(o["fail-over"]);
+        if (failOver !== null && !(failOver >= 0 && failOver <= 100)) throw new Exit(2, "--fail-over takes a percentage from 0 to 100.");
+        const out = resolve(io.cwd, o.out ?? join(".enid", "visual", id));
+        let pages;
+        try {
+          pages = await visualDiff({ origin: api.origin, token: api.token, version, paths, out, cwd: io.cwd });
+        } catch (e) {
+          if (e instanceof VisualError) throw new Exit(1, e.message);
+          throw e;
+        }
+        const width = Math.max(...pages.map((p) => p.path.length), 4);
         print(
-          `${api.origin}${String(r.url)}\nOpen it in a browser where you are signed in. Version ${String(r.version)} is not published.`,
-          r,
+          [
+            `Change set ${id} at version ${version}, against what visitors see now:`,
+            ...pages.map(
+              (p) => `  ${p.path.padEnd(width)}  ${p.changed === 0 ? "no change" : `${p.changed}% of pixels changed`}  ${p.diff}`,
+            ),
+            pages.length ? `Images: ${out}` : "No pages to compare. Pass --paths /a,/b.",
+          ].join("\n"),
+          { changeSet: id, version, out, pages },
         );
-        return 0;
+        return failOver !== null && pages.some((p) => p.changed > failOver) ? 1 : 0;
       }
 
       case "publish": {

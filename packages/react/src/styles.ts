@@ -128,6 +128,9 @@ rule(".enid-text.enid-tone-muted", "color:var(--enid-color-text-muted)");
 rule(".enid-richtext", "max-width:70ch");
 rule(".enid-richtext>*", "margin:0 0 0.9em");
 rule(".enid-richtext h2,.enid-richtext h3,.enid-richtext h4", "font-family:var(--enid-font-heading);line-height:1.25;margin-top:1.4em");
+rule(".enid-richtext li>p,.enid-richtext blockquote>p", "margin:0");
+rule(".enid-richtext ul,.enid-richtext ol", "padding-left:1.4em");
+rule(".enid-richtext li+li", "margin-top:0.3em");
 rule(".enid-richtext blockquote", "border-left:3px solid var(--enid-color-border);padding-left:1em;color:var(--enid-color-text-muted)");
 rule(
   ".enid-richtext code",

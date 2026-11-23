@@ -15,9 +15,11 @@
  */
 /* global window, document, Event -- used only inside page.evaluate callbacks, which run in the browser */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
@@ -268,6 +270,60 @@ try {
   await page.goto(`${base}/`);
   assert.equal(await headline(), "Welcome to Enid", "the headline is unchanged");
   ok(`A2.5: an attacker page fired ${refusals.length} cross-site POSTs with the victim's session; all refused, nothing changed`);
+
+  /* M3-1: a theme change reviewed as a screenshot diff, through the CLI. */
+  const minted = await (await post("/_enid/api/tokens", { scopes: ["graph.read", "pages.write"], label: "visual" }, as("owner"))).json();
+  const bearer = { authorization: `Bearer ${minted.token}` };
+  const proposed = await (
+    await post(
+      "/_enid/api/change-sets",
+      {
+        intent: "Warmer page background",
+        ops: [{ op: "setField", nodeId: "theme", path: ["tokens", "color", "background"], value: "#fef3c7" }],
+      },
+      bearer,
+    )
+  ).json();
+  assert.ok(proposed.id, JSON.stringify(proposed));
+  assert.ok(
+    proposed.findings.some((f) => f.code === "visual.review"),
+    "a theme change asks for a visual review",
+  );
+  const out = mkdtempSync(join(tmpdir(), "enid-visual-"));
+  const enid = (...args) =>
+    spawnSync(process.execPath, [fileURLToPath(new URL("../../cli/bin/enid.mjs", import.meta.url)), ...args], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, ENID_URL: base, ENID_TOKEN: minted.token },
+      timeout: 120_000,
+    });
+  const run = enid("preview", proposed.id, "--visual", "--paths", "/,/pricing", "--out", out, "--json");
+  assert.equal(run.status, 0, run.stderr + run.stdout);
+  const report = JSON.parse(run.stdout);
+  assert.deepEqual(
+    report.pages.map((p) => p.path),
+    ["/", "/pricing"],
+  );
+  for (const page of report.pages) {
+    assert.ok(page.changed > 20, `${page.path}: a new background changes most of the page (${page.changed}%)`);
+    assert.deepEqual(page.status, [200, 200]);
+    for (const f of [page.before, page.after, page.diff])
+      assert.ok(existsSync(f) && readFileSync(f).subarray(1, 4).toString() === "PNG", f);
+  }
+  assert.equal(
+    enid("preview", proposed.id, "--visual", "--paths", "/", "--out", out, "--fail-over", "5").status,
+    1,
+    "--fail-over gates on it",
+  );
+  const refused = await fetch(`${base}/_enid/preview?version=${report.version}&path=/`, {
+    headers: { authorization: "Bearer enid_not-a-real-token-at-all-000000000000000000" },
+    redirect: "manual",
+  });
+  assert.equal(refused.status, 401, "a bad token opens no preview");
+  rmSync(out, { recursive: true, force: true });
+  ok(
+    `enid preview --visual: a theme change set, every page shot live and at the preview and diffed (${report.pages.map((p) => `${p.path} ${p.changed}%`).join(", ")})`,
+  );
 
   assert.deepEqual(dialogs, []);
   assert.deepEqual(pageErrors, []);

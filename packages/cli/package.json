@@ -21,7 +21,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "tsx test/files.test.ts && tsx test/main.test.ts && tsx test/generate.test.ts && tsx test/init.test.ts && tsx test/agents-md.test.ts"
+    "test": "tsx test/files.test.ts && tsx test/main.test.ts && tsx test/generate.test.ts && tsx test/init.test.ts && tsx test/agents-md.test.ts && tsx test/png.test.ts"
   },
   "dependencies": {
     "@enidjs/core": "workspace:*",

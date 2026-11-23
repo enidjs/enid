@@ -80,7 +80,7 @@ The site's look comes from one `theme` node, with id `theme`. Its data is `{ "to
 
 - Create it with `createNode` (type `theme`, id `theme`) or change one token with `setField`, for example path `["tokens", "color", "accent"]`. Another theme id, an unknown token, or a value of the wrong type is refused.
 - Text must stay readable: text, secondary text, and accent text each need a contrast of at least 4.5:1 against what they sit on (WCAG 2 AA). The finding gives the ratio and which colour to change.
-- A theme change is design (rung 2): an agent's theme change always waits for approval. Preview it before approving, with `enid preview <change set id>` (see [CLI](cli.md)).
+- A theme change is design (rung 2): an agent's theme change always waits for approval. Before approving, compare every page as it is and as it would be with `enid preview <change set id> --visual` (see [CLI](cli.md)); the change set carries a `visual.review` finding that says so.
 - The site serves the theme and the primitives' styles at `/_enid/theme.css`, from its own origin, and every page links the stylesheet of the version it shows.
 
 ## Composite components

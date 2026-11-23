@@ -389,19 +389,37 @@ export function createEnidSite(config: EnidSiteConfig) {
     }
 
     if (route === "preview") {
-      if (!mayPreview || !(await mayPreview(request))) {
-        return json(403, { error: "Preview needs an authorized session. Sign in with a role that may preview, then open the link again." });
-      }
       const version = VersionId.safeParse(url.searchParams.get("version"));
       const target = normalizePath(url.searchParams.get("path") ?? "/");
-      if (!version.success || !target) return json(400, { error: "Pass ?version=<version id>&path=/<page path>." });
-      let nodes;
-      try {
-        nodes = await (await getStorage()).listNodes(config.projectId, version.data, DRIFT_TYPES);
-      } catch {
-        return json(404, { error: `Version ${version.data} is not in this project.` });
+      let findings;
+      if (request.headers.get("authorization") !== null) {
+        // An operator token in the header (never in the URL; T-07), e.g. from `enid preview --visual`.
+        // Reading a version is graph.read, decided by decide() through the version service.
+        const who = await callerFor(request, true);
+        if ("response" in who) return who.response;
+        if (!who.ref || !config.versions) return json(403, { error: "Preview with a token needs the version service and a valid token." });
+        if (!version.success || !target) return json(400, { error: "Pass ?version=<version id>&path=/<page path>." });
+        try {
+          findings = (await config.versions.check(config.projectId, { version: version.data }, who.ref)).findings;
+        } catch (e) {
+          if (e instanceof PolicyDeniedError) return denied(e, request);
+          return json(404, { error: `Version ${version.data} is not in this project.` });
+        }
+      } else {
+        if (!mayPreview || !(await mayPreview(request))) {
+          return json(403, {
+            error: "Preview needs an authorized session. Sign in with a role that may preview, then open the link again.",
+          });
+        }
+        if (!version.success || !target) return json(400, { error: "Pass ?version=<version id>&path=/<page path>." });
+        let nodes;
+        try {
+          nodes = await (await getStorage()).listNodes(config.projectId, version.data, DRIFT_TYPES);
+        } catch {
+          return json(404, { error: `Version ${version.data} is not in this project.` });
+        }
+        findings = checkAgainstHost(config.registry, nodes, config.provides);
       }
-      const findings = checkAgainstHost(config.registry, nodes, config.provides);
       if (findings.length) {
         return json(409, {
           error: `Version ${version.data} does not validate against this deployment. Deploy a host that provides its components, or preview another version.`,

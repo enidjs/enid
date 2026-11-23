@@ -158,7 +158,17 @@ const parseActorKey = (key: string): ActorRef => {
 const NO_CLASSIFICATION: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
 
 type Validation =
-  { ok: true; classification: Classification; types: Set<NodeType> } | { ok: false; findings: Finding[]; types: Set<NodeType> };
+  | { ok: true; classification: Classification; types: Set<NodeType>; warnings: Finding[] }
+  | { ok: false; findings: Finding[]; types: Set<NodeType> };
+
+/** A change to the theme or a composite changes how pages look (rung 2 and 5; BUILD_PLAN M3-1). */
+const VISUAL_REVIEW: Finding = {
+  level: "warning",
+  step: "quality",
+  code: "visual.review",
+  message:
+    "This changes how pages look. Before approving, compare every page as it is and as it would be: enid preview <change set id> --visual.",
+};
 
 export function changeSetService(deps: ChangeSetServiceDeps) {
   const { storage, changeSets, registry } = deps;
@@ -240,7 +250,8 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       return node?.type === "theme" ? validateTheme(id, node.data) : [];
     });
     if (themeFindings.length) return { ok: false, findings: themeFindings, types };
-    return { ok: true, classification: classify(ops, (id) => graph.get(id)?.type), types };
+    const warnings = types.has("theme") || types.has("component") ? [VISUAL_REVIEW] : [];
+    return { ok: true, classification: classify(ops, (id) => graph.get(id)?.type), types, warnings };
   }
 
   /** decide() for one capability, with the actor's current context. */
@@ -335,12 +346,12 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         ops,
         status,
         classification: stored(c),
-        findings: [],
+        findings: v.warnings,
       });
       await audit(projectId, ctx, by, "change.propose", status === "approved" ? pub : { decision: "require_approval", reason }, {
         changeSetId: id,
       });
-      return { id, status, findings: [], reason };
+      return { id, status, findings: v.warnings, reason };
     },
 
     /** A change set, for anyone who may read the graph. */
