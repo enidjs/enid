@@ -27,6 +27,7 @@ import { z } from "zod";
 import type { ComponentDef, Finding, Id, Instance, NodeType } from "./contracts";
 import { ImageUrl, PlainText, SafeUrl, validateTree, type HostProvides, type Registry, type ScannedNode } from "./components";
 import { buildForms, missingForms } from "./forms";
+import { buildTools, missingTools } from "./tools";
 import { TREE_FIELD, TREE_TYPES } from "./graph";
 import { RichText } from "./richtext";
 
@@ -460,8 +461,9 @@ export function buildComposites(base: Registry, nodes: readonly { id: Id; type: 
 /* ------------------------------------------------------------------------------------------ */
 
 /**
- * Checks a whole version against this host's registry (BUILD_PLAN M2-6, M3-1, M3-2; threat T-33):
- * its composites (as buildComposites), its collections and forms (as buildForms), every page tree
+ * Checks a whole version against this host's registry (BUILD_PLAN M2-6, M3-1, M3-2, M3-4; T-33):
+ * its composites (as buildComposites), its collections and forms (as buildForms), its calculators
+ * with their test vectors (as buildTools), every page tree
  * against the registry plus those composites and the forms it places, and each installed agent
  * against what this host provides. Run before a version is served by
  * this deployment for the first time: rollback, preview, and the deploy check. At most 50
@@ -470,7 +472,8 @@ export function buildComposites(base: Registry, nodes: readonly { id: Id; type: 
 export function checkAgainstHost(registry: Registry, nodes: readonly ScannedNode[], provides: HostProvides = {}): Finding[] {
   const built = buildComposites(registry, nodes);
   const forms = buildForms(nodes);
-  const findings: Finding[] = [...built.findings, ...forms.findings];
+  const tools = buildTools(nodes);
+  const findings: Finding[] = [...built.findings, ...forms.findings, ...tools.findings];
   const agents = new Set(provides.agents ?? []);
   for (const node of [...nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
     if (findings.length >= MAX_FINDINGS) break;
@@ -501,7 +504,11 @@ export function checkAgainstHost(registry: Registry, nodes: readonly ScannedNode
     // Composite trees are checked by buildComposites; page trees against the full registry.
     if (!TREE_TYPES.has(node.type) || node.type === "component") continue;
     const slots = node.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined;
-    for (const f of [...validateTree(built.registry, slots, node.id), ...missingForms(node.id, slots, forms.forms)]) {
+    for (const f of [
+      ...validateTree(built.registry, slots, node.id),
+      ...missingForms(node.id, slots, forms.forms),
+      ...missingTools(node.id, slots, tools.tools),
+    ]) {
       if (findings.length >= MAX_FINDINGS) break;
       findings.push(f);
     }

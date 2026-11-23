@@ -10,3 +10,5 @@ export * from "./conventions";
 export * from "./theme";
 export * from "./composites";
 export * from "./forms";
+export * from "./expr";
+export * from "./tools";

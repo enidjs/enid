@@ -211,6 +211,20 @@ rule(
 rule(".enid-form-hp", "position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden");
 rule(".enid-form-again", "margin:0");
 
+/* calculators (M3-4) */
+rule(".enid-calc", "display:flex;flex-direction:column;gap:calc(var(--enid-space-unit) * 4);max-width:40rem");
+rule(".enid-calc-unavailable", "color:var(--enid-color-text-muted)");
+rule(".enid-calc-affix", "display:flex;align-items:center;gap:calc(var(--enid-space-unit) * 2)");
+rule(".enid-calc-affix .enid-input-control", "flex:1");
+rule(".enid-calc-prefix,.enid-calc-suffix", "color:var(--enid-color-text-muted)");
+rule(".enid-calc-results", "display:flex;flex-direction:column;gap:calc(var(--enid-space-unit) * 2)");
+rule(
+  ".enid-calc-result",
+  "margin:0;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:calc(var(--enid-space-unit) * 2);border-bottom:1px solid var(--enid-color-border);padding-bottom:calc(var(--enid-space-unit) * 2)",
+);
+rule(".enid-calc-value", "font-family:var(--enid-font-heading);font-size:" + size(2) + ";font-variant-numeric:tabular-nums");
+rule(".enid-calc-result .enid-input-help", "flex-basis:100%");
+
 /** The stylesheet for every primitive. It reads only the theme's custom properties. */
 export const BASE_CSS = `${rules.join("\n")}\n`;
 

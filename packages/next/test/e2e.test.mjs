@@ -159,6 +159,21 @@ try {
   assert.equal((await postForm({ kind: "quote" }, {}, "form%3Anope")).status, 404);
   ok("forms: a two-step form posts without JavaScript, branches, keeps a draft by cookie, asks for consent, and refuses cross-site posts");
 
+  /* M3-4: a calculator computes on the server from the query string; no JavaScript. */
+  const loanPage = await (await get("/loan")).text();
+  assert.match(loanPage, /<form [^>]*action="\/loan#enid-calc-tool:loan" method="get"/, "a plain GET form to this page");
+  assert.match(loanPage, /name="tool:loan\.amount"[^>]*value="250000"/);
+  assert.match(loanPage, /Monthly payment<\/span><strong class="enid-calc-value">\$1,580\.17</, "the defaults compute at once");
+  assert.doesNotMatch(loanPage, /Monthly rate/, "hidden steps are not shown");
+  const q = (o) => "/loan?" + new URLSearchParams(Object.entries(o).map(([k, v]) => [`tool:loan.${k}`, v]));
+  assert.match(await (await get(q({ amount: "200,000", rate: "6.5", years: "15" }))).text(), /\$1,742\.21</);
+  const badLoan = await (await get(q({ amount: "<script>alert(1)</script>", rate: "6.5", years: "30" }))).text();
+  assert.match(badLoan, /Enter a number, like 1250 or 1,250\.50\./);
+  assert.doesNotMatch(badLoan, /<script>alert/, "what the visitor typed comes back escaped");
+  assert.doesNotMatch(badLoan, /enid-calc-value/, "no result while an input is wrong");
+  assert.match(await (await get(q({ amount: "500", rate: "6.5", years: "30" }))).text(), /Enter 1,000 or more\./);
+  ok("M3-4: a calculator computes on the server from a plain GET form: defaults at once, results for the query, errors for bad input");
+
   /* M3-3: the submission is stored with its personal fields sealed and its delivery job, delivered after the response. */
   assert.equal((await get("/_enid/api/records?collection=leads")).status, 401, "records need a session");
   assert.equal((await get("/_enid/api/records?collection=leads", { "x-test-user": "viewer" })).status, 403, "a viewer may not read leads");

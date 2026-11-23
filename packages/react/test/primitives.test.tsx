@@ -20,10 +20,11 @@ const test = (name: string, fn: () => void) => {
 const html = (def: ComponentDef<any>, props: Record<string, unknown>, slots: Record<string, unknown> = {}) =>
   renderToStaticMarkup(def.render(def.props.parse(props), slots) as ReactElement);
 
-test("the primitives register as box, button, grid, icon, image, input, link, richtext, stack, text (all @1)", () => {
+test("the primitives register as box, button, calculator, form, grid, icon, image, input, link, richtext, stack, text (all @1)", () => {
   assert.deepEqual(createRegistry(PRIMITIVES).refs(), [
     "box@1",
     "button@1",
+    "calculator@1",
     "form@1",
     "grid@1",
     "icon@1",
@@ -184,6 +185,7 @@ test("the base stylesheet has a rule for every class any primitive emits", () =>
       alt: "",
       doc: { type: "doc", content: [] },
       form: "form:contact",
+      tool: "tool:loan",
     } as Record<string, unknown>;
     const props = Object.fromEntries(Object.entries(base).filter(([k]) => k in shape));
     if (def.id === "icon") props.name = "check";

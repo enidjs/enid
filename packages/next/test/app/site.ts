@@ -281,6 +281,38 @@ const contactForm = {
     successMessage: "Thanks, we got your message.",
   } as unknown as JsonObject,
 };
+/** A loan calculator (M3-4): inputs, hidden steps, a formatted result, and a test vector. */
+const loanTool = {
+  type: "tool" as const,
+  data: {
+    title: "Loan payment",
+    inputs: {
+      amount: { type: "number", label: "Amount", min: 1000, max: 2000000, default: 250000, prefix: "$" },
+      rate: { type: "number", label: "Rate", min: 0.1, max: 20, step: 0.01, default: 6.5, suffix: "%" },
+      years: {
+        type: "enum",
+        label: "Term",
+        options: [
+          { value: "15", label: "15 years" },
+          { value: "30", label: "30 years" },
+        ],
+        default: "30",
+      },
+    },
+    outputs: [
+      { name: "months", label: "Payments", formula: 'if(years == "15", 180, 360)', hidden: true },
+      { name: "r", label: "Monthly rate", formula: "rate / 100 / 12", hidden: true },
+      {
+        name: "payment",
+        label: "Monthly payment",
+        formula: "round(amount * r / (1 - (1 + r) ^ -months), 2)",
+        format: { style: "currency", currency: "USD" },
+      },
+    ],
+    tests: [{ inputs: { amount: 200000, rate: 6.5, years: "30" }, expect: { payment: 1264.14 } }],
+  } as JsonObject,
+};
+const loanPage = { type: "page" as const, data: { title: "Loan", slots: { main: [box("calc", "calculator@1", { tool: "tool:loan" })] } } };
 const contact = { type: "page" as const, data: { title: "Contact", slots: { main: [box("f", "form@1", { form: "form:contact" })] } } };
 
 const about = {
@@ -393,6 +425,9 @@ function seed(): MemoryStore {
       "form:contact": contactForm,
       contact,
       "route:/contact": route("contact"),
+      "tool:loan": loanTool,
+      loan: loanPage,
+      "route:/loan": route("loan"),
       ...xssPages(),
     }),
     changeSetId: null,

@@ -20,6 +20,7 @@ import {
   type RichTextInline,
 } from "@enidjs/core";
 import { form } from "./forms";
+import { calculator } from "./calculators";
 import { ICON_NAMES, ICONS } from "./icons";
 
 const Space = z.enum(["none", "xs", "sm", "md", "lg", "xl"]);
@@ -334,4 +335,17 @@ export const richtext = defineComponent({
 
 /** Every primitive, ready for createRegistry. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each definition has its own prop type
-export const PRIMITIVES: readonly ComponentDef<any>[] = [box, stack, grid, text, image, link, button, input, icon, richtext, form];
+export const PRIMITIVES: readonly ComponentDef<any>[] = [
+  box,
+  stack,
+  grid,
+  text,
+  image,
+  link,
+  button,
+  input,
+  icon,
+  richtext,
+  form,
+  calculator,
+];

@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildComposites, createRegistry, type ComponentDef, type Instance } from "@enidjs/core";
-import { compileTree, icon, ICONS, PRIMITIVES, renderForm, renderPlan } from "../src/index";
+import { compileTree, icon, ICONS, PRIMITIVES, renderCalculator, renderForm, renderPlan } from "../src/index";
 import { OTHER, STRINGS } from "./corpus";
 
 let passed = 0;
@@ -40,6 +40,8 @@ const ATTRIBUTES = new Set([
   // A form step (M3-2).
   ...["method", "action", "id", "for", "value", "checked", "selected", "tabindex", "formnovalidate"],
   ...["role", "aria-hidden", "aria-invalid", "aria-describedby"],
+  // A calculator (M3-4): number bounds.
+  ...["min", "max", "step"],
 ]);
 
 /**
@@ -165,6 +167,7 @@ const BASELINE: Record<string, Record<string, unknown>> = {
   input: { name: "ok", label: "ok" },
   icon: { name: "check", label: "ok" },
   form: { form: "form:contact" },
+  calculator: { tool: "tool:loan" },
   richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
 };
 
@@ -359,6 +362,51 @@ test("forms (M3-2): every payload in every string a form step shows is rendered 
   }
   assert.deepEqual(failures, []);
   console.log(`    ${checked} form views rendered with hostile text in every string, and checked`);
+});
+
+test("calculators (M3-4): every payload in every string a calculator shows is rendered without a script vector", () => {
+  let checked = 0;
+  const failures: string[] = [];
+  for (const payload of STRINGS) {
+    const view = {
+      toolId: "tool:loan",
+      title: payload,
+      description: payload,
+      submitLabel: payload,
+      inputs: [
+        {
+          name: "amount",
+          param: "tool:loan.amount",
+          type: "number" as const,
+          label: payload,
+          help: payload,
+          value: payload,
+          error: payload,
+          min: 0,
+          max: 10,
+          step: 0.5,
+          prefix: payload,
+          suffix: payload,
+        },
+        {
+          name: "term",
+          param: "tool:loan.term",
+          type: "enum" as const,
+          label: payload,
+          value: payload,
+          options: [{ value: "a", label: payload }],
+        },
+        { name: "ok", param: "tool:loan.ok", type: "boolean" as const, label: payload, value: "on", error: payload },
+      ],
+      results: [{ name: "payment", label: payload, help: payload, display: payload }],
+      error: payload,
+    };
+    checked++;
+    const found = vectors(renderToStaticMarkup(createElement("div", null, renderCalculator(view, "/loan") as ReactElement)));
+    if (found.length) failures.push(`${JSON.stringify(payload).slice(0, 60)} -> ${found.join(", ")}`);
+  }
+  assert.deepEqual(failures, []);
+  console.log(`    ${checked} calculator views rendered with hostile text in every string, and checked`);
 });
 
 test("URL props accept no payload that reads as script or another site", () => {

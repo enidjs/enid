@@ -67,12 +67,26 @@ import {
   type StorageAdapter,
   buildComposites,
   FORM_COMPONENT,
+  CALCULATOR_COMPONENT,
+  buildTools,
+  calculatorView,
+  type CompiledTool,
   Id,
   resolveTheme,
   route,
   THEME_NODE_ID,
 } from "@enidjs/core";
-import { compileTree, form as formPrimitive, renderForm, renderPlan, stylesheet, type Plan, type SitePolicy } from "@enidjs/react";
+import {
+  calculator as calculatorPrimitive,
+  compileTree,
+  form as formPrimitive,
+  renderCalculator,
+  renderForm,
+  renderPlan,
+  stylesheet,
+  type Plan,
+  type SitePolicy,
+} from "@enidjs/react";
 import {
   actionRouter,
   ChangeSetError,
@@ -159,8 +173,8 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   const registries = new Map<string, Registry>();
   /** The code's components plus the version's composites (M3-1). Versions never change, so it is cached. */
-  /** The page and version this request renders, for the forms on it (React's per-request cache). */
-  const formRequest = cache(() => ({ path: "/", version: "" }));
+  /** The page, version, and query string this request renders, for its forms and calculators (React's per-request cache). */
+  const formRequest = cache(() => ({ path: "/", version: "", query: new URLSearchParams() }));
   /** A form's draft cookie: one per form, holding only the draft's random id. */
   const draftCookie = (formId: string) => {
     let h = 0x811c9dc5;
@@ -181,12 +195,40 @@ export function createEnidSite(config: EnidSiteConfig) {
     render: (p: { form: string }) => createElement(FormHost, { formId: p.form }),
   } as unknown as ComponentDef<unknown>;
 
+  /** A version's calculators, compiled with their test vectors checked (M3-4). Versions never change, so it is cached. */
+  const toolSets = new Map<string, Map<string, CompiledTool>>();
+  async function toolsFor(version: string): Promise<Map<string, CompiledTool>> {
+    const cached = toolSets.get(version);
+    if (cached) return cached;
+    const tools = buildTools(await (await getStorage()).listNodes(config.projectId, version, ["tool"])).tools;
+    if (toolSets.size >= PLAN_CACHE_LIMIT) toolSets.delete(toolSets.keys().next().value as string);
+    toolSets.set(version, tools);
+    return tools;
+  }
+  /** calculator@1 rendered by this host: computed on the server from the query string, no JavaScript. */
+  async function CalculatorHost({ toolId }: { toolId: string }): Promise<ReactNode> {
+    const req = formRequest();
+    const tool = (await toolsFor(req.version)).get(toolId);
+    if (!tool) return calculatorPrimitive.render({ tool: toolId }, {}) as ReactNode;
+    return renderCalculator(
+      calculatorView(tool, (param) => req.query.get(param) ?? undefined),
+      req.path,
+    ) as ReactNode;
+  }
+  const hostedCalculator = {
+    ...calculatorPrimitive,
+    render: (p: { tool: string }) => createElement(CalculatorHost, { toolId: p.tool }),
+  } as unknown as ComponentDef<unknown>;
+
   async function registryFor(version: string): Promise<Registry> {
     const cached = registries.get(version);
     if (cached) return cached;
     const components = await (await getStorage()).listNodes(config.projectId, version, ["component"]);
     const built = components.length ? buildComposites(config.registry, components).registry : config.registry;
-    const registry: Registry = { get: (ref) => (ref === FORM_COMPONENT ? hostedForm : built.get(ref)), refs: () => built.refs() };
+    const registry: Registry = {
+      get: (ref) => (ref === FORM_COMPONENT ? hostedForm : ref === CALCULATOR_COMPONENT ? hostedCalculator : built.get(ref)),
+      refs: () => built.refs(),
+    };
     if (registries.size >= PLAN_CACHE_LIMIT) registries.delete(registries.keys().next().value as string);
     registries.set(version, registry);
     return registry;
@@ -225,12 +267,25 @@ export function createEnidSite(config: EnidSiteConfig) {
     return page ? { ...page, preview, path } : null;
   }
 
-  async function Page({ params }: { params: Promise<{ slug?: string[] }> }) {
+  async function Page({
+    params,
+    searchParams,
+  }: {
+    params: Promise<{ slug?: string[] }>;
+    searchParams?: Promise<Record<string, string | string[] | undefined>>;
+  }) {
     const page = await load((await params).slug);
     if (!page) notFound();
     const request = formRequest();
     request.path = page.path;
     request.version = page.version;
+    // The query string, for calculators: one value per name (the first), at most 64 names.
+    const query = new URLSearchParams();
+    for (const [k, v] of Object.entries((await searchParams) ?? {}).slice(0, 64)) {
+      const one = Array.isArray(v) ? v[0] : v;
+      if (one !== undefined && k.length <= 200) query.set(k, one);
+    }
+    request.query = query;
     const slots = renderPlan(await planFor(page.version, page.pageId, page.page.slots));
     const names = [
       ...SLOT_ORDER.filter((s) => s in slots),

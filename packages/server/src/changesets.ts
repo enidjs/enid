@@ -45,6 +45,9 @@ import {
   collectionChange,
   formRefs,
   missingForms,
+  buildTools,
+  calculatorRefs,
+  missingTools,
   treeRefs,
   type StoredClassification,
   TREE_FIELD,
@@ -292,6 +295,29 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     }
     for (const [id, slots] of pages) formFindings.push(...missingForms(id, slots, formSet.forms));
     if (formFindings.length) return { ok: false, findings: formFindings.slice(0, 50), types };
+    // Calculators (M3-4; rung 3): every formula checks and every test vector passes before a
+    // calculator can be published, and every page places only calculators that do.
+    const touchedTools = named.filter((id) => graph.get(id)?.type === "tool" || result.graph.get(id)?.type === "tool");
+    if (touchedTools.length || [...pages.values()].some((s) => calculatorRefs(s).length > 0)) {
+      const toolNodes = new Map((await storage.listNodes(projectId, base, ["tool"])).map((n) => [n.id, n]));
+      for (const id of named) {
+        const n = result.graph.get(id);
+        if (n?.type === "tool") toolNodes.set(id, { id, type: n.type, data: n.data });
+        else toolNodes.delete(id);
+      }
+      const toolSet = buildTools([...toolNodes.values()]);
+      const toolFindings = toolSet.findings.filter((f) => f.nodeId !== undefined && touchedTools.includes(f.nodeId));
+      const placing = new Map(pages);
+      if (touchedTools.length) {
+        for (const pg of await storage.listNodes(projectId, base, ["page"])) {
+          if (placing.has(pg.id) || named.includes(pg.id)) continue;
+          const slots = pg.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined;
+          if (calculatorRefs(slots).some((r) => touchedTools.includes(r.toolId))) placing.set(pg.id, slots);
+        }
+      }
+      for (const [id, slots] of placing) toolFindings.push(...missingTools(id, slots, toolSet.tools));
+      if (toolFindings.length) return { ok: false, findings: toolFindings.slice(0, 50), types };
+    }
     // A theme is tokens of closed types with readable text (BUILD_PLAN M3-1; rung 2).
     const themeFindings = named.flatMap((id) => {
       const node = result.graph.get(id);

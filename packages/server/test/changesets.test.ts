@@ -50,6 +50,8 @@ const registry = createRegistry([
     slots: ["content"],
     render: () => null,
   }),
+  // Places a calculator (M3-4), as the host's calculator@1 does.
+  defineComponent({ id: "calculator", version: 1, props: z.object({ tool: z.string() }), render: () => null }),
 ]);
 
 interface World {
@@ -356,6 +358,65 @@ await test("every decision is audited, denials included", async () => {
     ["change.propose:require_approval", "change.approve:deny", "change.approve:allow", "change.publish:allow"],
   );
   assert.ok(w.store.audit.slice(start).every((a) => a.changeSetId === r.id));
+});
+
+await test("calculators (M3-4): a formula that does not check or a failing test vector is refused; pages place only valid calculators", async () => {
+  const w = await world();
+  const tool = (formula: string, expect: number) => ({
+    inputs: {
+      price: { type: "number", label: "Price", min: 0 },
+      qty: { type: "number", label: "Quantity", min: 1, integer: true, default: 1 },
+    },
+    outputs: [{ name: "total", label: "Total", formula, format: { style: "currency", currency: "USD" } }],
+    tests: [{ inputs: { price: 9.99, qty: 3 }, expect: { total: expect } }],
+  });
+  const failing = await propose(w, w.owner, [{ op: "createNode", nodeId: "tool:total", type: "tool", data: tool("price * qty", 30) }]);
+  assert.deepEqual([failing.status, failing.findings.map((f) => f.code)], ["invalid", ["tool.test"]]);
+  assert.match(failing.findings[0]?.message ?? "", /"total" is 29\.97, expected 30/);
+  const typo = await propose(w, w.owner, [{ op: "createNode", nodeId: "tool:total", type: "tool", data: tool("price * qtty", 29.97) }]);
+  assert.match(typo.findings[0]?.message ?? "", /output "total", at character 9 of its formula: Unknown name "qtty"/);
+  const placesMissing = await propose(w, w.owner, [
+    {
+      op: "addInstance",
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 0,
+      instance: { id: "calc", component: "calculator@1", props: { tool: "tool:total" } },
+    },
+  ]);
+  assert.deepEqual([placesMissing.status, placesMissing.findings[0]?.code], ["invalid", "tool.unknown"]);
+
+  const ok = await propose(w, w.editor, [
+    { op: "createNode", nodeId: "tool:total", type: "tool", data: tool("price * qty", 29.97) },
+    {
+      op: "addInstance",
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 0,
+      instance: { id: "calc", component: "calculator@1", props: { tool: "tool:total" } },
+    },
+  ]);
+  assert.equal(ok.status, "awaiting_approval", "a calculator is rung 3: an editor needs an owner or admin to approve");
+  await assert.rejects(
+    propose(w, w.agentL3, [{ op: "createNode", nodeId: "tool:other", type: "tool", data: tool("price", 9.99) }]),
+    /capability_not_granted/,
+    "deny by default",
+  );
+  await w.svc.approve(P, ok.id, w.owner);
+  assert.equal((await w.svc.publish(P, ok.id, "production")).status, "published");
+
+  const broken = await propose(w, w.owner, [
+    { op: "setField", nodeId: "tool:total", path: ["outputs", 0, "formula"], value: "price + qty" },
+  ]);
+  assert.deepEqual([broken.status, broken.findings[0]?.code], ["invalid", "tool.test"], "a change that breaks a vector is refused");
+  const deleted = await propose(w, w.owner, [{ op: "deleteNode", nodeId: "tool:total" }]);
+  assert.deepEqual(
+    [deleted.status, deleted.findings.map((f) => [f.code, f.nodeId, f.instanceId])],
+    ["invalid", [["tool.unknown", "home", "calc"]]],
+    "deleting a calculator a page places is refused, naming the page",
+  );
 });
 
 await test("theme tokens (M3-1): an unreadable or malformed theme is refused; a valid one is rung 2 and waits for approval", async () => {
