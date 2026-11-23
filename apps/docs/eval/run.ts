@@ -2,7 +2,8 @@
  * The docs eval (BUILD_PLAN M2-8; acceptance A2.2): a coding agent given only the bundled docs
  * completes the quickstart in at least 4 of 5 runs.
  *
- *   tsx eval/run.ts                 5 runs with Claude (needs ANTHROPIC_API_KEY or an `ant` profile)
+ *   tsx eval/run.ts                 5 runs with Claude (an `ant auth login` profile, or ANTHROPIC_API_KEY
+ *                                   exported or in apps/docs/.env)
  *   tsx eval/run.ts --runs 1        one run
  *   tsx eval/run.ts --scripted      the scripted stand-in: proves the harness and grading, no model
  *
@@ -11,7 +12,8 @@
  * reads the live site. The report is written to .eval-runs/report-<time>.json. Exit code 0 when
  * the pass rate is at least 80% (4 of 5), 1 otherwise.
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -34,6 +36,22 @@ const maxIterations = Number(o["max-iterations"] ?? 40);
 if (!Number.isInteger(runs) || runs < 1 || !Number.isInteger(maxIterations) || maxIterations < 1) {
   console.error("--runs and --max-iterations take whole numbers from 1.");
   process.exit(2);
+}
+if (!o.scripted) {
+  // Credentials, in the SDK's order: an exported key, else apps/docs/.env (gitignored), else
+  // the `ant auth login` profile (~/.config/anthropic, or ANTHROPIC_CONFIG_DIR / ANTHROPIC_PROFILE).
+  const envFile = fileURLToPath(new URL("../.env", import.meta.url));
+  if (existsSync(envFile) && !process.env.ANTHROPIC_API_KEY) process.loadEnvFile(envFile);
+  // An empty ANTHROPIC_API_KEY= line means "no key", not an empty key that hides the profile.
+  if (!process.env.ANTHROPIC_API_KEY?.trim()) delete process.env.ANTHROPIC_API_KEY;
+  const configDir = process.env.ANTHROPIC_CONFIG_DIR ?? join(homedir(), ".config", "anthropic");
+  const hasProfile = Boolean(process.env.ANTHROPIC_PROFILE) || existsSync(join(configDir, "active_config"));
+  if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN && !hasProfile) {
+    console.error(
+      "No Claude credentials. Run `ant auth login`, or put ANTHROPIC_API_KEY=<your key> in apps/docs/.env (gitignored) or export it, then run this again. --scripted needs none.",
+    );
+    process.exit(2);
+  }
 }
 
 const task = (base: string) => `You are working in a Next.js app that uses Enid. Its dev server is running at ${base}.
