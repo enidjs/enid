@@ -370,4 +370,76 @@ await test("theme tokens (M3-1): an unreadable or malformed theme is refused; a 
   assert.deepEqual(live(w, "theme"), { tokens: { color: { accent: "#047857" } } }, "nothing refused or waiting reached the live theme");
 });
 
+await test("composites (M3-1): a page can use one; a change that would break a page using it is refused; an agent's always waits", async () => {
+  const w = await world();
+  const banner = (props: Record<string, unknown>, label: unknown = { $prop: "headline" }) => ({
+    name: "site.banner",
+    version: 1,
+    props,
+    slots: { root: [{ id: "b", component: "core.box@1", props: { label, tone: "warm" } }] },
+  });
+  const created = await propose(w, w.owner, [
+    { op: "createNode", nodeId: "component:banner", type: "component", data: banner({ headline: { type: "text", max: 80 } }) },
+    {
+      op: "addInstance",
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 0,
+      instance: { id: "top", component: "site.banner@1", props: { headline: "Sale" } },
+    },
+  ]);
+  assert.equal(created.status, "approved", JSON.stringify(created.findings));
+  assert.equal((await w.svc.publish(P, created.id, "production")).status, "published");
+
+  // Removing the prop the page sets would leave the page with an unknown prop: refused, naming the page.
+  const breaking = await propose(w, w.owner, [
+    { op: "setField", nodeId: "component:banner", path: ["props"], value: { title: { type: "text", max: 80 } } },
+  ]);
+  assert.equal(breaking.status, "invalid");
+  assert.deepEqual(
+    breaking.findings.map((f) => [f.nodeId, f.code]),
+    [
+      ["component:banner", "composite.binding"],
+      ["home", "component.unknown"],
+    ],
+    "the composite no longer holds together, so the page using it fails too",
+  );
+  // A rename that leaves the composite valid still breaks the page that sets the old prop.
+  const renamed = await propose(w, w.owner, [
+    { op: "setField", nodeId: "component:banner", path: ["props"], value: { title: { type: "text", max: 80 } } },
+    { op: "setProp", nodeId: "component:banner", instanceId: "b", prop: "label", value: { $prop: "title" } },
+  ]);
+  assert.equal(renamed.status, "invalid");
+  assert.deepEqual(
+    renamed.findings.map((f) => [f.nodeId, f.code]).sort(),
+    [
+      ["home", "prop.invalid"],
+      ["home", "prop.unknown"],
+    ],
+    "the untouched page is re-checked against the changed composite",
+  );
+
+  // A page cannot use a composite that does not exist, or set a prop it does not declare.
+  const unknown = await propose(w, w.owner, [
+    {
+      op: "addInstance",
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 0,
+      instance: { id: "x", component: "site.nope@1", props: {} },
+    },
+  ]);
+  assert.deepEqual([unknown.status, unknown.findings[0]?.code], ["invalid", "component.unknown"]);
+
+  // A composite is rung 5: an agent's change to one always waits for approval.
+  w.dir.add({ type: "agent", id: "core.design" }, { granted: ["components.write", "publish"], autonomy: "L3" });
+  const byAgent = await propose(w, { type: "agent", id: "core.design" }, [
+    { op: "setField", nodeId: "component:banner", path: ["description"], value: "The top banner" },
+  ]);
+  assert.equal(byAgent.status, "awaiting_approval");
+  assert.equal((live(w, "component:banner") as { description?: string }).description, undefined, "nothing waiting reached the live graph");
+});
+
 console.log(`\n${passed} tests passed`);

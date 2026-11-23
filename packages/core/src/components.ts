@@ -13,7 +13,7 @@
  */
 import { z } from "zod";
 import type { ComponentDef, Finding, Id, Instance, NodeType } from "./contracts";
-import { TREE_FIELD, TREE_TYPES, type JsonObject } from "./graph";
+import { TREE_TYPES, type JsonObject } from "./graph";
 
 /* ------------------------------------------------------------------------------------------ */
 /* Prop types                                                                                 */
@@ -234,47 +234,5 @@ export interface ScannedNode {
   data: JsonObject;
 }
 
-/**
- * Checks every component tree in a version (every page and composite component node) against
- * this host's registry: each referenced component exists here, and its props and slots still
- * validate. Installed agent nodes must name an agent this host provides. Run before a version is served by this deployment for the first time: rollback,
- * preview, and the deploy check. At most 50 findings.
- */
-export function checkAgainstHost(registry: Registry, nodes: readonly ScannedNode[], provides: HostProvides = {}): Finding[] {
-  const findings: Finding[] = [];
-  const agents = new Set(provides.agents ?? []);
-  for (const node of [...nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
-    if (node.type === "agent") {
-      // An installed agent names the agent it runs; this deployment must provide that exact one.
-      const ref = node.data.agent;
-      if (findings.length >= MAX_FINDINGS) return findings;
-      if (typeof ref !== "string") {
-        findings.push({
-          level: "error",
-          step: "structural",
-          code: "agent.invalid",
-          nodeId: node.id,
-          message: `Agent node "${node.id}" must name its agent as "agent": "<id>@<version>".`,
-        });
-      } else if (!agents.has(ref)) {
-        const id = ref.split("@")[0] ?? "";
-        const known = [...agents].filter((a) => a.startsWith(`${id}@`));
-        findings.push({
-          level: "error",
-          step: "structural",
-          code: "agent.unknown",
-          nodeId: node.id,
-          message: `Agent node "${node.id}" runs "${ref}", which this deployment does not provide. ${known.length ? `It provides ${known.join(", ")}; update the install.` : "Deploy code with agents/<name>/agent.ts for it, or uninstall it."}`,
-        });
-      }
-      continue;
-    }
-    if (!TREE_TYPES.has(node.type)) continue;
-    const slots = node.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined;
-    for (const f of validateTree(registry, slots, node.id)) {
-      if (findings.length >= MAX_FINDINGS) return findings;
-      findings.push(f);
-    }
-  }
-  return findings;
-}
+// checkAgainstHost, the whole-version drift check, is in composites.ts: it builds the version's
+// composites first, then checks every page tree against them and this registry.

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createRegistry, type Instance } from "@enidjs/core";
+import { buildComposites, createRegistry, OUTLET, type Instance } from "@enidjs/core";
 import {
   compileTree,
   contentSecurityPolicy,
@@ -172,6 +172,108 @@ test("nothing can inject a directive into the header", () => {
   for (const path of ["https://evil.example/r", "/r; script-src *", "/r r"]) {
     assert.throws(() => contentSecurityPolicy({ nonce, reportPath: path }), CspError, path);
   }
+});
+
+/* ---------------- composites (M3-1) ---------------- */
+
+const card = {
+  id: "component:card",
+  type: "component" as const,
+  data: {
+    name: "site.card",
+    version: 1,
+    props: {
+      title: { type: "text", max: 120 },
+      level: { type: "enum", options: ["h2", "h3"], default: "h2" },
+      pic: { type: "image" },
+    },
+    accepts: ["children"],
+    slots: {
+      root: [
+        i(
+          "frame",
+          "box@1",
+          { padding: "md", border: true },
+          {
+            children: [
+              i("heading", "text@1", { text: { $prop: "title" }, as: { $prop: "level" } }),
+              i("photo", "image@1", { src: { $prop: "pic" }, alt: "" }),
+              i("body", OUTLET, { slot: "children" }),
+            ],
+          },
+        ),
+      ],
+    },
+  },
+};
+const deck = {
+  id: "component:deck",
+  type: "component" as const,
+  data: {
+    name: "site.deck",
+    version: 1,
+    props: { first: { type: "text", max: 100 } },
+    slots: {
+      root: [i("grid", "grid@1", { columns: 2 }, { children: [i("one", "site.card@1", { title: { $prop: "first" }, pic: "/deck.jpg" })] })],
+    },
+  },
+};
+const withCards = buildComposites(registry, [card, deck]);
+const cmarkup = (slots: Record<string, Instance[]>) =>
+  renderToStaticMarkup(createElement("div", null, renderTree(withCards.registry, slots, policy).main ?? null));
+
+test("a composite renders as its tree: bindings filled, defaults applied, outlets replaced by the page's children", () => {
+  assert.deepEqual(withCards.findings, []);
+  const html = cmarkup({
+    main: [i("c1", "site.card@1", { title: "Plans", pic: "/p.jpg" }, { children: [i("t", "text@1", { text: "From the page" })] })],
+  });
+  assert.equal(
+    html,
+    '<div><div class="enid-box enid-padding-md enid-border"><h2 class="enid-text">Plans</h2><img src="/p.jpg" alt="" loading="lazy" decoding="async" class="enid-image"/><p class="enid-text">From the page</p></div></div>',
+  );
+  assert.match(cmarkup({ main: [i("c1", "site.card@1", { title: "x", level: "h3", pic: "/p.jpg" })] }), /<h3 class="enid-text">x<\/h3>/);
+});
+
+test("composites nest, and inner ids are namespaced under the instance so keys stay unique", () => {
+  const compiled = compileTree(
+    withCards.registry,
+    { main: [i("d", "site.deck@1", { first: "One" }), i("e", "site.deck@1", { first: "Two" })] },
+    policy,
+  );
+  assert.ok(compiled.ok);
+  const ids: string[] = [];
+  const walk = (nodes: readonly { id: string; slots: Readonly<Record<string, readonly unknown[]>> }[]) => {
+    for (const n of nodes) {
+      ids.push(n.id);
+      for (const list of Object.values(n.slots)) walk(list as never);
+    }
+  };
+  walk(compiled.plan.main as never);
+  assert.ok(ids.includes("d/grid") && ids.includes("d/one/frame") && ids.includes("e/one/heading"), ids.join(" "));
+  assert.equal(new Set(ids).size, ids.length, "every id is unique");
+});
+
+test("a composite cannot render what its parts refuse: image hosts are checked inside it", () => {
+  const off = compileTree(
+    withCards.registry,
+    { main: [i("c1", "site.card@1", { title: "x", pic: "https://evil.example/p.jpg" })] },
+    policy,
+  );
+  assert.ok(!off.ok && off.findings[0]?.code === "url.host" && off.findings[0]?.instanceId === "c1/photo");
+  const ok = compileTree(
+    withCards.registry,
+    { main: [i("c1", "site.card@1", { title: "x", pic: "https://cdn.example.com/p.jpg" })] },
+    policy,
+  );
+  assert.ok(ok.ok);
+});
+
+test("a composite left out of the registry is an unknown component: refused, nothing rendered", () => {
+  const broken = buildComposites(registry, [{ ...card, data: { ...card.data, props: {} } }]);
+  assert.ok(broken.findings.length > 0);
+  const r = compileTree(broken.registry, { main: [i("c1", "site.card@1", { title: "x", pic: "/p.jpg" })] }, policy);
+  assert.ok(!r.ok && r.findings[0]?.code === "component.unknown");
+  assert.throws(() => renderTree(broken.registry, { main: [i("c1", "site.card@1", { title: "x", pic: "/p.jpg" })] }, policy), RenderError);
 });
 
 console.log(`\n${passed} tests passed`);

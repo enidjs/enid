@@ -4,16 +4,8 @@
  */
 import assert from "node:assert/strict";
 import { z } from "zod";
-import {
-  checkAgainstHost,
-  createRegistry,
-  hostManifest,
-  ImageUrl,
-  RegistryError,
-  SafeUrl,
-  unsafeUrlReason,
-  validateTree,
-} from "./components";
+import { createRegistry, hostManifest, ImageUrl, RegistryError, SafeUrl, unsafeUrlReason, validateTree } from "./components";
+import { checkAgainstHost } from "./composites";
 import { defineComponent, type Instance } from "./contracts";
 
 let passed = 0;
@@ -191,19 +183,23 @@ test("a version that references a component this host lacks fails the whole-vers
   const nodes = [
     page("home", [inst("c1", "marketing.card@1", { title: "Hi" })]),
     page("about", [inst("c2", "marketing.card@2", { title: "x" }, { body: [inst("gone", "marketing.carousel@1")] })]),
-    { id: "lib.hero", type: "component" as const, data: { slots: { root: [inst("old", "marketing.card@3", { title: "x" })] } } as never },
+    {
+      id: "lib.hero",
+      type: "component" as const,
+      data: { name: "lib.hero", version: 1, props: {}, slots: { root: [inst("old", "marketing.card@3", { title: "x" })] } } as never,
+    },
     { id: "route:/", type: "route" as const, data: { page: "home", slots: { main: [inst("ignored", "nope@1")] } } as never },
   ];
   const findings = checkAgainstHost(registry, nodes);
   assert.deepEqual(
     findings.map((f) => [f.nodeId, f.instanceId, f.code]),
     [
-      ["about", "gone", "component.unknown"],
       ["lib.hero", "old", "component.unknown"],
+      ["about", "gone", "component.unknown"],
     ],
-    "every page and composite component is checked, nested instances too; other node types are not trees",
+    "every composite and page is checked (composites first), nested instances too; other node types are not trees",
   );
-  assert.match(findings[1]?.message ?? "", /Use marketing\.card@1 or marketing\.card@2/);
+  assert.match(findings[0]?.message ?? "", /^In composite lib\.hero@1: .*Use marketing\.card@1 or marketing\.card@2/);
   assert.deepEqual(checkAgainstHost(registry, nodes.slice(0, 1)), []);
   assert.deepEqual(checkAgainstHost(registry, []), []);
 });

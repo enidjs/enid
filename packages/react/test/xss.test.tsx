@@ -12,8 +12,8 @@
 import assert from "node:assert/strict";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ComponentDef } from "@enidjs/core";
-import { icon, ICONS, PRIMITIVES } from "../src/index";
+import { buildComposites, createRegistry, type ComponentDef, type Instance } from "@enidjs/core";
+import { compileTree, icon, ICONS, PRIMITIVES, renderPlan } from "../src/index";
 import { OTHER, STRINGS } from "./corpus";
 
 let passed = 0;
@@ -198,6 +198,95 @@ test("hostile text in a slot stays text", () => {
       assert.deepEqual(vectors(html), [], `${def.id} children: ${payload.slice(0, 40)}`);
     }
   }
+});
+
+test("composites (M3-1): every payload in every prop of a composite is refused or rendered without a script vector", () => {
+  // One composite with every prop type, bound into primitives, rendered through the composite path.
+  const tree: Instance[] = [
+    {
+      id: "frame",
+      component: "box@1",
+      props: { background: { $prop: "tone" } },
+      slots: {
+        children: [
+          { id: "h", component: "text@1", props: { text: { $prop: "title" }, as: "h2" } },
+          { id: "go", component: "link@1", props: { href: { $prop: "href" }, text: { $prop: "label" } } },
+          { id: "cta", component: "button@1", props: { label: { $prop: "label" }, href: { $prop: "href" } } },
+          { id: "pic", component: "image@1", props: { src: { $prop: "pic" }, alt: { $prop: "label" } } },
+          { id: "mark", component: "icon@1", props: { name: "check", label: { $prop: "label" } } },
+          { id: "doc", component: "richtext@1", props: { doc: { $prop: "doc" } } },
+        ],
+      },
+    },
+  ];
+  const built = buildComposites(createRegistry(PRIMITIVES), [
+    {
+      id: "component:everything",
+      type: "component",
+      data: {
+        name: "xss.everything",
+        version: 1,
+        props: {
+          title: { type: "text", max: 10_000 },
+          label: { type: "text", max: 200 },
+          href: { type: "url" },
+          pic: { type: "image" },
+          tone: { type: "enum", options: ["none", "surface", "muted", "accent"] },
+          doc: { type: "richtext" },
+        },
+        slots: { root: tree },
+      },
+    },
+  ]);
+  assert.deepEqual(built.findings, [], "the composite is valid");
+  const baseline: Record<string, unknown> = {
+    title: "ok",
+    label: "ok",
+    href: "/ok",
+    pic: "/a.jpg",
+    tone: "none",
+    doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] },
+  };
+  let refused = 0;
+  let rendered = 0;
+  const failures: string[] = [];
+  for (const prop of Object.keys(baseline)) {
+    for (const payload of [...STRINGS, ...OTHER]) {
+      const compiled = compileTree(
+        built.registry,
+        { main: [{ id: "x", component: "xss.everything@1", props: { ...baseline, [prop]: payload } }] },
+        { imageHosts: [] },
+      );
+      if (!compiled.ok) {
+        refused++;
+        continue;
+      }
+      rendered++;
+      const html = renderToStaticMarkup(createElement("div", null, renderPlan(compiled.plan).main as ReactElement));
+      const found = vectors(html);
+      if (found.length) failures.push(`xss.everything.${prop} = ${JSON.stringify(payload).slice(0, 60)} -> ${found.join(", ")}`);
+    }
+  }
+  assert.deepEqual(failures, []);
+  assert.ok(refused > 0 && rendered > 0, `both paths exercised: ${refused} refused, ${rendered} rendered`);
+  console.log(`    ${refused} refused by the composite's schema, ${rendered} rendered through the composite and checked`);
+
+  // A binding cannot reach an attribute a primitive does not declare.
+  const sneaky = buildComposites(createRegistry(PRIMITIVES), [
+    {
+      id: "component:sneaky",
+      type: "component",
+      data: {
+        name: "xss.sneaky",
+        version: 1,
+        props: { x: { type: "text", max: 50 } },
+        slots: {
+          root: [{ id: "t", component: "text@1", props: { text: "ok", onClick: { $prop: "x" }, dangerouslySetInnerHTML: { $prop: "x" } } }],
+        },
+      },
+    },
+  ]);
+  assert.ok(sneaky.findings.length > 0 && sneaky.registry.get("xss.sneaky@1") === undefined, "unknown props on its parts are refused");
 });
 
 test("URL props accept no payload that reads as script or another site", () => {

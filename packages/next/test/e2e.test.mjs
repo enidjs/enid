@@ -77,6 +77,12 @@ try {
   assert.equal((await get("/does-not-exist")).status, 404);
   ok("a second page renders rich text as text; a trailing slash redirects; an unknown path is a 404");
 
+  assert.match(
+    await (await get("/about")).text(),
+    /<div class="enid-box enid-padding-md enid-background-muted"><h2 class="enid-text">Who we are<\/h2><p class="enid-text">A small team\.<\/p><\/div>/,
+  );
+  ok("a composite from the published version renders as its tree: bindings, defaults, and the page's children in its outlet");
+
   const health = await get("/_enid/health");
   assert.deepEqual(await health.json(), { ok: true });
   assert.equal(health.headers.get("cache-control"), "no-store");

@@ -83,6 +83,59 @@ The site's look comes from one `theme` node, with id `theme`. Its data is `{ "to
 - A theme change is design (rung 2): an agent's theme change always waits for approval. Preview it before approving, with `enid preview <change set id>` (see [CLI](cli.md)).
 - The site serves the theme and the primitives' styles at `/_enid/theme.css`, from its own origin, and every page links the stylesheet of the version it shows.
 
+## Composite components
+
+A composite is a component made of other components, stored as data in a `component` node, so it can be created and changed through change sets with no deploy. Pages use it like any other component, as `"name@version"`.
+
+```json
+{
+  "name": "site.callout",
+  "version": 1,
+  "description": "A shaded box with a heading",
+  "props": {
+    "title": { "type": "text", "max": 80 },
+    "tone": { "type": "enum", "options": ["surface", "muted"], "default": "muted" }
+  },
+  "accepts": ["children"],
+  "slots": {
+    "root": [
+      {
+        "id": "frame",
+        "component": "box@1",
+        "props": { "background": { "$prop": "tone" }, "padding": "md" },
+        "slots": {
+          "children": [
+            { "id": "heading", "component": "text@1", "props": { "text": { "$prop": "title" }, "as": "h2" } },
+            { "id": "rest", "component": "outlet@1", "props": { "slot": "children" } }
+          ]
+        }
+      }
+    ]
+  }
+}
+```
+
+A page then uses it as `{ "id": "c1", "component": "site.callout@1", "props": { "title": "Who we are" }, "slots": { "children": [ ... ] } }`.
+
+- `name`: lowercase letters, digits, dots, and dashes; it may not be the name of a coded component. `version`: a whole number from 1. Each name and version is defined once.
+- `props`: up to 32. Each has a `type`, and may be `optional` or have a `default`:
+
+| Type | Fields | Values |
+|---|---|---|
+| `text` | `max` (1 to 10,000; default 500) | Plain text |
+| `url` | | A safe URL, as for `link@1` |
+| `image` | | An image URL, as for `image@1` |
+| `enum` | `options` (lowercase words) | One of the options |
+| `boolean` | | true or false |
+| `number` | `min`, `max`, `integer` | A number in range |
+| `richtext` | | A rich-text document |
+
+- In the tree, `{ "$prop": "title" }` as a prop value fills that prop from the composite's own props. A binding must fit what it fills: every value the composite's prop allows must be valid there. Text up to 500 characters cannot fill a prop that takes 200, an optional prop can only fill an optional one, and a `url` cannot fill an image. The finding says which value is refused.
+- `accepts` lists the slots a page may fill. `outlet@1` with `{ "slot": "children" }` marks where that slot's children go. An outlet has no children of its own, and only composites can use it.
+- A composite may use other composites, up to 8 deep, but never itself, directly or through others.
+- The tree is in the node's `slots.root`. Change it with the instance operations (`addInstance`, `setProp`, and the rest) on the component node, and its other fields with `setField`.
+- A composite is rung 5: an agent's change to one always waits for approval. A change to a composite is checked against every page and composite that uses it, so it cannot break a page that is already live.
+
 ## Your own components
 
 Put each in `components/` (subfolders are fine; files starting with `_` or `.` and `*.test.*` files are skipped):

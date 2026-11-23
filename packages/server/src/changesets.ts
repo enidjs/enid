@@ -38,6 +38,9 @@ import {
   type PolicyDecision,
   type Registry,
   type StorageAdapter,
+  type GraphScanner,
+  buildComposites,
+  treeRefs,
   type StoredClassification,
   TREE_FIELD,
   TREE_TYPES,
@@ -93,7 +96,8 @@ export type PublishResult =
   | { status: "approved"; busy: true };
 
 export interface ChangeSetServiceDeps {
-  storage: StorageAdapter;
+  /** Versions and nodes; listNodes reads the version's composites and, when one changes, its pages. */
+  storage: StorageAdapter & GraphScanner;
   changeSets: ChangeSetStore;
   policy: PolicyContextProvider;
   /** The freeze switch, read on every decision. */
@@ -177,13 +181,59 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     for (const op of ops) if (op.op === "createNode") types.add(op.type);
     const result = applyOperations(graph as Graph, ops);
     if (!result.ok) return { ok: false, findings: [result.finding], types };
+    // Composites (M3-1): trees are checked against the code plus every composite in the result.
+    const components = new Map((await storage.listNodes(projectId, base, ["component"])).map((n) => [n.id, n]));
+    for (const id of named) {
+      const n = result.graph.get(id);
+      if (n?.type === "component") components.set(id, { id, type: n.type, data: n.data });
+      else components.delete(id);
+    }
+    const built = buildComposites(registry, [...components.values()]);
+    const versionRegistry = built.registry;
+
+    // A changed composite re-checks every composite that uses it and every page that uses those.
+    const affectedRefs = new Set<string>();
+    const affected = new Set<Id>();
+    for (const id of named) {
+      const before = graph.get(id);
+      if (before?.type === "component") {
+        affected.add(id);
+        const d = before.data as { name?: unknown; version?: unknown };
+        if (typeof d.name === "string" && typeof d.version === "number") affectedRefs.add(`${d.name}@${d.version}`);
+      }
+      if (components.has(id)) affected.add(id);
+      const after = built.refOf.get(id);
+      if (after) affectedRefs.add(after);
+    }
+    for (let grew = affectedRefs.size > 0; grew;) {
+      grew = false;
+      for (const [id, used] of built.uses) {
+        if (affected.has(id) || ![...used].some((r) => affectedRefs.has(r))) continue;
+        affected.add(id);
+        const ref = built.refOf.get(id);
+        if (ref) affectedRefs.add(ref);
+        grew = true;
+      }
+    }
+    const compositeFindings = built.findings.filter((f) => f.nodeId !== undefined && affected.has(f.nodeId));
+
     // An unknown component, prop, or slot is rejected here, never at render time (SPEC §7).
-    const treeFindings = named.flatMap((id) => {
+    const pages = new Map<Id, Record<string, Instance[]> | undefined>();
+    for (const id of named) {
       const node = result.graph.get(id);
-      if (!node || !TREE_TYPES.has(node.type)) return [];
-      return validateTree(registry, node.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined, id);
-    });
-    if (treeFindings.length) return { ok: false, findings: treeFindings, types };
+      if (node && TREE_TYPES.has(node.type) && node.type !== "component")
+        pages.set(id, node.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined);
+    }
+    if (affectedRefs.size) {
+      for (const p of await storage.listNodes(projectId, base, ["page"])) {
+        if (pages.has(p.id) || named.includes(p.id)) continue;
+        const slots = p.data[TREE_FIELD] as unknown as Record<string, Instance[]> | undefined;
+        if ([...treeRefs(slots)].some((r) => affectedRefs.has(r))) pages.set(p.id, slots);
+      }
+    }
+    const treeFindings = [...pages].flatMap(([id, slots]) => validateTree(versionRegistry, slots, id));
+    if (compositeFindings.length || treeFindings.length)
+      return { ok: false, findings: [...compositeFindings, ...treeFindings].slice(0, 50), types };
     // A theme is tokens of closed types with readable text (BUILD_PLAN M3-1; rung 2).
     const themeFindings = named.flatMap((id) => {
       const node = result.graph.get(id);

@@ -64,6 +64,7 @@ import {
   type HostProvides,
   type Registry,
   type StorageAdapter,
+  buildComposites,
   resolveTheme,
   route,
   THEME_NODE_ID,
@@ -141,11 +142,23 @@ export function createEnidSite(config: EnidSiteConfig) {
   const getStorage = async () => (typeof config.storage === "function" ? await config.storage() : config.storage);
   const plans = new Map<string, Plan>();
 
-  function planFor(version: string, pageId: string, slots: Parameters<typeof compileTree>[1]): Plan {
+  const registries = new Map<string, Registry>();
+  /** The code's components plus the version's composites (M3-1). Versions never change, so it is cached. */
+  async function registryFor(version: string): Promise<Registry> {
+    const cached = registries.get(version);
+    if (cached) return cached;
+    const components = await (await getStorage()).listNodes(config.projectId, version, ["component"]);
+    const registry = components.length ? buildComposites(config.registry, components).registry : config.registry;
+    if (registries.size >= PLAN_CACHE_LIMIT) registries.delete(registries.keys().next().value as string);
+    registries.set(version, registry);
+    return registry;
+  }
+
+  async function planFor(version: string, pageId: string, slots: Parameters<typeof compileTree>[1]): Promise<Plan> {
     const key = `${version}:${pageId}`;
     const cached = plans.get(key);
     if (cached) return cached;
-    const compiled = compileTree(config.registry, slots, config.policy, pageId);
+    const compiled = compileTree(await registryFor(version), slots, config.policy, pageId);
     if (!compiled.ok) {
       // Validation at proposal should make this unreachable; refuse rather than render part of a page.
       throw new Error(`Page ${pageId} in version ${version} did not validate: ${compiled.findings[0]?.message ?? "unknown"}`);
@@ -177,7 +190,7 @@ export function createEnidSite(config: EnidSiteConfig) {
   async function Page({ params }: { params: Promise<{ slug?: string[] }> }) {
     const page = await load((await params).slug);
     if (!page) notFound();
-    const slots = renderPlan(planFor(page.version, page.pageId, page.page.slots));
+    const slots = renderPlan(await planFor(page.version, page.pageId, page.page.slots));
     const names = [
       ...SLOT_ORDER.filter((s) => s in slots),
       ...Object.keys(slots)

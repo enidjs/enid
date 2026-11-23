@@ -83,6 +83,32 @@ const pricing = {
   },
 };
 const route = (page: string) => ({ type: "route" as const, data: { page } });
+
+/** A composite (M3-1): a box with a heading bound to "title" and an outlet for the caller's children. */
+const callout = {
+  type: "component" as const,
+  data: {
+    name: "site.callout",
+    version: 1,
+    props: { title: { type: "text", max: 80 }, tone: { type: "enum", options: ["surface", "muted"], default: "muted" } },
+    accepts: ["children"],
+    slots: {
+      root: [
+        box("frame", "box@1", { background: { $prop: "tone" }, padding: "md" }, [
+          box("heading", "text@1", { text: { $prop: "title" }, as: "h2" }),
+          box("rest", "outlet@1", { slot: "children" }),
+        ]),
+      ],
+    },
+  },
+};
+const about = {
+  type: "page" as const,
+  data: {
+    title: "About",
+    slots: { main: [box("c1", "site.callout@1", { title: "Who we are" }, [box("p", "text@1", { text: "A small team." })])] },
+  },
+};
 type SeedNode = { type: "page" | "route"; data: JsonObject };
 
 /* ---------------- the XSS pages ---------------- */
@@ -177,6 +203,9 @@ function seed(): MemoryStore {
       "route:/": route("home"),
       "route:/pricing": route("pricing"),
       theme: { type: "theme", data: { tokens: { color: { accent: "#047857" } } } },
+      "component:callout": callout,
+      about,
+      "route:/about": route("about"),
       ...xssPages(),
     }),
     changeSetId: null,

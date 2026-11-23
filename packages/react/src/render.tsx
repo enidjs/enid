@@ -7,10 +7,28 @@
  * so defaults are applied and nothing unparsed reaches a component. Image URL props must be a
  * same-site path or on the site's image hosts (the same list the Content-Security-Policy uses).
  *
+ * Composites (M3-1) are expanded here, before anything renders: the composite's tree with each
+ * binding filled from the instance's parsed props, each outlet replaced by the instance's
+ * children for that slot, and inner ids namespaced under the instance id. The expanded instances
+ * are then compiled like any others, props re-validated and image hosts checked, so a composite
+ * can never render something its parts would refuse.
+ *
  * A plan depends only on the tree, so a host compiles it once per version and reuses it.
  */
 import { createElement, Fragment, type ReactNode } from "react";
-import { imageHostReason, urlKindOf, validateTree, type ComponentDef, type Finding, type Instance, type Registry } from "@enidjs/core";
+import {
+  bindProps,
+  imageHostReason,
+  isComposite,
+  OUTLET,
+  urlKindOf,
+  validateTree,
+  type ComponentDef,
+  type CompositeDef,
+  type Finding,
+  type Instance,
+  type Registry,
+} from "@enidjs/core";
 import type { z } from "zod";
 
 export interface SitePolicy {
@@ -47,34 +65,60 @@ export function compileTree(
   if (findings.length) return { ok: false, findings };
 
   const urlFindings: Finding[] = [];
-  const compile = (inst: Instance): PlanNode => {
+  const finding = (code: string, message: string, instanceId: string) => {
+    const f: Finding = { level: "error", step: "structural", code, message, instanceId };
+    if (nodeId !== undefined) f.nodeId = nodeId;
+    urlFindings.push(f);
+  };
+
+  /** A composite instance as the instances it stands for. */
+  const expand = (inst: Instance, def: CompositeDef): Instance[] => {
+    const parsed = (def.props as unknown as ObjectSchema).strict().safeParse(inst.props);
+    const values = (parsed.success ? parsed.data : {}) as Record<string, unknown>;
+    const visit = (list: readonly Instance[]): Instance[] =>
+      list.flatMap((child) => {
+        if (child.component === OUTLET) return [...(inst.slots?.[String(child.props.slot)] ?? [])];
+        const out: Instance = { id: `${inst.id}/${child.id}`, component: child.component, props: bindProps(child.props, values) };
+        if (child.slots) out.slots = Object.fromEntries(Object.entries(child.slots).map(([s, l]) => [s, visit(l)]));
+        return [out];
+      });
+    return visit(def.composite.tree);
+  };
+
+  const compile = (inst: Instance, depth = 0): PlanNode[] => {
     const def = registry.get(inst.component);
-    if (!def) throw new Error(`unreachable: ${inst.component} passed validation`);
+    if (!def) {
+      finding("component.unknown", `Instance "${inst.id}" uses component "${inst.component}", which is not registered.`, inst.id);
+      return [];
+    }
+    if (isComposite(def)) {
+      if (depth > 32) {
+        finding("composite.depth", `Instance "${inst.id}" (${inst.component}) nests composites too deeply to render.`, inst.id);
+        return [];
+      }
+      return expand(inst, def).flatMap((i) => compile(i, depth + 1));
+    }
     const schema = def.props as unknown as ObjectSchema;
-    const props = schema.strict().parse(inst.props) as Record<string, unknown>;
+    const parsed = schema.strict().safeParse(inst.props);
+    if (!parsed.success) {
+      // Only reachable through a composite: a page's own instances passed validateTree above.
+      finding("prop.invalid", `Instance "${inst.id}" (${inst.component}): ${parsed.error.issues[0]?.message ?? "invalid props"}`, inst.id);
+      return [];
+    }
+    const props = parsed.data as Record<string, unknown>;
     for (const [key, field] of Object.entries(schema.shape)) {
       const value = props[key];
       if (typeof value !== "string" || urlKindOf(field) !== "image") continue;
       const reason = imageHostReason(value, policy.imageHosts);
-      if (reason) {
-        const f: Finding = {
-          level: "error",
-          step: "structural",
-          code: "url.host",
-          message: `Instance "${inst.id}" (${inst.component}) prop "${key}" is refused because ${reason}`,
-          instanceId: inst.id,
-        };
-        if (nodeId !== undefined) f.nodeId = nodeId;
-        urlFindings.push(f);
-      }
+      if (reason) finding("url.host", `Instance "${inst.id}" (${inst.component}) prop "${key}" is refused because ${reason}`, inst.id);
     }
     const childSlots: Record<string, readonly PlanNode[]> = {};
-    for (const [slot, list] of Object.entries(inst.slots ?? {})) childSlots[slot] = Object.freeze(list.map(compile));
-    return Object.freeze({ id: inst.id, def, props: Object.freeze(props), slots: Object.freeze(childSlots) });
+    for (const [slot, list] of Object.entries(inst.slots ?? {})) childSlots[slot] = Object.freeze(list.flatMap((i) => compile(i, depth)));
+    return [Object.freeze({ id: inst.id, def, props: Object.freeze(props), slots: Object.freeze(childSlots) })];
   };
 
   const plan: Record<string, readonly PlanNode[]> = {};
-  for (const [slot, list] of Object.entries(slots ?? {})) plan[slot] = Object.freeze(list.map(compile));
+  for (const [slot, list] of Object.entries(slots ?? {})) plan[slot] = Object.freeze(list.flatMap((i) => compile(i)));
   if (urlFindings.length) return { ok: false, findings: urlFindings };
   return { ok: true, plan: Object.freeze(plan) };
 }

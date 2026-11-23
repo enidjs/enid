@@ -4,7 +4,8 @@
  */
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { checkAgainstHost, createRegistry, hostManifest } from "./components";
+import { createRegistry, hostManifest } from "./components";
+import { checkAgainstHost } from "./composites";
 import { agentRef, ConventionError, defineAgent, isAgentDef, loadConventions, type ConventionSource } from "./conventions";
 import { defineAction, defineComponent } from "./contracts";
 
