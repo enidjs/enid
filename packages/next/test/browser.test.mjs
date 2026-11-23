@@ -315,7 +315,17 @@ try {
     1,
     "--fail-over gates on it",
   );
-  const refused = await fetch(`${base}/_enid/preview?version=${report.version}&path=/`, {
+  // The CLI runs outlast the server's keep-alive timeout, so a pooled connection may already be
+  // closed by the server (undici UND_ERR_SOCKET); that is the transport, not the site. Retry once.
+  const fetchFresh = async (url, init) => {
+    try {
+      return await fetch(url, init);
+    } catch (e) {
+      if (e?.cause?.code !== "UND_ERR_SOCKET") throw e;
+      return fetch(url, init);
+    }
+  };
+  const refused = await fetchFresh(`${base}/_enid/preview?version=${report.version}&path=/`, {
     headers: { authorization: "Bearer enid_not-a-real-token-at-all-000000000000000000" },
     redirect: "manual",
   });
