@@ -1,0 +1,17 @@
+{
+  "name": "docs-site",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsx src/build.ts",
+    "test": "tsx test/site.test.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "eval": "tsx eval/run.ts",
+    "eval:selftest": "tsx eval/run.ts --scripted"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "1.7.0"
+  }
+}

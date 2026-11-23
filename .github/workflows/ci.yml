@@ -45,6 +45,11 @@ jobs:
       - run: pnpm --filter @enid/next test:browser
       # create-enid-app to an agent-authored change, live, on next dev (M2-2; A2.1 rehearsal).
       - run: pnpm --filter @enid/next test:fresh
+      # The docs site builds from the bundled docs (M2-8).
+      - run: pnpm --filter docs-site build
+      # The docs eval's harness and grading, with a scripted stand-in for the model: no API cost.
+      # The real eval (A2.2) runs in docs-eval.yml.
+      - run: pnpm --filter docs-site eval:selftest
 
   # A0.1: the schema invariants must hold on a real PostgreSQL server, not only the embedded one.
   postgres:

@@ -26,7 +26,15 @@ assert.deepEqual(
 ok(`core has exactly ${CORE_DEPENDENCIES.length} runtime dependency: ${CORE_DEPENDENCIES.join(", ")}`);
 
 /* ---------- versions come from the registry or the workspace ---------- */
-const manifests = ["package.json", ...readdirSync(new URL("packages/", root)).map((d) => `packages/${d}/package.json`)];
+// Every workspace manifest: packages/* and apps/* (pnpm-workspace.yaml).
+const manifests = [
+  "package.json",
+  ...["packages", "apps"].flatMap((dir) =>
+    readdirSync(new URL(`${dir}/`, root), { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => `${dir}/${d.name}/package.json`),
+  ),
+];
 for (const path of manifests) {
   const m = json(path);
   for (const field of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
