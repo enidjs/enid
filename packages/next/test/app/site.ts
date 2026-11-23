@@ -312,6 +312,29 @@ const loanTool = {
     tests: [{ inputs: { amount: 200000, rate: 6.5, years: "30" }, expect: { payment: 1264.14 } }],
   } as JsonObject,
 };
+/** Facts (M3-5): an approved one and a draft one; the page shows both, but only the approved renders. */
+const aprFact = {
+  type: "fact" as const,
+  data: {
+    key: "apr.min",
+    statement: "Rates start at 5.99% APR for qualified borrowers.",
+    status: "approved",
+    source: { url: "https://example.com/rates", retrievedAt: "2026-11-01" },
+    reviewer: "Dana Lee, compliance",
+    reviewBy: "2099-01-01",
+    scope: { state: "texas" },
+  } as JsonObject,
+};
+const draftFact = { type: "fact" as const, data: { key: "apr.promo", statement: "Zero percent forever!", status: "draft" } as JsonObject };
+const ratesPage = {
+  type: "page" as const,
+  data: {
+    title: "Rates in Texas",
+    combination: { state: "texas" },
+    noindex: true,
+    slots: { main: [box("rate", "fact@1", { fact: "apr.min" }), box("promo", "fact@1", { fact: "apr.promo", as: "span" })] },
+  },
+};
 const loanPage = { type: "page" as const, data: { title: "Loan", slots: { main: [box("calc", "calculator@1", { tool: "tool:loan" })] } } };
 const contact = { type: "page" as const, data: { title: "Contact", slots: { main: [box("f", "form@1", { form: "form:contact" })] } } };
 
@@ -426,6 +449,10 @@ function seed(): MemoryStore {
       contact,
       "route:/contact": route("contact"),
       "tool:loan": loanTool,
+      "fact:apr": aprFact,
+      "fact:promo": draftFact,
+      rates: ratesPage,
+      "route:/rates": route("rates"),
       loan: loanPage,
       "route:/loan": route("loan"),
       ...xssPages(),
@@ -492,7 +519,7 @@ const policy = tokenScoped(people, store);
 /** This deployment's resource URL: the e2e test passes the address it serves on. */
 const AUDIENCE = process.env.ENID_RESOURCE ?? "http://127.0.0.1";
 const audit = (event: Parameters<typeof store.appendAudit>[0]) => store.appendAudit(event);
-const changes = changeSetService({ storage: store, changeSets: store, control: store, policy, registry });
+const changes = changeSetService({ storage: store, changeSets: store, control: store, policy, registry, history: store });
 
 const echo = defineAction({
   id: "site.echo",

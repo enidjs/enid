@@ -28,7 +28,7 @@ Every request is decided from the caller's **current** grants, every time: nothi
 | editor | graph.read, pages.write, data.write, components.write, publish, analytics.read, leads.read |
 | viewer | graph.read, analytics.read |
 
-Editors cannot make security-class changes or rung-6 (code module) changes; their changes at rung 3 or higher, and destructive ones, wait for an owner or admin to approve. Owners and admins need **step-up** (a recent sign-in) for rung 3 and up and for security changes. An operator token can only narrow its user's grants, and never counts as step-up. See [Security](security.md).
+A change to a [fact](facts.md) is data: an agent never publishes one without a person's approval. Editors cannot make security-class changes or rung-6 (code module) changes; their changes at rung 3 or higher, and destructive ones, wait for an owner or admin to approve. Owners and admins need **step-up** (a recent sign-in) for rung 3 and up and for security changes. An operator token can only narrow its user's grants, and never counts as step-up. See [Security](security.md).
 
 ## Freeze
 

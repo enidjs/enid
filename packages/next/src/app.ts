@@ -228,7 +228,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   };
   const policy = tokenScoped(people, storage);
   const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
-  const changeSets = changeSetService({ storage, changeSets: storage, control: storage, policy, registry });
+  const changeSets = changeSetService({ storage, changeSets: storage, control: storage, policy, registry, history: storage });
   const provides = { actions: actions.map((a) => a.id), agents: conventions?.provides.agents ?? [] };
 
   // The records key (T-15): read once; a malformed one fails every request through `ready`.
@@ -324,7 +324,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     versions: versionService({ storage: readyStorage, history: readyStorage, policy, registry, provides }),
     freeze: freezeService({ control: storage, policy, audit }),
     tokens: tokenService({ tokens: storage, policy, control: storage, audience: resource, audit }),
-    changeSets: changeSetService({ storage: readyStorage, changeSets: readyStorage, control: readyStorage, policy, registry }),
+    changeSets: changeSetService({
+      storage: readyStorage,
+      changeSets: readyStorage,
+      control: readyStorage,
+      policy,
+      registry,
+      history: readyStorage,
+    }),
     graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
     forms: formService({ storage: readyStorage, records, drafts, control: readyStorage, keys, jobsFor }),
     deliver: () => worker.runDue(projectId),

@@ -23,6 +23,8 @@ export const PageData = z
     title: z.string().max(200).optional(),
     description: z.string().max(500).optional(),
     slots: z.record(z.string(), z.array(z.custom<Instance>())).optional(),
+    /** Not for search engines: robots noindex (a thin combination page must set it, M3-5). */
+    noindex: z.boolean().optional(),
   })
   .loose();
 export type PageData = z.infer<typeof PageData>;

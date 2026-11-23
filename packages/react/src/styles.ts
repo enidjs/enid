@@ -225,6 +225,9 @@ rule(
 rule(".enid-calc-value", "font-family:var(--enid-font-heading);font-size:" + size(2) + ";font-variant-numeric:tabular-nums");
 rule(".enid-calc-result .enid-input-help", "flex-basis:100%");
 
+/* facts (M3-5): styled as the text around them */
+rule(".enid-fact", "font-variant-numeric:tabular-nums");
+
 /** The stylesheet for every primitive. It reads only the theme's custom properties. */
 export const BASE_CSS = `${rules.join("\n")}\n`;
 

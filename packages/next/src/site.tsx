@@ -68,6 +68,8 @@ import {
   buildComposites,
   FORM_COMPONENT,
   CALCULATOR_COMPONENT,
+  FACT_COMPONENT,
+  buildFacts,
   buildTools,
   calculatorView,
   type CompiledTool,
@@ -78,6 +80,8 @@ import {
 } from "@enidjs/core";
 import {
   calculator as calculatorPrimitive,
+  fact as factPrimitive,
+  renderFact,
   compileTree,
   form as formPrimitive,
   renderCalculator,
@@ -215,6 +219,26 @@ export function createEnidSite(config: EnidSiteConfig) {
       req.path,
     ) as ReactNode;
   }
+  /** A version's approved facts, by key (M3-5): the statements fact@1 may show. Cached per version. */
+  const factSets = new Map<string, Map<string, string>>();
+  async function factsFor(version: string): Promise<Map<string, string>> {
+    const cached = factSets.get(version);
+    if (cached) return cached;
+    // Review-by dates do not hide a published fact; they stop new references to a stale one.
+    const set = buildFacts(await (await getStorage()).listNodes(config.projectId, version, ["fact"]), "");
+    const statements = new Map([...set.byKey].filter(([, f]) => f.data.status === "approved").map(([k, f]) => [k, f.data.statement]));
+    if (factSets.size >= PLAN_CACHE_LIMIT) factSets.delete(factSets.keys().next().value as string);
+    factSets.set(version, statements);
+    return statements;
+  }
+  async function FactHost({ factKey, as }: { factKey: string; as: "p" | "span" }): Promise<ReactNode> {
+    const statement = (await factsFor(formRequest().version)).get(factKey);
+    return statement === undefined ? null : (renderFact(statement, as) as ReactNode);
+  }
+  const hostedFact = {
+    ...factPrimitive,
+    render: (p: { fact: string; as: "p" | "span" }) => createElement(FactHost, { factKey: p.fact, as: p.as }),
+  } as unknown as ComponentDef<unknown>;
   const hostedCalculator = {
     ...calculatorPrimitive,
     render: (p: { tool: string }) => createElement(CalculatorHost, { toolId: p.tool }),
@@ -226,7 +250,14 @@ export function createEnidSite(config: EnidSiteConfig) {
     const components = await (await getStorage()).listNodes(config.projectId, version, ["component"]);
     const built = components.length ? buildComposites(config.registry, components).registry : config.registry;
     const registry: Registry = {
-      get: (ref) => (ref === FORM_COMPONENT ? hostedForm : ref === CALCULATOR_COMPONENT ? hostedCalculator : built.get(ref)),
+      get: (ref) =>
+        ref === FORM_COMPONENT
+          ? hostedForm
+          : ref === CALCULATOR_COMPONENT
+            ? hostedCalculator
+            : ref === FACT_COMPONENT
+              ? hostedFact
+              : built.get(ref),
       refs: () => built.refs(),
     };
     if (registries.size >= PLAN_CACHE_LIMIT) registries.delete(registries.keys().next().value as string);
@@ -310,7 +341,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     return {
       ...(page.page.title ? { title: page.page.title } : {}),
       ...(page.page.description ? { description: page.page.description } : {}),
-      ...(page.preview ? { robots: { index: false, follow: false } } : {}),
+      // In preview, or a page that asks for it (a thin combination page, M3-5).
+      ...(page.preview || page.page.noindex === true ? { robots: { index: false, follow: !page.preview } } : {}),
     };
   }
 

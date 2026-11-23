@@ -452,6 +452,8 @@ const ROUTING_TYPES: ReadonlySet<NodeType> = new Set<NodeType>(["page", "route",
 
 function riskOf(type: NodeType, rung: Rung): RiskClass {
   if (SECURITY_TYPES.has(type)) return "security";
+  // A fact is a sourced, reviewed statement (M3-5): rung 0, but data, so an agent never publishes one alone.
+  if (type === "fact") return "data";
   if (rung === 6) return "code";
   if (rung >= 4) return "logic";
   if (rung === 3) return "data";
@@ -637,7 +639,7 @@ export function decide(i: PolicyInput): PolicyDecision {
     return approval("agent_privileged");
   }
   if (!c) return deny("unclassified_publish");
-  if (c.riskClass === "security" || c.riskClass === "code" || c.destructive || c.rung >= 3) return approval("never_automatic");
+  if (c.riskClass === "security" || c.riskClass === "code" || c.riskClass === "data" || c.destructive || c.rung >= 3) return approval("never_automatic");
   switch (i.autonomy ?? "L1") {
     case "L0":
       return deny("autonomy_observe_only");

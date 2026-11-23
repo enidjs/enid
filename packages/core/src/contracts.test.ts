@@ -208,6 +208,23 @@ test("L3 auto-publishes content and sections but not new pages", () => {
 test("never automatic at any level: data, code, security, destructive", () => {
   for (const c of [data, code, security, destructive]) assert.equal(pub(c, "L3"), "require_approval");
 });
+test("facts (M3-5): a change to a fact is data at rung 0, never published by an agent alone; a person may", () => {
+  const ops: Operation[] = [{ op: "setField", nodeId: "fact.apr", path: ["statement"], value: "x" }];
+  const c = classify(ops, (id) => (id === "fact.apr" ? "fact" : undefined));
+  assert.deepEqual([c.rung, c.riskClass], [0, "data"]);
+  const created = classify([{ op: "createNode", nodeId: "fact.new", type: "fact", data: {} }], () => undefined);
+  assert.equal(created.riskClass, "data");
+  for (const level of ["L1", "L2", "L3"] as const) assert.equal(pub(c, level, { lowRisk: true }), "require_approval", level);
+  const mixed = classify([...ops, { op: "setField", nodeId: "home", path: ["title"], value: "x" }], (id) =>
+    id === "fact.apr" ? "fact" : id === "home" ? "page" : undefined,
+  );
+  assert.equal(mixed.riskClass, "data", "a change set with a fact in it is data");
+  assert.equal(pub(mixed, "L3"), "require_approval");
+  const editor = { type: "user" as const, id: "e", role: "editor" as const };
+  assert.equal(decide({ actor: editor, granted: ["pages.write"], capability: "pages.write", classification: c }).decision, "allow");
+  const viewer = { type: "user" as const, id: "v", role: "viewer" as const };
+  assert.equal(decide({ actor: viewer, granted: ["pages.write"], capability: "pages.write", classification: c }).decision, "deny");
+});
 test("agent with exhausted budget cannot write", () => {
   assert.equal(pub(content, "L3", { budgetRemainingUsd: 0 }), "deny");
 });

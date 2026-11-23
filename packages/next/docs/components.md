@@ -17,6 +17,7 @@ A component is referenced from a page as `"name@version"`. Pages may use the pri
 | `icon@1` | `name` (required, one of the icons below); `size`: sm, md, lg, xl; `tone`: default, accent, muted; `label` (plain text: give it when the icon means something on its own; without it the icon is decorative) | none |
 | `form@1` | `form` (required, the id of a form node; see [Forms](forms.md)) | none |
 | `calculator@1` | `tool` (required, the id of a calculator node; see [Calculators](calculators.md)) | none |
+| `fact@1` | `fact` (required, the key of an approved fact; see [Facts](facts.md)), `as` (`p` or `span`, default `p`) | none |
 | `richtext@1` | `doc` (required, a rich-text document, below); `size`: sm, md, lg | none |
 
 ### Icons

@@ -1,0 +1,362 @@
+/**
+ * The facts registry and programmatic page guardrails (BUILD_PLAN M3-5; SPEC §5.3 step 3, §15).
+ *
+ * A fact is a `fact` node: one sourced statement with a reviewer and a review-by date. Pages
+ * show it with fact@1, by key. A change to a fact is classed as data (contracts.ts classify), so
+ * an agent never publishes one alone: a person approves it.
+ *
+ *   { "key": "apr.min", "statement": "Rates start at 5.99% APR.", "status": "approved",
+ *     "source": { "url": "https://example.com/rates", "retrievedAt": "2026-11-01" },
+ *     "reviewer": "Dana Lee, compliance", "reviewBy": "2027-05-01", "scope": { "state": "texas" } }
+ *
+ * The content policy is the node "policy:content" (security class: owners and admins, with
+ * step-up). It lists regulated terms, and sets the thresholds for combination pages:
+ *
+ *   { "regulatedTerms": ["APR", "guaranteed", "FDIC"], "programmatic": { "minFacts": 3, "weeklyCap": 50 } }
+ *
+ * - Page text that contains a regulated term is refused: the statement must come from an
+ *   approved fact, placed with fact@1. Terms match whole words, ignoring case, by plain
+ *   comparison (no regular expressions are built from the graph).
+ * - fact@1 must name an approved fact whose review-by date has not passed.
+ * - A combination page ({ "combination": { "state": "texas", "service": "roofing" } }) is indexed
+ *   only if it shows at least minFacts approved facts scoped to exactly its combination;
+ *   otherwise it must set "noindex": true. At most weeklyCap combination pages are published in
+ *   any 7 days (checked by the change set service, which reads the history).
+ */
+import { z } from "zod";
+import { PlainText } from "./components";
+import type { Finding, Id, NodeType } from "./contracts";
+
+/** The component that shows a fact on a page: { "fact": "<fact key>" }. */
+export const FACT_COMPONENT = "fact@1";
+/** The node that holds the content policy. */
+export const CONTENT_POLICY_ID = "policy:content";
+
+export const FactKey = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9._-]{0,79}$/, "A fact key is lowercase letters, digits, ., _ and - (at most 80), e.g. apr.min.");
+const Dimension = z.string().regex(/^[a-z][a-z0-9_]{0,31}$/, "Dimension names are lowercase letters, digits, and _.");
+const DimensionValue = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "Dimension values are lowercase letters, digits, and -, e.g. new-york.");
+const IsoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Write dates as YYYY-MM-DD.");
+
+/** A page's combination, or a fact's scope: 1 to 4 dimensions and their values. */
+export const Scope = z
+  .record(Dimension, DimensionValue)
+  .refine((s) => Object.keys(s).length >= 1 && Object.keys(s).length <= 4, "Name 1 to 4 dimensions.");
+export type Scope = z.infer<typeof Scope>;
+
+export const FactData = z
+  .object({
+    key: FactKey,
+    statement: PlainText(1000).min(1),
+    status: z.enum(["draft", "approved", "retired"]),
+    source: z
+      .object({
+        url: z
+          .string()
+          .max(2000)
+          .regex(/^https:\/\/[^\s/?#]+\.[^\s/?#]+[^\s]*$/, "A source is an https:// address."),
+        title: PlainText(200).optional(),
+        retrievedAt: IsoDate,
+      })
+      .strict()
+      .optional(),
+    /** Who reviewed the statement against its source. */
+    reviewer: PlainText(120).min(1).optional(),
+    /** After this day the fact is stale: pages that show it keep it, but no new reference to it is published. */
+    reviewBy: IsoDate.optional(),
+    /** The combination it is specific to, for programmatic pages. */
+    scope: Scope.optional(),
+  })
+  .strict()
+  .superRefine((f, ctx) => {
+    if (f.status !== "approved") return;
+    for (const k of ["source", "reviewer", "reviewBy"] as const)
+      if (f[k] === undefined) ctx.addIssue({ code: "custom", path: [k], message: `An approved fact needs ${k}.` });
+  });
+export type FactData = z.infer<typeof FactData>;
+
+export const ContentPolicy = z
+  .object({
+    /** Words or phrases that only an approved fact may state. */
+    regulatedTerms: z.array(PlainText(80).min(2)).max(200).optional(),
+    programmatic: z
+      .object({
+        /** Approved facts specific to a combination page before it may be indexed. Default 3. */
+        minFacts: z.number().int().min(1).max(20).optional(),
+        /** Combination pages published in any 7 days. Default 50. */
+        weeklyCap: z.number().int().min(1).max(1000).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type ContentPolicy = z.infer<typeof ContentPolicy>;
+
+export const DEFAULT_MIN_FACTS = 3;
+export const DEFAULT_WEEKLY_CAP = 50;
+
+export interface FactEntry {
+  nodeId: Id;
+  data: FactData;
+  /** Approved, and its review-by date has not passed. */
+  current: boolean;
+}
+
+export interface FactSet {
+  byKey: Map<string, FactEntry>;
+  policy: ContentPolicy;
+  findings: Finding[];
+}
+
+const finding = (nodeId: Id, code: string, message: string, instanceId?: string): Finding => ({
+  level: "error",
+  step: "policy",
+  code,
+  message,
+  nodeId,
+  ...(instanceId ? { instanceId } : {}),
+});
+
+/** A day as YYYY-MM-DD (UTC), for review-by dates. */
+export const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+
+/** A version's facts and content policy. `today` (YYYY-MM-DD) decides which approved facts are current. */
+export function buildFacts(nodes: readonly { id: Id; type: NodeType; data: unknown }[], today: string): FactSet {
+  const byKey = new Map<string, FactEntry>();
+  const findings: Finding[] = [];
+  let policy: ContentPolicy = {};
+  for (const n of [...nodes].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
+    if (findings.length >= 50) break;
+    if (n.type === "policy" && n.id === CONTENT_POLICY_ID) {
+      const p = ContentPolicy.safeParse(n.data);
+      if (p.success) policy = p.data;
+      else
+        for (const i of p.error.issues.slice(0, 5))
+          findings.push(finding(n.id, "policy.invalid", `The content policy ${i.path.length ? i.path.join(".") : "(data)"}: ${i.message}`));
+      continue;
+    }
+    if (n.type !== "fact") continue;
+    const p = FactData.safeParse(n.data);
+    if (!p.success) {
+      for (const i of p.error.issues.slice(0, 5))
+        findings.push(finding(n.id, "fact.invalid", `Fact "${n.id}" ${i.path.length ? i.path.join(".") : "(data)"}: ${i.message}`));
+      continue;
+    }
+    const other = byKey.get(p.data.key);
+    if (other) {
+      findings.push(
+        finding(
+          n.id,
+          "fact.duplicate",
+          `Fact "${n.id}" uses the key "${p.data.key}", which "${other.nodeId}" already has. Keys are unique.`,
+        ),
+      );
+      continue;
+    }
+    const current = p.data.status === "approved" && (p.data.reviewBy ?? "") >= today;
+    byKey.set(p.data.key, { nodeId: n.id, data: p.data, current });
+  }
+  return { byKey, policy, findings };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Pages                                                                                      */
+/* ------------------------------------------------------------------------------------------ */
+
+type RawInstance = { id: string; component: string; props: Record<string, unknown>; slots?: Record<string, unknown[]> };
+type Slots = Readonly<Record<string, readonly unknown[]>> | undefined;
+
+function walk(slots: Slots, visit: (inst: RawInstance) => void) {
+  const go = (list: readonly unknown[]) => {
+    for (const raw of list) {
+      if (!raw || typeof raw !== "object") continue;
+      const inst = raw as RawInstance;
+      visit(inst);
+      for (const children of Object.values(inst.slots ?? {})) if (Array.isArray(children)) go(children);
+    }
+  };
+  for (const list of Object.values(slots ?? {})) if (Array.isArray(list)) go(list);
+}
+
+/** Every fact a tree places, with the instance that places it. */
+export function factRefs(slots: Slots): { instanceId: string; key: string }[] {
+  const out: { instanceId: string; key: string }[] = [];
+  walk(slots, (inst) => {
+    if (inst.component === FACT_COMPONENT && typeof inst.props?.fact === "string") out.push({ instanceId: inst.id, key: inst.props.fact });
+  });
+  return out;
+}
+
+/** fact@1 must name a fact that is approved and not past its review-by date. */
+export function factReferenceFindings(nodeId: Id, slots: Slots, facts: FactSet): Finding[] {
+  const out: Finding[] = [];
+  for (const r of factRefs(slots)) {
+    const f = facts.byKey.get(r.key);
+    if (!f)
+      out.push(
+        finding(
+          nodeId,
+          "fact.unknown",
+          `Instance "${r.instanceId}" shows fact "${r.key}", which this version does not have. Add the fact, or use an existing key.`,
+          r.instanceId,
+        ),
+      );
+    else if (f.data.status !== "approved")
+      out.push(
+        finding(
+          nodeId,
+          "fact.unapproved",
+          `Instance "${r.instanceId}" shows fact "${r.key}", which is ${f.data.status}. A person must approve it (status "approved", with source, reviewer, and reviewBy) before a page shows it.`,
+          r.instanceId,
+        ),
+      );
+    else if (!f.current)
+      out.push(
+        finding(
+          nodeId,
+          "fact.stale",
+          `Instance "${r.instanceId}" shows fact "${r.key}", whose review-by date ${f.data.reviewBy} has passed. Review it against its source and set a new reviewBy.`,
+          r.instanceId,
+        ),
+      );
+  }
+  return out;
+}
+
+const isWordChar = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+
+/** The first regulated term in a text, or null. Whole words, ignoring case, by plain comparison. */
+export function regulatedTerm(text: string, terms: readonly string[]): string | null {
+  const hay = text.toLowerCase();
+  for (const term of terms) {
+    const needle = term.toLowerCase();
+    for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1)) {
+      // A term that starts or ends with a symbol ("% off", "#1") needs no word boundary on that side.
+      const startOk = !isWordChar(needle[0]) || !isWordChar(hay[at - 1]);
+      const endOk = !isWordChar(needle[needle.length - 1]) || !isWordChar(hay[at + needle.length]);
+      if (startOk && endOk) return term;
+    }
+  }
+  return null;
+}
+
+/** Every string inside a value, capped so a huge tree cannot stall the check. */
+function strings(value: unknown, out: string[] = [], depth = 0): string[] {
+  if (out.length > 5000 || depth > 32) return out;
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value)) for (const v of value) strings(v, out, depth + 1);
+  else if (value && typeof value === "object") for (const v of Object.values(value)) strings(v, out, depth + 1);
+  return out;
+}
+
+/**
+ * Text on a page or in a composite that states a regulated term outside a fact: in its title,
+ * description, SEO fields, or any prop of any instance but fact@1.
+ */
+export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, policy: ContentPolicy): Finding[] {
+  const terms = policy.regulatedTerms ?? [];
+  if (!terms.length) return [];
+  const out: Finding[] = [];
+  const advice = "Put the statement in an approved fact and show it with fact@1.";
+  for (const field of ["title", "description"] as const) {
+    const v = data[field];
+    const term = typeof v === "string" ? regulatedTerm(v, terms) : null;
+    if (term)
+      out.push(
+        finding(
+          nodeId,
+          "fact.required",
+          `The ${field} of "${nodeId}" says "${term}", which the content policy marks as regulated. ${advice}`,
+        ),
+      );
+  }
+  for (const s of strings(data.seo)) {
+    const term = regulatedTerm(s, terms);
+    if (term) {
+      out.push(
+        finding(
+          nodeId,
+          "fact.required",
+          `The SEO fields of "${nodeId}" say "${term}", which the content policy marks as regulated. ${advice}`,
+        ),
+      );
+      break;
+    }
+  }
+  walk((data.slots ?? data.tree) as Slots, (inst) => {
+    if (out.length >= 20 || inst.component === FACT_COMPONENT) return;
+    for (const s of strings(inst.props)) {
+      const term = regulatedTerm(s, terms);
+      if (term) {
+        out.push(
+          finding(
+            nodeId,
+            "fact.required",
+            `Instance "${inst.id}" says "${term}", which the content policy marks as regulated. ${advice}`,
+            inst.id,
+          ),
+        );
+        return;
+      }
+    }
+  });
+  return out;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Combination pages                                                                          */
+/* ------------------------------------------------------------------------------------------ */
+
+/** A page's combination, if it declares a valid one. */
+export function combinationOf(data: Record<string, unknown>): Scope | null {
+  const p = Scope.safeParse(data.combination);
+  return p.success ? p.data : null;
+}
+
+const sameScope = (a: Scope, b: Scope) => {
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => b[k] === a[k]);
+};
+
+/** The approved, current facts a page shows that are scoped to exactly its combination. */
+export function specificFacts(data: Record<string, unknown>, facts: FactSet): string[] {
+  const combo = combinationOf(data);
+  if (!combo) return [];
+  const keys = new Set<string>();
+  for (const r of factRefs(data.slots as Slots)) {
+    const f = facts.byKey.get(r.key);
+    if (f?.current && f.data.scope && sameScope(f.data.scope, combo)) keys.add(r.key);
+  }
+  return [...keys].sort();
+}
+
+/**
+ * A combination page is indexed only when it shows enough approved facts specific to it; a thin
+ * one must be noindex. A combination that is not valid is a finding too.
+ */
+export function thinFindings(nodeId: Id, data: Record<string, unknown>, facts: FactSet): Finding[] {
+  if (data.combination === undefined) return [];
+  const parsed = Scope.safeParse(data.combination);
+  if (!parsed.success)
+    return [
+      finding(
+        nodeId,
+        "page.combination",
+        `Page "${nodeId}" combination: ${parsed.error.issues[0]?.message ?? "not valid"} Write it as {"state": "texas", "service": "roofing"}.`,
+      ),
+    ];
+  if (data.noindex === true) return [];
+  const min = facts.policy.programmatic?.minFacts ?? DEFAULT_MIN_FACTS;
+  const n = specificFacts(data, facts).length;
+  if (n >= min) return [];
+  return [
+    finding(
+      nodeId,
+      "page.thin",
+      `Combination page "${nodeId}" shows ${n} approved fact${n === 1 ? "" : "s"} specific to it; it needs ${min} to be indexed. Add facts scoped to its combination, consolidate it into a broader page, or set "noindex": true.`,
+    ),
+  ];
+}

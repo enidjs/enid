@@ -159,6 +159,14 @@ try {
   assert.equal((await postForm({ kind: "quote" }, {}, "form%3Anope")).status, 404);
   ok("forms: a two-step form posts without JavaScript, branches, keeps a draft by cookie, asks for consent, and refuses cross-site posts");
 
+  /* M3-5: fact@1 shows approved facts only; a combination page that asks for noindex gets it. */
+  const ratesHtml = await (await get("/rates")).text();
+  assert.match(ratesHtml, /<p class="enid-text enid-fact">Rates start at 5\.99% APR for qualified borrowers\.<\/p>/);
+  assert.doesNotMatch(ratesHtml, /Zero percent forever/, "a draft fact never reaches the page");
+  assert.match(ratesHtml, /<meta name="robots" content="noindex, follow"\/>/);
+  assert.doesNotMatch(await (await get("/loan")).text(), /name="robots"/, "other pages are indexed");
+  ok("M3-5: fact@1 renders approved facts as text and nothing else; a thin combination page is noindex but followed");
+
   /* M3-4: a calculator computes on the server from the query string; no JavaScript. */
   const loanPage = await (await get("/loan")).text();
   assert.match(loanPage, /<form [^>]*action="\/loan#enid-calc-tool:loan" method="get"/, "a plain GET form to this page");

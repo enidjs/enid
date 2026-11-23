@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildComposites, createRegistry, type ComponentDef, type Instance } from "@enidjs/core";
-import { compileTree, icon, ICONS, PRIMITIVES, renderCalculator, renderForm, renderPlan } from "../src/index";
+import { compileTree, icon, ICONS, PRIMITIVES, renderCalculator, renderFact, renderForm, renderPlan } from "../src/index";
 import { OTHER, STRINGS } from "./corpus";
 
 let passed = 0;
@@ -168,6 +168,7 @@ const BASELINE: Record<string, Record<string, unknown>> = {
   icon: { name: "check", label: "ok" },
   form: { form: "form:contact" },
   calculator: { tool: "tool:loan" },
+  fact: { fact: "apr.min" },
   richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
 };
 
@@ -407,6 +408,16 @@ test("calculators (M3-4): every payload in every string a calculator shows is re
   }
   assert.deepEqual(failures, []);
   console.log(`    ${checked} calculator views rendered with hostile text in every string, and checked`);
+});
+
+test("facts (M3-5): every payload as a fact's statement is rendered as text", () => {
+  const failures: string[] = [];
+  for (const payload of STRINGS)
+    for (const as of ["p", "span"] as const) {
+      const found = vectors(renderToStaticMarkup(createElement("div", null, renderFact(payload, as) as ReactElement)));
+      if (found.length) failures.push(`${JSON.stringify(payload).slice(0, 60)} -> ${found.join(", ")}`);
+    }
+  assert.deepEqual(failures, []);
 });
 
 test("URL props accept no payload that reads as script or another site", () => {

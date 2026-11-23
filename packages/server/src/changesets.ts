@@ -48,6 +48,16 @@ import {
   buildTools,
   calculatorRefs,
   missingTools,
+  buildFacts,
+  combinationOf,
+  CONTENT_POLICY_ID,
+  DEFAULT_WEEKLY_CAP,
+  factRefs,
+  factReferenceFindings,
+  isoDay,
+  regulatedFindings,
+  thinFindings,
+  type VersionHistory,
   treeRefs,
   type StoredClassification,
   TREE_FIELD,
@@ -112,6 +122,8 @@ export interface ChangeSetServiceDeps {
   control: ProjectControl;
   /** The components the host provides. Every page or component tree a change touches is checked against it. */
   registry: Registry;
+  /** The version history, for the weekly cap on combination pages (M3-5). Without it, only this change set counts. */
+  history?: VersionHistory;
   /** Compare-and-swap attempts before publish reports busy (SPEC §5.4 step 5). */
   maxPublishAttempts?: number;
   now?: () => Date;
@@ -324,8 +336,117 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       return node?.type === "theme" ? validateTheme(id, node.data) : [];
     });
     if (themeFindings.length) return { ok: false, findings: themeFindings, types };
-    const warnings = types.has("theme") || types.has("component") ? [VISUAL_REVIEW] : [];
+    // Facts and the content policy (M3-5; SPEC §5.3 step 3).
+    const factCheck = await checkFacts(projectId, base, named, graph, result.graph);
+    if (factCheck.errors.length) return { ok: false, findings: factCheck.errors.slice(0, 50), types };
+    const warnings = [...(types.has("theme") || types.has("component") ? [VISUAL_REVIEW] : []), ...factCheck.warnings];
     return { ok: true, classification: classify(ops, (id) => graph.get(id)?.type), types, warnings };
+  }
+
+  /**
+   * Facts (M3-5): fact@1 shows only approved, current facts; a regulated term appears only inside
+   * a fact; a combination page is indexed only with enough facts specific to it; and at most the
+   * weekly cap of combination pages is published in 7 days. A change to the content policy also
+   * lists, as warnings, the pages its terms would now refuse.
+   */
+  async function checkFacts(
+    projectId: Id,
+    base: VersionId,
+    named: readonly Id[],
+    before: ReadonlyMap<Id, GraphNode>,
+    after: ReadonlyMap<Id, GraphNode>,
+  ): Promise<{ errors: Finding[]; warnings: Finding[] }> {
+    const isFact = (n: GraphNode | undefined) => n?.type === "fact";
+    const touchedFacts = named.filter((id) => isFact(before.get(id)) || isFact(after.get(id)));
+    const policyTouched = named.includes(CONTENT_POLICY_ID);
+    const trees = named.filter((id) => {
+      const n = after.get(id);
+      return n?.type === "page" || n?.type === "component";
+    });
+    if (!touchedFacts.length && !policyTouched && !trees.length) return { errors: [], warnings: [] };
+
+    const nodes = new Map((await storage.listNodes(projectId, base, ["fact", "policy"])).map((n) => [n.id, n]));
+    for (const id of named) {
+      const n = after.get(id);
+      if (n && (n.type === "fact" || n.type === "policy")) nodes.set(id, { id, type: n.type, data: n.data });
+      else nodes.delete(id);
+    }
+    const facts = buildFacts([...nodes.values()], isoDay(now()));
+    const errors: Finding[] = facts.findings.filter(
+      (f) => f.nodeId !== undefined && (touchedFacts.includes(f.nodeId) || (policyTouched && f.nodeId === CONTENT_POLICY_ID)),
+    );
+
+    for (const id of trees) {
+      const n = after.get(id) as GraphNode;
+      const data = n.data as Record<string, unknown>;
+      const slots = (n.type === "page" ? data.slots : data.tree) as Parameters<typeof factRefs>[0];
+      errors.push(...factReferenceFindings(id, slots, facts), ...regulatedFindings(id, data, facts.policy));
+      if (n.type === "page") errors.push(...thinFindings(id, data, facts));
+    }
+    // A fact that changes (retired, deleted, re-keyed, expired) re-checks the pages that show it.
+    const keys = new Set<string>();
+    for (const id of touchedFacts)
+      for (const n of [before.get(id), after.get(id)]) {
+        const key = (n?.data as { key?: unknown } | undefined)?.key;
+        if (typeof key === "string") keys.add(key);
+      }
+    const warnings: Finding[] = [];
+    if (keys.size || policyTouched) {
+      for (const pg of await storage.listNodes(projectId, base, ["page", "component"])) {
+        if (named.includes(pg.id)) continue;
+        const data = pg.data as Record<string, unknown>;
+        const slots = (pg.type === "page" ? data.slots : data.tree) as Parameters<typeof factRefs>[0];
+        if (keys.size && factRefs(slots).some((r) => keys.has(r.key))) {
+          errors.push(...factReferenceFindings(pg.id, slots, facts));
+          if (pg.type === "page") errors.push(...thinFindings(pg.id, data, facts));
+        }
+        if (policyTouched && warnings.length < 20)
+          for (const f of regulatedFindings(pg.id, data, facts.policy))
+            warnings.push({ ...f, level: "warning", message: `Under the new content policy: ${f.message}` });
+      }
+    }
+
+    // The weekly cap: combination pages this change publishes, plus those published in 7 days.
+    const added = named.filter((id) => {
+      const n = after.get(id);
+      if (n?.type !== "page" || !combinationOf(n.data as Record<string, unknown>)) return false;
+      const was = before.get(id);
+      return !was || !combinationOf(was.data as Record<string, unknown>);
+    });
+    if (added.length) {
+      const cap = facts.policy.programmatic?.weeklyCap ?? DEFAULT_WEEKLY_CAP;
+      const recent = await combinationsPublishedSince(projectId, new Date(now().getTime() - 7 * 86_400_000));
+      if (recent + added.length > cap)
+        errors.push({
+          level: "error",
+          step: "policy",
+          code: "programmatic.cap",
+          nodeId: added[0] as Id,
+          message: `This change adds ${added.length} combination page${added.length === 1 ? "" : "s"}, and ${recent} were published in the last 7 days; the content policy allows ${cap} a week. Publish fewer now, or raise programmatic.weeklyCap.`,
+        });
+    }
+    return { errors, warnings };
+  }
+
+  /** Combination pages added by change sets published since a time, from the version history. */
+  async function combinationsPublishedSince(projectId: Id, since: Date): Promise<number> {
+    if (!deps.history) return 0;
+    const seen = new Set<Id>();
+    let n = 0;
+    for (const v of await deps.history.listVersions(projectId, 500)) {
+      if (Date.parse(v.createdAt) < since.getTime()) break; // newest first
+      if (!v.changeSetId || seen.has(v.changeSetId)) continue;
+      seen.add(v.changeSetId);
+      const cs = await changeSets.getChangeSet(projectId, v.changeSetId);
+      if (cs?.status !== "published") continue;
+      for (const op of cs.ops)
+        if (
+          (op.op === "createNode" && op.type === "page" && combinationOf(op.data as Record<string, unknown>)) ||
+          (op.op === "setField" && op.path[0] === "combination")
+        )
+          n++;
+    }
+    return n;
   }
 
   /** decide() for one capability, with the actor's current context. */

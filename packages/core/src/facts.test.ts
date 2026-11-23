@@ -1,0 +1,208 @@
+/**
+ * The facts registry and programmatic page guardrails (BUILD_PLAN M3-5): fact data, current and
+ * stale facts, references, regulated terms, and thin combination pages.
+ * Run: tsx src/facts.test.ts
+ */
+import assert from "node:assert/strict";
+import {
+  buildFacts,
+  combinationOf,
+  CONTENT_POLICY_ID,
+  factReferenceFindings,
+  factRefs,
+  regulatedFindings,
+  regulatedTerm,
+  specificFacts,
+  thinFindings,
+  type FactSet,
+} from "./facts";
+
+let passed = 0;
+const test = (name: string, fn: () => void) => {
+  fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+
+const TODAY = "2026-11-23";
+const approved = (key: string, extra: Record<string, unknown> = {}) => ({
+  key,
+  statement: `Statement ${key}.`,
+  status: "approved",
+  source: { url: "https://example.com/source", retrievedAt: "2026-11-01" },
+  reviewer: "Dana, compliance",
+  reviewBy: "2027-05-01",
+  ...extra,
+});
+const node = (id: string, type: "fact" | "policy" | "page", data: unknown) => ({ id, type, data });
+const set = (...nodes: ReturnType<typeof node>[]): FactSet => buildFacts(nodes, TODAY);
+const fact1 = (id: string, key: string) => ({ id, component: "fact@1", props: { fact: key } });
+const text = (id: string, t: string) => ({ id, component: "text@1", props: { text: t } });
+
+test("an approved fact has a source, a reviewer, and a review-by date; keys are unique", () => {
+  const s = set(
+    node("fact:a", "fact", approved("a")),
+    node("fact:b", "fact", { key: "b", statement: "Draft.", status: "draft" }),
+    node("fact:c", "fact", { key: "c", statement: "No source.", status: "approved", reviewer: "x", reviewBy: "2027-01-01" }),
+    node("fact:a2", "fact", approved("a")),
+    node("fact:d", "fact", approved("d", { source: { url: "http://example.com", retrievedAt: "2026-01-01" } })),
+    node("fact:e", "fact", approved("e", { html: "<b>" })),
+    node("fact:f", "fact", approved("Bad Key")),
+  );
+  assert.deepEqual([...s.byKey.keys()].sort(), ["a", "b"]);
+  assert.deepEqual(
+    s.findings.map((f) => [f.nodeId, f.code]),
+    [
+      ["fact:a2", "fact.duplicate"],
+      ["fact:c", "fact.invalid"],
+      ["fact:d", "fact.invalid"],
+      ["fact:e", "fact.invalid"],
+      ["fact:f", "fact.invalid"],
+    ],
+  );
+  assert.match(s.findings.find((f) => f.nodeId === "fact:c")?.message ?? "", /source: An approved fact needs source/);
+  assert.match(s.findings.find((f) => f.nodeId === "fact:d")?.message ?? "", /https:\/\//);
+  assert.deepEqual([s.byKey.get("a")?.current, s.byKey.get("b")?.current], [true, false]);
+});
+
+test("a fact past its review-by date is stale; the review-by day itself is still current", () => {
+  const s = set(
+    node("fact:old", "fact", approved("old", { reviewBy: "2026-11-22" })),
+    node("fact:today", "fact", approved("today", { reviewBy: TODAY })),
+  );
+  assert.deepEqual([s.byKey.get("old")?.current, s.byKey.get("today")?.current], [false, true]);
+});
+
+test("fact@1 must name an approved, current fact, anywhere in the tree", () => {
+  const s = set(
+    node("fact:a", "fact", approved("a")),
+    node("fact:d", "fact", { key: "d", statement: "x", status: "draft" }),
+    node("fact:r", "fact", { ...approved("r"), status: "retired" }),
+    node("fact:s", "fact", approved("s", { reviewBy: "2026-01-01" })),
+  );
+  const slots = {
+    main: [
+      fact1("ok", "a"),
+      {
+        id: "box",
+        component: "box@1",
+        props: {},
+        slots: { children: [fact1("draft", "d"), fact1("gone", "nope"), fact1("ret", "r"), fact1("stale", "s")] },
+      },
+    ],
+  };
+  assert.equal(factRefs(slots).length, 5);
+  const found = factReferenceFindings("home", slots, s);
+  assert.deepEqual(
+    found.map((f) => [f.instanceId, f.code]),
+    [
+      ["draft", "fact.unapproved"],
+      ["gone", "fact.unknown"],
+      ["ret", "fact.unapproved"],
+      ["stale", "fact.stale"],
+    ],
+  );
+  assert.match(found[3]?.message ?? "", /review-by date 2026-01-01 has passed/);
+});
+
+test("regulated terms match whole words, ignoring case, by plain comparison", () => {
+  assert.equal(regulatedTerm("Low APR today", ["apr"]), "apr");
+  assert.equal(regulatedTerm("APRIL sale", ["APR"]), null, "not inside a word");
+  assert.equal(regulatedTerm("unguaranteed", ["guaranteed"]), null);
+  assert.equal(regulatedTerm("Results GUARANTEED.", ["guaranteed"]), "guaranteed");
+  assert.equal(regulatedTerm("FDIC-insured", ["FDIC"]), "FDIC");
+  assert.equal(regulatedTerm("Save 50% off now", ["% off"]), "% off", "a term with a symbol at its edge");
+  assert.equal(regulatedTerm("Über APR", ["über"]), "über", "letters beyond ASCII");
+  assert.equal(regulatedTerm("(a+)+$ is just text", ["(a+)+"]), "(a+)+", "terms are not regular expressions");
+  assert.equal(regulatedTerm("", ["apr"]), null);
+});
+
+test("regulated terms outside a fact are refused: title, description, SEO, and any prop, but not fact@1", () => {
+  const policy = { regulatedTerms: ["APR", "guaranteed"] };
+  const page = {
+    title: "Best APR in town",
+    description: "Guaranteed approval",
+    seo: { title: "x", og: { description: "Low APR" } },
+    slots: {
+      main: [
+        text("hero", "Rates you can trust"),
+        fact1("rate", "apr.min"),
+        { id: "box", component: "box@1", props: {}, slots: { children: [text("claim", "Approval guaranteed!")] } },
+        {
+          id: "rt",
+          component: "richtext@1",
+          props: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Our APR is low" }] }] } },
+        },
+      ],
+    },
+  };
+  const found = regulatedFindings("home", page, policy);
+  assert.deepEqual(
+    found.map((f) => [f.code, f.instanceId ?? null, f.step]),
+    [
+      ["fact.required", null, "policy"],
+      ["fact.required", null, "policy"],
+      ["fact.required", null, "policy"],
+      ["fact.required", "claim", "policy"],
+      ["fact.required", "rt", "policy"],
+    ],
+  );
+  assert.match(found[0]?.message ?? "", /The title of "home" says "APR".*approved fact and show it with fact@1/);
+  assert.deepEqual(regulatedFindings("home", page, {}), [], "no terms, no check");
+  assert.deepEqual(
+    regulatedFindings("component:x", { tree: { root: [text("t", "low apr")] } }, policy).map((f) => f.instanceId),
+    ["t"],
+    "composites too",
+  );
+});
+
+test("combination pages are indexed only with enough approved facts scoped exactly to them; else noindex", () => {
+  const tx = { state: "texas", service: "roofing" };
+  const s = set(
+    node(CONTENT_POLICY_ID, "policy", { programmatic: { minFacts: 2 } }),
+    node("fact:1", "fact", approved("tx.1", { scope: tx })),
+    node("fact:2", "fact", approved("tx.2", { scope: tx })),
+    node("fact:3", "fact", approved("tx.3", { scope: { state: "texas" } })),
+    node("fact:4", "fact", approved("tx.4", { scope: tx, reviewBy: "2026-01-01" })),
+    node("fact:5", "fact", { key: "tx.5", statement: "d", status: "draft", scope: tx }),
+  );
+  const page = (keys: string[], extra: Record<string, unknown> = {}) => ({
+    combination: tx,
+    slots: { main: keys.map((k, i) => fact1(`f${i}`, k)) },
+    ...extra,
+  });
+  assert.deepEqual(specificFacts(page(["tx.1", "tx.2", "tx.1"]), s), ["tx.1", "tx.2"], "distinct facts");
+  assert.deepEqual(thinFindings("p", page(["tx.1", "tx.2"]), s), []);
+  const thin = thinFindings("p", page(["tx.1", "tx.3", "tx.4", "tx.5"]), s);
+  assert.deepEqual(
+    thin.map((f) => f.code),
+    ["page.thin"],
+    "a broader scope, a stale fact, and a draft do not count",
+  );
+  assert.match(thin[0]?.message ?? "", /shows 1 approved fact specific to it; it needs 2 to be indexed.*"noindex": true/);
+  assert.deepEqual(thinFindings("p", page(["tx.1"], { noindex: true }), s), [], "a thin page may be published noindex");
+  assert.deepEqual(thinFindings("p", { slots: {} }, s), [], "not a combination page");
+  assert.deepEqual(
+    thinFindings("p", { combination: { State: "x" } }, s).map((f) => f.code),
+    ["page.combination"],
+  );
+  assert.deepEqual(
+    thinFindings("p", { combination: {} }, s).map((f) => f.code),
+    ["page.combination"],
+  );
+  assert.deepEqual(combinationOf({ combination: tx }), tx);
+  const defaults = set(node("fact:1", "fact", approved("tx.1", { scope: tx })));
+  assert.match(thinFindings("p", page(["tx.1"]), defaults)[0]?.message ?? "", /needs 3/, "the default minimum is 3");
+});
+
+test("the content policy is checked; an invalid one is a finding and applies nothing", () => {
+  const s = set(node(CONTENT_POLICY_ID, "policy", { regulatedTerms: ["xx"], extra: 1 }));
+  assert.deepEqual(
+    s.findings.map((f) => f.code),
+    ["policy.invalid"],
+  );
+  assert.deepEqual(s.policy, {});
+  assert.deepEqual(set(node("policy:other", "policy", { anything: true })).findings, [], "other policy nodes are not the content policy");
+});
+
+console.log(`\n${passed} tests passed`);

@@ -52,6 +52,8 @@ const registry = createRegistry([
   }),
   // Places a calculator (M3-4), as the host's calculator@1 does.
   defineComponent({ id: "calculator", version: 1, props: z.object({ tool: z.string() }), render: () => null }),
+  // Shows a fact (M3-5), as the host's fact@1 does.
+  defineComponent({ id: "fact", version: 1, props: z.object({ fact: z.string() }), render: () => null }),
 ]);
 
 interface World {
@@ -70,7 +72,7 @@ interface World {
 async function world(): Promise<World> {
   const store = new MemoryStore();
   const dir = new Directory();
-  const svc = changeSetService({ storage: store, changeSets: store, control: store, policy: dir, registry });
+  const svc = changeSetService({ storage: store, changeSets: store, control: store, policy: dir, registry, history: store });
   const w: World = {
     store,
     dir,
@@ -416,6 +418,136 @@ await test("calculators (M3-4): a formula that does not check or a failing test 
     [deleted.status, deleted.findings.map((f) => [f.code, f.nodeId, f.instanceId])],
     ["invalid", [["tool.unknown", "home", "calc"]]],
     "deleting a calculator a page places is refused, naming the page",
+  );
+});
+
+await test("facts (M3-5): an agent never publishes a fact alone; pages show only approved facts; regulated text needs a fact", async () => {
+  const w = await world();
+  const fact = (key: string, extra: Record<string, unknown> = {}) => ({
+    key,
+    statement: "Rates start at 5.99% APR.",
+    status: "approved",
+    source: { url: "https://example.com/rates", retrievedAt: "2026-11-01" },
+    reviewer: "Dana, compliance",
+    reviewBy: "2099-01-01",
+    ...extra,
+  });
+  const show = (id: string, key: string): Operation => ({
+    op: "addInstance",
+    nodeId: "home",
+    parentId: null,
+    slot: "main",
+    index: 0,
+    instance: { id, component: "fact@1", props: { fact: key } },
+  });
+  const riskOf = (id: string) => w.store.sets.get(id)?.classification.riskClass;
+  // An agent may propose a fact, but a person approves it, at every autonomy level.
+  const byAgent = await propose(w, w.agentL3, [{ op: "createNode", nodeId: "fact:apr", type: "fact", data: fact("apr.min") }]);
+  assert.deepEqual([byAgent.status, riskOf(byAgent.id)], ["awaiting_approval", "data"]);
+  await w.svc.approve(P, byAgent.id, w.owner);
+  assert.equal((await w.svc.publish(P, byAgent.id, "production")).status, "published");
+
+  const incomplete = await propose(w, w.owner, [
+    { op: "createNode", nodeId: "fact:x", type: "fact", data: { key: "x", statement: "x", status: "approved" } },
+  ]);
+  assert.deepEqual([incomplete.status, incomplete.findings[0]?.code], ["invalid", "fact.invalid"]);
+  const draft = await propose(w, w.owner, [
+    { op: "createNode", nodeId: "fact:d", type: "fact", data: { key: "d", statement: "x", status: "draft" } },
+    show("d1", "d"),
+  ]);
+  assert.deepEqual([draft.status, draft.findings.map((f) => f.code)], ["invalid", ["fact.unapproved"]]);
+  const shown = await propose(w, w.owner, [show("rate", "apr.min")]);
+  assert.equal(shown.status, "approved");
+  await w.svc.publish(P, shown.id, "production");
+
+  const retire = await propose(w, w.owner, [{ op: "setField", nodeId: "fact:apr", path: ["status"], value: "retired" }]);
+  assert.deepEqual(
+    [retire.status, retire.findings.map((f) => [f.code, f.nodeId, f.instanceId])],
+    ["invalid", [["fact.unapproved", "home", "rate"]]],
+    "retiring a fact a page shows is refused, naming the page",
+  );
+
+  // The content policy: a security-class node; adding a term warns about pages it would refuse.
+  await w.svc.publish(P, (await propose(w, w.owner, [setProp("hero", "label", "Low APR, guaranteed")])).id, "production");
+  const policy = await propose(w, w.owner, [
+    { op: "createNode", nodeId: "policy:content", type: "policy", data: { regulatedTerms: ["APR", "guaranteed"] } },
+  ]);
+  assert.equal(riskOf(policy.id), "security");
+  assert.deepEqual(
+    policy.findings.map((f) => [f.level, f.code, f.instanceId]),
+    [["warning", "fact.required", "hero"]],
+  );
+  assert.match(policy.findings[0]?.message ?? "", /^Under the new content policy: Instance "hero" says "APR"/);
+  assert.equal((await w.svc.publish(P, policy.id, "production")).status, "published");
+  const claim = await propose(w, w.owner, [setProp("cta", "label", "Approval GUARANTEED")]);
+  assert.deepEqual(
+    [claim.status, claim.findings.map((f) => [f.code, f.instanceId])],
+    [
+      "invalid",
+      [
+        ["fact.required", "hero"],
+        ["fact.required", "cta"],
+      ],
+    ],
+    "a changed page is checked whole: the text the policy warned about must go when the page next changes",
+  );
+  const fixed = await propose(w, w.owner, [setProp("hero", "label", "Low rates"), setProp("cta", "label", "Apply today")]);
+  assert.equal(fixed.status, "approved", "other text is fine");
+});
+
+await test("combination pages (M3-5): thin ones must be noindex, and at most the weekly cap is published in 7 days", async () => {
+  const w = await world();
+  const tx = (state: string) => ({ state, service: "roofing" });
+  const facts: Operation[] = ["texas", "ohio"].flatMap((state) =>
+    [1, 2].map((i) => ({
+      op: "createNode" as const,
+      nodeId: `fact:${state}.${i}`,
+      type: "fact" as const,
+      data: {
+        key: `${state}.${i}`,
+        statement: `Fact ${i} about ${state}.`,
+        status: "approved",
+        source: { url: "https://example.com/s", retrievedAt: "2026-11-01" },
+        reviewer: "Dana",
+        reviewBy: "2099-01-01",
+        scope: tx(state),
+      },
+    })),
+  );
+  const policy: Operation = {
+    op: "createNode",
+    nodeId: "policy:content",
+    type: "policy",
+    data: { programmatic: { minFacts: 2, weeklyCap: 2 } },
+  };
+  await w.svc.publish(P, (await propose(w, w.owner, [...facts, policy])).id, "production");
+  const page = (id: string, state: string, keys: string[], extra: Record<string, unknown> = {}): Operation => ({
+    op: "createNode",
+    nodeId: id,
+    type: "page",
+    data: {
+      title: `Roofing in ${state}`,
+      combination: tx(state),
+      slots: { content: keys.map((k, i) => ({ id: `f${i}`, component: "fact@1", props: { fact: k } })) },
+      ...extra,
+    } as JsonObject,
+  });
+  const thin = await propose(w, w.owner, [page("roof-tx", "texas", ["texas.1"])]);
+  assert.deepEqual([thin.status, thin.findings.map((f) => f.code)], ["invalid", ["page.thin"]]);
+  assert.match(thin.findings[0]?.message ?? "", /shows 1 approved fact specific to it; it needs 2/);
+  const wrongScope = await propose(w, w.owner, [page("roof-tx", "texas", ["texas.1", "ohio.1"])]);
+  assert.equal(wrongScope.status, "invalid", "another combination's facts do not count");
+  const ok1 = await propose(w, w.owner, [page("roof-tx", "texas", ["texas.1", "texas.2"])]);
+  assert.equal(ok1.status, "approved");
+  await w.svc.publish(P, ok1.id, "production");
+  const ok2 = await propose(w, w.owner, [page("roof-oh", "ohio", ["ohio.1"], { noindex: true })]);
+  assert.equal(ok2.status, "approved", "a thin page may be published noindex");
+  await w.svc.publish(P, ok2.id, "production");
+  const over = await propose(w, w.owner, [page("roof-oh2", "ohio", ["ohio.1", "ohio.2"])]);
+  assert.deepEqual([over.status, over.findings.map((f) => f.code)], ["invalid", ["programmatic.cap"]]);
+  assert.match(
+    over.findings[0]?.message ?? "",
+    /adds 1 combination page, and 2 were published in the last 7 days; the content policy allows 2 a week/,
   );
 });
 

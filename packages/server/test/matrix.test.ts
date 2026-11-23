@@ -96,11 +96,16 @@ const changes = changeSetService({ storage: store, changeSets: store, control: s
 const graph = graphService({ storage: store, policy: dir, control: store });
 const systemRef: ActorRef = { type: "system", id: "watch" };
 const seed = await changes.propose(
-  { projectId: P, intent: "seed", ops: [{ op: "createNode", nodeId: "f", type: "fact", data: { v: 0 } }] },
+  {
+    projectId: P,
+    intent: "seed",
+    ops: [{ op: "createNode", nodeId: "f", type: "fact", data: { key: "f", statement: "v0", status: "draft" } }],
+  },
   systemRef,
 );
 assert.equal((await changes.publish(P, seed.id, "production")).status, "published");
-const editOps = (n: number): Operation[] => [{ op: "setField", nodeId: "f", path: ["v"], value: n }];
+// A draft fact: since M3-5 a fact is data, so the cells also cover an agent never publishing one alone.
+const editOps = (n: number): Operation[] => [{ op: "setField", nodeId: "f", path: ["statement"], value: `v${n}` }];
 const editClass = classify(editOps(1), () => "fact");
 const pending = new Map<string, string>();
 let n = 0;

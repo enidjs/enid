@@ -21,6 +21,7 @@ import {
 } from "@enidjs/core";
 import { form } from "./forms";
 import { calculator } from "./calculators";
+import { fact } from "./facts";
 import { ICON_NAMES, ICONS } from "./icons";
 
 const Space = z.enum(["none", "xs", "sm", "md", "lg", "xl"]);
@@ -348,4 +349,5 @@ export const PRIMITIVES: readonly ComponentDef<any>[] = [
   richtext,
   form,
   calculator,
+  fact,
 ];
