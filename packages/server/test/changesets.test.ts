@@ -599,6 +599,40 @@ await test("redirects (M3-6, T-32): only this site or an allowed host; never ove
   assert.deepEqual([plain.status, plain.findings[0]?.code], ["invalid", "redirect.target"]);
 });
 
+await test("assets (M3-6): an asset node names an uploaded file as stored; pages link only to the version's assets", async () => {
+  const w = await world();
+  const svc = changeSetService({ storage: w.store, changeSets: w.store, control: w.store, policy: w.dir, registry, blobs: w.store });
+  const sha = "e".repeat(64);
+  await w.store.putBlob(P, { sha256: sha, type: "image/webp", width: 800, height: 600, bytes: new Uint8Array([1, 2, 3]) });
+  const asset = (data: JsonObject): Operation => ({ op: "createNode", nodeId: "asset:hero", type: "asset", data });
+  const go = async (ops: Operation[]) => {
+    const r = await svc.propose({ projectId: P, intent: "asset", ops }, w.owner);
+    return { r, codes: r.findings.map((f) => f.code) };
+  };
+  assert.deepEqual((await go([asset({ blob: "f".repeat(64), type: "image/webp", width: 800, height: 600 })])).codes, ["asset.missing"]);
+  assert.deepEqual((await go([asset({ blob: sha, type: "image/png", width: 800, height: 600 })])).codes, ["asset.mismatch"]);
+  assert.deepEqual((await go([asset({ blob: sha, type: "image/webp", width: 800, height: 600, url: "x" })])).codes, ["asset.invalid"]);
+  assert.deepEqual((await go([setProp("hero", "label", `/_enid/assets/${sha}.webp`)])).codes, ["asset.unknown"], "not in the version yet");
+  const both = await go([
+    asset({ blob: sha, type: "image/webp", width: 800, height: 600 }),
+    setProp("hero", "label", `/_enid/assets/${sha}.webp`),
+  ]);
+  assert.equal(both.r.status, "approved", "the asset and the page that uses it, in one change");
+  await svc.publish(P, both.r.id, "production");
+  assert.deepEqual((await go([setProp("cta", "label", `/_enid/assets/${sha}.png`)])).codes, ["asset.unknown"], "the wrong extension");
+  const removed = await go([{ op: "deleteNode", nodeId: "asset:hero" }]);
+  assert.deepEqual(
+    removed.r.findings.map((f) => [f.code, f.nodeId]),
+    [["asset.unknown", "home"]],
+    "removing an asset a page links to is refused, naming the page",
+  );
+  // Without a blob store, no asset can be checked, so none is accepted.
+  const plain = await propose(w, w.owner, [
+    { ...asset({ blob: sha, type: "image/webp", width: 800, height: 600 }), nodeId: "asset:other" } as Operation,
+  ]);
+  assert.deepEqual([plain.status, plain.findings[0]?.code], ["invalid", "asset.missing"]);
+});
+
 await test("theme tokens (M3-1): an unreadable or malformed theme is refused; a valid one is rung 2 and waits for approval", async () => {
   const w = await world();
   const unreadable = await propose(w, w.owner, [{ op: "setField", nodeId: "theme", path: ["tokens", "color", "text"], value: "#d4d4d4" }]);

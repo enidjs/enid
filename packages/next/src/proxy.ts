@@ -27,6 +27,9 @@ export interface EnidProxyOptions {
 
 export function enidProxy(options: EnidProxyOptions = {}) {
   return function proxy(request: NextRequest): NextResponse {
+    // Uploaded files (M3-6) carry their own stricter policy (default-src 'none'; sandbox) and no
+    // page runs in them, so they get neither a page policy nor a session cookie.
+    if (request.nextUrl.pathname.startsWith("/_enid/assets/")) return NextResponse.next();
     const nonce = createNonce();
     const csp = contentSecurityPolicy({
       nonce,

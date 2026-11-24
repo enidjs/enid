@@ -13,7 +13,19 @@
  * - Drafts store their answers only sealed. Deleting closes a draft (no delete grant): its state
  *   and ciphertext are cleared and it is never read again.
  */
-import type { DraftStore, FormDraft, JobStatus, NewRecord, OutboxJob, OutboxStore, RecordStore, Sealed, StoredRecord } from "@enidjs/core";
+import type {
+  BlobStore,
+  DraftStore,
+  FormDraft,
+  JobStatus,
+  NewRecord,
+  OutboxJob,
+  OutboxStore,
+  RecordStore,
+  Sealed,
+  StoredBlob,
+  StoredRecord,
+} from "@enidjs/core";
 import type { Tx } from "./connect";
 
 export class RecordStorageError extends Error {
@@ -120,7 +132,15 @@ const toJob = (r: JobRow): OutboxJob => ({
 /** What a draft keeps besides its sealed answers. Never an answer. */
 type DraftState = Pick<FormDraft, "version" | "step" | "history" | "errors" | "notice" | "idempotencyKey">;
 
-export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore {
+/** Base64 in chunks, so a large file does not overflow the call stack. */
+const toBase64 = (bytes: Uint8Array) => {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+const BLOB_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
+
+export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore & BlobStore {
   return {
     /* ---------- RecordStore ---------- */
 
@@ -394,6 +414,48 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
           [p, id],
         ),
       );
+    },
+
+    /* ---------- BlobStore (M3-6) ---------- */
+
+    async putBlob(projectId, blob) {
+      const p = project(projectId);
+      if (!/^[0-9a-f]{64}$/.test(blob.sha256))
+        throw new RecordStorageError("A blob is stored by the SHA-256 of its bytes: 64 lowercase hex characters.");
+      if (!BLOB_TYPES.has(blob.type))
+        throw new RecordStorageError("Only re-encoded raster images are stored: image/jpeg, image/png, image/webp, or image/avif.");
+      return run(async (tx) => {
+        await ownProject(tx, p);
+        const r = await tx.query(
+          `insert into blobs (org_id, project_id, sha256, content_type, bytes, width, height)
+           values ($1, $2, $3, $4, decode($5, 'base64'), $6, $7)
+           on conflict (project_id, sha256) do nothing returning sha256`,
+          [tx.orgId, p, blob.sha256, blob.type, toBase64(blob.bytes), blob.width, blob.height],
+        );
+        return { created: r.rows.length === 1 };
+      });
+    },
+
+    async getBlob(projectId, sha256) {
+      const p = project(projectId);
+      if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<{ content_type: StoredBlob["type"]; bytes: string; width: number; height: number }>(
+              `select content_type, ${b64("bytes")} as bytes, width, height from blobs where project_id = $1 and sha256 = $2`,
+              [p, sha256],
+            )
+          ).rows[0],
+      );
+      if (!row) return null;
+      return {
+        sha256,
+        type: row.content_type,
+        width: row.width,
+        height: row.height,
+        bytes: Uint8Array.from(atob(row.bytes), (c) => c.charCodeAt(0)),
+      };
     },
   };
 }

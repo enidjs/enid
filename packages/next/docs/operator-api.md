@@ -26,6 +26,7 @@ Bodies are JSON with exactly the listed keys; unknown keys are rejected. Errors 
 | `POST /_enid/api/tokens/revoke` | `{id}` | `{revoked}` |
 | `GET /_enid/api/records` | `?collection=<name>`, `?limit=` (at most 200) | `{records: [{id, collection, fields, personal, consent, source, createdAt}]}`; personal fields only with `leads.read` |
 | `GET /_enid/api/outbox` | `?status=pending\|sent\|failed\|dead`, `?limit=` | `{jobs: [{id, recordId, kind, status, attempts, nextAttemptAt, lastError}]}` |
+| `POST /_enid/api/uploads` | the file as the body (at most 10 MB) | 201 `{sha256, type, width, height, bytes, url, asset}`; 415 for a type that is not accepted, 413 when too large; see [Uploads](uploads.md) |
 | `POST /_enid/api/outbox/<id>/retry` | `{}` | `{retried: true}`; 409 unless the job is dead |
 
 Other routes under `/_enid`:
@@ -33,6 +34,7 @@ Other routes under `/_enid`:
 | Route | Does |
 |---|---|
 | `GET /_enid/health` | `{ok: true}` |
+| `GET /_enid/assets/<sha256>.<ext>` | An uploaded file, only when the version shown has its asset node; otherwise 404. |
 | `GET /_enid/preview?version=<id>&path=/x` | Turns on preview for a signed-in owner, admin, or editor; pages then show that version, `noindex`. `GET /_enid/preview/exit` turns it off. |
 | `POST /_enid/mcp`, `POST /_enid/mcp/public` | The MCP endpoints; see [MCP](mcp.md). |
 

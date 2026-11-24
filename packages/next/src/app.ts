@@ -21,6 +21,7 @@ import { dirname, resolve } from "node:path";
 import {
   createRegistry,
   type DraftStore,
+  type BlobStore,
   type NewRecord,
   type OutboxStore,
   type RecordStore,
@@ -46,6 +47,7 @@ import {
   memoryDrafts,
   outboxWorker,
   recordsService,
+  uploadService,
   sealedDrafts,
   staticKeys,
   type DeliveryHandler,
@@ -229,6 +231,16 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const policy = tokenScoped(people, storage);
   const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
   const redirectHosts = options.policy?.redirectHosts ?? [];
+  // Uploaded files (M3-6) go to the storage when it stores them (the dev store and Postgres do).
+  const blobsOf = async (): Promise<BlobStore> => {
+    const s = (await raw) as Partial<BlobStore>;
+    if (typeof s.putBlob !== "function") throw new Error("This storage does not store uploads. Use the Postgres adapter or the dev store.");
+    return s as BlobStore;
+  };
+  const blobs: BlobStore = {
+    putBlob: async (project, blob) => (await blobsOf()).putBlob(project, blob),
+    getBlob: async (project, sha) => (await blobsOf()).getBlob(project, sha),
+  };
   const changeSets = changeSetService({
     storage,
     changeSets: storage,
@@ -237,6 +249,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     registry,
     history: storage,
     redirectHosts,
+    blobs,
   });
   const provides = { actions: actions.map((a) => a.id), agents: conventions?.provides.agents ?? [] };
 
@@ -341,7 +354,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       registry,
       history: readyStorage,
       redirectHosts,
+      blobs,
     }),
+    uploads: uploadService({ blobs, policy, control: readyStorage, audit }),
+    blobs,
     graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
     forms: formService({ storage: readyStorage, records, drafts, control: readyStorage, keys, jobsFor }),
     deliver: () => worker.runDue(projectId),

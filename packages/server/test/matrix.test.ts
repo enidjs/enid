@@ -24,7 +24,9 @@ import {
   graphService,
   memoryIdempotencyStore,
   PolicyDeniedError,
+  recordsService,
   TokenError,
+  uploadService,
   tokenScoped,
   tokenService,
   versionService,
@@ -126,6 +128,23 @@ const refused = (p: Promise<unknown>) =>
     (e) => (e instanceof PolicyDeniedError ? false : Promise.reject(e)),
   );
 
+// Uploads (M3-6) and records (M3-3): decided like everything else, by decide(), every time.
+const CONTENT: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
+const decidesAs = async (ref: ActorRef, capability: Capability, frozen: boolean) => {
+  const ctx = await dir.policyContext(P, ref);
+  return ctx ? decide({ ...ctx, capability, classification: CONTENT, projectFrozen: frozen }).decision : "deny";
+};
+const uploads = uploadService({ blobs: store, policy: dir, control: store, audit: async () => undefined });
+const records = recordsService({ records: store, outbox: store, policy: dir, audit: async () => undefined });
+const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), (c) =>
+  c.charCodeAt(0),
+);
+const notFound = (p: Promise<unknown>) =>
+  p.then(
+    () => true,
+    (e) => (e instanceof PolicyDeniedError ? false : Promise.reject(e)),
+  );
+
 let cells = 0;
 let keyN = 0;
 for (const frozen of [false, true]) {
@@ -188,7 +207,28 @@ for (const frozen of [false, true]) {
       (await decides(ref, "publish", frozen)) === "allow",
       `${ref.type}:${ref.id} publishing a change set (frozen: ${frozen})`,
     );
-    cells += 11;
+    assert.equal(
+      await notFound(uploads.upload(P, ref, png)),
+      (await decidesAs(ref, "pages.write", frozen)) !== "deny",
+      `${ref.type}:${ref.id} uploading a file (frozen: ${frozen})`,
+    );
+    const reads = async (cap: Capability) => (await decidesAs(ref, cap, frozen)) === "allow";
+    assert.equal(
+      await notFound(records.list(P, ref, { collection: "leads" })),
+      (await reads("leads.read")) || (await reads("data.read")),
+      `${ref.type}:${ref.id} listing records (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await notFound(records.jobs(P, ref, {})),
+      await reads("leads.read"),
+      `${ref.type}:${ref.id} listing outbox jobs (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await notFound(records.retry(P, "00000000-0000-4000-8000-000000000000", ref)),
+      await reads("data.write"),
+      `${ref.type}:${ref.id} retrying a delivery (frozen: ${frozen})`,
+    );
+    cells += 15;
   }
 }
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);

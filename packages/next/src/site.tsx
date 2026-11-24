@@ -71,6 +71,11 @@ import {
   FACT_COMPONENT,
   buildFacts,
   REDIRECT_PREFIX,
+  AssetData,
+  IMAGE_TYPES,
+  MAX_BLOB_BYTES,
+  parseAssetUrl,
+  type BlobStore,
   RedirectData,
   redirectTarget,
   buildTools,
@@ -106,6 +111,7 @@ import {
   normalizePath,
   PolicyDeniedError,
   RecordsError,
+  UploadError,
   resolveInVersion,
   type ActionRouterDeps,
   type ActionRunner,
@@ -114,6 +120,7 @@ import {
   type FormService,
   type FreezeService,
   type RecordsService,
+  type UploadService,
   type GraphService,
   type TokenService,
   type VersionService,
@@ -150,6 +157,10 @@ export interface EnidSiteConfig {
   freeze?: FreezeService;
   /** Form records and the outbox, for signed-in callers (M3-3): GET /_enid/api/records, /_enid/api/outbox. */
   records?: RecordsService;
+  /** Uploads (M3-6): POST /_enid/api/uploads for signed-in callers. */
+  uploads?: UploadService;
+  /** Where uploaded files are kept, to serve the ones a version has asset nodes for at /_enid/assets/. */
+  blobs?: BlobStore;
   /** Other origins whose pages may call the mutation routes from a browser. Default: this site only. */
   allowedOrigins?: readonly string[];
   /**
@@ -423,6 +434,79 @@ export function createEnidSite(config: EnidSiteConfig) {
     return Object.keys(body).every((k) => keys.includes(k)) ? (body as Record<string, unknown>) : null;
   };
 
+  /** A request body as bytes, or null when it is larger than max (read no further than max + 1). */
+  async function readCapped(request: Request, max: number): Promise<Uint8Array | null> {
+    if (Number(request.headers.get("content-length") ?? "0") > max) return null;
+    const reader = request.body?.getReader();
+    if (!reader) return new Uint8Array(0);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > max) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const c of chunks) {
+      out.set(c, at);
+      at += c.length;
+    }
+    return out;
+  }
+
+  /** A version's assets by blob (M3-6). Versions never change, so it is cached. */
+  const assetSets = new Map<string, Map<string, AssetData>>();
+  async function assetsFor(version: string): Promise<Map<string, AssetData>> {
+    const cached = assetSets.get(version);
+    if (cached) return cached;
+    const map = new Map<string, AssetData>();
+    for (const n of await (await getStorage()).listNodes(config.projectId, version, ["asset"])) {
+      const a = AssetData.safeParse(n.data);
+      if (a.success) map.set(a.data.blob, a.data);
+    }
+    if (assetSets.size >= PLAN_CACHE_LIMIT) assetSets.delete(assetSets.keys().next().value as string);
+    assetSets.set(version, map);
+    return map;
+  }
+
+  /**
+   * GET /_enid/assets/<sha256>.<ext> (M3-6, T-31): a stored file, only if the request's version
+   * (the published one, or the preview) has an asset node for it. Served as the type it was
+   * stored with, never sniffed, sandboxed if opened directly, and cacheable forever (its URL is
+   * its content).
+   */
+  async function assetRoute(file: string): Promise<Response> {
+    const missing = () =>
+      new Response("There is no such file.", {
+        status: 404,
+        headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    const ref = parseAssetUrl(`/_enid/assets/${file}`);
+    if (!ref || !config.blobs) return missing();
+    const { version, preview } = await requestVersion();
+    const asset = version ? (await assetsFor(version)).get(ref.sha256) : undefined;
+    if (!asset || IMAGE_TYPES[asset.type] !== ref.ext) return missing();
+    const blob = await config.blobs.getBlob(config.projectId, ref.sha256);
+    if (!blob || blob.type !== asset.type) return missing();
+    return new Response(new Uint8Array(blob.bytes), {
+      headers: {
+        "Content-Type": blob.type,
+        "Content-Length": String(blob.bytes.length),
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Cross-Origin-Resource-Policy": "same-site",
+        "Content-Disposition": `inline; filename="${ref.sha256}.${ref.ext}"`,
+        "Cache-Control": preview ? "no-store" : "public, max-age=31536000, immutable",
+      },
+    });
+  }
+
   /** Handlers mounted under /_enid (app/%5Fenid/[...path]/route.ts). */
   async function GET(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
     const route = ((await context.params).path ?? []).join("/");
@@ -430,6 +514,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     const secure = url.protocol === "https:";
 
     if (route === "health") return json(200, { ok: true });
+
+    if (route.startsWith("assets/")) return assetRoute(route.slice("assets/".length));
 
     if (route === "theme.css") {
       // The version comes from the request, as for a page: the preview version in draft mode,
@@ -768,6 +854,20 @@ export function createEnidSite(config: EnidSiteConfig) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof ChangeSetError)
           return json(e.code === "changeset.missing" ? 404 : e.code === "changeset.state" ? 409 : 400, { error: e.message, code: e.code });
+        throw e;
+      }
+    }
+    if (first === "uploads" && id === undefined) {
+      const by = await operator(request, Boolean(config.uploads), "Sign in to upload files.");
+      if (by instanceof Response || !config.uploads) return by as Response;
+      const body = await readCapped(request, MAX_BLOB_BYTES);
+      if (!body)
+        return json(413, { error: `Upload at most ${MAX_BLOB_BYTES / 1024 / 1024} MB: send the file itself as the request body.` });
+      try {
+        return json(201, await config.uploads.upload(config.projectId, by, body));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof UploadError) return json(e.status, { error: e.message });
         throw e;
       }
     }

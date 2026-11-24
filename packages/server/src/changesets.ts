@@ -58,6 +58,10 @@ import {
   regulatedFindings,
   thinFindings,
   redirectFindings,
+  AssetData,
+  assetFindings,
+  ASSET_PATH,
+  type BlobStore,
   type VersionHistory,
   treeRefs,
   type StoredClassification,
@@ -123,6 +127,8 @@ export interface ChangeSetServiceDeps {
   control: ProjectControl;
   /** The components the host provides. Every page or component tree a change touches is checked against it. */
   registry: Registry;
+  /** Uploaded files (M3-6): an asset node must name a stored file. Without it, asset nodes are refused. */
+  blobs?: BlobStore;
   /** Hosts redirect nodes may send visitors to, besides this site (SitePolicy.redirectHosts; M3-6, T-32). Default none. */
   redirectHosts?: readonly string[];
   /** The version history, for the weekly cap on combination pages (M3-5). Without it, only this change set counts. */
@@ -355,6 +361,10 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const redirectProblems = redirectFindings([...nodes.values()], routing, deps.redirectHosts ?? []);
       if (redirectProblems.length) return { ok: false, findings: redirectProblems.slice(0, 50), types };
     }
+    // Assets (M3-6, SPEC §5.3 "assets exist"): an asset node names a stored file, as it was
+    // stored; pages and composites link only to the version's assets.
+    const assetProblems = await checkAssets(projectId, base, named, graph, result.graph);
+    if (assetProblems.length) return { ok: false, findings: assetProblems.slice(0, 50), types };
     // Facts and the content policy (M3-5; SPEC §5.3 step 3).
     const factCheck = await checkFacts(projectId, base, named, graph, result.graph);
     if (factCheck.errors.length) return { ok: false, findings: factCheck.errors.slice(0, 50), types };
@@ -445,6 +455,73 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         });
     }
     return { errors, warnings };
+  }
+
+  async function checkAssets(
+    projectId: Id,
+    base: VersionId,
+    named: readonly Id[],
+    before: ReadonlyMap<Id, GraphNode>,
+    after: ReadonlyMap<Id, GraphNode>,
+  ): Promise<Finding[]> {
+    const isTree = (n: GraphNode | undefined) => n?.type === "page" || n?.type === "component";
+    const touchedAssets = named.filter((id) => before.get(id)?.type === "asset" || after.get(id)?.type === "asset");
+    const trees = named.filter((id) => isTree(after.get(id)) && JSON.stringify(after.get(id)?.data).includes(ASSET_PATH));
+    if (!touchedAssets.length && !trees.length) return [];
+    const out: Finding[] = [];
+    const add = (nodeId: Id, code: string, message: string) => out.push({ level: "error", step: "structural", code, message, nodeId });
+    const assets = new Map<string, AssetData>();
+    const nodes = new Map((await storage.listNodes(projectId, base, ["asset"])).map((n) => [n.id, n.data as unknown]));
+    for (const id of named) {
+      const n = after.get(id);
+      if (n?.type === "asset") nodes.set(id, n.data);
+      else nodes.delete(id);
+    }
+    for (const [id, data] of nodes) {
+      const a = AssetData.safeParse(data);
+      if (a.success) assets.set(a.data.blob, a.data);
+      else if (touchedAssets.includes(id)) {
+        const i = a.error.issues[0];
+        add(
+          id,
+          "asset.invalid",
+          `Asset "${id}" ${i?.path.join(".") || "(data)"}: ${i?.message ?? "not valid"}. Use the asset operation an upload returns.`,
+        );
+      }
+    }
+    for (const id of touchedAssets) {
+      const n = after.get(id);
+      if (n?.type !== "asset") continue;
+      const a = AssetData.safeParse(n.data);
+      if (!a.success) continue;
+      const stored = deps.blobs ? await deps.blobs.getBlob(projectId, a.data.blob) : null;
+      if (!stored)
+        add(
+          id,
+          "asset.missing",
+          `Asset "${id}" names a file that was never uploaded to this project. Upload it first (POST /_enid/api/uploads).`,
+        );
+      else if (stored.type !== a.data.type || stored.width !== a.data.width || stored.height !== a.data.height)
+        add(
+          id,
+          "asset.mismatch",
+          `Asset "${id}" says ${a.data.type} ${a.data.width}×${a.data.height}, but the file is ${stored.type} ${stored.width}×${stored.height}. Use the values the upload returned.`,
+        );
+    }
+    for (const id of trees) out.push(...assetFindings(id, after.get(id)?.data, assets));
+    // Removing or changing an asset re-checks the pages and composites that link to it.
+    const changed = new Set(
+      touchedAssets
+        .flatMap((id) => [before.get(id), after.get(id)].map((n) => (n?.data as { blob?: unknown } | undefined)?.blob))
+        .filter((b) => typeof b === "string"),
+    );
+    if (changed.size)
+      for (const n of await storage.listNodes(projectId, base, ["page", "component"])) {
+        if (named.includes(n.id)) continue;
+        const text = JSON.stringify(n.data);
+        if ([...changed].some((b) => text.includes(`${ASSET_PATH}${String(b)}`))) out.push(...assetFindings(n.id, n.data, assets));
+      }
+    return out;
   }
 
   /** Combination pages added by change sets published since a time, from the version history. */

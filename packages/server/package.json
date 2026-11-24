@@ -16,10 +16,21 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx test/changesets.test.ts && tsx test/site.test.ts && tsx test/actions.test.ts && tsx test/auth.test.ts && tsx test/history.test.ts && tsx test/freeze.test.ts && tsx test/csrf.test.ts && tsx test/tokens.test.ts && tsx test/mcp.test.ts && tsx test/dev-store.test.ts && tsx test/agent.test.ts && tsx test/matrix.test.ts && tsx test/live-loop.test.ts && tsx test/forms.test.ts && tsx test/outbox.test.ts && tsx test/records.test.ts"
+    "test": "tsx test/changesets.test.ts && tsx test/site.test.ts && tsx test/actions.test.ts && tsx test/auth.test.ts && tsx test/history.test.ts && tsx test/freeze.test.ts && tsx test/csrf.test.ts && tsx test/tokens.test.ts && tsx test/mcp.test.ts && tsx test/dev-store.test.ts && tsx test/agent.test.ts && tsx test/matrix.test.ts && tsx test/live-loop.test.ts && tsx test/forms.test.ts && tsx test/outbox.test.ts && tsx test/records.test.ts && tsx test/uploads.test.ts"
   },
   "dependencies": {
     "@enidjs/core": "workspace:*",
     "zod": "^4.1.0"
+  },
+  "peerDependencies": {
+    "sharp": "^0.35.5"
+  },
+  "peerDependenciesMeta": {
+    "sharp": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "sharp": "^0.35.5"
   }
 }

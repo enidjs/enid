@@ -15,3 +15,4 @@ export * from "./forms";
 export * from "./keys";
 export * from "./outbox";
 export * from "./records";
+export * from "./uploads";

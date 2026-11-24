@@ -42,6 +42,7 @@ import {
   type VersionHistory,
   type CostEntry,
   type CostLedger,
+  type BlobStore,
   type DraftStore,
   type OutboxStore,
   type RecordStore,
@@ -162,7 +163,8 @@ export interface PostgresStorageAdapter
     TokenStore,
     RecordStore,
     OutboxStore,
-    DraftStore {
+    DraftStore,
+    BlobStore {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.

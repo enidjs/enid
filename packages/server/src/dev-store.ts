@@ -21,7 +21,9 @@ import {
   type CostLedger,
   type DraftStore,
   type FormDraft,
+  type BlobStore,
   type JobStatus,
+  type StoredBlob,
   type NewRecord,
   type OutboxJob,
   type OutboxStore,
@@ -55,6 +57,13 @@ interface Version {
 }
 
 const uuid = () => globalThis.crypto.randomUUID();
+/** Base64 in chunks, so a large file does not overflow the call stack. */
+const toBase64 = (bytes: Uint8Array) => {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+const fromBase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 const AUDIT_KEPT = 5_000;
 
 export class DevStore
@@ -68,7 +77,8 @@ export class DevStore
     CostLedger,
     RecordStore,
     OutboxStore,
-    DraftStore
+    DraftStore,
+    BlobStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
@@ -84,6 +94,8 @@ export class DevStore
   readonly records: (Omit<NewRecord, "jobs"> & { id: string; createdAt: string })[] = [];
   readonly outbox: OutboxJob[] = [];
   readonly drafts = new Map<string, FormDraft>();
+  /** Uploaded files (M3-6), by project and SHA-256. Saved in the snapshot, so uploads survive a restart. */
+  readonly blobs = new Map<string, StoredBlob>();
   commits = 0;
   private seq = 0;
   /** Runs just before each compare-and-swap; tests use it to publish something else first. */
@@ -365,6 +377,19 @@ export class DevStore
     return true;
   }
 
+  async putBlob(project: Id, blob: StoredBlob) {
+    const key = `${project}:${blob.sha256}`;
+    if (this.blobs.has(key)) return { created: false };
+    this.blobs.set(key, { ...blob, bytes: new Uint8Array(blob.bytes) });
+    this.changed();
+    return { created: true };
+  }
+
+  async getBlob(project: Id, sha256: string) {
+    const b = this.blobs.get(`${project}:${sha256}`);
+    return b ? { ...b, bytes: new Uint8Array(b.bytes) } : null;
+  }
+
   async getDraft(project: Id, id: string) {
     const d = this.drafts.get(id);
     return d && d.projectId === project ? structuredClone(d) : null;
@@ -412,6 +437,7 @@ export class DevStore
       costs: this.costs,
       frozen: [...this.frozen],
       tokens: [...this.tokens],
+      blobs: [...this.blobs].map(([k, b]) => [k, { ...b, bytes: toBase64(b.bytes) }]),
     });
   }
 
@@ -427,6 +453,7 @@ export class DevStore
       costs?: CostEntry[];
       frozen: Id[];
       tokens: [Id, OperatorToken & { hash: string }][];
+      blobs?: [string, Omit<StoredBlob, "bytes"> & { bytes: string }][];
     };
     if (s.format !== 1)
       throw new Error(`The dev store snapshot has format ${String(s.format)}; this version reads format 1. Delete it to start over.`);
@@ -442,6 +469,8 @@ export class DevStore
     for (const p of s.frozen) this.frozen.add(p);
     this.tokens.clear();
     for (const [k, v] of s.tokens) this.tokens.set(k, v);
+    this.blobs.clear();
+    for (const [k, b] of s.blobs ?? []) this.blobs.set(k, { ...b, bytes: fromBase64(b.bytes) });
     this.seq = s.seq;
   }
 }

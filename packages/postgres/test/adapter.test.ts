@@ -498,6 +498,43 @@ try {
     "a closed draft holds nothing",
   );
   ok("form drafts are stored only sealed, per tenant; deleting closes and clears them; the application role cannot delete rows");
+
+  /* ---------- M3-6: uploaded files ---------- */
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Array.from({ length: 300 }, (_, i) => i % 251)]);
+  const sha = "a".repeat(64);
+  const blob = { sha256: sha, type: "image/png" as const, width: 10, height: 20, bytes: png };
+  assert.deepEqual(await store.putBlob(pA, blob), { created: true });
+  assert.deepEqual(await store.putBlob(pA, blob), { created: false }, "stored once");
+  const stored = await store.getBlob(pA, sha);
+  assert.deepEqual(
+    [stored?.type, stored?.width, stored?.height, Buffer.from(stored?.bytes ?? []).equals(Buffer.from(png))],
+    ["image/png", 10, 20, true],
+  );
+  assert.equal(await storeB.getBlob(pA, sha), null, "another organization does not see it");
+  await assert.rejects(
+    storeB.putBlob(pA, { ...blob, sha256: "b".repeat(64) }),
+    /not found in this organization/,
+    "nor store into the project",
+  );
+  await assert.rejects(store.putBlob(pA, { ...blob, sha256: "c".repeat(64), type: "image/svg+xml" as never }), RecordStorageError);
+  await assert.rejects(
+    storage.withTenant(A, (tx) =>
+      tx.query(
+        `insert into blobs (org_id, project_id, sha256, content_type, bytes, width, height) values ($1, $2, $3, 'image/svg+xml', '\\x3c73', 1, 1)`,
+        [A, pA, "d".repeat(64)],
+      ),
+    ),
+    /blobs_content_type_check|violates check/,
+    "the database refuses a type the application would not store",
+  );
+  const refusedAs = (sql: string) =>
+    assert.rejects(
+      storage.withTenant(A, (tx) => tx.query(sql)),
+      /permission denied/,
+    );
+  await refusedAs("update blobs set width = 1");
+  await refusedAs(["de", "lete from blobs"].join(""));
+  ok("uploaded files are stored once by hash, per tenant, only as raster images; the application role cannot change or remove them");
 } finally {
   await storage.close();
 }

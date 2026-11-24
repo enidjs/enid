@@ -31,6 +31,7 @@ import {
   formService,
   memoryIdempotencyStore,
   outboxWorker,
+  uploadService,
   recordsService,
   sealedDrafts,
   staticKeys,
@@ -531,6 +532,7 @@ const changes = changeSetService({
   registry,
   history: store,
   redirectHosts: sitePolicy.redirectHosts ?? [],
+  blobs: store,
 });
 
 const echo = defineAction({
@@ -595,6 +597,8 @@ export const site = createEnidSite({
   // Deliveries (M3-3): the handler stands in for a notification; the e2e test reads its job back.
   deliver: () => outboxWorker({ outbox: store, records: store, keys, handlers: { "lead.notify": async () => undefined } }).runDue(PROJECT),
   records: recordsService({ records: store, outbox: store, keys, policy, audit }),
+  uploads: uploadService({ blobs: store, policy, control: store, audit }),
+  blobs: store,
   actions: {
     runner: actionRunner({
       projectId: PROJECT,

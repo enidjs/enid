@@ -14,3 +14,4 @@ export * from "./expr";
 export * from "./tools";
 export * from "./facts";
 export * from "./redirects";
+export * from "./assets";

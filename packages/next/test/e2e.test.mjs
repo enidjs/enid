@@ -4,6 +4,7 @@
  * Run: next build test/app && node test/e2e.test.mjs
  */
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -158,6 +159,71 @@ try {
   assert.equal((await postForm({ kind: "quote" }, { "content-type": "application/json" })).status, 415);
   assert.equal((await postForm({ kind: "quote" }, {}, "form%3Anope")).status, 404);
   ok("forms: a two-step form posts without JavaScript, branches, keeps a draft by cookie, asks for consent, and refuses cross-site posts");
+
+  /* M3-6 (T-31): an upload is re-made and stored, and served only once a published version has its asset node. */
+  const sameSite = (who) => ({ "x-test-user": who, origin: base, "sec-fetch-site": "same-origin", "x-enid-csrf": "1" });
+  const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const upload = (who, body) =>
+    fetch(`${base}/_enid/api/uploads`, { method: "POST", headers: { ...sameSite(who), "content-type": "image/png" }, body });
+  assert.equal((await upload("viewer", PNG)).status, 403, "a viewer may not upload");
+  const svg = await upload("editor", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'));
+  assert.equal(svg.status, 415);
+  assert.match((await svg.json()).error, /SVG, HTML, or XML/);
+  const up = await upload("editor", PNG);
+  assert.equal(up.status, 201, await up.clone().text());
+  const file = await up.json();
+  assert.match(file.url, /^\/_enid\/assets\/[0-9a-f]{64}\.png$/);
+  assert.equal((await get(file.url)).status, 404, "stored is not published");
+  const propose = async (ops) =>
+    fetch(`${base}/_enid/api/change-sets`, {
+      method: "POST",
+      headers: { ...sameSite("owner"), "content-type": "application/json" },
+      body: JSON.stringify({ intent: "photo", ops }),
+    });
+  const photoPage = (src) => [
+    {
+      op: "createNode",
+      nodeId: "photo",
+      type: "page",
+      data: { title: "Photo", slots: { main: [{ id: "img", component: "image@1", props: { src, alt: "A dot" } }] } },
+    },
+    { op: "createNode", nodeId: "route:/photo", type: "route", data: { page: "photo" } },
+  ];
+  const unknown = await propose(photoPage(`/_enid/assets/${"0".repeat(64)}.png`));
+  assert.equal(unknown.status, 422);
+  assert.equal((await unknown.json()).findings[0].code, "asset.unknown", "a page cannot link to a file the version does not have");
+  const cs = await (await propose([file.asset, ...photoPage(file.url)])).json();
+  assert.equal(cs.status, "approved", JSON.stringify(cs));
+  const pub = await fetch(`${base}/_enid/api/change-sets/${cs.id}/publish`, {
+    method: "POST",
+    headers: { ...sameSite("owner"), "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(pub.status, 200, await pub.clone().text());
+  const served = await get(file.url);
+  assert.equal(served.status, 200);
+  assert.deepEqual(
+    ["content-type", "x-content-type-options", "content-security-policy", "cross-origin-resource-policy", "cache-control"].map((h) =>
+      served.headers.get(h),
+    ),
+    ["image/png", "nosniff", "default-src 'none'; sandbox", "same-site", "public, max-age=31536000, immutable"],
+  );
+  assert.ok(
+    Buffer.from(await served.arrayBuffer())
+      .subarray(0, 8)
+      .equals(PNG.subarray(0, 8)),
+  );
+  assert.match(await (await get("/photo")).text(), new RegExp(`<img [^>]*src="${file.url}"`));
+  assert.equal((await get(file.url.replace(".png", ".jpg"))).status, 404, "the wrong extension is not served");
+  // Back to the seeded version for the checks below; the file is no longer in the published version.
+  const back = await fetch(`${base}/_enid/api/rollback`, {
+    method: "POST",
+    headers: { ...sameSite("owner"), "content-type": "application/json" },
+    body: JSON.stringify({ version: "v-published", env: "production" }),
+  });
+  assert.equal(back.status, 200, await back.clone().text());
+  assert.equal((await get(file.url)).status, 404, "after a rollback without its asset node, the file is not served");
+  ok("M3-6: uploads are re-made, refused when scripted, and served only once a published version has their asset node");
 
   /* M3-6 (T-32): redirects go only to this site or an allowed host, checked again on every request. */
   const old = await fetch(`${base}/old-loan`, { redirect: "manual" });
@@ -320,6 +386,7 @@ try {
     ["/_enid/api/rollback", { version: "v-draft", env: "production" }],
     ["/_enid/api/freeze", { frozen: true }],
     ["/_enid/api/outbox/00000000-0000-4000-8000-000000000000/retry", {}],
+    ["/_enid/api/uploads", {}],
     ["/_enid/not-a-route", {}],
   ];
   const send = (path, body, headers) =>

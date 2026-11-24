@@ -16,6 +16,7 @@ These docs ship inside the `@enidjs/next` package, so they always match the vers
 - [Forms](forms.md): collections, multi-step forms, encryption, and delivery.
 - [Calculators](calculators.md): calculators as data, with formulas and test vectors.
 - [Facts](facts.md): sourced statements, regulated terms, and programmatic pages.
+- [Uploads](uploads.md): images, re-made on the server and published as asset nodes.
 - [Actions](actions.md): typed, permissioned functions in `actions/`.
 - [Agents](agents.md): declaring agents in `agents/<name>/agent.ts`.
 - [Configuration](configuration.md): `createEnidApp`, production storage and sign-in.

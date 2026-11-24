@@ -36,7 +36,14 @@ const rejects = (p: Promise<unknown>, pattern: RegExp) =>
 const shipped = loadMigrations();
 assert.deepEqual(
   shipped.map((m) => m.file),
-  ["0001_core.sql", "0002_audit_chain.sql", "0003_operator_tokens.sql", "0004_records_create_scope.sql", "0005_form_drafts.sql"],
+  [
+    "0001_core.sql",
+    "0002_audit_chain.sql",
+    "0003_operator_tokens.sql",
+    "0004_records_create_scope.sql",
+    "0005_form_drafts.sql",
+    "0006_blobs.sql",
+  ],
 );
 const core = shipped[0];
 assert.ok(core);
