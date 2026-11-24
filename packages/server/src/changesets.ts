@@ -57,6 +57,7 @@ import {
   isoDay,
   regulatedFindings,
   thinFindings,
+  redirectFindings,
   type VersionHistory,
   treeRefs,
   type StoredClassification,
@@ -122,6 +123,8 @@ export interface ChangeSetServiceDeps {
   control: ProjectControl;
   /** The components the host provides. Every page or component tree a change touches is checked against it. */
   registry: Registry;
+  /** Hosts redirect nodes may send visitors to, besides this site (SitePolicy.redirectHosts; M3-6, T-32). Default none. */
+  redirectHosts?: readonly string[];
   /** The version history, for the weekly cap on combination pages (M3-5). Without it, only this change set counts. */
   history?: VersionHistory;
   /** Compare-and-swap attempts before publish reports busy (SPEC §5.4 step 5). */
@@ -336,6 +339,22 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       return node?.type === "theme" ? validateTheme(id, node.data) : [];
     });
     if (themeFindings.length) return { ok: false, findings: themeFindings, types };
+    // Redirects (M3-6, T-32): same-site or an allowed host; no page at the same path; no chains.
+    const routing = named.filter((id) => {
+      const t = result.graph.get(id)?.type;
+      return t === "redirect" || t === "route";
+    });
+    const redirectAffected = named.some((id) => graph.get(id)?.type === "redirect" || graph.get(id)?.type === "route");
+    if (routing.length || redirectAffected) {
+      const nodes = new Map((await storage.listNodes(projectId, base, ["redirect", "route"])).map((n) => [n.id, n]));
+      for (const id of named) {
+        const n = result.graph.get(id);
+        if (n && (n.type === "redirect" || n.type === "route")) nodes.set(id, { id, type: n.type, data: n.data });
+        else nodes.delete(id);
+      }
+      const redirectProblems = redirectFindings([...nodes.values()], routing, deps.redirectHosts ?? []);
+      if (redirectProblems.length) return { ok: false, findings: redirectProblems.slice(0, 50), types };
+    }
     // Facts and the content policy (M3-5; SPEC §5.3 step 3).
     const factCheck = await checkFacts(projectId, base, named, graph, result.graph);
     if (factCheck.errors.length) return { ok: false, findings: factCheck.errors.slice(0, 50), types };

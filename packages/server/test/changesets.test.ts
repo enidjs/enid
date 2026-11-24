@@ -551,6 +551,54 @@ await test("combination pages (M3-5): thin ones must be noindex, and at most the
   );
 });
 
+await test("redirects (M3-6, T-32): only this site or an allowed host; never over a page; no chains", async () => {
+  const w = await world();
+  const svc = changeSetService({
+    storage: w.store,
+    changeSets: w.store,
+    control: w.store,
+    policy: w.dir,
+    registry,
+    redirectHosts: ["shop.example.com"],
+  });
+  const go = async (ops: Operation[]) => {
+    const r = await svc.propose({ projectId: P, intent: "redirect", ops }, w.owner);
+    return [r.status, r.findings.map((f) => f.code)];
+  };
+  const redirect = (path: string, data: JsonObject): Operation => ({
+    op: "createNode",
+    nodeId: `redirect:${path}`,
+    type: "redirect",
+    data,
+  });
+  assert.deepEqual(await go([redirect("/evil", { to: "https://evil.example/" })]), ["invalid", ["redirect.target"]]);
+  assert.deepEqual(await go([redirect("/proto", { to: "//evil.example" })]), ["invalid", ["redirect.target"]]);
+  assert.deepEqual(await go([redirect("/js", { to: "javascript:alert(1)" })]), ["invalid", ["redirect.target"]]);
+  const shop = await svc.propose(
+    { projectId: P, intent: "shop", ops: [redirect("/shop", { to: "https://shop.example.com/cart", permanent: false })] },
+    w.owner,
+  );
+  assert.equal(shop.status, "approved");
+  await svc.publish(P, shop.id, "production");
+  assert.deepEqual(await go([redirect("/old", { to: "/shop" })]), ["invalid", ["redirect.chain"]], "no chains");
+  assert.deepEqual(
+    await go([
+      {
+        op: "createNode",
+        nodeId: "shop-page",
+        type: "page",
+        data: { title: "Shop", slots: { main: [box("s1")] } } as unknown as JsonObject,
+      },
+      { op: "createNode", nodeId: "route:/shop", type: "route", data: { page: "shop-page" } },
+    ]),
+    ["invalid", ["redirect.conflict"]],
+    "a page cannot take a redirect's path",
+  );
+  // The default service allows no outside host at all.
+  const plain = await propose(w, w.owner, [redirect("/shop2", { to: "https://shop.example.com/" })]);
+  assert.deepEqual([plain.status, plain.findings[0]?.code], ["invalid", "redirect.target"]);
+});
+
 await test("theme tokens (M3-1): an unreadable or malformed theme is refused; a valid one is rung 2 and waits for approval", async () => {
   const w = await world();
   const unreadable = await propose(w, w.owner, [{ op: "setField", nodeId: "theme", path: ["tokens", "color", "text"], value: "#d4d4d4" }]);

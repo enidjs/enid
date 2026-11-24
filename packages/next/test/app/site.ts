@@ -51,7 +51,7 @@ import { actions as appActions, components as appComponents, provides } from "./
 const PROJECT = "test-site";
 const COMPONENTS = [...PRIMITIVES, ...appComponents];
 const registry = createRegistry(COMPONENTS);
-const sitePolicy: SitePolicy = { imageHosts: ["cdn.example.com"] };
+const sitePolicy: SitePolicy = { imageHosts: ["cdn.example.com"], redirectHosts: ["shop.example.com"] };
 const box = (id: string, component: string, props: JsonObject, children?: JsonObject[]) =>
   (children ? { id, component, props, slots: { children } } : { id, component, props }) as JsonObject;
 
@@ -449,6 +449,10 @@ function seed(): MemoryStore {
       contact,
       "route:/contact": route("contact"),
       "tool:loan": loanTool,
+      // Redirects (M3-6): same-site, to an allowed host, and one to a host this deployment does not allow.
+      "redirect:/old-loan": { type: "redirect", data: { to: "/loan" } },
+      "redirect:/shop": { type: "redirect", data: { to: "https://shop.example.com/cart", permanent: false } },
+      "redirect:/evil": { type: "redirect", data: { to: "https://evil.example/" } },
       "fact:apr": aprFact,
       "fact:promo": draftFact,
       rates: ratesPage,
@@ -519,7 +523,15 @@ const policy = tokenScoped(people, store);
 /** This deployment's resource URL: the e2e test passes the address it serves on. */
 const AUDIENCE = process.env.ENID_RESOURCE ?? "http://127.0.0.1";
 const audit = (event: Parameters<typeof store.appendAudit>[0]) => store.appendAudit(event);
-const changes = changeSetService({ storage: store, changeSets: store, control: store, policy, registry, history: store });
+const changes = changeSetService({
+  storage: store,
+  changeSets: store,
+  control: store,
+  policy,
+  registry,
+  history: store,
+  redirectHosts: sitePolicy.redirectHosts ?? [],
+});
 
 const echo = defineAction({
   id: "site.echo",

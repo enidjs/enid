@@ -34,6 +34,8 @@ import type { z } from "zod";
 export interface SitePolicy {
   /** Hosts images may load from besides this site, e.g. "cdn.example.com". Also feeds img-src in the CSP. */
   imageHosts: readonly string[];
+  /** Hosts a redirect node may send visitors to, besides this site (M3-6, T-32). Exact hostnames, e.g. "shop.example.com". */
+  redirectHosts?: readonly string[];
 }
 
 export interface PlanNode {

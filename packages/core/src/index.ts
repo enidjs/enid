@@ -13,3 +13,4 @@ export * from "./forms";
 export * from "./expr";
 export * from "./tools";
 export * from "./facts";
+export * from "./redirects";

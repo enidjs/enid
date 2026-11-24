@@ -49,7 +49,7 @@
  */
 import { cache, createElement, Fragment, type ReactNode } from "react";
 import { cookies, draftMode } from "next/headers";
-import { notFound } from "next/navigation";
+import { notFound, permanentRedirect, redirect } from "next/navigation";
 import { after, connection } from "next/server";
 import { revalidateTag } from "next/cache";
 import {
@@ -70,6 +70,9 @@ import {
   CALCULATOR_COMPONENT,
   FACT_COMPONENT,
   buildFacts,
+  REDIRECT_PREFIX,
+  RedirectData,
+  redirectTarget,
   buildTools,
   calculatorView,
   type CompiledTool,
@@ -287,6 +290,24 @@ export function createEnidSite(config: EnidSiteConfig) {
     return { version: preview ?? (await storage.getPublishedVersion(config.projectId, env)), preview: preview !== null };
   }
 
+  /**
+   * A path with no page may be a redirect node (M3-6, T-32). The target is checked again here, against
+   * this deployment's redirectHosts, so a version from elsewhere cannot send visitors off-site.
+   */
+  async function redirectIfAny(slug: string[] | undefined): Promise<void> {
+    const path = normalizePath(`/${(slug ?? []).join("/")}`);
+    const { version } = await requestVersion();
+    if (!path || !version) return;
+    const node = await (await getStorage()).readNode(config.projectId, version, REDIRECT_PREFIX + path);
+    if (node?.type !== "redirect") return;
+    const data = RedirectData.safeParse(node.data);
+    if (!data.success) return;
+    const target = redirectTarget(data.data.to, config.policy.redirectHosts ?? []);
+    if (!target.ok || target.path === path) return; // refused: a 404, never an open redirect
+    if (data.data.permanent === false) redirect(target.location);
+    permanentRedirect(target.location);
+  }
+
   /** One version for the whole request: the preview version in draft mode, else the published one. */
   async function load(slug: string[] | undefined) {
     await connection();
@@ -305,8 +326,12 @@ export function createEnidSite(config: EnidSiteConfig) {
     params: Promise<{ slug?: string[] }>;
     searchParams?: Promise<Record<string, string | string[] | undefined>>;
   }) {
-    const page = await load((await params).slug);
-    if (!page) notFound();
+    const slug = (await params).slug;
+    const page = await load(slug);
+    if (!page) {
+      await redirectIfAny(slug); // throws Next's redirect when the path is a redirect node
+      notFound();
+    }
     const request = formRequest();
     request.path = page.path;
     request.version = page.version;

@@ -39,6 +39,18 @@ A `route` node maps one path to one page. Its id is `route:` followed by the pat
 
 Paths start with `/`, have no trailing slash (a request for `/pricing/` redirects to `/pricing`), and no `.` or `..` segments.
 
+## A redirect
+
+A `redirect` node sends a path with no page somewhere else. Its id is `redirect:` followed by the path:
+
+```json
+{ "id": "redirect:/old-pricing", "type": "redirect", "data": { "to": "/pricing" } }
+```
+
+- `to` is a path on this site, or an `https://` address on a host the deployment allows in code (`policy.redirectHosts` in `createEnidApp`). Nothing else is accepted: no `//host`, other schemes, credentials, ports, backslashes, or whitespace. The host checks the target again on every request, and answers 404 rather than follow one it does not allow.
+- Redirects are permanent (308) unless `"permanent": false` (307).
+- A path has a page or a redirect, never both. A redirect cannot point at another redirect, so a visitor makes one hop: point old paths straight at the final page.
+
 ## Operations
 
 A change set's `ops` is a list of these, applied in order. Every operation names nodes and instances by id.

@@ -159,6 +159,16 @@ try {
   assert.equal((await postForm({ kind: "quote" }, {}, "form%3Anope")).status, 404);
   ok("forms: a two-step form posts without JavaScript, branches, keeps a draft by cookie, asks for consent, and refuses cross-site posts");
 
+  /* M3-6 (T-32): redirects go only to this site or an allowed host, checked again on every request. */
+  const old = await fetch(`${base}/old-loan`, { redirect: "manual" });
+  assert.deepEqual([old.status, old.headers.get("location")], [308, "/loan"]);
+  const shop = await fetch(`${base}/shop`, { redirect: "manual" });
+  assert.deepEqual([shop.status, shop.headers.get("location")], [307, "https://shop.example.com/cart"]);
+  const evil = await fetch(`${base}/evil`, { redirect: "manual" });
+  assert.equal(evil.status, 404, "a target this deployment does not allow is never followed, even if it is in the graph");
+  assert.equal(evil.headers.get("location"), null);
+  ok("M3-6: redirect nodes send visitors to this site (308) or an allowed host (307), and a disallowed target is a 404");
+
   /* M3-5: fact@1 shows approved facts only; a combination page that asks for noindex gets it. */
   const ratesHtml = await (await get("/rates")).text();
   assert.match(ratesHtml, /<p class="enid-text enid-fact">Rates start at 5\.99% APR for qualified borrowers\.<\/p>/);
