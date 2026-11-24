@@ -72,7 +72,21 @@ try {
     await sleep(300);
   }
   const home = await fetch(`${base}/`);
-  assert.equal(home.status, 200, log.slice(-2000));
+  if (home.status !== 200) {
+    // Say what the dev store holds, so a failure here shows whether the welcome page was seeded.
+    let store = "(no .enid/dev-store.json)";
+    try {
+      const s = JSON.parse(readFileSync(join(app, ".enid/dev-store.json"), "utf8"));
+      store = JSON.stringify({
+        versions: s.versions?.length,
+        envs: s.envs,
+        changeSets: (s.sets ?? []).map(([, c]) => ({ intent: c.intent, status: c.status, findings: c.findings })),
+      });
+    } catch (e) {
+      store = `(unreadable: ${e.message})`;
+    }
+    assert.fail(`GET / answered ${home.status}. Dev store: ${store}\n${log.slice(-2000)}`);
+  }
   assert.match(await home.text(), /Welcome to your Enid site/);
   ok("next dev serves the welcome page from the dev store; no database, no sign-in setup");
 
