@@ -142,8 +142,15 @@ export const enid = createEnidApp({
   deliveries: {
     "lead.notify": {
       collections: ["leads"],
-      deliver: async ({ record, idempotencyKey, signal }) => {
-        await sendEmail({ to: "sales@example.com", subject: "New lead", body: JSON.stringify(record?.fields), idempotencyKey, signal });
+      deliver: async ({ record, idempotencyKey, signal, fetch }) => {
+        const res = await fetch({
+          url: "https://hooks.example.net/leads",
+          method: "POST",
+          headers: { "content-type": "application/json", "idempotency-key": idempotencyKey },
+          body: JSON.stringify(record?.fields),
+          signal,
+        });
+        if (!res.ok) throw new Error(`The hook answered ${res.status}.`);
       },
     },
   },
@@ -154,6 +161,7 @@ export const enid = createEnidApp({
 - Jobs run right after the submission is answered. A failed one is retried with growing delays (30 seconds, then 1, 2, 4 minutes, up to an hour). After 8 attempts it is **dead**: it stays in the outbox until someone retries it.
 - A job is delivered at least once. If the process stops in the middle of a delivery, the job is delivered again later, so pass `idempotencyKey` (the job's id) on to the receiver, which can then drop a repeat.
 - A delivery has 30 seconds; after that `signal` is aborted and the attempt counts as failed.
+- Call other services with the `fetch` the handler is given: it goes only to the hosts in `egress.allow`, and sends secrets by id. `webhook(url)` is a ready-made handler. See [Outbound requests](configuration.md#outbound-requests).
 - The handler gets every field, personal ones opened. Keep personal data out of the errors it throws: the error message is stored with the job.
 - A job that comes due later (a retry, or one left by a restart) runs with the next submission, or when your code calls `enid.outbox.runDue(projectId)`, for example from a scheduled route. A built-in schedule (`enid worker`) comes with executors.
 

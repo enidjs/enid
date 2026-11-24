@@ -56,6 +56,13 @@ import {
   sealedDrafts,
   staticKeys,
   type DeliveryHandler,
+  APP_CALLER,
+  egressGuard,
+  egressProblems,
+  envSecretBroker,
+  noEgress,
+  secretProblems,
+  type SecretDeclaration,
   unavailableRecords,
   type KeyProvider,
   actionRunner,
@@ -70,6 +77,7 @@ import {
   versionService,
   type Environment,
 } from "@enidjs/server";
+import { nodeResolve, nodeTransport } from "./egress";
 import { createEnidSite } from "./site";
 
 /** Storage that serves every part of the app: the Postgres adapter and the dev store both do. */
@@ -119,6 +127,19 @@ export interface EnidAppOptions {
   schedules?: Readonly<Record<string, ScheduledTask>>;
   /** Run due work in this process (the inline executor). Default: on in development, off in production. */
   inline?: boolean;
+  /**
+   * Outbound requests (M3-9): the hosts delivery handlers and scheduled tasks may call, through
+   * the fetch they are given: "api.example.com", "*.example.com" (subdomains), or
+   * "api.example.com:8443". Only https; private and metadata addresses are always refused.
+   * Without it, every outbound request is refused. See Outbound requests in the docs.
+   */
+  egress?: { allow: readonly string[] };
+  /**
+   * Secrets by id (M3-9): the environment variable that holds each one, and the hosts it may be
+   * sent to, which must be on egress.allow. Code names the id, e.g.
+   * headers: { authorization: secretHeader("crm", "Bearer {secret}") }; it never sees the value.
+   */
+  secrets?: Readonly<Record<string, SecretDeclaration>>;
 }
 
 const JOB_KIND = /^[a-z][a-z0-9._-]{0,63}$/;
@@ -214,6 +235,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const schedules = options.schedules ?? {};
   const scheduleIssues = scheduleProblems(schedules);
   if (scheduleIssues.length) throw new Error(`createEnidApp schedules: ${scheduleIssues.join(" ")}`);
+  const allow = options.egress?.allow ?? [];
+  const secretDeclarations = options.secrets ?? {};
+  const egressIssues = [...(options.egress ? egressProblems(options.egress.allow) : []), ...secretProblems(secretDeclarations, allow)];
+  if (egressIssues.length) throw new Error(`createEnidApp egress: ${egressIssues.join(" ")}`);
   const tickSecret = env().ENID_TICK_SECRET?.trim() || undefined;
   if (tickSecret !== undefined && tickSecret.length < 32)
     throw new Error("ENID_TICK_SECRET is shorter than 32 characters. Use a long random value, e.g. openssl rand -base64 32.");
@@ -376,10 +401,16 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     listJobs: async (project, query) => (await outboxOf()).listJobs(project, query),
     retryJob: async (project, id) => (await outboxOf()).retryJob(project, id),
   };
+  // Outbound requests (M3-9): app code calls out only through the guard; secrets stay in the broker.
+  const secrets = envSecretBroker(secretDeclarations, (name) => env()[name]);
+  const guard = options.egress ? egressGuard({ projectId, allow, resolve: nodeResolve, transport: nodeTransport(), secrets, audit }) : null;
+  const appFetch = guard ? guard.fetchFor(APP_CALLER) : noEgress;
   const worker = outboxWorker({
     outbox,
     records,
     keys,
+    fetch: appFetch,
+    redact: secrets.redact,
     handlers: Object.fromEntries(Object.entries(deliveries).map(([kind, d]) => [kind, d.deliver])),
   });
 
@@ -395,7 +426,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     finishTaskRun: async (project, task, slot, outcome) => (await taskRunsOf()).finishTaskRun(project, task, slot, outcome),
     listTaskRuns: async (project, limit) => (await taskRunsOf()).listTaskRuns(project, limit),
   };
-  const work = makeExecutor({ projectId, runs: taskRuns, outbox: worker, tasks: schedules });
+  const work = makeExecutor({ projectId, runs: taskRuns, outbox: worker, tasks: schedules, fetch: appFetch, redact: secrets.redact });
   const tick = async () => {
     await ready;
     return work.tick();
@@ -449,7 +480,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
     },
   });
-  return { ...site, ready, resource, projectId, outbox: worker, tick };
+  return { ...site, ready, resource, projectId, outbox: worker, tick, circuits: () => guard?.circuits() ?? [] };
 }
 
 export type EnidApp = ReturnType<typeof createEnidApp>;

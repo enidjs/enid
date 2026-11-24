@@ -17,3 +17,4 @@ export * from "./redirects";
 export * from "./assets";
 export * from "./seo";
 export * from "./cron";
+export * from "./egress";

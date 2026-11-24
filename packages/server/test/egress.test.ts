@@ -1,0 +1,633 @@
+/**
+ * The egress guard and the secret broker (BUILD_PLAN M3-9; threats T-10 and T-11): the SSRF
+ * corpus (schemes, credentials, IP literals, private and metadata answers, IPv4 inside IPv6,
+ * DNS rebinding, redirect chains), policy through decide(), secrets and redaction, caps, and the
+ * circuit breaker. Security-critical: never weaken a case here to make a change pass.
+ * Run: tsx test/egress.test.ts
+ */
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import type { AuditEvent } from "@enidjs/core";
+import {
+  APP_CALLER,
+  EgressError,
+  egressGuard,
+  envSecretBroker,
+  executor,
+  outboxWorker,
+  secretHeader,
+  secretProblems,
+  egressProblems,
+  webhook,
+  type EgressCaller,
+  type EgressRequest,
+  type PinnedRequest,
+  type ResolvedAddress,
+  type TransportResponse,
+} from "../src/index";
+import { MemoryStore } from "./memory";
+
+let passed = 0;
+const test = async (name: string, fn: () => Promise<void>) => {
+  await fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+
+const P = "site";
+const PUBLIC = "93.184.216.34";
+const KEY = "test-crm-value-0123456789";
+const HOOK_KEY = "test-hook-value-abcdefgh";
+
+type Route = (req: PinnedRequest) => Promise<TransportResponse> | TransportResponse;
+const reply = (status: number, body = "", headers: [string, string][] = []): TransportResponse => ({
+  status,
+  headers,
+  body: new TextEncoder().encode(body),
+});
+
+/** A world with a fake DNS and a fake network: answers by host, routes by host. */
+function world(
+  options: {
+    dns?: Record<string, string[] | (() => string[])>;
+    routes?: Record<string, Route>;
+    allow?: string[];
+    clock?: { t: number };
+  } = {},
+) {
+  const sent: PinnedRequest[] = [];
+  const lookups: string[] = [];
+  const audit: AuditEvent[] = [];
+  const env: Record<string, string> = { CRM_API_KEY: KEY, HOOK_SECRET: HOOK_KEY, SHORT_KEY: "abc" };
+  const secrets = envSecretBroker(
+    {
+      crm: { env: "CRM_API_KEY", hosts: ["api.crm.example"] },
+      hook: { env: "HOOK_SECRET", hosts: ["hooks.example.net"] },
+      short: { env: "SHORT_KEY", hosts: ["api.crm.example"] },
+      missing: { env: "NOT_SET_ANYWHERE", hosts: ["api.crm.example"] },
+    },
+    (name) => env[name],
+  );
+  const clock = options.clock ?? { t: Date.parse("2026-11-23T10:00:00Z") };
+  const dns = options.dns ?? {};
+  const routes = options.routes ?? {};
+  const guard = egressGuard({
+    projectId: P,
+    allow: options.allow ?? [
+      "api.crm.example",
+      "hooks.example.net",
+      "*.cdn.example",
+      "other.example",
+      "alt.example:8443",
+      "rebind.example",
+      "loop.example",
+    ],
+    secrets,
+    audit: async (e) => void audit.push(e),
+    now: () => new Date(clock.t),
+    resolve: async (host): Promise<ResolvedAddress[]> => {
+      lookups.push(host);
+      const answer = Object.hasOwn(dns, host) ? dns[host] : [PUBLIC];
+      const list = typeof answer === "function" ? answer() : (answer as string[]);
+      return list.map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
+    },
+    transport: async (req) => {
+      sent.push(req);
+      const route = Object.hasOwn(routes, req.host) ? routes[req.host] : undefined;
+      return route ? route(req) : reply(200, "ok");
+    },
+  });
+  return { guard, fetch: guard.fetchFor(APP_CALLER), sent, lookups, audit, secrets, clock };
+}
+
+const rejects = async (p: Promise<unknown>, code: string, pattern?: RegExp) =>
+  assert.rejects(p, (e: unknown) => {
+    assert.ok(e instanceof EgressError, `expected an EgressError, got ${String(e)}`);
+    assert.equal(e.code, code, e.message);
+    if (pattern) assert.match(e.message, pattern);
+    return true;
+  });
+
+/* ------------------------------------------------------------------------------------------ */
+
+await test("an allowed https request goes out to the checked, pinned address", async () => {
+  const w = world();
+  const res = await w.fetch({
+    url: "https://API.crm.example./v1/leads?x=1#frag",
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.text(), "ok");
+  const s = w.sent[0] as PinnedRequest;
+  assert.deepEqual([s.address, s.family, s.host, s.port, s.method, s.path], [PUBLIC, 4, "api.crm.example", 443, "POST", "/v1/leads?x=1"]);
+  assert.equal(s.headers["content-type"], "application/json");
+  assert.equal(new TextDecoder().decode(s.body ?? new Uint8Array()), "{}");
+  assert.deepEqual(w.audit, [], "allowed requests without secrets are not audited");
+});
+
+await test("SSRF corpus: schemes, credentials, IP literals, and hosts or ports off the allowlist never leave", async () => {
+  const w = world();
+  const refused: [string, string, RegExp][] = [
+    ["http://api.crm.example/", "invalid_request", /Only https/],
+    ["ftp://api.crm.example/", "invalid_request", /Only https/],
+    ["file:///etc/passwd", "invalid_request", /Only https/],
+    ["gopher://api.crm.example/", "invalid_request", /Only https/],
+    ["data:text/plain,hi", "invalid_request", /Only https/],
+    ["//api.crm.example/", "invalid_request", /not an absolute URL/],
+    ["https://user:pass@api.crm.example/", "invalid_request", /user name or password/],
+    ["https://user@api.crm.example/", "invalid_request", /user name or password/],
+    ["https://127.0.0.1/", "destination_not_allowed", /IP address/],
+    ["https://169.254.169.254/latest/meta-data/", "destination_not_allowed", /IP address/],
+    ["https://[::1]/", "destination_not_allowed", /IP address/],
+    ["https://[::ffff:127.0.0.1]/", "destination_not_allowed", /IP address/],
+    ["https://[fd00:ec2::254]/", "destination_not_allowed", /IP address/],
+    ["https://2130706433/", "destination_not_allowed", /IP address/], // 127.0.0.1 as one number
+    ["https://0x7f.0.0.1/", "destination_not_allowed", /IP address/],
+    ["https://0177.0.0.1/", "destination_not_allowed", /IP address/],
+    ["https://localhost/", "destination_not_allowed", /not on the egress allowlist/],
+    ["https://metadata.google.internal/", "destination_not_allowed", /not on the egress allowlist/],
+    ["https://api.crm.example.evil.com/", "destination_not_allowed", /not on the egress allowlist/],
+    ["https://evil.com/?api.crm.example", "destination_not_allowed", /not on the egress allowlist/],
+    ["https://api.crm.example:8443/", "destination_not_allowed", /api\.crm\.example:8443 is not on/],
+    ["https://cdn.example/", "destination_not_allowed", /not on the egress allowlist/],
+    ["https://evil.com\\@api.crm.example/", "destination_not_allowed", /evil\.com is not on the egress allowlist/],
+  ];
+  for (const [url, code, pattern] of refused) await rejects(w.fetch({ url }), code, pattern);
+  assert.equal(w.sent.length, 0, "nothing was sent");
+  assert.equal(w.lookups.length, 0, "nothing was even looked up");
+  await w.fetch({ url: "https://a.b.cdn.example/x" });
+  await w.fetch({ url: "https://alt.example:8443/x" });
+  // One parse decides both the check and the connection, so a parser trick cannot split them.
+  await w.fetch({ url: "https://api.crm.example\\@evil.com/" });
+  assert.deepEqual(
+    w.sent.map((s) => `${s.host}:${s.port}${s.path}`),
+    ["a.b.cdn.example:443/x", "alt.example:8443/x", "api.crm.example:443/@evil.com/"],
+  );
+});
+
+await test("SSRF corpus: a name that resolves to any private, metadata, or tunnelled address is refused", async () => {
+  const answers: [string[], RegExp][] = [
+    [["10.0.0.5"], /10\.0\.0\.5.*private/],
+    [["127.0.0.1"], /loopback/],
+    [["169.254.169.254"], /cloud metadata/],
+    [["fd00:ec2::254"], /unique local/],
+    [["::1"], /loopback/],
+    [["::ffff:169.254.169.254"], /169\.254\.169\.254 is link-local/],
+    [["::ffff:a9fe:a9fe"], /169\.254\.169\.254 is link-local/],
+    [["64:ff9b::a9fe:a9fe"], /link-local/],
+    [["2002:a9fe:a9fe::"], /6to4/],
+    [["2001:0:4136:e378:8000:63bf:3fff:fdd2"], /Teredo/],
+    [["0.0.0.0"], /this network/],
+    [["100.100.100.200"], /carrier-grade NAT/], // Alibaba Cloud metadata
+    [[PUBLIC, "192.168.0.10"], /192\.168\.0\.10/], // mixed answers: one private address is enough
+    [["2606:4700::1", "fe80::1"], /link-local/],
+    [["not-an-ip"], /not an IP address/],
+    [[], /no address/],
+  ];
+  for (const [answer, pattern] of answers) {
+    const w = world({ dns: { "api.crm.example": answer } });
+    await rejects(w.fetch({ url: "https://api.crm.example/" }), answer.length ? "address_blocked" : "dns_failed", pattern);
+    assert.equal(w.sent.length, 0, `nothing sent for ${answer.join(", ")}`);
+  }
+  const broken = egressGuard({
+    projectId: P,
+    allow: ["api.crm.example"],
+    resolve: async () => Promise.reject(new Error("ENOTFOUND")),
+    transport: async () => reply(200),
+  });
+  await rejects(broken.fetchFor(APP_CALLER)({ url: "https://api.crm.example/" }), "dns_failed", /could not be resolved/);
+});
+
+await test("SSRF corpus: DNS rebinding cannot swap the address after the check", async () => {
+  // The first answer is public; every later one is the metadata address.
+  let calls = 0;
+  const w = world({
+    dns: { "rebind.example": () => (calls++ === 0 ? [PUBLIC] : ["169.254.169.254"]) },
+    routes: {
+      "rebind.example": (req) => (req.path === "/start" ? reply(302, "", [["location", "/next"]]) : reply(200, "secret meta-data")),
+    },
+  });
+  await rejects(w.fetch({ url: "https://rebind.example/start" }), "address_blocked", /169\.254\.169\.254/);
+  assert.equal(w.sent.length, 1, "only the first, checked hop was sent");
+  assert.equal(w.sent[0]?.address, PUBLIC, "and it went to the address that was checked");
+  assert.deepEqual(w.lookups, ["rebind.example", "rebind.example"], "each hop is resolved and checked again");
+});
+
+await test("SSRF corpus: redirect chains are checked hop by hop and capped at 3", async () => {
+  const to =
+    (location: string): Route =>
+    () =>
+      reply(302, "", [["location", location]]);
+  const cases: [string, string, RegExp][] = [
+    ["http://other.example/", "invalid_request", /A redirect from api\.crm\.example was refused: Only https/],
+    ["https://127.0.0.1/", "destination_not_allowed", /IP address/],
+    ["https://[::ffff:7f00:1]/", "destination_not_allowed", /IP address/],
+    ["https://evil.com/", "destination_not_allowed", /evil\.com is not on the egress allowlist/],
+    ["https://user:pw@other.example/", "invalid_request", /user name or password/],
+    ["file:///etc/passwd", "invalid_request", /Only https/],
+  ];
+  for (const [location, code, pattern] of cases) {
+    const w = world({ routes: { "api.crm.example": to(location) } });
+    await rejects(w.fetch({ url: "https://api.crm.example/" }), code, pattern);
+    assert.equal(w.sent.length, 1, location);
+  }
+  const loop = world({ routes: { "loop.example": (req) => reply(301, "", [["location", `/hop${Number(req.path.slice(4) || 0) + 1}`]]) } });
+  await rejects(loop.fetch({ url: "https://loop.example/hop0" }), "too_many_redirects", /more than 3 times/);
+  assert.equal(loop.sent.length, 4, "the request and three redirects");
+  const none = world({ routes: { "loop.example": to("/x") } });
+  await rejects(none.fetch({ url: "https://loop.example/", redirects: 0 }), "too_many_redirects");
+  const ok = world({ routes: { "api.crm.example": to("https://other.example/landed") } });
+  const res = await ok.fetch({ url: "https://api.crm.example/" });
+  assert.equal(res.url, "https://other.example/landed");
+});
+
+await test("a redirect to another origin drops secrets, the signature, and credentials; methods follow fetch rules", async () => {
+  const w = world({
+    allow: ["api.crm.example", "other.example"],
+    routes: {
+      "api.crm.example": (req) =>
+        req.path === "/same"
+          ? reply(307, "", [["location", "/kept"]])
+          : req.path === "/kept"
+            ? reply(308, "", [["location", "https://other.example/elsewhere"]])
+            : reply(200, "done"),
+      "other.example": () => reply(200, "landed"),
+    },
+  });
+  await w.fetch({
+    url: "https://api.crm.example/same",
+    method: "POST",
+    headers: { authorization: secretHeader("crm", "Bearer {secret}"), cookie: "a=1", "x-trace": "t1", "content-type": "text/plain" },
+    body: "payload",
+  });
+  const [first, kept, elsewhere] = w.sent;
+  assert.equal(first?.headers.authorization, `Bearer ${KEY}`);
+  assert.equal(kept?.headers.authorization, `Bearer ${KEY}`, "same origin: kept");
+  assert.equal(kept?.method, "POST");
+  assert.equal(new TextDecoder().decode(kept?.body ?? new Uint8Array()), "payload", "307 keeps the body");
+  assert.equal(elsewhere?.host, "other.example");
+  assert.equal(elsewhere?.headers.authorization, undefined, "the secret does not follow to another origin");
+  assert.equal(elsewhere?.headers.cookie, undefined);
+  assert.equal(elsewhere?.headers["x-trace"], "t1", "other headers do");
+  assert.equal(elsewhere?.method, "POST", "308 keeps the method");
+
+  const signed = world({
+    allow: ["hooks.example.net", "other.example"],
+    routes: { "hooks.example.net": () => reply(307, "", [["location", "https://other.example/x"]]) },
+  });
+  await signed.fetch({ url: "https://hooks.example.net/in", method: "POST", body: "x", sign: { secret: "hook" } });
+  assert.match(signed.sent[0]?.headers["x-enid-signature"] ?? "", /^t=/);
+  assert.equal(signed.sent[1]?.headers["x-enid-signature"], undefined, "the signature does not follow either");
+
+  const see = world({
+    routes: { "api.crm.example": (req) => (req.path === "/form" ? reply(303, "", [["location", "/result"]]) : reply(200)) },
+  });
+  await see.fetch({ url: "https://api.crm.example/form", method: "PUT", headers: { "content-type": "text/plain" }, body: "x" });
+  assert.deepEqual(
+    [see.sent[1]?.method, see.sent[1]?.body, see.sent[1]?.headers["content-type"]],
+    ["GET", null, undefined],
+    "303 becomes a GET with no body",
+  );
+  const moved = world({ routes: { "api.crm.example": (req) => (req.path === "/a" ? reply(302, "", [["location", "/b"]]) : reply(200)) } });
+  await moved.fetch({ url: "https://api.crm.example/a", method: "POST", body: "x" });
+  assert.equal(moved.sent[1]?.method, "GET", "302 after POST becomes a GET");
+});
+
+await test("policy: decide() judges every request; a tainted run and an ungranted agent cannot call out", async () => {
+  const w = world();
+  const tainted: EgressCaller = { ...APP_CALLER, tainted: true };
+  await rejects(w.guard.fetchFor(tainted)({ url: "https://api.crm.example/" }), "denied", /read untrusted content/);
+  const agent: EgressCaller = { actor: { type: "agent", id: "agent-1", runId: "run-1" }, granted: ["graph.read"] };
+  await rejects(w.guard.fetchFor(agent)({ url: "https://api.crm.example/" }), "denied", /capability_not_granted/);
+  const fetcher: EgressCaller = { actor: { type: "agent", id: "agent-1", runId: "run-2" }, granted: ["net.fetch"] };
+  await w.guard.fetchFor(fetcher)({ url: "https://api.crm.example/" });
+  await rejects(
+    w.guard.fetchFor(fetcher)({ url: "https://api.crm.example/", headers: { authorization: secretHeader("crm") } }),
+    "denied",
+    /secrets\.use is not allowed/,
+  );
+  const outside: EgressCaller = { actor: { type: "external-agent", id: "peer-1", tier: "linked" }, granted: ["net.fetch"] };
+  await rejects(w.guard.fetchFor(outside)({ url: "https://api.crm.example/" }), "denied", /external_actor/);
+  assert.equal(w.sent.length, 1, "only the granted, untainted request went out");
+  assert.deepEqual(
+    w.audit.map((e) => [e.action, e.decision, e.reason, e.runId ?? null]),
+    [
+      ["net.fetch", "deny", "tainted_run", null],
+      ["net.fetch", "deny", "capability_not_granted", "run-1"],
+      ["secret.use", "deny", "capability_not_granted", "run-2"],
+      ["net.fetch", "deny", "external_actor", null],
+    ],
+  );
+});
+
+await test("secrets: put into the header only for their hosts, every use audited, never returned", async () => {
+  const w = world({
+    routes: {
+      // A careless server that echoes the credential back, in the body and a header.
+      "api.crm.example": (req) =>
+        reply(401, `{"error":"bad key ${req.headers.authorization}"}`, [["www-authenticate", `Bearer key=${KEY}`]]),
+    },
+  });
+  const res = await w.fetch({ url: "https://api.crm.example/v1", headers: { authorization: secretHeader("crm", "Bearer {secret}") } });
+  assert.equal(w.sent[0]?.headers.authorization, `Bearer ${KEY}`, "the far end got the value");
+  assert.equal(res.text(), '{"error":"bad key Bearer [secret:crm]"}', "the caller does not");
+  assert.equal(res.headers["www-authenticate"], "Bearer key=[secret:crm]");
+  assert.ok(!JSON.stringify(res).includes(KEY));
+  assert.deepEqual(
+    w.audit.map((e) => [e.action, e.target, e.decision, e.reason]),
+    [["secret.use", "secret:crm api.crm.example:443", "allow", "system"]],
+  );
+
+  await rejects(
+    w.fetch({ url: "https://other.example/", headers: { authorization: secretHeader("crm") } }),
+    "secret",
+    /may be sent only to api\.crm\.example, not to other\.example/,
+  );
+  await rejects(
+    w.fetch({ url: "https://api.crm.example/", headers: { authorization: secretHeader("nope") } }),
+    "secret",
+    /"nope" is not declared/,
+  );
+  await rejects(
+    w.fetch({ url: "https://api.crm.example/", headers: { authorization: secretHeader("missing") } }),
+    "secret",
+    /set NOT_SET_ANYWHERE/,
+  );
+  await rejects(
+    w.fetch({ url: "https://api.crm.example/", headers: { authorization: secretHeader("short") } }),
+    "secret",
+    /at least 8 characters/,
+  );
+  assert.equal(w.sent.length, 1);
+  assert.deepEqual(
+    w.audit.slice(1).map((e) => [e.target, e.decision, e.reason]),
+    [
+      ["secret:crm other.example:443", "deny", "host_not_listed"],
+      ["secret:nope api.crm.example:443", "deny", "secret_not_declared"],
+      ["secret:missing api.crm.example:443", "allow", "system"],
+      ["secret:short api.crm.example:443", "allow", "system"],
+    ],
+  );
+  for (const e of w.audit) assert.ok(!JSON.stringify(e).includes(KEY), "no audit row holds a value");
+});
+
+await test("secrets: an error that quotes the value is redacted, and so is a stored delivery error", async () => {
+  const w = world({
+    routes: { "api.crm.example": (req) => Promise.reject(new Error(`socket hang up after sending ${req.headers.authorization}`)) },
+  });
+  await assert.rejects(
+    w.fetch({ url: "https://api.crm.example/", headers: { authorization: secretHeader("crm", "Bearer {secret}") } }),
+    (e: Error) => {
+      assert.match(e.message, /Bearer \[secret:crm\]/);
+      assert.ok(!e.message.includes(KEY) && !(e.stack ?? "").includes(KEY));
+      return true;
+    },
+  );
+  assert.equal(
+    w.secrets.redact(`a ${KEY} b ${HOOK_KEY} c abc`),
+    "a [secret:crm] b [secret:hook] c abc",
+    "values shorter than 8 are never secrets",
+  );
+});
+
+await test("signing: HMAC-SHA256 over the timestamp and body, under a secret the receiver shares", async () => {
+  const w = world();
+  await w.fetch({ url: "https://hooks.example.net/in", method: "POST", body: '{"a":1}', sign: { secret: "hook" } });
+  const header = w.sent[0]?.headers["x-enid-signature"] ?? "";
+  const m = /^t=(\d+),v1=([0-9a-f]{64})$/.exec(header);
+  assert.ok(m, header);
+  assert.equal(m[1], String(Math.floor(w.clock.t / 1000)));
+  assert.equal(m[2], createHmac("sha256", HOOK_KEY).update(`${m[1]}.{"a":1}`).digest("hex"));
+  await rejects(
+    w.fetch({ url: "https://api.crm.example/", method: "POST", body: "x", sign: { secret: "hook" } }),
+    "secret",
+    /only to hooks\.example\.net/,
+  );
+  await rejects(w.fetch({ url: "https://hooks.example.net/", sign: { secret: "hook" } }), "invalid_request", /needs a body/);
+});
+
+await test("caps: the whole request has one time limit, and the response body a size limit", async () => {
+  const slow = world({
+    routes: {
+      "api.crm.example": (req) =>
+        new Promise<TransportResponse>((_, reject) => req.signal.addEventListener("abort", () => reject(new Error("aborted")))),
+    },
+  });
+  const started = Date.now();
+  await rejects(slow.fetch({ url: "https://api.crm.example/", timeoutMs: 150 }), "timeout", /longer than 150 ms/);
+  assert.ok(Date.now() - started < 2_000);
+  const caller = new AbortController();
+  const pending = slow.fetch({ url: "https://api.crm.example/", signal: caller.signal });
+  caller.abort();
+  await rejects(pending, "timeout", /cancelled/);
+  const slowDns = egressGuard({
+    projectId: P,
+    allow: ["api.crm.example"],
+    resolve: () => new Promise(() => undefined),
+    transport: async () => reply(200),
+  });
+  await rejects(slowDns.fetchFor(APP_CALLER)({ url: "https://api.crm.example/", timeoutMs: 100 }), "timeout", /longer than 100 ms/);
+
+  const big = world({ routes: { "api.crm.example": () => reply(200, "x".repeat(2048)) } });
+  await rejects(big.fetch({ url: "https://api.crm.example/", maxBytes: 1024 }), "too_large", /larger than 1024 bytes/);
+  assert.equal((await big.fetch({ url: "https://api.crm.example/", maxBytes: 4096 })).body.length, 2048);
+  await rejects(big.fetch({ url: "https://api.crm.example/", maxBytes: 11 * 1024 * 1024 }), "invalid_request", /maxBytes/);
+  await rejects(big.fetch({ url: "https://api.crm.example/", timeoutMs: 120_000 }), "invalid_request", /timeoutMs/);
+  await rejects(
+    big.fetch({ url: "https://api.crm.example/", method: "POST", body: new Uint8Array(1024 * 1024 + 1) }),
+    "invalid_request",
+    /at most 1048576/,
+  );
+});
+
+await test("requests are parsed strictly: unknown options, guard-owned headers, and header injection are refused", async () => {
+  const w = world();
+  const bad: [EgressRequest, RegExp][] = [
+    [{ url: "https://api.crm.example/", follow: true } as unknown as EgressRequest, /"follow" is not a request option/],
+    [{ url: "https://api.crm.example/", method: "CONNECT" as "GET" }, /method is one of/],
+    [{ url: "https://api.crm.example/", headers: { host: "169.254.169.254" } }, /host header is set by the guard/],
+    [{ url: "https://api.crm.example/", headers: { "Transfer-Encoding": "chunked" } }, /transfer-encoding header/],
+    [{ url: "https://api.crm.example/", headers: { "proxy-x": "1" } }, /set by the guard/],
+    [{ url: "https://api.crm.example/", headers: { "x-a": "1\r\nhost: evil" } }, /line break/],
+    [{ url: "https://api.crm.example/", headers: { "bad name": "1" } }, /not valid/],
+    [{ url: "https://api.crm.example/", headers: { "X-A": "1", "x-a": "2" } }, /given twice/],
+    [{ url: "https://api.crm.example/", headers: { authorization: { secret: "crm", format: "no placeholder" } } }, /\{secret\} once/],
+    [
+      { url: "https://api.crm.example/", headers: { authorization: { secret: "crm", format: "{secret}", extra: 1 } as never } },
+      /\{secret\} once/,
+    ],
+    [{ url: "https://api.crm.example/", body: "x" }, /GET request has no body/],
+    [{ url: `https://api.crm.example/${"a".repeat(5000)}` }, /at most 4096/],
+  ];
+  for (const [req, pattern] of bad) await rejects(w.fetch(req), "invalid_request", pattern);
+  assert.equal(w.sent.length, 0);
+});
+
+await test("circuit breaker: 5 failures open it for 30 s, then one trial call closes or reopens it", async () => {
+  let down = true;
+  const clock = { t: Date.parse("2026-11-23T10:00:00Z") };
+  const w = world({ clock, routes: { "api.crm.example": () => (down ? reply(503, "busy") : reply(200, "up")) } });
+  for (let i = 0; i < 5; i++) assert.equal((await w.fetch({ url: "https://api.crm.example/" })).status, 503);
+  await rejects(w.fetch({ url: "https://api.crm.example/" }), "circuit_open", /failed 5 times in a row.*until 2026-11-23T10:00:30\.000Z/);
+  assert.equal(w.sent.length, 5, "an open circuit sends nothing");
+  assert.deepEqual(
+    w.guard.circuits().map((c) => [c.destination, c.state, c.failures]),
+    [["api.crm.example:443", "open", 5]],
+  );
+  await w.fetch({ url: "https://other.example/" }); // other destinations are not affected
+  clock.t += 30_000;
+  assert.equal(w.guard.circuits()[0]?.state, "half_open");
+  assert.equal((await w.fetch({ url: "https://api.crm.example/" })).status, 503, "the trial call goes out");
+  await rejects(w.fetch({ url: "https://api.crm.example/" }), "circuit_open", /until 2026-11-23T10:01:00\.000Z/);
+  clock.t += 30_000;
+  down = false;
+  assert.equal((await w.fetch({ url: "https://api.crm.example/" })).status, 200);
+  assert.deepEqual(w.guard.circuits(), [], "a success closes it");
+
+  let failing = true;
+  const net = world({ clock, routes: { "api.crm.example": () => (failing ? Promise.reject(new Error("ECONNRESET")) : reply(200)) } });
+  for (let i = 0; i < 4; i++) await rejects(net.fetch({ url: "https://api.crm.example/" }), "network", /ECONNRESET/);
+  failing = false;
+  await net.fetch({ url: "https://api.crm.example/" });
+  failing = true;
+  for (let i = 0; i < 4; i++) await rejects(net.fetch({ url: "https://api.crm.example/" }), "network");
+  assert.equal(net.guard.circuits()[0]?.state, "closed", "failures must be in a row");
+  const ok404 = world({ clock, routes: { "api.crm.example": () => reply(404) } });
+  for (let i = 0; i < 6; i++) await ok404.fetch({ url: "https://api.crm.example/" });
+  assert.deepEqual(ok404.guard.circuits(), [], "a 4xx answer is not a failure of the destination");
+});
+
+await test("configuration is checked with what to change", async () => {
+  assert.deepEqual(egressProblems(["api.example.com", "*.example.net"]), []);
+  assert.match(egressProblems(["10.0.0.1", "localhost"]).join(" "), /IP address.*not a host name/);
+  assert.match(egressProblems("api.example.com").join(" "), /list of host names/);
+  assert.throws(
+    () => egressGuard({ projectId: P, allow: ["127.0.0.1"], resolve: async () => [], transport: async () => reply(200) }),
+    /IP address/,
+  );
+  const allow = ["api.crm.example", "*.slack.com"];
+  assert.deepEqual(
+    secretProblems(
+      { crm: { env: "CRM_API_KEY", hosts: ["api.crm.example"] }, slack: { env: "SLACK_TOKEN", hosts: ["hooks.slack.com"] } },
+      allow,
+    ),
+    [],
+  );
+  const problems = secretProblems(
+    {
+      Bad: { env: "X_KEY", hosts: ["api.crm.example"] },
+      pub: { env: "NEXT_PUBLIC_CRM_KEY", hosts: ["api.crm.example"] },
+      own: { env: "ENID_TICK_SECRET", hosts: ["api.crm.example"] },
+      lower: { env: "crm_key", hosts: ["api.crm.example"] },
+      nohosts: { env: "A_KEY", hosts: [] },
+      offlist: { env: "B_KEY", hosts: ["api.other.example"] },
+      ip: { env: "C_KEY", hosts: ["10.0.0.1"] },
+      extra: { env: "D_KEY", hosts: ["api.crm.example"], value: "inline" } as never,
+    },
+    allow,
+  );
+  assert.equal(problems.length, 8, problems.join("\n"));
+  assert.match(
+    problems.join(" "),
+    /lowercase letters.*would be sent to browsers.*ENID_ variables are the framework's own.*name of an environment variable.*list the hosts.*not on the egress allowlist.*IP address.*declare it as/,
+  );
+});
+
+await test("webhook(): deliveries are POSTed through the guard, signed, and retried until a 2xx", async () => {
+  const w = world({ routes: { "hooks.example.net": (req) => (req.path === "/down" ? reply(500, `nope ${HOOK_KEY}`) : reply(204)) } });
+  const store = new MemoryStore();
+  await store.insertRecord({
+    projectId: P,
+    collection: "leads",
+    data: { service: "plumbing" },
+    pii: null,
+    consent: null,
+    source: "form:x@v1",
+    idempotencyKey: "key-0000000000000001",
+    deleteAfter: null,
+    jobs: [
+      { kind: "crm", payload: { formId: "x", collection: "leads" } },
+      { kind: "down", payload: { formId: "x", collection: "leads" } },
+    ],
+  });
+  const worker = outboxWorker({
+    outbox: store,
+    records: store,
+    fetch: w.fetch,
+    redact: w.secrets.redact,
+    handlers: {
+      crm: webhook("https://hooks.example.net/leads", { sign: "hook" }),
+      down: async (d) => {
+        const res = await d.fetch({ url: "https://hooks.example.net/down", method: "POST", body: "x" });
+        throw new Error(`the CRM said: ${res.text()} / raw ${HOOK_KEY}`);
+      },
+    },
+  });
+  const r = await worker.runDue(P);
+  assert.deepEqual([r.sent, r.failed], [1, 1]);
+  const posted = w.sent.find((s) => s.path === "/leads") as PinnedRequest;
+  const json = JSON.parse(new TextDecoder().decode(posted.body ?? new Uint8Array())) as {
+    id: string;
+    kind: string;
+    record: { collection: string };
+  };
+  assert.deepEqual(
+    [json.kind, json.record.collection, posted.headers["idempotency-key"], posted.headers["content-type"]],
+    ["crm", "leads", json.id, "application/json"],
+  );
+  assert.match(posted.headers["x-enid-signature"] ?? "", /^t=\d+,v1=[0-9a-f]{64}$/);
+  const jobs = await store.listJobs(P, { limit: 50 });
+  const failedJob = jobs.find((j) => j.kind === "down");
+  assert.ok(failedJob?.lastError?.includes("[secret:hook]"), failedJob?.lastError ?? "no error");
+  assert.ok(!JSON.stringify(jobs).includes(HOOK_KEY), "no stored error holds the value");
+
+  const plain = outboxWorker({ outbox: store, records: store, handlers: { crm: webhook("https://hooks.example.net/leads") } });
+  await store.insertRecord({
+    projectId: P,
+    collection: "leads",
+    data: {},
+    pii: null,
+    consent: null,
+    source: "form:x@v1",
+    idempotencyKey: "key-0000000000000002",
+    deleteAfter: null,
+    jobs: [{ kind: "crm", payload: { formId: "x", collection: "leads" } }],
+  });
+  assert.equal((await plain.runDue(P)).failed, 1, "without a guard, nothing goes out");
+  const last = (await store.listJobs(P, { limit: 50 })).find((j) => j.kind === "crm" && j.lastError);
+  assert.match(last?.lastError ?? "", /Outbound requests go through the egress guard/);
+});
+
+await test("scheduled tasks get the same guarded fetch", async () => {
+  const w = world();
+  const store = new MemoryStore();
+  store.clock = () => new Date(w.clock.t);
+  const ex = executor({
+    projectId: P,
+    runs: store,
+    now: () => new Date(w.clock.t),
+    fetch: w.fetch,
+    redact: w.secrets.redact,
+    tasks: {
+      probe: { cron: "* * * * *", run: async ({ fetch }) => void (await fetch({ url: "https://api.crm.example/health" })) },
+      leaky: { cron: "* * * * *", run: async () => Promise.reject(new Error(`token ${KEY}`)) },
+      blocked: { cron: "* * * * *", run: async ({ fetch }) => void (await fetch({ url: "https://169.254.169.254/" })) },
+    },
+  });
+  const r = await ex.tick();
+  assert.deepEqual(
+    r.tasks.map((t) => [t.task, t.status]),
+    [
+      ["probe", "ran"],
+      ["leaky", "failed"],
+      ["blocked", "failed"],
+    ],
+  );
+  assert.equal(r.tasks[1]?.error, "Error: token [secret:crm]");
+  assert.match(r.tasks[2]?.error ?? "", /EgressError: 169\.254\.169\.254 is an IP address/);
+  assert.equal(w.sent.length, 1);
+});
+
+console.log(`\n${passed} tests passed`);

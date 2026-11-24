@@ -30,6 +30,8 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `deliveries` | none | Handlers that deliver each submission, by kind. See [Forms](forms.md#delivery). |
 | `schedules` | none | Tasks that run on a cron schedule, by name. See [Scheduled work](#scheduled-work). |
 | `inline` | on in development, off in production | Run due work in this process every 30 seconds. |
+| `egress` | none: every outbound request is refused | `{ allow: [...] }`, the hosts delivery handlers and scheduled tasks may call. See [Outbound requests](#outbound-requests). |
+| `secrets` | none | Secrets by id: the environment variable that holds each, and the hosts it may be sent to. See [Outbound requests](#outbound-requests). |
 
 ## Development
 
@@ -75,6 +77,7 @@ export const enid = createEnidApp({
 
 - `cron` has the five standard fields, in UTC: minute, hour, day of month, month, day of week (0 or 7 is Sunday). Each is `*`, a number, a range `1-5`, a step `*/15`, or a list `1,15`. Names like `MON` and shortcuts like `@daily` are not accepted; an error says what to write.
 - Each task runs once for each time its schedule matches, however many ticks or servers try at once. A tick that comes late runs the latest slot it missed, once (looking back up to a week). A task has 60 seconds by default (`timeoutMs`, up to 10 minutes); `signal` is aborted when the time is up, and the run is recorded as failed. A failure does not stop the other tasks.
+- A task gets `fetch` for calling other services, through the egress guard: see [Outbound requests](#outbound-requests).
 - **In development**, the app runs due work in its own process every 30 seconds (`inline`).
 - **In production**, something must call `POST /_enid/tick` with the header `X-Enid-Tick-Secret` set to `ENID_TICK_SECRET` (32 or more characters, e.g. `openssl rand -base64 32`; without it the route is off). Either a cron job of your host (every minute is fine), or `enid worker` on any machine that can reach the site:
 
@@ -83,6 +86,48 @@ ENID_URL=https://example.com ENID_TICK_SECRET=… npx enid worker
 ```
 
 The tick answers with what it did: the deliveries sent, failed, and dead, and each task's slot and status.
+
+## Outbound requests
+
+Delivery handlers and scheduled tasks call other services through the `fetch` they are given, never the global one. It goes only to the hosts you allow, and sends secrets it never shows your code:
+
+```ts
+import { createEnidApp, secretHeader, webhook } from "@enidjs/next";
+
+export const enid = createEnidApp({
+  conventions,
+  egress: { allow: ["api.example-crm.com", "hooks.example.net"] },
+  secrets: {
+    crm: { env: "CRM_API_KEY", hosts: ["api.example-crm.com"] },
+    hook: { env: "HOOK_SIGNING_SECRET", hosts: ["hooks.example.net"] },
+  },
+  deliveries: {
+    "lead.crm": {
+      collections: ["leads"],
+      deliver: async ({ record, idempotencyKey, signal, fetch }) => {
+        const res = await fetch({
+          url: "https://api.example-crm.com/v1/leads",
+          method: "POST",
+          headers: { authorization: secretHeader("crm", "Bearer {secret}"), "content-type": "application/json", "idempotency-key": idempotencyKey },
+          body: JSON.stringify(record?.fields),
+          signal,
+        });
+        if (!res.ok) throw new Error(`The CRM answered ${res.status}.`);
+      },
+    },
+    "lead.hook": { collections: ["leads"], deliver: webhook("https://hooks.example.net/leads", { sign: "hook" }) },
+  },
+});
+```
+
+- **Allowed hosts.** An entry is a host (`api.example.com`), every subdomain of one (`*.example.com`, not the bare domain), or a host with a port (`api.example.com:8443`; the default is 443). IP addresses and `localhost` are never allowed. Without `egress`, every request is refused with what to add.
+- **Every request, and every redirect**, must be `https`, have no user name or password in the URL, and go to an allowed host. The host is resolved, and if **any** address it resolves to is private, loopback, link-local (including cloud metadata such as `169.254.169.254` and `fd00:ec2::254`), carrier-grade NAT, documentation, multicast, or reserved (IPv4 written inside IPv6 included), the request is refused. The connection goes to the address that was checked, so the name cannot be re-pointed in between.
+- **Limits.** At most 3 redirects. One time limit for the whole request (`timeoutMs`, default 10 seconds, up to 60); responses up to 1 MiB (`maxBytes`, up to 10 MiB); request bodies up to 1 MiB. Headers the guard sets (`host`, `content-length`, `transfer-encoding`, `connection`, and the like) cannot be given.
+- **Secrets.** Declare each by id, with the environment variable that holds it (not one starting with `NEXT_PUBLIC_` or `ENID_`) and the hosts it may go to, which must also be allowed. Use it by id: `secretHeader("crm", "Bearer {secret}")` as a header value, or `sign: { secret: "hook" }` to sign the body. Your code never sees the value: it is read only when the request goes out, only for a listed host, and it is replaced with `[secret:crm]` wherever it comes back (the response body and headers, an error message, and the error stored with a failed delivery or task). A redirect to another origin drops secret headers, the signature, and any `authorization` or `cookie` header. Every use of a secret is recorded in the audit log, with the host, and so is every refused request.
+- **Signatures.** `sign` adds `X-Enid-Signature: t=<unix seconds>,v1=<hex>`, the HMAC-SHA256 of `<t>.<body>` under the secret. The receiver recomputes it with the shared secret, compares in constant time, and rejects old timestamps.
+- **`webhook(url, options)`** is a delivery handler that POSTs `{ id, kind, record }` as JSON, with the job id as `Idempotency-Key`, optionally signed. A 2xx answer delivers the job; anything else is retried.
+- **Circuit breaker.** After 5 failures in a row to one host (a network error, a time out, or a 5xx answer), calls to it are refused for 30 seconds with an error that says until when; then one call is let through, and its result closes the circuit or opens it again. A 4xx answer is not a failure of the host. `enid.circuits()` lists hosts with failures.
+- Errors are `EgressError`s with a `code` (`destination_not_allowed`, `address_blocked`, `timeout`, `too_large`, `circuit_open`, `secret`, …) and a message that says what to change.
 
 ## next.config
 

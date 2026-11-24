@@ -35,9 +35,14 @@ Every `POST` under `/_enid` from a browser must come from the site's own pages: 
 
 Enid's proxy (`proxy.ts`, from `enidProxy`) sets a fresh nonce per request and a strict Content-Security-Policy, and issues the per-session token cookie. `create-enid-app` adds it; `enid init` adds it to an existing app only with `--with-proxy`, because the policy blocks inline scripts the app's own pages may use. Without it, Enid's pages still render safely (there is no HTML in the graph), and the CLI and MCP still work.
 
+## Outbound requests
+
+App code calls out only through the egress guard (the `fetch` given to delivery handlers and scheduled tasks): `https` only, to allowlisted host names, never to a private, loopback, link-local, or metadata address, checked again on each redirect, with time and size limits and a circuit breaker per host. Secrets are declared by id with the hosts they may go to; code never sees a value, and every use is audited. A run that has read untrusted content may not call out or use a secret. See [Outbound requests](configuration.md#outbound-requests).
+
 ## What never to do
 
 - Do not put HTML or scripts in the graph, or render graph data with `dangerouslySetInnerHTML`.
 - Do not change the published site except through change sets.
 - Do not read a token from a URL, or log one.
+- Do not call out with the global `fetch` from app code, or read a secret from `process.env` in it: use the `fetch` you are given and `secretHeader`.
 - Do not use the dev store or development sign-in in production; both refuse to run there.

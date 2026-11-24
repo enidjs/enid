@@ -23,6 +23,7 @@
  * egress guard (M3-9); a handler that calls out today uses the host's own fetch.
  */
 import type { FieldValue, Id, OutboxJob, OutboxStore, RecordStore, StoredRecord } from "@enidjs/core";
+import { noEgress, type EgressFetch } from "./egress";
 import { KeyError, open, recordContext, type KeyProvider } from "./keys";
 
 /** A record as a delivery handler gets it: personal fields opened. */
@@ -44,6 +45,8 @@ export interface Delivery {
   record: DeliveredRecord | null;
   /** Aborted when the delivery runs past its time limit. */
   signal: AbortSignal;
+  /** Outbound requests, through the egress guard (M3-9). */
+  fetch: EgressFetch;
 }
 
 export type DeliveryHandler = (delivery: Delivery) => Promise<void>;
@@ -65,6 +68,10 @@ export interface OutboxWorkerDeps {
   backoff?: (attempt: number) => number;
   /** The worker's clock, for the next attempt's time. Default the system clock. */
   now?: () => Date;
+  /** The egress guard's fetch for handlers. Without it, every outbound request is refused. */
+  fetch?: EgressFetch;
+  /** Removes secret values from an error before it is stored (the secret broker's redact). */
+  redact?: (text: string) => string;
 }
 
 export interface RunResult {
@@ -82,7 +89,8 @@ export interface RunResult {
 export const backoffMs = (attempt: number) => Math.min(30_000 * 2 ** Math.max(0, attempt - 1), 3_600_000);
 
 const ERROR_KEPT = 500;
-const describe = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, ERROR_KEPT);
+const describe = (e: unknown, redact: (text: string) => string = (t) => t) =>
+  redact(e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, ERROR_KEPT);
 
 export function outboxWorker(deps: OutboxWorkerDeps) {
   const maxAttempts = deps.maxAttempts ?? 8;
@@ -125,7 +133,10 @@ export function outboxWorker(deps: OutboxWorkerDeps) {
       }, timeoutMs);
     });
     try {
-      await Promise.race([handler({ job, idempotencyKey: job.id, record, signal: controller.signal }), timeout]);
+      await Promise.race([
+        handler({ job, idempotencyKey: job.id, record, signal: controller.signal, fetch: deps.fetch ?? noEgress }),
+        timeout,
+      ]);
     } finally {
       clearTimeout(timer);
     }
@@ -169,7 +180,7 @@ export function outboxWorker(deps: OutboxWorkerDeps) {
         try {
           await deliver(projectId, job, handler);
         } catch (e) {
-          await fail(describe(e), job.attempts >= maxAttempts);
+          await fail(describe(e, deps.redact), job.attempts >= maxAttempts);
           continue;
         }
         if (await deps.outbox.completeJob(projectId, job.id, job.attempts)) result.sent++;

@@ -19,12 +19,14 @@
  * Agents' own schedule triggers start runs with the M4 runner.
  */
 import { latestSlot, parseCron, type CronSchedule, type Id, type TaskRunStore } from "@enidjs/core";
+import { noEgress, type EgressFetch } from "./egress";
 import type { OutboxWorker, RunResult } from "./outbox";
 
 export interface ScheduledTask {
   /** Five-field cron, UTC, e.g. "0 9 * * 1". */
   cron: string;
-  run(ctx: { projectId: Id; slot: Date; signal: AbortSignal }): Promise<void>;
+  /** fetch sends outbound requests through the egress guard (M3-9). */
+  run(ctx: { projectId: Id; slot: Date; signal: AbortSignal; fetch: EgressFetch }): Promise<void>;
   /** Default 60 000; at most 600 000. */
   timeoutMs?: number;
 }
@@ -52,6 +54,10 @@ export interface ExecutorDeps {
   /** Deliveries per tick. Default 50. */
   outboxBatch?: number;
   now?: () => Date;
+  /** The egress guard's fetch for tasks. Without it, every outbound request is refused. */
+  fetch?: EgressFetch;
+  /** Removes secret values from an error before it is stored (the secret broker's redact). */
+  redact?: (text: string) => string;
 }
 
 const TASK_NAME = /^[a-z][a-z0-9._-]{0,63}$/;
@@ -71,7 +77,8 @@ export function scheduleProblems(tasks: Readonly<Record<string, ScheduledTask>>)
   return out;
 }
 
-const describe = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 500);
+const describe = (e: unknown, redact: (text: string) => string = (t) => t) =>
+  redact(e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 500);
 
 export function executor(deps: ExecutorDeps) {
   const tasks = deps.tasks ?? {};
@@ -91,7 +98,7 @@ export function executor(deps: ExecutorDeps) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        task.run({ projectId: deps.projectId, slot, signal: controller.signal }),
+        task.run({ projectId: deps.projectId, slot, signal: controller.signal, fetch: deps.fetch ?? noEgress }),
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             controller.abort();
@@ -103,7 +110,7 @@ export function executor(deps: ExecutorDeps) {
       await deps.runs.finishTaskRun(deps.projectId, name, slot, { ok: true });
       return { task: name, slot: slot.toISOString(), status: "ran" };
     } catch (e) {
-      const error = describe(e);
+      const error = describe(e, deps.redact);
       await deps.runs.finishTaskRun(deps.projectId, name, slot, { ok: false, error });
       return { task: name, slot: slot.toISOString(), status: "failed", error };
     } finally {
