@@ -75,7 +75,14 @@ try {
   ]);
   const arrive = (d: { idempotencyKey: string }) => appendFileSync(receiver, `${d.idempotencyKey}\n`);
   const receive: DeliveryHandler = async (d) => arrive(d);
-  const next = outboxWorker({ outbox: store, records: store, handlers: { notify: receive, crm: receive }, leaseMs: 2000, timeoutMs: 1500 });
+  // The taking-over worker has a long lease of its own, so a slow machine cannot cut its batch short.
+  const next = outboxWorker({
+    outbox: store,
+    records: store,
+    handlers: { notify: receive, crm: receive },
+    leaseMs: 60_000,
+    timeoutMs: 1500,
+  });
   assert.equal((await next.runDue(project, { limit: 20 })).sent, 0, "the killed worker's claims hold until the lease runs out");
   await new Promise((r) => setTimeout(r, 2200));
   assert.equal((await next.runDue(project, { limit: 20 })).sent, 8, "then another worker takes every unfinished job");

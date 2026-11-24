@@ -287,8 +287,27 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   keysReady.catch(() => undefined);
 
   /** First use: create the project's first version if needed, then the welcome page. */
+  // One setup per storage and project in this process: in development each route bundle builds
+  // its own app over the one shared dev store, and all of them must wait for the same seeding,
+  // or a page could be served after the bootstrap and before the welcome page is published.
+  const setups = ((globalThis as { __enidSetups?: WeakMap<object, Map<string, Promise<void>>> }).__enidSetups ??= new WeakMap());
+  const setupOnce = (s: AppStorage, run: () => Promise<void>) => {
+    let perProject = setups.get(s);
+    if (!perProject) setups.set(s, (perProject = new Map()));
+    let p = perProject.get(projectId);
+    if (!p) {
+      const mine = perProject;
+      p = run();
+      perProject.set(projectId, p);
+      p.catch(() => mine.delete(projectId)); // a failed setup is tried again by the next request
+    }
+    return p;
+  };
   const ready = raw.then(async (s) => {
     await keysReady; // a malformed ENID_RECORDS_KEY stops the app here, with what to fix
+    await setupOnce(s, () => setup(s));
+  });
+  async function setup(s: AppStorage): Promise<void> {
     if (await s.getPublishedVersion(projectId, "production")) return;
     const b = (s as Bootstrappable).bootstrap;
     if (!b) throw new Error(`Project ${projectId} has no published version. Bootstrap it first (the Postgres adapter's bootstrap).`);
@@ -297,7 +316,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     const ops = Object.entries(WELCOME).map(([nodeId, n]) => ({ op: "createNode" as const, nodeId, type: n.type, data: n.data }));
     const proposed = await changeSets.propose({ projectId, intent: "Welcome page", ops }, SYSTEM);
     if (proposed.status === "approved") await changeSets.publish(projectId, proposed.id, "production");
-  });
+  }
   // Pages and handlers read through this one, so the first request waits for the setup above.
   const readyStorage = lazy(ready.then(() => raw));
 
