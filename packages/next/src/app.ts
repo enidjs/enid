@@ -23,6 +23,7 @@ import {
   SiteSeo,
   type DraftStore,
   type BlobStore,
+  type TaskRunStore,
   type NewRecord,
   type OutboxStore,
   type RecordStore,
@@ -49,6 +50,9 @@ import {
   outboxWorker,
   recordsService,
   uploadService,
+  executor as makeExecutor,
+  scheduleProblems,
+  type ScheduledTask,
   sealedDrafts,
   staticKeys,
   type DeliveryHandler,
@@ -107,6 +111,14 @@ export interface EnidAppOptions {
    * and organization (Organization or LocalBusiness). Pages add their own under "seo". See SEO in the docs.
    */
   seo?: SiteSeo;
+  /**
+   * Scheduled tasks (M3-8), by name: { cron: "0 9 * * 1", run: async ({ slot, signal }) => ... }.
+   * They run on POST /_enid/tick (cron or enid worker, with ENID_TICK_SECRET), and in
+   * development in this process every 30 seconds. See Scheduled work in the docs.
+   */
+  schedules?: Readonly<Record<string, ScheduledTask>>;
+  /** Run due work in this process (the inline executor). Default: on in development, off in production. */
+  inline?: boolean;
 }
 
 const JOB_KIND = /^[a-z][a-z0-9._-]{0,63}$/;
@@ -199,6 +211,12 @@ const WELCOME: Record<Id, { type: "page" | "route"; data: JsonObject }> = {
 export function createEnidApp(options: EnidAppOptions = {}) {
   const projectId = options.projectId ?? "site";
   const production = env().NODE_ENV === "production";
+  const schedules = options.schedules ?? {};
+  const scheduleIssues = scheduleProblems(schedules);
+  if (scheduleIssues.length) throw new Error(`createEnidApp schedules: ${scheduleIssues.join(" ")}`);
+  const tickSecret = env().ENID_TICK_SECRET?.trim() || undefined;
+  if (tickSecret !== undefined && tickSecret.length < 32)
+    throw new Error("ENID_TICK_SECRET is shorter than 32 characters. Use a long random value, e.g. openssl rand -base64 32.");
   const seo = options.seo === undefined ? undefined : SiteSeo.safeParse(options.seo);
   if (seo && !seo.success) {
     const i = seo.error.issues[0];
@@ -346,8 +364,40 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     handlers: Object.fromEntries(Object.entries(deliveries).map(([kind, d]) => [kind, d.deliver])),
   });
 
+  // Due work (M3-8): the outbox and the app's schedules, on every tick.
+  const taskRunsOf = async (): Promise<TaskRunStore> => {
+    const s = (await raw) as Partial<TaskRunStore>;
+    if (typeof s.claimTaskSlot !== "function")
+      throw new Error("This storage does not record scheduled runs. Use the Postgres adapter or the dev store.");
+    return s as TaskRunStore;
+  };
+  const taskRuns: TaskRunStore = {
+    claimTaskSlot: async (project, task, slot) => (await taskRunsOf()).claimTaskSlot(project, task, slot),
+    finishTaskRun: async (project, task, slot, outcome) => (await taskRunsOf()).finishTaskRun(project, task, slot, outcome),
+    listTaskRuns: async (project, limit) => (await taskRunsOf()).listTaskRuns(project, limit),
+  };
+  const work = makeExecutor({ projectId, runs: taskRuns, outbox: worker, tasks: schedules });
+  const tick = async () => {
+    await ready;
+    return work.tick();
+  };
+  // The inline executor: in development, this process ticks every 30 seconds (once per project,
+  // across hot reloads). In production, use cron or enid worker against /_enid/tick.
+  if (options.inline ?? !production) {
+    const g = globalThis as { __enidInline?: Map<string, ReturnType<typeof setInterval>> };
+    const timers = (g.__enidInline ??= new Map());
+    clearInterval(timers.get(projectId));
+    const timer = setInterval(() => {
+      tick().catch((e: unknown) => console.error(`enid: inline tick failed: ${e instanceof Error ? e.message : String(e)}`));
+    }, 30_000);
+    (timer as { unref?: () => void }).unref?.();
+    timers.set(projectId, timer);
+  }
+
   const site = createEnidSite({
     projectId,
+    executor: { tick },
+    ...(tickSecret ? { tickSecret } : {}),
     storage: readyStorage,
     baseUrl: resource,
     ...(seo?.success ? { seo: seo.data } : {}),
@@ -380,7 +430,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
     },
   });
-  return { ...site, ready, resource, projectId, outbox: worker };
+  return { ...site, ready, resource, projectId, outbox: worker, tick };
 }
 
 export type EnidApp = ReturnType<typeof createEnidApp>;

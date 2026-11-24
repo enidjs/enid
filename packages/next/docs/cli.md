@@ -8,6 +8,7 @@
 |---|---|
 | `ENID_URL` | The site, e.g. `https://example.com` or `http://localhost:3000`. `--url` overrides it. |
 | `ENID_TOKEN` | An operator token. Never a flag, so it stays out of shell history; never printed. |
+| `ENID_TICK_SECRET` | For `enid worker`: the site's tick secret. Never a flag; never printed. |
 
 Tokens are sent only over `https:`, or `http:` to this machine. Every command takes `--json` for machine-readable output.
 
@@ -53,6 +54,12 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | `enid publish <change set> [--env production\|staging]` | Publishes an approved change set. |
 | `enid rollback <version> [--env production\|staging]` | Points the environment at an earlier version. |
 | `enid freeze` / `enid unfreeze` | The kill switch. Unfreezing needs step-up, so it is refused for tokens. |
+
+## Operate
+
+| Command | Does |
+|---|---|
+| `enid worker [--every <seconds>] [--once]` | Runs the site's due work (form deliveries and scheduled tasks) by calling `POST /_enid/tick` every `--every` seconds (default 30, from 5 to 3600) until stopped. Errors are retried with growing delays, never fatal. `--once` runs one tick and exits 1 if it failed, for cron. Needs `ENID_TICK_SECRET`, sent only over `https:` (or `http:` to this machine). See [Scheduled work](configuration.md#scheduled-work). |
 
 ## In CI
 

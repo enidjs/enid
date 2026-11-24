@@ -31,6 +31,7 @@ import {
   formService,
   memoryIdempotencyStore,
   outboxWorker,
+  executor,
   uploadService,
   recordsService,
   sealedDrafts,
@@ -588,8 +589,19 @@ const ACTIONS = [echo, publishHeadline, ...appActions];
 /** What this deployment provides beyond its components (the drift check reads it). */
 const hostProvides = { actions: ACTIONS.map((a) => a.id), agents: provides.agents };
 
+/** Due work (M3-8): a heartbeat every minute, and the outbox. Test-only tick secret, not a real one. */
+export const TEST_TICK_SECRET = "test-tick-secret-for-e2e-only-0123456789";
+const work = executor({
+  projectId: PROJECT,
+  runs: store,
+  outbox: outboxWorker({ outbox: store, records: store, keys, handlers: { "lead.notify": async () => undefined } }),
+  tasks: { heartbeat: { cron: "* * * * *", run: async () => undefined } },
+});
+
 export const site = createEnidSite({
   projectId: PROJECT,
+  executor: work,
+  tickSecret: TEST_TICK_SECRET,
   seo: {
     siteName: "Enid Test",
     titleTemplate: "%s | Enid Test",

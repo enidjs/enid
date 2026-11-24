@@ -43,6 +43,7 @@ assert.deepEqual(
     "0004_records_create_scope.sql",
     "0005_form_drafts.sql",
     "0006_blobs.sql",
+    "0007_task_runs.sql",
   ],
 );
 const core = shipped[0];

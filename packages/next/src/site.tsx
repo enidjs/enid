@@ -127,6 +127,7 @@ import {
   type FreezeService,
   type RecordsService,
   type UploadService,
+  type Executor,
   type GraphService,
   type TokenService,
   type VersionService,
@@ -169,6 +170,10 @@ export interface EnidSiteConfig {
   blobs?: BlobStore;
   /** Other origins whose pages may call the mutation routes from a browser. Default: this site only. */
   allowedOrigins?: readonly string[];
+  /** Due work (M3-8): POST /_enid/tick runs it, authenticated by tickSecret. Without both, the route is off. */
+  executor?: Executor;
+  /** The shared secret a tick must send in X-Enid-Tick-Secret (ENID_TICK_SECRET; 32 or more characters). */
+  tickSecret?: string;
   /** Site-wide SEO settings (M3-7): site name, title template, logo, organization. */
   seo?: SiteSeo;
   /** The site's public origin for canonical URLs and the sitemap, e.g. https://example.com. Default: the request's origin. */
@@ -521,6 +526,25 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (body === null || typeof body !== "object" || Array.isArray(body)) return null;
     return Object.keys(body).every((k) => keys.includes(k)) ? (body as Record<string, unknown>) : null;
   };
+
+  /** Whether a presented secret equals the configured one, compared in constant time (by digest). */
+  async function sameSecret(given: string | null, expected: string): Promise<boolean> {
+    if (given === null) return false;
+    const digest = async (s: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
+    const [a, b] = await Promise.all([digest(given), digest(expected)]);
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= (a[i] as number) ^ (b[i] as number);
+    return diff === 0;
+  }
+
+  /** POST /_enid/tick (M3-8): runs the project's due work once. */
+  async function tickRoute(request: Request): Promise<Response> {
+    if (!config.executor || !config.tickSecret)
+      return json(404, { error: "Ticks are off on this site. Set ENID_TICK_SECRET to turn them on." });
+    if (!(await sameSecret(request.headers.get("x-enid-tick-secret"), config.tickSecret)))
+      return json(401, { error: "Send the tick secret in X-Enid-Tick-Secret (the site's ENID_TICK_SECRET)." });
+    return json(200, await config.executor.tick());
+  }
 
   /** A request body as bytes, or null when it is larger than max (read no further than max + 1). */
   async function readCapped(request: Request, max: number): Promise<Uint8Array | null> {
@@ -892,6 +916,9 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   async function POST(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
     const route0 = ((await context.params).path ?? [])[0];
+    // The tick (M3-8) comes from cron or enid worker, with a secret and no cookies; it is checked
+    // here, before the browser rules below, and is off unless the site has an executor and a secret.
+    if (route0 === "tick" && ((await context.params).path ?? []).length === 1) return tickRoute(request);
     // Plain HTML forms cannot send the session token header; their check is checkFormPost.
     if (route0 === "forms") return formRoute(request, ((await context.params).path ?? []).slice(1).join("/") || undefined);
     const crossSite = checkCrossSite(request, { allowedOrigins: config.allowedOrigins ?? [] });

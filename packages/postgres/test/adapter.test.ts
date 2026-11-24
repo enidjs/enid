@@ -535,6 +535,28 @@ try {
   await refusedAs("update blobs set width = 1");
   await refusedAs(["de", "lete from blobs"].join(""));
   ok("uploaded files are stored once by hash, per tenant, only as raster images; the application role cannot change or remove them");
+
+  /* ---------- M3-8: scheduled task runs ---------- */
+  const slot = new Date("2026-11-23T09:00:00Z");
+  const slotClaims = await Promise.all(Array.from({ length: 6 }, () => store.claimTaskSlot(pA, "report.weekly", slot)));
+  assert.equal(slotClaims.filter(Boolean).length, 1, "six racing claims, one winner");
+  await store.finishTaskRun(pA, "report.weekly", slot, { ok: false, error: "x".repeat(3000) });
+  await store.finishTaskRun(pA, "report.weekly", slot, { ok: true });
+  const [taskRun] = await store.listTaskRuns(pA, 5);
+  assert.deepEqual([taskRun?.status, taskRun?.error?.length, taskRun?.slot], ["failed", 2000, "2026-11-23T09:00:00.000Z"], "finished once");
+  assert.equal(await storeB.claimTaskSlot(pB, "report.weekly", slot), true, "another tenant has its own slots");
+  await assert.rejects(storeB.claimTaskSlot(pA, "report.weekly", new Date("2026-11-30T09:00:00Z")), /not found in this organization/);
+  assert.deepEqual(await storeB.listTaskRuns(pA, 5), []);
+  await assert.rejects(store.claimTaskSlot(pA, "report.weekly", new Date("2026-11-23T09:00:30Z")), /whole minute/);
+  await assert.rejects(store.claimTaskSlot(pA, "Bad Name", slot), RecordStorageError);
+  const refusedRun = (sql: string) =>
+    assert.rejects(
+      storage.withTenant(A, (tx) => tx.query(sql)),
+      /permission denied/,
+    );
+  await refusedRun("update task_runs set slot = slot + interval '1 minute'");
+  await refusedRun(["de", "lete from task_runs"].join(""));
+  ok("scheduled runs: one claim per slot across racing workers, finished once, per tenant; only the outcome can change");
 } finally {
   await storage.close();
 }

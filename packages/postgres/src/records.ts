@@ -25,6 +25,8 @@ import type {
   Sealed,
   StoredBlob,
   StoredRecord,
+  TaskRun,
+  TaskRunStore,
 } from "@enidjs/core";
 import type { Tx } from "./connect";
 
@@ -140,7 +142,14 @@ const toBase64 = (bytes: Uint8Array) => {
 };
 const BLOB_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
 
-export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore & BlobStore {
+const TASK = /^[a-z][a-z0-9._-]{0,63}$/;
+const wholeMinute = (d: Date) => {
+  if (!(d instanceof Date) || Number.isNaN(d.getTime()) || d.getUTCSeconds() !== 0 || d.getUTCMilliseconds() !== 0)
+    throw new RecordStorageError("A slot is a whole minute (UTC), as latestSlot gives it.");
+  return d.toISOString();
+};
+
+export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore & BlobStore & TaskRunStore {
   return {
     /* ---------- RecordStore ---------- */
 
@@ -456,6 +465,66 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
         height: row.height,
         bytes: Uint8Array.from(atob(row.bytes), (c) => c.charCodeAt(0)),
       };
+    },
+
+    /* ---------- TaskRunStore (M3-8) ---------- */
+
+    async claimTaskSlot(projectId, task, slot) {
+      const p = project(projectId);
+      if (!TASK.test(task)) throw new RecordStorageError(`Task name "${task}" is not valid.`);
+      const at = wholeMinute(slot);
+      return run(async (tx) => {
+        await ownProject(tx, p);
+        const r = await tx.query(
+          `insert into task_runs (org_id, project_id, task, slot) values ($1, $2, $3, $4)
+           on conflict (project_id, task, slot) do nothing returning task`,
+          [tx.orgId, p, task, at],
+        );
+        return r.rows.length === 1;
+      });
+    },
+
+    async finishTaskRun(projectId, task, slot, outcome) {
+      const p = project(projectId);
+      if (!TASK.test(task)) return;
+      const at = wholeMinute(slot);
+      await run(async (tx) =>
+        tx.query(
+          `update task_runs set status = $4, finished_at = now(), error = $5
+            where project_id = $1 and task = $2 and slot = $3 and status = 'running'`,
+          [p, task, at, outcome.ok ? "succeeded" : "failed", outcome.ok ? null : (outcome.error ?? "failed").slice(0, 2000)],
+        ),
+      );
+    },
+
+    async listTaskRuns(projectId, limit) {
+      const p = project(projectId);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new RecordStorageError("limit must be a whole number from 1 to 500.");
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{
+              task: string;
+              slot: string;
+              status: TaskRun["status"];
+              started_at: string;
+              finished_at: string | null;
+              error: string | null;
+            }>(
+              `select task, ${iso("slot")} as slot, status, ${iso("started_at")} as started_at, ${iso("finished_at")} as finished_at, error
+                 from task_runs where project_id = $1 order by started_at desc, task limit $2`,
+              [p, limit],
+            )
+          ).rows,
+      );
+      return rows.map((r) => ({
+        task: r.task,
+        slot: r.slot,
+        status: r.status,
+        startedAt: r.started_at,
+        finishedAt: r.finished_at,
+        error: r.error,
+      }));
     },
   };
 }

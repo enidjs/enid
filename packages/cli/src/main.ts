@@ -61,7 +61,99 @@ Develop
   generate [--check]                           write enid.gen.ts from components/, actions/, agents/
   dev [-- <next dev options>]                  generate, then run next dev (regenerating on changes)
 
+Operate
+  worker [--every <seconds>] [--once]          run due work (deliveries, schedules) by calling the
+                                               site's /_enid/tick; needs ENID_TICK_SECRET
+
 Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.`;
+
+/**
+ * enid worker (BUILD_PLAN M3-8): runs a site's due work by calling POST /_enid/tick with the
+ * tick secret, every --every seconds (default 30), until stopped; --once runs one tick. Errors
+ * back off (doubling, at most five minutes) and never stop the loop. The secret is read from
+ * ENID_TICK_SECRET only, never a flag, and is sent only over https (or http to this machine).
+ */
+async function worker(
+  io: Io,
+  urlFlag: string | undefined,
+  opts: { every: string | undefined; once: boolean },
+  print: (human: string, data: unknown) => void,
+): Promise<number> {
+  const raw = urlFlag ?? io.env.ENID_URL;
+  if (!raw) throw new Exit(2, "Set ENID_URL to your site's address (e.g. https://site.example), or pass --url.");
+  let site: URL;
+  try {
+    site = new URL(raw);
+  } catch {
+    throw new Exit(2, `ENID_URL "${raw}" is not a URL. Use e.g. https://site.example.`);
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(site.hostname);
+  if (site.protocol !== "https:" && !(site.protocol === "http:" && local))
+    throw new Exit(2, `Refusing to send the tick secret to ${site.origin}: use https (plain http only for this machine).`);
+  const secret = io.env.ENID_TICK_SECRET;
+  if (!secret) throw new Exit(2, "Set ENID_TICK_SECRET to the same value the site has (32 or more characters).");
+  const every = opts.every === undefined ? 30 : Number(opts.every);
+  if (!Number.isInteger(every) || every < 5 || every > 3600) throw usage("--every is a whole number of seconds from 5 to 3600.");
+  const doFetch = io.fetch ?? fetch;
+  const tickOnce = async (): Promise<{ ok: boolean; line: string; data: unknown }> => {
+    try {
+      const res = await doFetch(`${site.origin}/_enid/tick`, {
+        method: "POST",
+        headers: { "x-enid-tick-secret": secret, accept: "application/json" },
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        outbox?: { sent: number; failed: number; dead: number } | null;
+        tasks?: { task: string; status: string; error?: string }[];
+      };
+      if (!res.ok) return { ok: false, line: `tick refused: HTTP ${res.status}${body.error ? ` (${body.error})` : ""}`, data: body };
+      const ran = (body.tasks ?? []).filter((x) => x.status === "ran" || x.status === "failed");
+      const o = body.outbox;
+      const parts = [
+        o ? `delivered ${o.sent}, failed ${o.failed}, dead ${o.dead}` : "no outbox",
+        ran.length ? ran.map((x) => `${x.task} ${x.status}${x.error ? ` (${x.error})` : ""}`).join(", ") : "no task due",
+      ];
+      return { ok: true, line: `tick: ${parts.join("; ")}`, data: body };
+    } catch (e) {
+      return { ok: false, line: `could not reach ${site.origin} (${(e as Error).message})`, data: null };
+    }
+  };
+  if (opts.once) {
+    const r = await tickOnce();
+    if (r.ok) print(r.line, r.data);
+    else io.err(r.line);
+    return r.ok ? 0 : 1;
+  }
+  io.out(`enid worker: ticking ${site.origin} every ${every} s. Stop with Ctrl-C.`);
+  let stopped = false;
+  let wake: () => void = () => undefined;
+  const stop = () => {
+    stopped = true;
+    wake();
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  let delay = every;
+  while (!stopped) {
+    const r = await tickOnce();
+    if (r.ok) {
+      print(r.line, r.data);
+      delay = every;
+    } else {
+      io.err(`${r.line}; retrying in ${delay} s`);
+      delay = Math.min(delay * 2, 300);
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, (r.ok ? every : delay) * 1000);
+      wake = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+    });
+  }
+  io.out("enid worker stopped.");
+  return 0;
+}
 
 class Exit extends Error {
   constructor(
@@ -159,6 +251,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         paths: { type: "string" },
         out: { type: "string" },
         "fail-over": { type: "string" },
+        every: { type: "string" },
+        once: { type: "boolean" },
       },
     });
   } catch (e) {
@@ -314,6 +408,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         child.on("exit", (code) => done(code ?? 1));
       });
     }
+
+    if (command === "worker") return await worker(io, o.url, { every: o.every, once: Boolean(o.once) }, print);
 
     const api = client(io, o.url);
 

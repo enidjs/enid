@@ -653,6 +653,44 @@ try {
     assert.match(diff.out, /setProp\thome#h/);
     ok("enid CLI: query, inspect, pull, edit, push, preview, publish, history, check, and diff against a live site");
 
+    /* M3-8: the tick runs due work, only with its secret; enid worker drives it. */
+    const TICK = "test-tick-secret-for-e2e-only-0123456789";
+    const tick = (headers = {}) => fetch(`${base}/_enid/tick`, { method: "POST", headers });
+    assert.equal((await tick()).status, 401, "no secret");
+    assert.equal((await tick({ "x-enid-tick-secret": "wrong" })).status, 401);
+    assert.equal(
+      (await tick({ cookie: "test_user=owner", origin: base, "sec-fetch-site": "same-origin", "x-enid-csrf": "1" })).status,
+      401,
+      "a signed-in session is not a tick",
+    );
+    const ticked = await tick({ "x-enid-tick-secret": TICK });
+    assert.equal(ticked.status, 200);
+    const body = await ticked.json();
+    assert.ok(body.outbox && typeof body.outbox.sent === "number", "the outbox ran");
+    assert.ok(["ran", "claimed"].includes(body.tasks.find((t) => t.task === "heartbeat")?.status), JSON.stringify(body.tasks));
+    const again = await (await tick({ "x-enid-tick-secret": TICK })).json();
+    const slotNow = again.tasks.find((t) => t.task === "heartbeat");
+    assert.ok(
+      slotNow.slot === body.tasks.find((t) => t.task === "heartbeat").slot ? slotNow.status === "claimed" : true,
+      "one run per slot",
+    );
+    const workerRun = spawnSync(process.execPath, [cliBin, "worker", "--once"], {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...process.env, ENID_URL: base, ENID_TICK_SECRET: TICK },
+    });
+    assert.equal(workerRun.status, 0, workerRun.stderr);
+    assert.match(workerRun.stdout, /^tick: delivered \d+, failed \d+, dead \d+; /);
+    assert.ok(!workerRun.stdout.includes(TICK) && !workerRun.stderr.includes(TICK), "the worker never prints the secret");
+    const noSecret = spawnSync(process.execPath, [cliBin, "worker", "--once"], {
+      cwd: work,
+      encoding: "utf8",
+      env: { ...process.env, ENID_URL: base, ENID_TICK_SECRET: "" },
+    });
+    assert.equal(noSecret.status, 2);
+    assert.match(noSecret.stderr, /Set ENID_TICK_SECRET/);
+    ok("M3-8: POST /_enid/tick runs the outbox and each slot once, only with the tick secret; enid worker --once drives it");
+
     // A2.7: a frozen project refuses publish through the API, the CLI, and MCP.
     findInstance(home.data.slots.main, "h").props.text = "While frozen";
     writeFileSync(homeFile, JSON.stringify(home, null, 2));

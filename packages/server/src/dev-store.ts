@@ -24,6 +24,8 @@ import {
   type BlobStore,
   type JobStatus,
   type StoredBlob,
+  type TaskRun,
+  type TaskRunStore,
   type NewRecord,
   type OutboxJob,
   type OutboxStore,
@@ -78,7 +80,8 @@ export class DevStore
     RecordStore,
     OutboxStore,
     DraftStore,
-    BlobStore
+    BlobStore,
+    TaskRunStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
@@ -96,6 +99,8 @@ export class DevStore
   readonly drafts = new Map<string, FormDraft>();
   /** Uploaded files (M3-6), by project and SHA-256. Saved in the snapshot, so uploads survive a restart. */
   readonly blobs = new Map<string, StoredBlob>();
+  /** Scheduled runs (M3-8), by project, task, and slot. */
+  readonly taskRuns = new Map<string, TaskRun & { projectId: Id }>();
   commits = 0;
   private seq = 0;
   /** Runs just before each compare-and-swap; tests use it to publish something else first. */
@@ -375,6 +380,39 @@ export class DevStore
     j.attempts = 0;
     j.nextAttemptAt = this.clock().toISOString();
     return true;
+  }
+
+  async claimTaskSlot(project: Id, task: string, slot: Date) {
+    const key = `${project}:${task}:${slot.toISOString()}`;
+    if (this.taskRuns.has(key)) return false;
+    this.taskRuns.set(key, {
+      projectId: project,
+      task,
+      slot: slot.toISOString(),
+      status: "running",
+      startedAt: this.clock().toISOString(),
+      finishedAt: null,
+      error: null,
+    });
+    this.changed();
+    return true;
+  }
+
+  async finishTaskRun(project: Id, task: string, slot: Date, outcome: { ok: boolean; error?: string }) {
+    const r = this.taskRuns.get(`${project}:${task}:${slot.toISOString()}`);
+    if (!r || r.status !== "running") return;
+    r.status = outcome.ok ? "succeeded" : "failed";
+    r.finishedAt = this.clock().toISOString();
+    r.error = outcome.ok ? null : (outcome.error ?? "failed").slice(0, 2000);
+    this.changed();
+  }
+
+  async listTaskRuns(project: Id, limit: number) {
+    return [...this.taskRuns.values()]
+      .filter((r) => r.projectId === project)
+      .sort((a, b) => (a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0))
+      .slice(0, limit)
+      .map((r) => ({ task: r.task, slot: r.slot, status: r.status, startedAt: r.startedAt, finishedAt: r.finishedAt, error: r.error }));
   }
 
   async putBlob(project: Id, blob: StoredBlob) {

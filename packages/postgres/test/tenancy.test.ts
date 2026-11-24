@@ -27,8 +27,8 @@ const clean = await checkTenancy(session);
 assert.deepEqual(clean.violations, [], formatTenancyViolations(clean.violations));
 assert.equal(
   clean.tables.length,
-  23,
-  `expected the 20 tenant tables of 0001_core.sql, operator_tokens (0003), form_drafts (0005), and blobs (0006), got ${clean.tables.join(", ")}`,
+  24,
+  `expected the 20 tenant tables of 0001_core.sql, operator_tokens (0003), form_drafts (0005), blobs (0006), and task_runs (0007), got ${clean.tables.join(", ")}`,
 );
 ok(`all ${clean.tables.length} tables have forced row-level security and an org_id policy; nothing else reaches enid_app`);
 

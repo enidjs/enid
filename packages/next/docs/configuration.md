@@ -28,6 +28,8 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `keys` | `ENID_RECORDS_KEY` and `ENID_RECORDS_OLD_KEYS` | The key that encrypts personal fields and form drafts. See [Forms](forms.md#encryption). |
 | `seo` | none | Site-wide SEO: `siteName`, `titleTemplate`, `defaultDescription`, `logo`, `image`, `organization`. See [SEO](seo.md). |
 | `deliveries` | none | Handlers that deliver each submission, by kind. See [Forms](forms.md#delivery). |
+| `schedules` | none | Tasks that run on a cron schedule, by name. See [Scheduled work](#scheduled-work). |
+| `inline` | on in development, off in production | Run due work in this process every 30 seconds. |
 
 ## Development
 
@@ -56,6 +58,31 @@ export const enid = createEnidApp({
 - `auth` maps your verified session to an actor with a role (`authenticate(request)`), returns each actor's current grants (`policyContext`), and may say where to step up (`stepUpUrl`).
 - Set `ENID_RESOURCE` (or `resource`) to the site's public URL.
 - Set `ENID_RECORDS_KEY` if any form collects personal data (`openssl rand -base64 32`). It is read on the server only. See [Forms](forms.md#encryption).
+- Set `ENID_TICK_SECRET` and run due work on a schedule (see below).
+
+## Scheduled work
+
+Due work is the outbox (form deliveries waiting or being retried) and the tasks the app schedules:
+
+```ts
+export const enid = createEnidApp({
+  conventions,
+  schedules: {
+    "report.weekly": { cron: "0 9 * * 1", run: async ({ slot, signal }) => { /* … */ } },
+  },
+});
+```
+
+- `cron` has the five standard fields, in UTC: minute, hour, day of month, month, day of week (0 or 7 is Sunday). Each is `*`, a number, a range `1-5`, a step `*/15`, or a list `1,15`. Names like `MON` and shortcuts like `@daily` are not accepted; an error says what to write.
+- Each task runs once for each time its schedule matches, however many ticks or servers try at once. A tick that comes late runs the latest slot it missed, once (looking back up to a week). A task has 60 seconds by default (`timeoutMs`, up to 10 minutes); `signal` is aborted when the time is up, and the run is recorded as failed. A failure does not stop the other tasks.
+- **In development**, the app runs due work in its own process every 30 seconds (`inline`).
+- **In production**, something must call `POST /_enid/tick` with the header `X-Enid-Tick-Secret` set to `ENID_TICK_SECRET` (32 or more characters, e.g. `openssl rand -base64 32`; without it the route is off). Either a cron job of your host (every minute is fine), or `enid worker` on any machine that can reach the site:
+
+```bash
+ENID_URL=https://example.com ENID_TICK_SECRET=… npx enid worker
+```
+
+The tick answers with what it did: the deliveries sent, failed, and dead, and each task's slot and status.
 
 ## next.config
 

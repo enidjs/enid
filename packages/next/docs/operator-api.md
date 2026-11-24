@@ -34,6 +34,7 @@ Other routes under `/_enid`:
 | Route | Does |
 |---|---|
 | `GET /_enid/health` | `{ok: true}` |
+| `POST /_enid/tick` | Runs due work (deliveries and scheduled tasks), with the header `X-Enid-Tick-Secret`; 401 without it, 404 when the site has no `ENID_TICK_SECRET`. See [Scheduled work](configuration.md#scheduled-work). |
 | `GET /_enid/assets/<sha256>.<ext>` | An uploaded file, only when the version shown has its asset node; otherwise 404. |
 | `GET /_enid/preview?version=<id>&path=/x` | Turns on preview for a signed-in owner, admin, or editor; pages then show that version, `noindex`. `GET /_enid/preview/exit` turns it off. |
 | `POST /_enid/mcp`, `POST /_enid/mcp/public` | The MCP endpoints; see [MCP](mcp.md). |
