@@ -16,7 +16,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx src/contracts.test.ts && tsx src/constants.test.ts && tsx src/graph.test.ts && tsx src/components.test.ts && tsx src/diff.test.ts && tsx src/conventions.test.ts && tsx src/richtext.test.ts && tsx src/theme.test.ts && tsx src/composites.test.ts && tsx src/forms.test.ts && tsx src/expr.test.ts && tsx src/tools.test.ts && tsx src/facts.test.ts && tsx src/redirects.test.ts && tsx src/seo.test.ts && tsx src/cron.test.ts && tsx src/egress.test.ts && tsx src/budgets.test.ts"
+    "test": "tsx src/contracts.test.ts && tsx src/constants.test.ts && tsx src/graph.test.ts && tsx src/components.test.ts && tsx src/diff.test.ts && tsx src/conventions.test.ts && tsx src/richtext.test.ts && tsx src/theme.test.ts && tsx src/composites.test.ts && tsx src/forms.test.ts && tsx src/expr.test.ts && tsx src/tools.test.ts && tsx src/facts.test.ts && tsx src/redirects.test.ts && tsx src/seo.test.ts && tsx src/cron.test.ts && tsx src/egress.test.ts && tsx src/budgets.test.ts",
+    "test:security": "tsx src/contracts.test.ts && tsx src/richtext.test.ts && tsx src/expr.test.ts && tsx src/redirects.test.ts && tsx src/egress.test.ts && tsx src/budgets.test.ts"
   },
   "dependencies": {
     "zod": "^4.1.0"

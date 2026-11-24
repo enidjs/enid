@@ -17,7 +17,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx --tsconfig tsconfig.test.json test/primitives.test.tsx && tsx --tsconfig tsconfig.test.json test/render.test.tsx && tsx --tsconfig tsconfig.test.json test/xss.test.tsx && tsx --tsconfig tsconfig.test.json test/styles.test.tsx"
+    "test": "tsx --tsconfig tsconfig.test.json test/primitives.test.tsx && tsx --tsconfig tsconfig.test.json test/render.test.tsx && tsx --tsconfig tsconfig.test.json test/xss.test.tsx && tsx --tsconfig tsconfig.test.json test/styles.test.tsx",
+    "test:security": "tsx --tsconfig tsconfig.test.json test/xss.test.tsx"
   },
   "dependencies": {
     "@enidjs/core": "workspace:*",

@@ -158,4 +158,14 @@ await test("processes sharing a snapshot: concurrent changes from each are all k
   assert.equal(fresh.clock().getTime(), 5, "hooks set on the store still work");
 });
 
+await test("processes sharing a snapshot: a scheduled slot is claimed once among them", async () => {
+  const file = sharedFile();
+  const stores = await Promise.all([1, 2, 3].map((n) => devStore({ persistence: file.persistence(n), nodeEnv: "development" })));
+  const slot = new Date("2026-11-24T09:00:00Z");
+  const claims = await Promise.all(stores.flatMap((st) => [st.claimTaskSlot(P, "report", slot), st.claimTaskSlot(P, "report", slot)]));
+  assert.equal(claims.filter(Boolean).length, 1, "six claims from three processes, one winner");
+  await stores[2]?.finishTaskRun(P, "report", slot, { ok: true });
+  assert.equal((await stores[0]?.listTaskRuns(P, 5))?.[0]?.status, "succeeded", "every process sees how it ended");
+});
+
 console.log(`\n${passed} tests passed`);

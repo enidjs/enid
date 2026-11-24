@@ -115,7 +115,10 @@ export class DevStore
   readonly drafts = new Map<string, FormDraft>();
   /** Uploaded files (M3-6), by project and SHA-256. Saved in the snapshot, so uploads survive a restart. */
   readonly blobs = new Map<string, StoredBlob>();
-  /** Scheduled runs (M3-8), by project, task, and slot. */
+  /**
+   * Scheduled runs (M3-8), by project, task, and slot. Saved in the snapshot, so next dev's
+   * processes share the claims and each slot runs once among them.
+   */
   readonly taskRuns = new Map<string, TaskRun & { projectId: Id }>();
   /** Budget limits (M3-10), by project, scope, and period; saved in the snapshot. */
   readonly limits = new Map<string, BudgetLimit & { projectId: Id }>();
@@ -606,6 +609,7 @@ export class DevStore
       tokens: [...this.tokens],
       blobs: [...this.blobs].map(([k, b]) => [k, { ...b, bytes: toBase64(b.bytes) }]),
       limits: [...this.limits],
+      taskRuns: [...this.taskRuns],
       budgetRows: [...this.budgetRows],
     });
   }
@@ -624,6 +628,7 @@ export class DevStore
       tokens: [Id, OperatorToken & { hash: string }][];
       blobs?: [string, Omit<StoredBlob, "bytes"> & { bytes: string }][];
       limits?: [string, BudgetLimit & { projectId: Id }][];
+      taskRuns?: [string, TaskRun & { projectId: Id }][];
       budgetRows?: [string, BudgetPeriodState & { projectId: Id }][];
     };
     if (s.format !== 1)
@@ -642,6 +647,8 @@ export class DevStore
     for (const [k, v] of s.tokens) this.tokens.set(k, v);
     this.blobs.clear();
     for (const [k, b] of s.blobs ?? []) this.blobs.set(k, { ...b, bytes: fromBase64(b.bytes) });
+    this.taskRuns.clear();
+    for (const [k, r] of s.taskRuns ?? []) this.taskRuns.set(k, r);
     this.limits.clear();
     for (const [k, l] of s.limits ?? []) this.limits.set(k, l);
     this.budgetRows.clear();
@@ -673,8 +680,9 @@ const SHARED_SYNC = new Set<PropertyKey>(["constructor", "live", "snapshot", "re
  * With persistence.exclusive and persistence.stamp, several processes can share one snapshot:
  * every operation (each method of the store, bootstrap included, which then returns a promise) runs under the
  * shared lock, reloads first if another process saved since, and saves before the lock is let go.
- * So no process serves a stale graph or overwrites another's change. Records, outbox jobs, form
- * drafts, and scheduled runs are not in the snapshot: they stay in the process that made them.
+ * So no process serves a stale graph or overwrites another's change, and a scheduled slot is claimed
+ * once among them. Records, outbox jobs, and form drafts are not in the snapshot: they stay in the
+ * process that made them.
  */
 export async function devStore(options: { persistence?: DevStorePersistence; nodeEnv?: string } = {}): Promise<DevStore> {
   const mode = options.nodeEnv ?? (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.NODE_ENV;

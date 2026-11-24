@@ -122,7 +122,7 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 | T-08 | Instructions hidden in untrusted content steer an agent | R-TAINT, R-UNTRUSTED; structured extraction from untrusted text; tainted output is a proposal only | Injection corpus of at least 100 cases across leads, imports, peer messages; zero unauthorized actions | M4 |
 | T-09 | Model output triggers a damaging tool call | Tools are typed actions; `decide()` on every call; turn, tool-call, and time limits; dry run | Agent eval suite; limit tests | M4 |
 | T-10 | A secret leaks into a prompt, log, graph, or client bundle | R-SECRET; log redaction; secret scanning in CI; no secret in public environment variables | Secret scan; redaction tests; bundle scan | M0 scan, M3 broker |
-| T-16 | Runaway agent, loop, or abuse drains the budget | R-BUDGET; atomic `try_spend` (I5); per-run limits; `budget_stopped` | `schema.test.mjs` I5; runaway-agent test | M3 |
+| T-16 | Runaway agent, loop, or abuse drains the budget | R-BUDGET; atomic `try_spend` (I5); owner-set limits, opened by the database from the owner's limit and audited on change; per-run limits; `budget_stopped` | `schema.test.mjs` I5; `budgets.test.ts` (0008, in postgres); runaway-agent test (A3.9, in server) | M3 |
 | T-12 | Escape from the expression language | AST interpreter with a fixed function list; no `eval`, `Function`, or dynamic property access; step and depth limits | Known-payload tests; fuzzing | M3 |
 | T-11 | Server-side request forgery from probes, imports, link calls, or model-produced URLs | R-EGRESS; resolve then connect to the pinned address; redirects re-checked; size and time caps | SSRF list: private ranges, link-local, metadata endpoints, DNS rebinding, redirect chains | M3 |
 

@@ -478,7 +478,7 @@ my-site/
 | I2 | Node revisions, versions, the audit log, and the cost ledger are append-only |
 | I3 | Publishing is a compare-and-swap on one pointer, refused on a frozen project |
 | I4 | The audit log is hash-chained per organization |
-| I5 | A budget cannot be overspent, and the app role cannot raise its own limit |
+| I5 | A budget cannot be overspent. The app role cannot open a budget period with a limit of its own or write a budget's limit; a limit changes only with an audit entry, in the same transaction, naming the person who set it (migration 0008) |
 | I6 | A lead and its delivery job commit in one transaction |
 | I7 | A signed cross-app request cannot be replayed |
 
