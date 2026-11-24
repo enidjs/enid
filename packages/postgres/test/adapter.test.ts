@@ -669,6 +669,67 @@ try {
   assert.deepEqual(await storeB.listMonitorRuns(pA, 5), []);
   await shrink("update monitor_runs set failed = 0");
   ok("telemetry rows add up across racing calls and only grow; monitor runs are append-only; both per tenant");
+
+  /* ---------- M3-12: what the weekly report reads, and the reports kept ---------- */
+  const weekFrom = new Date(Date.now() - 3_600_000);
+  const until = new Date(Date.now() + 3_600_000);
+  await store.appendAudit({
+    at: "",
+    projectId: pA,
+    actor: { type: "user", id: "owner.a" },
+    action: "change.publish",
+    decision: "allow",
+    target: "production",
+    versionId: v1,
+    changeSetId: "11111111-2222-4333-8444-555555555555",
+  });
+  await store.appendAudit({
+    at: "",
+    projectId: pA,
+    actor: { type: "user", id: "owner.a" },
+    action: "change.publish",
+    decision: "deny",
+    reason: "role_viewer",
+    changeSetId: "11111111-2222-4333-8444-555555555555",
+  });
+  const events = await store.publishEvents(pA, weekFrom, until);
+  assert.deepEqual(
+    events.map((e) => [e.action, e.versionId, e.actor, e.env]),
+    [["change.publish", v1, "user:owner.a", "production"]],
+    "only the publish that happened, with its environment",
+  );
+  assert.deepEqual(await storeB.publishEvents(pA, weekFrom, until), []);
+  const counts = await store.recordCounts(pA, weekFrom, until);
+  assert.ok(counts.every((c) => typeof c.collection === "string" && c.count > 0));
+  const totals = await store.costTotals(pA, weekFrom, until);
+  assert.ok(
+    totals.some((t) => t.scope === "agent:core.seo" && t.kind === "compute_ms"),
+    JSON.stringify(totals),
+  );
+  assert.equal((await store.monitorRunsBetween(pA, weekFrom, until)).length, 2);
+  assert.equal((await store.actionMetricsBetween(pA, new Date(Date.now() - 2 * 3_600_000), until))[0]?.calls, 20);
+  const weekly = {
+    week: "2026-11-16",
+    from: "2026-11-16T00:00:00.000Z",
+    to: "2026-11-23T00:00:00.000Z",
+    generatedAt: "2026-11-23T07:00:00.000Z",
+    checks: { monitorRuns: 1, seoRuns: 0, found: [], fixed: [], open: [] },
+    changes: [],
+    leads: [{ collection: "leads", count: 2 }],
+    visitors: null,
+    spend: { totalUsd: 0, byScope: [], tokensIn: 0, tokensOut: 0, budgets: [] },
+    actions: [],
+  };
+  assert.equal(await store.saveReport(pA, weekly), true);
+  assert.equal(await store.saveReport(pA, { ...weekly, generatedAt: "2026-11-23T08:00:00.000Z" }), false, "a week is kept once");
+  assert.equal((await store.getReport(pA, "2026-11-16"))?.generatedAt, "2026-11-23T07:00:00.000Z");
+  assert.deepEqual(await store.listReports(pA, 5), [{ week: "2026-11-16", generatedAt: "2026-11-23T07:00:00.000Z" }]);
+  assert.equal(await storeB.getReport(pA, "2026-11-16"), null);
+  await assert.rejects(store.saveReport(pA, { ...weekly, week: "2026-11-17" }), /not a Monday/);
+  await shrink("update weekly_reports set report = '{}'");
+  ok(
+    "the weekly report reads publishes (with their environment), records, costs, runs, and telemetry by week; a week's report is kept once, per tenant",
+  );
 } finally {
   await storage.close();
 }

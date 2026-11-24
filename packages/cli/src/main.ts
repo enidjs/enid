@@ -15,7 +15,7 @@ import { watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { diffGraphs, GRAPH_LIMITS, type Graph, type GraphNode } from "@enidjs/core";
+import { diffGraphs, GRAPH_LIMITS, reportMarkdown, type Graph, type GraphNode, type WeeklyReport } from "@enidjs/core";
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
@@ -72,6 +72,7 @@ Operate
   monitor [--source monitor|seo] [--limit <n>] the API Monitor's and SEO scanner's recent runs
   monitor run                                  run both now and print what failed
   metrics [--hours <n>]                        per-action calls, errors, p95, and cost
+  report [--week <monday>] [--preview]         the weekly report, as Markdown (--json for the data)
 
 Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.`;
 
@@ -264,6 +265,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         status: { type: "string" },
         source: { type: "string" },
         hours: { type: "string" },
+        week: { type: "string" },
+        preview: { type: "boolean" },
       },
     });
   } catch (e) {
@@ -680,6 +683,21 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         if (args[0] !== undefined) throw usage(`Unknown monitor command "${args[0]}". Use enid monitor, or enid monitor run.`);
         const r = await api.call("GET", `checks${q({ source: o.source, limit: o.limit })}`);
         print(show((r.runs as Run[] | undefined) ?? []), r);
+        return 0;
+      }
+
+      case "report": {
+        let week = o.week;
+        let report: Json | null = null;
+        if (!o.preview) {
+          if (!week) {
+            const list = await api.call("GET", "reports?limit=1");
+            week = ((list.reports as { week: string }[] | undefined) ?? [])[0]?.week;
+          }
+          if (week) report = await api.call("GET", `reports/${encodeURIComponent(week)}`).catch(() => null);
+        }
+        report ??= await api.call("GET", `reports/preview${q({ week })}`);
+        print(reportMarkdown(report as unknown as WeeklyReport), report);
         return 0;
       }
 

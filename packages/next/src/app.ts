@@ -24,6 +24,8 @@ import {
   type BudgetStore,
   type ActionMetricsStore,
   type MonitorStore,
+  type ReportSources,
+  type ReportStore,
   type CostLedger,
   type Prices,
   type DraftStore,
@@ -73,6 +75,8 @@ import {
   apiMonitor,
   monitorService,
   seoScanner,
+  reportService,
+  weeklyReporter,
   unavailableRecords,
   type KeyProvider,
   actionRunner,
@@ -248,7 +252,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const reserved = Object.keys(schedules).filter((name) => name.startsWith("enid."));
   if (reserved.length)
     throw new Error(
-      `createEnidApp schedules: ${reserved.join(", ")} use the enid. prefix, which is the framework's own (enid.monitor, enid.seo). Rename them.`,
+      `createEnidApp schedules: ${reserved.join(", ")} use the enid. prefix, which is the framework's own (enid.monitor, enid.seo, enid.report). Rename them.`,
     );
   const scheduleIssues = scheduleProblems(schedules);
   if (scheduleIssues.length) throw new Error(`createEnidApp schedules: ${scheduleIssues.join(" ")}`);
@@ -499,6 +503,24 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     runs: monitorRuns,
   });
   const seoScan = seoScanner({ projectId, storage: readyStorage, runs: monitorRuns });
+  // The weekly report (M3-12): built every Monday from the stores, kept as it was.
+  const reportsOf = async (): Promise<ReportSources & ReportStore> => {
+    const s = (await raw) as Partial<ReportSources & ReportStore>;
+    if (typeof s.publishEvents !== "function" || typeof s.saveReport !== "function")
+      throw new Error("This storage keeps no weekly reports. Use the Postgres adapter or the dev store.");
+    return s as ReportSources & ReportStore;
+  };
+  const reportStore: ReportSources & ReportStore = {
+    publishEvents: async (p, from, to) => (await reportsOf()).publishEvents(p, from, to),
+    recordCounts: async (p, from, to) => (await reportsOf()).recordCounts(p, from, to),
+    costTotals: async (p, from, to) => (await reportsOf()).costTotals(p, from, to),
+    monitorRunsBetween: async (p, from, to) => (await reportsOf()).monitorRunsBetween(p, from, to),
+    actionMetricsBetween: async (p, from, to) => (await reportsOf()).actionMetricsBetween(p, from, to),
+    saveReport: async (p, report) => (await reportsOf()).saveReport(p, report),
+    getReport: async (p, week) => (await reportsOf()).getReport(p, week),
+    listReports: async (p, limit) => (await reportsOf()).listReports(p, limit),
+  };
+  const reporter = weeklyReporter({ projectId, sources: reportStore, store: reportStore, changeSets: readyStorage, budgets, actions });
   const work = makeExecutor({
     projectId,
     runs: taskRuns,
@@ -507,6 +529,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       ...schedules,
       "enid.monitor": { cron: "*/15 * * * *", timeoutMs: 120_000, run: async () => void (await monitor.run()) },
       "enid.seo": { cron: "0 6 * * *", timeoutMs: 120_000, run: async () => void (await seoScan.run()) },
+      "enid.report": { cron: "0 7 * * 1", timeoutMs: 120_000, run: async () => void (await reporter.buildAndStore()) },
     },
     fetch: appFetch,
     redact: secrets.redact,
@@ -564,6 +587,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     records: recordsService({ records, outbox, keys, policy, audit }),
     budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
     monitor: monitorService({ monitor, seo: seoScan, runs: monitorRuns, metrics, policy, audit }),
+    reports: reportService({ reporter, store: reportStore, policy }),
     actions: {
       runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit, metrics }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,

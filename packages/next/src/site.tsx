@@ -91,6 +91,9 @@ import {
   resolveTheme,
   route,
   THEME_NODE_ID,
+  lastWeekOf,
+  reportMarkdown,
+  type WeeklyReport,
 } from "@enidjs/core";
 import {
   calculator as calculatorPrimitive,
@@ -120,6 +123,8 @@ import {
   BudgetError,
   type BudgetService,
   type MonitorService,
+  ReportError,
+  type ReportService,
   UploadError,
   resolveInVersion,
   type ActionRouterDeps,
@@ -171,6 +176,8 @@ export interface EnidSiteConfig {
   budgets?: BudgetService;
   /** The API Monitor and SEO scanner (M3-11): GET /_enid/api/checks, POST /_enid/api/checks/run, GET /_enid/api/actions/metrics. */
   monitor?: MonitorService;
+  /** Weekly reports (M3-12): GET /_enid/api/reports, /_enid/api/reports/<week> (?format=md), /_enid/api/reports/preview?week=. */
+  reports?: ReportService;
   /** Uploads (M3-6): POST /_enid/api/uploads for signed-in callers. */
   uploads?: UploadService;
   /** Where uploaded files are kept, to serve the ones a version has asset nodes for at /_enid/assets/. */
@@ -686,6 +693,38 @@ export function createEnidSite(config: EnidSiteConfig) {
         return json(200, await config.freeze.status(config.projectId, by));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+
+    if (route === "api/reports" || route.startsWith("api/reports/")) {
+      const by = await operator(request, Boolean(config.reports), "Sign in to read the weekly reports.");
+      if (by instanceof Response || !config.reports) return by as Response;
+      const asMarkdown = url.searchParams.get("format") === "md";
+      const send = (report: WeeklyReport) =>
+        asMarkdown
+          ? new Response(reportMarkdown(report), {
+              status: 200,
+              headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+            })
+          : json(200, report);
+      try {
+        if (route === "api/reports") {
+          const limit = url.searchParams.get("limit");
+          return json(200, await config.reports.list(config.projectId, by, limit ? Number(limit) : 20));
+        }
+        const week = route.slice("api/reports/".length);
+        if (week === "preview")
+          return send(await config.reports.preview(config.projectId, by, url.searchParams.get("week") ?? lastWeekOf(new Date())));
+        const stored = await config.reports.get(config.projectId, by, week);
+        return stored
+          ? send(stored)
+          : json(404, {
+              error: `No report is stored for the week of ${week}. Build one on demand at /_enid/api/reports/preview?week=${week}.`,
+            });
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof ReportError) return json(400, { error: e.message });
         throw e;
       }
     }

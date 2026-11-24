@@ -585,6 +585,20 @@ try {
   );
   ok("M3-11: the API Monitor and SEO scanner run over the operator API; action telemetry is recorded and read");
 
+  assert.equal((await get("/_enid/api/reports")).status, 401, "reports need a session");
+  const reportList = await get("/_enid/api/reports", { "x-test-user": "viewer" });
+  assert.equal(reportList.status, 200);
+  assert.ok(Array.isArray((await reportList.json()).reports));
+  const previewMd = await get("/_enid/api/reports/preview?format=md", { "x-test-user": "viewer" });
+  assert.equal(previewMd.status, 200, await previewMd.clone().text());
+  assert.match(previewMd.headers.get("content-type") ?? "", /text\/markdown/);
+  assert.match(await previewMd.text(), /^# Week of \d{4}-\d{2}-\d{2}\n[\s\S]*## Actions/);
+  const previewJson = await (await get("/_enid/api/reports/preview", { "x-test-user": "viewer" })).json();
+  assert.ok(previewJson.week && previewJson.checks && previewJson.spend, JSON.stringify(previewJson).slice(0, 200));
+  assert.equal((await get("/_enid/api/reports/2026-11-17", { "x-test-user": "viewer" })).status, 400, "not a Monday");
+  assert.equal((await get("/_enid/api/reports/2020-01-06", { "x-test-user": "viewer" })).status, 404, "no report stored for that week");
+  ok("M3-12: weekly reports are listed, previewed as JSON or Markdown, and read by week over the operator API");
+
   const prm = await get("/.well-known/oauth-protected-resource/_enid/mcp");
   assert.equal(prm.status, 200);
   const metadata = await prm.json();

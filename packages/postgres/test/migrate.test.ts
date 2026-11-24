@@ -46,6 +46,7 @@ assert.deepEqual(
     "0007_task_runs.sql",
     "0008_budgets.sql",
     "0009_monitoring.sql",
+    "0010_weekly_reports.sql",
   ],
 );
 const core = shipped[0];

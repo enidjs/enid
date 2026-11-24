@@ -21,6 +21,8 @@ import {
   actionRunner,
   budgetService,
   monitorService,
+  reportService,
+  weeklyReporter,
   changeSetService,
   freezeService,
   graphService,
@@ -155,6 +157,12 @@ const spends = async (ref: ActorRef, frozen: boolean) => {
 const budgets = budgetService({ budgets: store, runs: store, policy: dir, audit: async () => undefined });
 // The monitor (M3-11): reading needs analytics.read; running it now needs data.write.
 const emptyRun = async () => ({ id: "r", source: "monitor" as const, at: "", version: null, passed: 0, failed: 0, results: [] });
+// The weekly report (M3-12): every read needs analytics.read.
+const reporting = reportService({
+  reporter: weeklyReporter({ projectId: P, sources: store, store, changeSets: store, now: () => new Date("2026-11-24T00:00:00Z") }),
+  store,
+  policy: dir,
+});
 const monitoring = monitorService({
   monitor: { run: emptyRun },
   seo: { run: emptyRun },
@@ -287,7 +295,22 @@ for (const frozen of [false, true]) {
       await reads("data.write"),
       `${ref.type}:${ref.id} running the monitor (frozen: ${frozen})`,
     );
-    cells += 22;
+    assert.equal(
+      await notFound(reporting.list(P, ref)),
+      await reads("analytics.read"),
+      `${ref.type}:${ref.id} listing weekly reports (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await notFound(reporting.get(P, ref, "2026-11-16")),
+      await reads("analytics.read"),
+      `${ref.type}:${ref.id} reading a weekly report (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await notFound(reporting.preview(P, ref, "2026-11-16")),
+      await reads("analytics.read"),
+      `${ref.type}:${ref.id} previewing a weekly report (frozen: ${frozen})`,
+    );
+    cells += 25;
   }
 }
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);

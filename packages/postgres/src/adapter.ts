@@ -55,6 +55,12 @@ import {
   type ActionMetricsStore,
   type MonitorRun,
   type MonitorStore,
+  weekProblem,
+  type CostTotal,
+  type PublishEvent,
+  type ReportSources,
+  type ReportStore,
+  type WeeklyReport,
   type BlobStore,
   type TaskRunStore,
   type DraftStore,
@@ -202,7 +208,9 @@ export interface PostgresStorageAdapter
     TaskRunStore,
     BudgetStore,
     ActionMetricsStore,
-    MonitorStore {
+    MonitorStore,
+    ReportSources,
+    ReportStore {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -407,6 +415,178 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         if (e === refused) return false;
         throw e;
       }
+    },
+
+    /* ---------- ReportSources and ReportStore (M3-12; migration 0010) ---------- */
+
+    async publishEvents(projectId, from, to): Promise<PublishEvent[]> {
+      const project = uuid("projectId", projectId);
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{
+              at: string;
+              action: PublishEvent["action"];
+              version_id: string;
+              change_set_id: string | null;
+              actor: string;
+              target: string | null;
+            }>(
+              `select to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at, action, version_id::text as version_id, change_set_id::text as change_set_id,
+                      actor_type || ':' || actor_id as actor, target
+                 from audit_log
+                where project_id = $1 and at >= $2 and at < $3 and decision = 'allow' and version_id is not null
+                  and (action = 'change.publish' or (action = 'version.rollback' and reason = 'rolled_back'))
+                order by at`,
+              [project, from, to],
+            )
+          ).rows,
+      );
+      return rows.map((r) => ({
+        at: r.at,
+        action: r.action,
+        versionId: r.version_id,
+        changeSetId: r.change_set_id,
+        actor: r.actor,
+        env: r.target,
+      }));
+    },
+
+    async recordCounts(projectId, from, to) {
+      const project = uuid("projectId", projectId);
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{ collection: string; count: string }>(
+              `select collection, count(*)::text as count from records where project_id = $1 and created_at >= $2 and created_at < $3 group by collection`,
+              [project, from, to],
+            )
+          ).rows,
+      );
+      return rows.map((r) => ({ collection: r.collection, count: Number(r.count) }));
+    },
+
+    async costTotals(projectId, from, to): Promise<CostTotal[]> {
+      const project = uuid("projectId", projectId);
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{ scope: string; kind: CostTotal["kind"]; quantity: string; cost_usd: string }>(
+              `select scope, kind, sum(quantity)::text as quantity, sum(cost_usd)::text as cost_usd
+                 from cost_ledger where project_id = $1 and at >= $2 and at < $3 group by scope, kind`,
+              [project, from, to],
+            )
+          ).rows,
+      );
+      return rows.map((r) => ({ scope: r.scope, kind: r.kind, quantity: Number(r.quantity), costUsd: Number(r.cost_usd) }));
+    },
+
+    async monitorRunsBetween(projectId, from, to): Promise<MonitorRun[]> {
+      const project = uuid("projectId", projectId);
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{
+              id: string;
+              source: MonitorRun["source"];
+              at: string;
+              version_id: string | null;
+              passed: number;
+              failed: number;
+              results: MonitorRun["results"];
+            }>(
+              `select id::text as id, source, to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at, version_id::text as version_id, passed, failed, results
+                 from monitor_runs where project_id = $1 and at >= $2 and at < $3 order by at limit 5000`,
+              [project, from, to],
+            )
+          ).rows,
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        source: r.source,
+        at: r.at,
+        version: r.version_id,
+        passed: r.passed,
+        failed: r.failed,
+        results: r.results,
+      }));
+    },
+
+    async actionMetricsBetween(projectId, from, to) {
+      const project = uuid("projectId", projectId);
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{
+              action: string;
+              hour: string;
+              calls: string;
+              errors: string;
+              buckets: string[];
+              total_ms: string;
+              cost_usd: string;
+            }>(
+              `select action, to_char(hour at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as hour, calls::text as calls, errors::text as errors, buckets::text[] as buckets,
+                      total_ms::text as total_ms, cost_usd::text as cost_usd
+                 from action_metrics where project_id = $1 and hour >= $2 and hour < $3 order by hour, action`,
+              [project, from, to],
+            )
+          ).rows,
+      );
+      return rows.map((r) => ({
+        action: r.action,
+        hour: r.hour,
+        calls: Number(r.calls),
+        errors: Number(r.errors),
+        buckets: r.buckets.map(Number),
+        totalMs: Number(r.total_ms),
+        costUsd: Number(r.cost_usd),
+      }));
+    },
+
+    async saveReport(projectId, report: WeeklyReport) {
+      const project = uuid("projectId", projectId);
+      const p = weekProblem(report.week);
+      if (p) throw new StorageError(`saveReport: ${p}`);
+      return run(async (tx) => {
+        const r = await tx.query(
+          `insert into weekly_reports (org_id, project_id, week, generated_at, report) values ($1, $2, $3, $4, $5)
+           on conflict (project_id, week) do nothing returning week`,
+          [tx.orgId, project, report.week, report.generatedAt, JSON.stringify(report)],
+        );
+        return r.rows.length === 1;
+      });
+    },
+
+    async getReport(projectId, week) {
+      const project = uuid("projectId", projectId);
+      if (weekProblem(week)) return null;
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<{ report: WeeklyReport }>(`select report from weekly_reports where project_id = $1 and week = $2`, [
+              project,
+              week,
+            ])
+          ).rows[0],
+      );
+      return row?.report ?? null;
+    },
+
+    async listReports(projectId, limit) {
+      const project = uuid("projectId", projectId);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200)
+        throw new StorageError("listReports: limit is a whole number from 1 to 200.");
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{ week: string; generated_at: string }>(
+              `select to_char(week, 'YYYY-MM-DD') as week, to_char(generated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as generated_at from weekly_reports where project_id = $1 order by week desc limit $2`,
+              [project, limit],
+            )
+          ).rows,
+      );
+      return rows.map((r) => ({ week: r.week, generatedAt: r.generated_at }));
     },
 
     /* ---------- ActionMetricsStore and MonitorStore (M3-11; migration 0009) ---------- */

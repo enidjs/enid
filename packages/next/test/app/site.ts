@@ -38,6 +38,8 @@ import {
   apiMonitor,
   monitorService,
   seoScanner,
+  reportService,
+  weeklyReporter,
   sealedDrafts,
   staticKeys,
   readCookie,
@@ -652,6 +654,11 @@ export const site = createEnidSite({
   // Budgets and scheduled runs (M3-10).
   budgets: budgetService({ budgets: store, runs: store, policy, audit }),
   monitor: monitorService({ monitor: monitorRuns, seo: seoRuns, runs: store, metrics: store, policy, audit }),
+  reports: reportService({
+    reporter: weeklyReporter({ projectId: PROJECT, sources: store, store, changeSets: store, budgets: store, actions: ACTIONS }),
+    store,
+    policy,
+  }),
   uploads: uploadService({ blobs: store, policy, control: store, audit }),
   blobs: store,
   actions: {

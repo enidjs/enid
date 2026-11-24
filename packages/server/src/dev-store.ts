@@ -38,6 +38,11 @@ import {
   type ActionMetricsStore,
   type MonitorRun,
   type MonitorStore,
+  type CostTotal,
+  type PublishEvent,
+  type ReportSources,
+  type ReportStore,
+  type WeeklyReport,
   type BudgetLimitInput,
   type BudgetPeriodState,
   type BudgetStore,
@@ -107,13 +112,18 @@ export class DevStore
     TaskRunStore,
     BudgetStore,
     ActionMetricsStore,
-    MonitorStore
+    MonitorStore,
+    ReportSources,
+    ReportStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
   readonly sets = new Map<Id, ChangeSetRecord>();
   readonly audit: AuditEvent[] = [];
-  readonly costs: CostEntry[] = [];
+  /** Cost entries, each with when it was recorded (the weekly report reads them by week). */
+  readonly costs: (CostEntry & { at?: string })[] = [];
+  /** Weekly reports (M3-12), by project and week; saved in the snapshot. */
+  readonly reports = new Map<string, WeeklyReport & { projectId: Id }>();
   readonly frozen = new Set<Id>();
   readonly tokens = new Map<Id, OperatorToken & { hash: string }>();
   /**
@@ -293,6 +303,77 @@ export class DevStore
     return true;
   }
 
+  /* ---------- ReportSources and ReportStore (M3-12) ---------- */
+
+  async publishEvents(project: Id, from: Date, to: Date): Promise<PublishEvent[]> {
+    const inRange = (at: string) => at >= from.toISOString() && at < to.toISOString();
+    return this.audit
+      .filter((e) => e.projectId === project && e.decision === "allow" && inRange(e.at) && e.versionId)
+      .filter((e) => e.action === "change.publish" || (e.action === "version.rollback" && e.reason === "rolled_back"))
+      .map((e) => ({
+        at: e.at,
+        action: e.action as PublishEvent["action"],
+        versionId: e.versionId as string,
+        changeSetId: e.changeSetId ?? null,
+        actor: `${e.actor.type}:${e.actor.id}`,
+        env: e.target ?? null,
+      }));
+  }
+
+  async recordCounts(project: Id, from: Date, to: Date) {
+    const counts = new Map<string, number>();
+    for (const r of this.records)
+      if (r.projectId === project && r.createdAt >= from.toISOString() && r.createdAt < to.toISOString())
+        counts.set(r.collection, (counts.get(r.collection) ?? 0) + 1);
+    return [...counts].map(([collection, count]) => ({ collection, count }));
+  }
+
+  async costTotals(project: Id, from: Date, to: Date): Promise<CostTotal[]> {
+    const totals = new Map<string, CostTotal>();
+    for (const c of this.costs) {
+      if (c.projectId !== project || !c.at || c.at < from.toISOString() || c.at >= to.toISOString()) continue;
+      const key = `${c.scope} ${c.kind}`;
+      const t = totals.get(key) ?? { scope: c.scope, kind: c.kind, quantity: 0, costUsd: 0 };
+      t.quantity += c.quantity;
+      t.costUsd = Math.round((t.costUsd + c.costUsd) * 1e6) / 1e6;
+      totals.set(key, t);
+    }
+    return [...totals.values()];
+  }
+
+  async monitorRunsBetween(project: Id, from: Date, to: Date): Promise<MonitorRun[]> {
+    return this.monitorRuns
+      .filter((r) => r.projectId === project && r.at >= from.toISOString() && r.at < to.toISOString())
+      .map((r) => withoutProject(r));
+  }
+
+  async actionMetricsBetween(project: Id, from: Date, to: Date) {
+    return [...this.actionMetricRows.values()]
+      .filter((r) => r.projectId === project && r.hour >= from.toISOString() && r.hour < to.toISOString())
+      .map((r) => ({ ...withoutProject(r), buckets: [...r.buckets] }));
+  }
+
+  async saveReport(project: Id, report: WeeklyReport) {
+    const key = `${project}:${report.week}`;
+    if (this.reports.has(key)) return false;
+    this.reports.set(key, { ...report, projectId: project });
+    this.changed();
+    return true;
+  }
+
+  async getReport(project: Id, week: string): Promise<WeeklyReport | null> {
+    const r = this.reports.get(`${project}:${week}`);
+    return r ? withoutProject(r) : null;
+  }
+
+  async listReports(project: Id, limit: number) {
+    return [...this.reports.values()]
+      .filter((r) => r.projectId === project)
+      .sort((a, b) => (a.week < b.week ? 1 : -1))
+      .slice(0, limit)
+      .map((r) => ({ week: r.week, generatedAt: r.generatedAt }));
+  }
+
   /* ---------- ActionMetricsStore and MonitorStore (M3-11) ---------- */
 
   async recordActionCall(project: Id, action: string, at: Date, call: ActionCall) {
@@ -417,7 +498,7 @@ export class DevStore
 
   async recordCost(entry: CostEntry) {
     if (!(entry.quantity >= 0 && entry.costUsd >= 0)) throw new Error("Cost quantity and amount must be non-negative.");
-    this.costs.push({ ...entry });
+    this.costs.push({ ...entry, at: this.clock().toISOString() });
     this.changed();
   }
 
@@ -674,6 +755,7 @@ export class DevStore
       taskRuns: [...this.taskRuns],
       actionMetricRows: [...this.actionMetricRows],
       monitorRuns: this.monitorRuns,
+      reports: [...this.reports],
       budgetRows: [...this.budgetRows],
     });
   }
@@ -695,6 +777,7 @@ export class DevStore
       taskRuns?: [string, TaskRun & { projectId: Id }][];
       actionMetricRows?: [string, ActionMetric & { projectId: Id }][];
       monitorRuns?: (MonitorRun & { projectId: Id })[];
+      reports?: [string, WeeklyReport & { projectId: Id }][];
       budgetRows?: [string, BudgetPeriodState & { projectId: Id }][];
     };
     if (s.format !== 1)
@@ -716,6 +799,8 @@ export class DevStore
     this.actionMetricRows.clear();
     for (const [k, r] of s.actionMetricRows ?? []) this.actionMetricRows.set(k, r);
     this.monitorRuns.splice(0, this.monitorRuns.length, ...(s.monitorRuns ?? []));
+    this.reports.clear();
+    for (const [k, r] of s.reports ?? []) this.reports.set(k, r);
     this.taskRuns.clear();
     for (const [k, r] of s.taskRuns ?? []) this.taskRuns.set(k, r);
     this.limits.clear();

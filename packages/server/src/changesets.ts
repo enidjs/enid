@@ -850,7 +850,8 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           if (await storage.publish(projectId, env, version, current)) {
             moved = true;
             await release("published", { resultVersion: version, baseVersion: base, classification: stored(v.classification) });
-            await audit(projectId, ctx, principal, "change.publish", d, { changeSetId: id, versionId: version });
+            // The environment is the target, so the weekly report (M3-12) can tell production from staging.
+            await audit(projectId, ctx, principal, "change.publish", d, { changeSetId: id, versionId: version, target: env });
             return { status: "published", version };
           }
           // Another publish moved the pointer first; start again from the conflict check.
