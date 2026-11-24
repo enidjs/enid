@@ -84,4 +84,78 @@ await test("a snapshot in an unknown format is refused with a fix", async () => 
   );
 });
 
+/* ---------- several processes sharing one snapshot (next dev) ---------- */
+
+/** One snapshot "file" and one lock, as dev-file.ts gives every process of next dev. */
+function sharedFile() {
+  let text: string | null = null;
+  let version = 0;
+  let held: Promise<void> = Promise.resolve();
+  const saves: number[] = [];
+  return {
+    saves,
+    persistence: (who: number) => ({
+      load: () => text,
+      save: (t: string) => {
+        text = t;
+        version++;
+        saves.push(who);
+      },
+      stamp: async () => (text === null ? null : String(version)),
+      async exclusive<T>(fn: () => Promise<T>): Promise<T> {
+        const before = held;
+        let release!: () => void;
+        held = new Promise<void>((r) => (release = r));
+        await before;
+        try {
+          return await fn();
+        } finally {
+          release();
+        }
+      },
+    }),
+  };
+}
+
+await test("processes sharing a snapshot: one seeds, another started early still serves the seeded page", async () => {
+  const file = sharedFile();
+  const a = await devStore({ persistence: file.persistence(1), nodeEnv: "development" });
+  const b = await devStore({ persistence: file.persistence(2), nodeEnv: "development" });
+  // The CI failure: b loaded after a's bootstrap, before a's welcome page, and never looked again.
+  await a.bootstrap(P);
+  assert.ok(await b.getPublishedVersion(P, "production"), "b sees the bootstrap");
+  const dir = new Directory();
+  const owner = dir.add({ type: "user", id: "owner" }, { role: "owner", granted: ["graph.read", "pages.write", "publish"], stepUp: true });
+  const changes = changeSetService({ storage: a, changeSets: a, control: a, policy: dir, registry });
+  const r = await changes.propose(
+    { projectId: P, intent: "Welcome", ops: [{ op: "createNode", nodeId: "home", type: "page", data: { title: "Hi" } }] },
+    owner,
+  );
+  const published = await changes.publish(P, r.id, "production");
+  assert.equal(published.status, "published");
+  const version = (await b.getPublishedVersion(P, "production")) as string;
+  assert.deepEqual(await b.readNode(P, version, "home"), { type: "page", data: { title: "Hi" } }, "b serves the welcome page");
+});
+
+await test("processes sharing a snapshot: concurrent changes from each are all kept", async () => {
+  const file = sharedFile();
+  const stores = await Promise.all([1, 2, 3].map((n) => devStore({ persistence: file.persistence(n), nodeEnv: "development" })));
+  await stores[0]?.bootstrap(P);
+  const event = (n: number, i: number) => ({
+    at: new Date(0).toISOString(),
+    projectId: P,
+    actor: { type: "user" as const, id: `u${n}` },
+    action: `a.${i}`,
+    decision: "allow" as const,
+  });
+  await Promise.all(stores.flatMap((st, n) => Array.from({ length: 20 }, (_, i) => st.appendAudit(event(n, i)))));
+  const fresh = await devStore({ persistence: file.persistence(9), nodeEnv: "development" });
+  const kept = fresh.audit.map((e) => `${e.actor.id}:${e.action}`);
+  assert.equal(new Set(kept).size, 60, "no process overwrote another's events");
+  assert.ok(new Set(file.saves).size >= 3, "every process saved");
+  assert.equal(typeof fresh.snapshot(), "string", "the readers stay synchronous");
+  fresh.clock = () => new Date(5);
+  assert.equal(fresh.clock().getTime(), 5, "hooks set on the store still work");
+});
+
 console.log(`\n${passed} tests passed`);

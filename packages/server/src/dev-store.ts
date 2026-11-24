@@ -653,11 +653,28 @@ export class DevStore
 export interface DevStorePersistence {
   load(): string | null | Promise<string | null>;
   save(text: string): void | Promise<void>;
+  /**
+   * For a snapshot that several processes share (next dev runs the app in more than one): runs fn
+   * while holding a lock every process respects. With it and stamp, each operation reloads the
+   * snapshot when another process saved since, and saves its own change before letting go.
+   */
+  exclusive?<T>(fn: () => Promise<T>): Promise<T>;
+  /** Changes whenever the saved snapshot does (the file's inode, mtime, and size), or null if none is saved. */
+  stamp?(): Promise<string | null>;
 }
+
+/** Methods that stay synchronous when processes share a snapshot; every other method is locked and returns a promise. */
+const SHARED_SYNC = new Set<PropertyKey>(["constructor", "live", "snapshot", "restore"]);
 
 /**
  * A dev store for local development. Refuses production. With persistence, it loads the last
  * snapshot and saves a new one after each change (writes are serialized, latest wins).
+ *
+ * With persistence.exclusive and persistence.stamp, several processes can share one snapshot:
+ * every operation (each method of the store, bootstrap included, which then returns a promise) runs under the
+ * shared lock, reloads first if another process saved since, and saves before the lock is let go.
+ * So no process serves a stale graph or overwrites another's change. Records, outbox jobs, form
+ * drafts, and scheduled runs are not in the snapshot: they stay in the process that made them.
  */
 export async function devStore(options: { persistence?: DevStorePersistence; nodeEnv?: string } = {}): Promise<DevStore> {
   const mode = options.nodeEnv ?? (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.NODE_ENV;
@@ -668,7 +685,10 @@ export async function devStore(options: { persistence?: DevStorePersistence; nod
   }
   const store = new DevStore();
   const persistence = options.persistence;
-  if (persistence) {
+  if (!persistence) return store;
+
+  const { exclusive, stamp } = persistence;
+  if (!exclusive || !stamp) {
     const text = await persistence.load();
     if (text) store.restore(text);
     let pending = false;
@@ -681,6 +701,54 @@ export async function devStore(options: { persistence?: DevStorePersistence; nod
         await persistence.save(store.snapshot());
       });
     };
+    return store;
   }
-  return store;
+
+  // Shared: the snapshot on disk is the truth; this process's copy is refreshed under the lock.
+  let seen: string | null = null;
+  let dirty = false;
+  store.onChange = () => {
+    dirty = true;
+  };
+  const refresh = async () => {
+    const now = await stamp();
+    if (now === seen) return;
+    const text = await persistence.load();
+    if (text) store.restore(text);
+    seen = now;
+  };
+  let queue: Promise<unknown> = Promise.resolve();
+  const run = <T>(fn: () => T | Promise<T>): Promise<T> => {
+    const next = queue.then(() =>
+      exclusive(async () => {
+        await refresh();
+        try {
+          return await fn();
+        } finally {
+          if (dirty) {
+            dirty = false;
+            await persistence.save(store.snapshot());
+            seen = await stamp();
+          }
+        }
+      }),
+    );
+    queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+  await run(() => undefined); // the first load
+  return new Proxy(store, {
+    get(target, prop) {
+      const value: unknown = Reflect.get(target, prop, target);
+      if (typeof value !== "function") return value;
+      const fn = value as (...args: unknown[]) => unknown;
+      // Hooks set on the instance (clock, beforePublish) and the sync readers are not locked.
+      if (Object.hasOwn(target, prop) || SHARED_SYNC.has(prop) || !Object.hasOwn(DevStore.prototype, prop)) return fn.bind(target);
+      // A method runs on the store itself, so its own calls to other methods are not locked again.
+      return (...args: unknown[]) => run(() => fn.apply(target, args));
+    },
+  });
 }

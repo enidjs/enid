@@ -16,8 +16,7 @@
  * enid_dev_user cookie, or mint a token with `enid token --dev-user owner`). Both refuse to run
  * in production: pass storage (postgresAdapter) and your AuthAdapter there.
  */
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import {
   createRegistry,
   SiteSeo,
@@ -84,6 +83,7 @@ import {
   type Environment,
 } from "@enidjs/server";
 import { nodeResolve, nodeTransport } from "./egress";
+import { snapshotFile } from "./dev-file";
 import { createEnidSite } from "./site";
 
 /** Storage that serves every part of the app: the Postgres adapter and the dev store both do. */
@@ -190,23 +190,17 @@ function lazy(ready: Promise<AppStorage>): AppStorage {
   });
 }
 
-/** One dev store per file per process, so every route bundle and hot reload shares it. */
+/**
+ * One dev store per file per process, so every route bundle and hot reload of a process shares
+ * it; and one snapshot file for all of next dev's processes, locked per operation (dev-file.ts),
+ * so each process sees the others' changes and none overwrites them.
+ */
 function sharedDevStore(file: string): Promise<AppStorage> {
   const g = globalThis as { __enidDevStores?: Map<string, Promise<AppStorage>> };
   const all = (g.__enidDevStores ??= new Map());
   let store = all.get(file);
   if (!store) {
-    store = devStore({
-      persistence: {
-        load: () => readFile(file, "utf8").catch(() => null),
-        async save(text) {
-          await mkdir(dirname(file), { recursive: true });
-          const tmp = `${file}.${process.pid}.tmp`;
-          await writeFile(tmp, text);
-          await rename(tmp, file);
-        },
-      },
-    });
+    store = devStore({ persistence: snapshotFile(file) });
     all.set(file, store);
   }
   return store;

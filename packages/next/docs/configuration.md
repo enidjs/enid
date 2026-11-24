@@ -36,7 +36,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 
 ## Development
 
-The dev store keeps the site in memory and saves it to `.enid/dev-store.json` after each change, so restarts keep it. Delete that file to start over. Development sign-in has three users, chosen by the `enid_dev_user` cookie: `owner` (with step-up), `editor`, and `viewer`. Both refuse to run when `NODE_ENV` is `production`.
+The dev store keeps the site in memory and saves it to `.enid/dev-store.json` after each change, so restarts keep it. Delete that file to start over. `next dev` runs the app in more than one process: they share that file, one operation at a time (under `.enid/dev-store.json.lock`), so every process serves the same site and none overwrites another's change. Form records, deliveries, drafts, and scheduled runs are not in the file; each stays in the process that made it. Use PostgreSQL to share those too. Development sign-in has three users, chosen by the `enid_dev_user` cookie: `owner` (with step-up), `editor`, and `viewer`. Both refuse to run when `NODE_ENV` is `production`.
 
 ## Production
 
