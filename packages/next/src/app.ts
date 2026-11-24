@@ -26,6 +26,7 @@ import {
   type MonitorStore,
   type ReportSources,
   type ReportStore,
+  type VisitStore,
   type CostLedger,
   type Prices,
   type DraftStore,
@@ -77,6 +78,7 @@ import {
   seoScanner,
   reportService,
   weeklyReporter,
+  frontDoor as makeFrontDoor,
   unavailableRecords,
   type KeyProvider,
   actionRunner,
@@ -162,6 +164,12 @@ export interface EnidAppOptions {
    * default; quantities are recorded in the cost ledger either way. See Budgets in the docs.
    */
   prices?: Prices;
+  /**
+   * The front door (M3-13): /llms.txt, every indexed page as /<path>.md, the agent card and AI
+   * catalog under /.well-known/, GET /_enid/ask, and the ask tool on the public MCP endpoint. It
+   * serves only what the published pages already say. Default on; false turns it off.
+   */
+  frontDoor?: boolean;
 }
 
 const JOB_KIND = /^[a-z][a-z0-9._-]{0,63}$/;
@@ -520,7 +528,40 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     getReport: async (p, week) => (await reportsOf()).getReport(p, week),
     listReports: async (p, limit) => (await reportsOf()).listReports(p, limit),
   };
-  const reporter = weeklyReporter({ projectId, sources: reportStore, store: reportStore, changeSets: readyStorage, budgets, actions });
+  // The front door (M3-13): what outside agents read, and every visit, when the storage keeps them.
+  const visitsOf = async (): Promise<VisitStore | null> => {
+    const s = (await raw) as Partial<VisitStore>;
+    return typeof s.recordVisit === "function" && typeof s.visitStats === "function" ? (s as VisitStore) : null;
+  };
+  const visits: VisitStore = {
+    recordVisit: async (p, v) => (await visitsOf())?.recordVisit(p, v),
+    visitStats: async (p, from, to) => {
+      const s = await visitsOf();
+      if (!s) throw new Error("This storage keeps no front-door visits.");
+      return s.visitStats(p, from, to);
+    },
+  };
+  const door = makeFrontDoor({
+    projectId,
+    storage: readyStorage,
+    env: options.env ?? "production",
+    base: () => resource,
+    identity: {
+      ...(seo?.success && seo.data.siteName ? { name: seo.data.siteName } : {}),
+      ...(seo?.success && seo.data.defaultDescription ? { description: seo.data.defaultDescription } : {}),
+    },
+    publicActions: () => actions.filter((a) => a.expose === "anonymous").map((a) => ({ id: a.id, description: a.description })),
+    visits,
+  });
+  const reporter = weeklyReporter({
+    projectId,
+    sources: reportStore,
+    store: reportStore,
+    changeSets: readyStorage,
+    budgets,
+    actions,
+    visits: { visitStats: async (p, from, to) => ((await visitsOf()) ? visits.visitStats(p, from, to) : null) },
+  });
   const work = makeExecutor({
     projectId,
     runs: taskRuns,
@@ -588,6 +629,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
     monitor: monitorService({ monitor, seo: seoScan, runs: monitorRuns, metrics, policy, audit }),
     reports: reportService({ reporter, store: reportStore, policy }),
+    ...(options.frontDoor === false ? {} : { frontDoor: door }),
     actions: {
       runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit, metrics }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,

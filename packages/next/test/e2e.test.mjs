@@ -658,7 +658,7 @@ try {
   const pubList = await (await rpc("/_enid/mcp/public", "tools/list")).json();
   assert.deepEqual(
     pubList.result.tools.map((t) => t.name),
-    ["action.site.echo", "action.site.greet"],
+    ["ask", "action.site.echo", "action.site.greet"],
   );
   const pubCall = await (
     await rpc("/_enid/mcp/public", "tools/call", { name: "action.site.echo", arguments: { message: "hello" } })
@@ -668,6 +668,90 @@ try {
   assert.equal(pubOp.error.code, -32602, "no operator tool on the public endpoint");
   assert.equal((await get("/_enid/mcp")).status, 405);
   ok("A2.4: the operator MCP needs a token and offers platform tools under its scopes; the public MCP lists only anonymous actions");
+
+  /* The front door (M3-13): llms.txt, Markdown pages, the card and catalog, ask, rate limits, visits. */
+  const llms = await get("/llms.txt");
+  const llmsText = await llms.text();
+  assert.equal(llms.status, 200);
+  assert.match(llms.headers.get("content-type") ?? "", /^text\/markdown/);
+  assert.match(llms.headers.get("cache-control") ?? "", /public, max-age=300/);
+  assert.match(llmsText, /^# Enid Test\n\n> The Enid test site\.\n/);
+  assert.ok(llmsText.includes(`(${base}/pricing.md)`), llmsText);
+  assert.ok(llmsText.includes(`(${base}/services/roofing.md): Roof repair in Austin.`), llmsText);
+  assert.ok(!llmsText.includes("/rates.md"), "a noindex page is not listed");
+  const etag = llms.headers.get("etag");
+  assert.ok(etag, "llms.txt carries an ETag for the published version");
+  assert.equal((await get("/llms.txt", { "if-none-match": etag })).status, 304);
+  const md = await get("/services/roofing.md");
+  assert.equal(md.status, 200);
+  assert.match(md.headers.get("x-robots-tag") ?? "", /noindex/);
+  assert.equal(md.headers.get("link"), `<${base}/services/roofing>; rel="canonical"`);
+  const mdText = await md.text();
+  assert.match(mdText, /^# Roof repair\n\nRoof repair in Austin\.\n\nRoofs\n$/);
+  assert.match(await (await get("/index.md")).text(), /^# Home\n/);
+  assert.equal((await get("/rates.md")).status, 404, "a noindex page has no Markdown version");
+  assert.equal((await get("/nowhere.md")).status, 404);
+  const homeHtml = await (await get("/")).text();
+  assert.ok(homeHtml.includes(`<link rel="alternate" type="text/markdown" href="${base}/index.md"/>`), "a page links its Markdown version");
+  const card = await (await get("/.well-known/agent-card.json")).json();
+  assert.equal(card.name, "Enid Test");
+  assert.deepEqual(
+    card.skills.map((k) => k.id),
+    ["ask", "action.site.echo", "action.site.greet"],
+  );
+  const catalog = await (await get("/.well-known/ai-catalog.json")).json();
+  assert.equal(catalog.agents[0].card, `${base}/.well-known/agent-card.json`);
+  ok(
+    "the front door serves llms.txt, every indexed page as Markdown with its canonical page, the agent card, and the AI catalog, cached per version",
+  );
+
+  const asked = await (await get(`/_enid/ask?q=${encodeURIComponent("Do you do roof repair in Austin?")}`)).json();
+  assert.equal(asked.answered, true, JSON.stringify(asked));
+  assert.equal(asked.usedModel, false);
+  assert.equal(asked.sources[0].url, `${base}/services/roofing`);
+  const unanswered = await (
+    await fetch(base + "/_enid/ask", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ question: "What is the capital of France? Mail me at jo@example.com" }),
+    })
+  ).json();
+  assert.equal(unanswered.answered, false);
+  assert.deepEqual(unanswered.sources, []);
+  assert.equal((await get("/_enid/ask")).status, 400);
+  const extraKey = await fetch(base + "/_enid/ask", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ question: "hours", other: 1 }),
+  });
+  assert.equal(extraKey.status, 400, "unknown keys are rejected");
+  const mcpAsk = await (
+    await rpc("/_enid/mcp/public", "tools/call", { name: "ask", arguments: { question: "Do you do roof repair in Austin?" } })
+  ).json();
+  assert.equal(mcpAsk.result.structuredContent.sources[0].url, `${base}/services/roofing`);
+  ok("A3.6: ask answers from the published pages with quoted sources and no model, over HTTP and the public MCP, and does not guess");
+
+  const flood = { "x-forwarded-for": "203.0.113.77" };
+  let limited = null;
+  for (let i = 0; i < 31 && !limited; i++) {
+    const r = await get("/_enid/ask?q=hours", flood);
+    if (r.status === 429) limited = r;
+  }
+  assert.ok(limited, "the 31st question in a minute from one address is refused");
+  assert.ok(Number(limited.headers.get("retry-after")) >= 1);
+  assert.equal((await get("/_enid/ask?q=hours", { "x-forwarded-for": "203.0.113.78" })).status, 200, "another address is not limited");
+  const week = (() => {
+    const d = new Date();
+    d.setUTCHours(0, 0, 0, 0);
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+    return d.toISOString().slice(0, 10);
+  })();
+  const weekly = await (await get(`/_enid/api/reports/preview?week=${week}`, as("owner"))).json();
+  assert.ok(weekly.visitors.total >= 40, JSON.stringify(weekly.visitors));
+  assert.ok(weekly.visitors.bySurface.markdown >= 3 && weekly.visitors.bySurface.catalog >= 4 && weekly.visitors.bySurface.mcp >= 1);
+  const gap = weekly.visitors.unanswered.find((u) => u.question.startsWith("What is the capital of France?"));
+  assert.equal(gap?.question, "What is the capital of France? Mail me at [email]", "questions are stored redacted");
+  ok("ask and the public MCP are rate limited per address with Retry-After; every hit is a visit, and the weekly report shows them");
 
   const revoked = await send("/_enid/api/tokens/revoke", { id: minted.id }, as("owner"));
   assert.deepEqual(await revoked.json(), { revoked: true });

@@ -4,7 +4,7 @@
  *
  * A week runs Monday 00:00 to Monday 00:00 UTC, named by its Monday ("2026-11-16"). The report
  * covers the checks run and the problems found, fixed, and still open; the changes published and
- * what followed each; leads; agent visitors (once the front door records them, M3-13); spend
+ * what followed each; leads; agent visitors (the front door's visits, M3-13); spend
  * against budget, with model tokens; and each action's calls against its objectives.
  *
  * "What followed each change" is correlation, not proof: the monitor failures that first appeared
@@ -15,6 +15,7 @@ import { objectiveProblems, summarize, type ActionMetric, type ActionSummary, ty
 import type { BudgetPeriodState } from "./budgets";
 import type { CostEntry } from "./changeset-store";
 import type { ActionDef } from "./contracts";
+import type { VisitStats } from "./frontdoor";
 
 const DAY = 86_400_000;
 
@@ -134,8 +135,8 @@ export interface WeeklyReport {
   };
   changes: ChangeOutcome[];
   leads: { collection: string; count: number }[];
-  /** Null until the front door records agent visits (M3-13). */
-  visitors: null | { total: number; answered: number; usedModel: number };
+  /** The week's front-door visits (M3-13); null when the storage keeps none. */
+  visitors: null | VisitStats;
   spend: {
     totalUsd: number;
     byScope: { scope: string; costUsd: number }[];
@@ -167,6 +168,8 @@ export interface ReportInputs {
   metrics: ActionMetric[];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each action has its own types
   actions: readonly ActionDef<any, any>[];
+  /** The week's front-door visits, when the storage keeps them. */
+  visitors?: VisitStats | null;
 }
 
 const round = (n: number) => Math.round(n * 1e6) / 1e6;
@@ -261,7 +264,7 @@ export async function buildWeeklyReport(input: ReportInputs): Promise<WeeklyRepo
     checks: { monitorRuns: monitorRuns.length, seoRuns: seoRuns.length, found: [...found.values()], fixed, open },
     changes,
     leads: [...input.leads].sort((a, b) => (a.collection < b.collection ? -1 : 1)),
-    visitors: null,
+    visitors: input.visitors ?? null,
     spend: {
       totalUsd: round([...byScope.values()].reduce((a, b) => a + b, 0)),
       byScope: [...byScope]
@@ -323,10 +326,18 @@ export function reportMarkdown(r: WeeklyReport): string {
   out.push("## Agent visitors", "");
   out.push(
     r.visitors === null
-      ? "Not recorded yet: the front door records agent visits from M3-13."
-      : `${r.visitors.total} visits, ${r.visitors.answered} answered, ${r.visitors.usedModel} used a model.`,
+      ? "Not recorded: this storage keeps no front-door visits."
+      : `${r.visitors.total} visits, ${r.visitors.answered} questions answered, ${r.visitors.usedModel} used a model.`,
     "",
   );
+  if (r.visitors && r.visitors.total) {
+    const surfaces = Object.entries(r.visitors.bySurface).sort(([a], [b]) => (a < b ? -1 : 1));
+    out.push(surfaces.map(([surface, n]) => `- ${md(surface)}: ${n}`).join("\n"), "");
+    if (r.visitors.unanswered.length) {
+      out.push("Questions the site did not answer (the gaps to fill):", "");
+      out.push(r.visitors.unanswered.map((u) => `- ${md(u.question)} (${u.count})`).join("\n"), "");
+    }
+  }
   out.push("## Spend", "");
   out.push(`${usd(r.spend.totalUsd)} this week. Model tokens: ${r.spend.tokensIn} in, ${r.spend.tokensOut} out.`, "");
   for (const s of r.spend.byScope) out.push(`- ${md(s.scope)}: ${usd(s.costUsd)}`);

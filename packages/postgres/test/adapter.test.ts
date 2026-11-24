@@ -730,6 +730,43 @@ try {
   ok(
     "the weekly report reads publishes (with their environment), records, costs, runs, and telemetry by week; a week's report is kept once, per tenant",
   );
+
+  // Front-door visits (M3-13): recorded, summed by week, per tenant, append-only, and bounded.
+  const hour = new Date(Date.now() - 3_600_000);
+  const soon = new Date(Date.now() + 60_000);
+  const anon = { tier: "anonymous" as const, caller: null, usedModel: false };
+  await store.recordVisit(pA, { ...anon, surface: "ask", question: "Do you sell pizza?", answered: false });
+  await store.recordVisit(pA, { ...anon, surface: "ask", question: "Do you sell pizza?", answered: false });
+  await store.recordVisit(pA, { ...anon, surface: "ask", question: "What are your hours?", answered: true });
+  await store.recordVisit(pA, { ...anon, surface: "markdown", question: null, answered: null });
+  await store.recordVisit(pA, { ...anon, surface: "ask", question: "x".repeat(500), answered: false });
+  const stats = await store.visitStats(pA, hour, soon);
+  assert.equal(stats.total, 5);
+  assert.equal(stats.answered, 1);
+  assert.equal(stats.usedModel, 0);
+  assert.deepEqual(stats.bySurface, { ask: 4, markdown: 1 });
+  assert.deepEqual(stats.unanswered[0], { question: "Do you sell pizza?", count: 2 });
+  assert.equal(stats.unanswered[1]?.question.length, 200, "a long question is cut to 200 characters");
+  assert.equal((await storeB.visitStats(pA, hour, soon)).total, 0, "another tenant sees no visits");
+  await assert.rejects(
+    storage.withTenant(A, (tx) =>
+      tx.query(`insert into agent_visits (org_id, project_id, tier, surface, question) values ($1, $2, 'anonymous', 'ask', $3)`, [
+        A,
+        pA,
+        "y".repeat(201),
+      ]),
+    ),
+    /agent_visits_question_length/,
+  );
+  await assert.rejects(
+    storage.withTenant(A, (tx) => tx.query("update agent_visits set answered = true")),
+    /permission denied/,
+  );
+  await assert.rejects(
+    storage.withTenant(A, (tx) => tx.query(["de", "lete from agent_visits"].join(""))),
+    /permission denied/,
+  );
+  ok("front-door visits are recorded and summed per tenant, questions are bounded to 200 characters, and the table is append-only");
 } finally {
   await storage.close();
 }

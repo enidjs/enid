@@ -1,0 +1,225 @@
+/**
+ * The front door, read tier (BUILD_PLAN M3-13; acceptance A3.6): what an outside agent reads.
+ *
+ * - llms.txt, every indexed page as Markdown (/<path>.md), the agent card, and the AI catalog,
+ *   built from the published version and kept in memory per version (versions never change).
+ * - ask: a question answered by lexical retrieval over the published pages and approved facts,
+ *   quoted with its sources, or not answered. Deterministic: no model, no tokens (rule 11).
+ * - An ask tool for the public MCP endpoint.
+ * - A per-address rate limit (ask 30 a minute, public MCP 60 a minute) with Retry-After.
+ * - Every hit recorded as a visit: surface, tier, whether it was answered, and the question
+ *   redacted (no email address, phone number, or long number) and cut to 200 characters. The
+ *   caller's address is never stored.
+ *
+ * Page text is untrusted content (rule 9). It is returned as data, quoted; nothing here puts it in
+ * an instruction position.
+ */
+import {
+  agentCard,
+  aiCatalog,
+  ask as answer,
+  buildAskIndex,
+  llmsTxt,
+  passagesOf,
+  pathOfMarkdown,
+  redactQuestion,
+  siteForAgents,
+  type AgentVisit,
+  type AskAnswer,
+  type AskIndex,
+  type GraphScanner,
+  type Id,
+  type NodeType,
+  type PageForAgents,
+  type SiteIdentity,
+  type StorageAdapter,
+  type VersionId,
+  type VisitStore,
+  type VisitSurface,
+} from "@enidjs/core";
+import type { Environment } from "./changesets";
+import type { McpTool } from "./mcp";
+
+const TYPES: readonly NodeType[] = ["route", "page", "fact", "form", "tool"];
+const MAX_QUESTION = 500;
+const CACHED_VERSIONS = 4;
+
+export interface Admission {
+  ok: boolean;
+  /** Seconds until the window opens again, when refused. */
+  retryAfter: number;
+}
+
+/** Fixed windows per key, in this process's memory, that say when a refused key may try again. */
+export function windowLimiter(options: { limit: number; windowMs?: number; now?: () => number }) {
+  const windowMs = options.windowMs ?? 60_000;
+  const now = options.now ?? Date.now;
+  const windows = new Map<string, { start: number; count: number }>();
+  return {
+    hit(key: string): Admission {
+      const t = now();
+      if (windows.size > 50_000) for (const [k, w] of windows) if (t - w.start >= windowMs) windows.delete(k);
+      const w = windows.get(key);
+      if (!w || t - w.start >= windowMs) {
+        windows.set(key, { start: t, count: 1 });
+        return { ok: true, retryAfter: 0 };
+      }
+      w.count++;
+      return w.count <= options.limit
+        ? { ok: true, retryAfter: 0 }
+        : { ok: false, retryAfter: Math.max(1, Math.ceil((w.start + windowMs - t) / 1000)) };
+    },
+  };
+}
+
+export interface FrontDoorDeps {
+  projectId: Id;
+  storage: StorageAdapter & GraphScanner;
+  env: Environment;
+  /** The site's public origin, e.g. https://example.com. */
+  base: () => string | Promise<string>;
+  /** The site's name and description; by default the home page's title and description. */
+  identity?: { name?: string; description?: string };
+  /** Actions exposed to anonymous callers, listed on the agent card. */
+  publicActions?: () => readonly { id: string; description: string }[];
+  /** Where visits go. Without it, nothing is recorded. */
+  visits?: Pick<VisitStore, "recordVisit">;
+  /** Requests per address per minute. Default ask 30, mcp 60. */
+  limits?: { ask?: number; mcp?: number };
+  now?: () => number;
+}
+
+interface Built {
+  version: VersionId;
+  pages: PageForAgents[];
+  byPath: Map<string, PageForAgents>;
+  index: AskIndex;
+}
+
+export function frontDoor(deps: FrontDoorDeps) {
+  const built = new Map<string, Promise<Built>>();
+  const limiters = {
+    ask: windowLimiter({ limit: deps.limits?.ask ?? 30, ...(deps.now ? { now: deps.now } : {}) }),
+    mcp: windowLimiter({ limit: deps.limits?.mcp ?? 60, ...(deps.now ? { now: deps.now } : {}) }),
+  };
+
+  /** The published version's pages and index, built once per version. Null when nothing is published. */
+  async function current(): Promise<Built | null> {
+    const version = await deps.storage.getPublishedVersion(deps.projectId, deps.env);
+    if (!version) return null;
+    let b = built.get(version);
+    if (!b) {
+      b = (async () => {
+        const nodes = await deps.storage.listNodes(deps.projectId, version, TYPES);
+        const pages = siteForAgents(nodes);
+        return { version, pages, byPath: new Map(pages.map((p) => [p.path, p])), index: buildAskIndex(passagesOf(pages, nodes)) };
+      })();
+      built.set(version, b);
+      b.catch(() => built.delete(version));
+      while (built.size > CACHED_VERSIONS) built.delete(built.keys().next().value as string);
+    }
+    return b;
+  }
+
+  async function identity(b: Built | null): Promise<SiteIdentity> {
+    const home = b?.byPath.get("/");
+    const base = (await deps.base()).replace(/\/+$/, "");
+    return {
+      name: deps.identity?.name ?? home?.title ?? new URL(base).hostname,
+      description: deps.identity?.description ?? home?.description ?? "",
+      base,
+    };
+  }
+
+  /** Records a visit; a failure to record never fails the request. */
+  async function record(visit: AgentVisit): Promise<void> {
+    if (!deps.visits) return;
+    try {
+      await deps.visits.recordVisit(deps.projectId, visit);
+    } catch (e) {
+      console.error(`enid: could not record a front-door visit: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  const visit = (surface: VisitSurface, rest: Partial<AgentVisit> = {}): AgentVisit => ({
+    tier: "anonymous",
+    caller: null,
+    surface,
+    question: null,
+    answered: null,
+    usedModel: false,
+    ...rest,
+  });
+
+  async function ask(question: string): Promise<{ version: VersionId | null; answer: AskAnswer }> {
+    const q = question.slice(0, MAX_QUESTION);
+    const b = await current();
+    const a: AskAnswer = b
+      ? answer(b.index, q, (await identity(b)).base)
+      : { answered: false, answer: "Nothing is published on this site yet.", sources: [], related: [], usedModel: false };
+    await record(visit("ask", { question: redactQuestion(q) || null, answered: a.answered }));
+    return { version: b?.version ?? null, answer: a };
+  }
+
+  return {
+    /** Counts one request from an address to a limited surface. */
+    admit(surface: "ask" | "mcp", address: string): Admission {
+      return limiters[surface].hit(address);
+    },
+    /** The published version id, for ETags; null when nothing is published. */
+    async version(): Promise<VersionId | null> {
+      return (await current())?.version ?? null;
+    },
+    async llmsTxt(): Promise<{ version: VersionId; text: string } | null> {
+      const b = await current();
+      await record(visit("catalog"));
+      return b ? { version: b.version, text: llmsTxt(await identity(b), b.pages) } : null;
+    },
+    /** A page as Markdown, by its Markdown address ("/about.md"); null when there is none. */
+    async markdown(mdPath: string): Promise<{ version: VersionId; text: string } | null> {
+      const path = pathOfMarkdown(mdPath);
+      const b = await current();
+      await record(visit("markdown"));
+      const page = path && b ? b.byPath.get(path) : undefined;
+      return page && b ? { version: b.version, text: page.markdown } : null;
+    },
+    async agentCard() {
+      const b = await current();
+      await record(visit("catalog"));
+      return { version: b?.version ?? null, card: agentCard(await identity(b), deps.publicActions?.() ?? []) };
+    },
+    async aiCatalog() {
+      const b = await current();
+      await record(visit("catalog"));
+      return { version: b?.version ?? null, catalog: aiCatalog(await identity(b)) };
+    },
+    ask,
+    /** Records one call to the public MCP endpoint. */
+    mcpHit: () => record(visit("mcp")),
+    /** The ask tool for the public MCP endpoint. */
+    askTool(): McpTool {
+      return {
+        name: "ask",
+        title: "Ask the site",
+        description:
+          "Ask a question about this site. The answer is a passage quoted from its published pages, with the page it came from; when the pages do not answer it, answered is false.",
+        inputSchema: {
+          type: "object",
+          properties: { question: { type: "string", minLength: 1, maxLength: MAX_QUESTION } },
+          required: ["question"],
+          additionalProperties: false,
+        },
+        annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        async call(args) {
+          const q = typeof args.question === "string" ? args.question.trim() : "";
+          if (!q || q.length > MAX_QUESTION || Object.keys(args).some((k) => k !== "question"))
+            return { content: [{ type: "text", text: `Send {"question": "..."} with 1 to ${MAX_QUESTION} characters.` }], isError: true };
+          const { answer: a } = await ask(q);
+          const structured = { ...a } as unknown as Record<string, unknown>;
+          return { content: [{ type: "text", text: JSON.stringify(structured) }], structuredContent: structured };
+        },
+      };
+    },
+  };
+}
+
+export type FrontDoor = ReturnType<typeof frontDoor>;

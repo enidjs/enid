@@ -40,6 +40,7 @@ import {
   seoScanner,
   reportService,
   weeklyReporter,
+  frontDoor,
   sealedDrafts,
   staticKeys,
   readCookie,
@@ -655,12 +656,30 @@ export const site = createEnidSite({
   budgets: budgetService({ budgets: store, runs: store, policy, audit }),
   monitor: monitorService({ monitor: monitorRuns, seo: seoRuns, runs: store, metrics: store, policy, audit }),
   reports: reportService({
-    reporter: weeklyReporter({ projectId: PROJECT, sources: store, store, changeSets: store, budgets: store, actions: ACTIONS }),
+    reporter: weeklyReporter({
+      projectId: PROJECT,
+      sources: store,
+      store,
+      changeSets: store,
+      budgets: store,
+      actions: ACTIONS,
+      visits: store,
+    }),
     store,
     policy,
   }),
   uploads: uploadService({ blobs: store, policy, control: store, audit }),
   blobs: store,
+  // The front door (M3-13): llms.txt, Markdown pages, the card and catalog, ask, and visits.
+  frontDoor: frontDoor({
+    projectId: PROJECT,
+    storage: store,
+    env: "production",
+    base: () => AUDIENCE,
+    identity: { name: "Enid Test", description: "The Enid test site." },
+    publicActions: () => ACTIONS.filter((a) => a.expose === "anonymous").map((a) => ({ id: a.id, description: a.description })),
+    visits: store,
+  }),
   actions: {
     runner: actionRunner({
       projectId: PROJECT,

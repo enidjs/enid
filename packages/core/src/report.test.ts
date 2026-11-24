@@ -154,7 +154,7 @@ await test("a week: problems found, fixed, and open; each change and what follow
   );
   assert.ok(!text.includes("<b>"), "no markup from the graph");
   assert.match(text, /new failures: form form:quote; cleared: form form:old; errors 0\.0% to 20\.0%/);
-  assert.match(text, /Not recorded yet: the front door records agent visits from M3-13\./);
+  assert.match(text, /Not recorded: this storage keeps no front-door visits\./);
   assert.match(text, /\$0\.1100 this week\. Model tokens: 0 in, 0 out\./);
   assert.match(text, /\| project \| month from 2026-11-01 \| \$3\.50 \| \$20\.00 \|/);
   assert.match(text, /\| site\.hours \| 40 \| 15\.0% \| 1000 ms \| 100 ms, 5\.0% \| no \|/);
@@ -176,6 +176,33 @@ await test("an empty week still reads well", async () => {
   const text = reportMarkdown(report);
   for (const line of ["Nothing was published.", "No submissions.", "No budget limits are set.", "No action calls.", "$0.0000 this week."])
     assert.ok(text.includes(line), line);
+});
+
+await test("agent visitors: totals, surfaces, and the questions the site did not answer", async () => {
+  const report = await buildWeeklyReport({
+    week: "2026-11-16",
+    generatedAt: new Date("2026-11-23T07:00:00Z"),
+    events: [],
+    changeDetails: async () => null,
+    runs: [],
+    leads: [],
+    costs: [],
+    budgets: [],
+    metrics: [],
+    actions: [],
+    visitors: {
+      total: 12,
+      answered: 7,
+      usedModel: 0,
+      bySurface: { markdown: 3, ask: 9 },
+      unanswered: [{ question: "Do you sell *pizza*?", count: 2 }],
+    },
+  });
+  assert.equal(report.visitors?.total, 12);
+  const text = reportMarkdown(report);
+  assert.match(text, /12 visits, 7 questions answered, 0 used a model\./);
+  assert.match(text, /- ask: 9\n- markdown: 3/);
+  assert.match(text, /- Do you sell \\\*pizza\\\*\? \(2\)/, "a visitor's question is escaped, as data");
 });
 
 console.log(`\n${passed} tests passed`);

@@ -24,6 +24,7 @@ import {
   type PolicyContextProvider,
   type ReportSources,
   type ReportStore,
+  type VisitStats,
   type WeeklyReport,
 } from "@enidjs/core";
 import { PolicyDeniedError } from "./changesets";
@@ -37,6 +38,8 @@ export interface ReporterDeps {
   store: ReportStore;
   changeSets: Pick<ChangeSetStore, "getChangeSet">;
   budgets?: Pick<BudgetStore, "budgetPeriods">;
+  /** Front-door visits (M3-13); without it the report's visitors section is null. */
+  visits?: { visitStats(projectId: Id, from: Date, to: Date): Promise<VisitStats | null> };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each action has its own types
   actions?: readonly ActionDef<any, any>[];
   now?: () => Date;
@@ -56,13 +59,14 @@ export function weeklyReporter(deps: ReporterDeps) {
     if (from.getTime() > now().getTime()) throw new ReportError(`The week of ${week} has not started yet.`);
     const p = deps.projectId;
     // A day either side: what came just before the first change and just after the last one.
-    const [events, runs, leads, costs, metrics, budgets] = await Promise.all([
+    const [events, runs, leads, costs, metrics, budgets, visitors] = await Promise.all([
       deps.sources.publishEvents(p, from, to),
       deps.sources.monitorRunsBetween(p, new Date(from.getTime() - DAY), new Date(to.getTime() + DAY)),
       deps.sources.recordCounts(p, from, to),
       deps.sources.costTotals(p, from, to),
       deps.sources.actionMetricsBetween(p, new Date(from.getTime() - DAY), new Date(to.getTime() + DAY)),
       deps.budgets ? deps.budgets.budgetPeriods(p) : Promise.resolve([]),
+      deps.visits ? deps.visits.visitStats(p, from, to) : Promise.resolve(null),
     ]);
     return buildWeeklyReport({
       week,
@@ -73,6 +77,7 @@ export function weeklyReporter(deps: ReporterDeps) {
       costs,
       metrics,
       budgets,
+      visitors,
       actions: deps.actions ?? [],
       changeDetails: async (id) => {
         const cs = await deps.changeSets.getChangeSet(p, id);

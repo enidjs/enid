@@ -43,6 +43,9 @@ import {
   type ReportSources,
   type ReportStore,
   type WeeklyReport,
+  type AgentVisit,
+  type VisitStats,
+  type VisitStore,
   type BudgetLimitInput,
   type BudgetPeriodState,
   type BudgetStore,
@@ -114,7 +117,8 @@ export class DevStore
     ActionMetricsStore,
     MonitorStore,
     ReportSources,
-    ReportStore
+    ReportStore,
+    VisitStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
@@ -124,6 +128,8 @@ export class DevStore
   readonly costs: (CostEntry & { at?: string })[] = [];
   /** Weekly reports (M3-12), by project and week; saved in the snapshot. */
   readonly reports = new Map<string, WeeklyReport & { projectId: Id }>();
+  /** Front-door visits (M3-13), oldest first; the last 5,000 are kept and saved. */
+  readonly visits: (AgentVisit & { projectId: Id; at: string })[] = [];
   readonly frozen = new Set<Id>();
   readonly tokens = new Map<Id, OperatorToken & { hash: string }>();
   /**
@@ -372,6 +378,34 @@ export class DevStore
       .sort((a, b) => (a.week < b.week ? 1 : -1))
       .slice(0, limit)
       .map((r) => ({ week: r.week, generatedAt: r.generatedAt }));
+  }
+
+  /* ---------- VisitStore (M3-13) ---------- */
+
+  async recordVisit(project: Id, visit: AgentVisit) {
+    this.visits.push({ ...visit, question: visit.question?.slice(0, 200) ?? null, projectId: project, at: this.clock().toISOString() });
+    if (this.visits.length > 5_000) this.visits.splice(0, this.visits.length - 5_000);
+    this.changed();
+  }
+
+  async visitStats(project: Id, from: Date, to: Date): Promise<VisitStats> {
+    const mine = this.visits.filter((v) => v.projectId === project && v.at >= from.toISOString() && v.at < to.toISOString());
+    const bySurface: Record<string, number> = {};
+    const gaps = new Map<string, number>();
+    for (const v of mine) {
+      bySurface[v.surface] = (bySurface[v.surface] ?? 0) + 1;
+      if (v.answered === false && v.question) gaps.set(v.question, (gaps.get(v.question) ?? 0) + 1);
+    }
+    return {
+      total: mine.length,
+      answered: mine.filter((v) => v.answered === true).length,
+      usedModel: mine.filter((v) => v.usedModel).length,
+      bySurface,
+      unanswered: [...gaps]
+        .map(([question, count]) => ({ question, count }))
+        .sort((a, b) => b.count - a.count || (a.question < b.question ? -1 : 1))
+        .slice(0, 20),
+    };
   }
 
   /* ---------- ActionMetricsStore and MonitorStore (M3-11) ---------- */
@@ -756,6 +790,7 @@ export class DevStore
       actionMetricRows: [...this.actionMetricRows],
       monitorRuns: this.monitorRuns,
       reports: [...this.reports],
+      visits: this.visits,
       budgetRows: [...this.budgetRows],
     });
   }
@@ -778,6 +813,7 @@ export class DevStore
       actionMetricRows?: [string, ActionMetric & { projectId: Id }][];
       monitorRuns?: (MonitorRun & { projectId: Id })[];
       reports?: [string, WeeklyReport & { projectId: Id }][];
+      visits?: (AgentVisit & { projectId: Id; at: string })[];
       budgetRows?: [string, BudgetPeriodState & { projectId: Id }][];
     };
     if (s.format !== 1)
@@ -799,6 +835,7 @@ export class DevStore
     this.actionMetricRows.clear();
     for (const [k, r] of s.actionMetricRows ?? []) this.actionMetricRows.set(k, r);
     this.monitorRuns.splice(0, this.monitorRuns.length, ...(s.monitorRuns ?? []));
+    this.visits.splice(0, this.visits.length, ...(s.visits ?? []));
     this.reports.clear();
     for (const [k, r] of s.reports ?? []) this.reports.set(k, r);
     this.taskRuns.clear();

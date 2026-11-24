@@ -32,6 +32,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `inline` | on in development, off in production | Run due work in this process every 30 seconds. |
 | `egress` | none: every outbound request is refused | `{ allow: [...] }`, the hosts delivery handlers and scheduled tasks may call. See [Outbound requests](#outbound-requests). |
 | `prices` | every price 0 | `{ computeMsUsd, egressGbUsd, storageGbUsd }` in USD, for the cost ledger and budgets. See [Budgets](budgets.md). |
+| `frontDoor` | on | `false` turns off the [front door](front-door.md): llms.txt, pages as Markdown, the agent card and catalog, ask, and the public MCP `ask` tool. It uses `seo.siteName` and `seo.defaultDescription` as the site's name and description, and `resource` as its address. |
 | `secrets` | none | Secrets by id: the environment variable that holds each, and the hosts it may be sent to. See [Outbound requests](#outbound-requests). |
 
 ## Development

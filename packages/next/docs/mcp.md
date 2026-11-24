@@ -5,7 +5,7 @@ Enid serves two MCP endpoints, with separate tool lists, so a configuration mist
 | Endpoint | For | Authentication |
 |---|---|---|
 | `POST /_enid/mcp` | Operating the site: reading, proposing, publishing, rolling back, actions | `Authorization: Bearer <operator token>` only |
-| `POST /_enid/mcp/public` | Anyone: actions exposed to anonymous callers | none |
+| `POST /_enid/mcp/public` | Anyone: the `ask` tool and actions exposed to anonymous callers | none; 60 requests a minute per address |
 
 Both speak MCP 2026-07-28 (stateless: every request carries its version and client capabilities in `_meta`, with the `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` headers) and the initialization-based 2025-11-25 and 2025-06-18 (`initialize`, then `tools/list` and `tools/call`). Responses are JSON (no SSE). No sessions are created.
 
@@ -48,4 +48,6 @@ A refusal (missing scope, frozen project, invalid proposal) is a tool result wit
 
 ## Public tools
 
-The public endpoint lists `action.<id>` for each action whose definition says `expose: "anonymous"`, and nothing else. Callers there are anonymous.
+The public endpoint lists `ask` (with the [front door](front-door.md) on) and `action.<id>` for each action whose definition says `expose: "anonymous"`, and nothing else. Callers there are anonymous.
+
+`ask` takes `{"question": "..."}` and returns a passage quoted from the published pages with its sources, or `answered: false`. No model is used. Over 60 requests a minute from one address, the endpoint answers `429` with `Retry-After`.

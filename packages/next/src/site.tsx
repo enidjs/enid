@@ -44,6 +44,13 @@
  * the proxy issues), so a new mutation route is covered without opting in. A refusal for
  * "step_up_required" carries the AuthAdapter's stepUpUrl, so the caller can re-authenticate.
  *
+ * The front door (M3-13). GET /_enid/llms.txt, /_enid/md/<path>.md, /_enid/agent-card.json, and
+ * /_enid/ai-catalog.json serve the published version for outside agents (withEnid rewrites
+ * /llms.txt, /<path>.md, and /.well-known/agent-card.json and ai-catalog.json to them); they are
+ * cached per version with an ETag. GET /_enid/ask?q= and POST /_enid/ask {"question"} answer from
+ * the published pages with quoted sources and no model. Ask and the public MCP endpoint (which
+ * gains the ask tool) are rate limited per address. Every hit is recorded as a visit.
+ *
  * Purge. purge(nodeIds) expires the Enid cache tags of the nodes a publish touched, for app data
  * cached with those tags, and warms the configured paths after the response.
  */
@@ -94,6 +101,7 @@ import {
   lastWeekOf,
   reportMarkdown,
   type WeeklyReport,
+  markdownPath,
 } from "@enidjs/core";
 import {
   calculator as calculatorPrimitive,
@@ -139,6 +147,7 @@ import {
   type GraphService,
   type TokenService,
   type VersionService,
+  type FrontDoor,
 } from "@enidjs/server";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
@@ -206,8 +215,10 @@ export interface EnidSiteConfig {
   forms?: FormService;
   /** Delivers due outbox jobs (an outboxWorker run); called after a response that stored a record with jobs. */
   deliver?: () => Promise<unknown>;
-  /** The visitor's address, for the form rate limit. Default: the first X-Forwarded-For entry. */
+  /** The visitor's address, for the form and front-door rate limits. Default: the first X-Forwarded-For entry. */
   clientAddress?: (request: Request) => string;
+  /** The front door (M3-13): llms.txt, Markdown pages, the agent card and catalog, ask, and the public MCP ask tool. */
+  frontDoor?: FrontDoor;
 }
 
 /** The cache tag for one node. Tags are at most 256 characters (Next.js cacheTag). */
@@ -433,7 +444,11 @@ export function createEnidSite(config: EnidSiteConfig) {
     return {
       ...(meta.title ? { title: { absolute: meta.title } } : {}),
       ...(meta.description ? { description: meta.description } : {}),
-      alternates: { canonical: meta.canonical },
+      alternates: {
+        canonical: meta.canonical,
+        // The page as Markdown for agents (M3-13), when the front door is on and the page is indexed.
+        ...(config.frontDoor && !noindex ? { types: { "text/markdown": `${await baseUrl()}${markdownPath(page.path)}` } } : {}),
+      },
       openGraph: {
         type: "website",
         url: meta.canonical,
@@ -633,6 +648,81 @@ export function createEnidSite(config: EnidSiteConfig) {
     });
   }
 
+  /** The caller's address, for rate limits only; it is never stored. */
+  const addressOf = (request: Request) =>
+    config.clientAddress?.(request) ?? (request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown");
+  const tooMany = (retryAfter: number, what: string) =>
+    Response.json(
+      { error: `Too many ${what} from this address. Try again in ${retryAfter} seconds.` },
+      { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": String(retryAfter) } },
+    );
+
+  /** A front-door artifact: cached per published version, revalidated by its ETag. */
+  function artifact(request: Request, version: string | null, type: string, body: string, extra: Record<string, string> = {}): Response {
+    const etag = version ? `"${version}"` : null;
+    const headers: Record<string, string> = {
+      "Content-Type": type,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "public, max-age=300",
+      ...(etag ? { ETag: etag } : {}),
+      ...extra,
+    };
+    if (etag && request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
+    return new Response(body, { status: 200, headers });
+  }
+
+  /** GET routes of the front door (M3-13), or null when the route is not one of them. */
+  function frontDoorRoute(request: Request, route: string, url: URL): Promise<Response> | null {
+    const door = config.frontDoor;
+    const isDoor =
+      route === "llms.txt" || route === "agent-card.json" || route === "ai-catalog.json" || route === "ask" || route.startsWith("md/");
+    if (!isDoor) return null;
+    if (!door) return Promise.resolve(json(404, { error: "The front door is off on this site." }));
+    return (async () => {
+      if (route === "llms.txt") {
+        const out = await door.llmsTxt();
+        return out
+          ? artifact(request, out.version, "text/markdown; charset=utf-8", out.text)
+          : json(404, { error: "Nothing is published yet." });
+      }
+      if (route === "agent-card.json") {
+        const out = await door.agentCard();
+        return artifact(request, out.version, "application/json", JSON.stringify(out.card));
+      }
+      if (route === "ai-catalog.json") {
+        const out = await door.aiCatalog();
+        return artifact(request, out.version, "application/json", JSON.stringify(out.catalog));
+      }
+      if (route === "ask") return askRoute(request, url.searchParams.get("q"));
+      const mdPath = `/${route.slice("md/".length)}`;
+      const out = await door.markdown(mdPath);
+      if (!out)
+        return new Response("There is no published page here. The site's pages are listed at /llms.txt.\n", {
+          status: 404,
+          headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+        });
+      // Not for search engines: the HTML page is the one to index, and this names it.
+      const page = mdPath === "/index.md" ? "/" : mdPath.slice(0, -3);
+      return artifact(request, out.version, "text/markdown; charset=utf-8", out.text, {
+        "X-Robots-Tag": "noindex",
+        Link: `<${await baseUrl()}${page}>; rel="canonical"`,
+      });
+    })();
+  }
+
+  /** GET /_enid/ask?q= and POST /_enid/ask {"question"}: an answer quoted from the published pages, or none. */
+  async function askRoute(request: Request, question: string | null): Promise<Response> {
+    const door = config.frontDoor;
+    if (!door) return json(404, { error: "The front door is off on this site." });
+    const q = (question ?? "").trim();
+    if (!q || q.length > 500)
+      return json(400, { error: 'Ask with ?q=<question> (GET) or {"question": "..."} (POST), 1 to 500 characters.' });
+    const admitted = door.admit("ask", addressOf(request));
+    if (!admitted.ok) return tooMany(admitted.retryAfter, "questions");
+    const { answer } = await door.ask(q);
+    return json(200, answer);
+  }
+
   /** Handlers mounted under /_enid (app/%5Fenid/[...path]/route.ts). */
   async function GET(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
     const route = ((await context.params).path ?? []).join("/");
@@ -640,6 +730,9 @@ export function createEnidSite(config: EnidSiteConfig) {
     const secure = url.protocol === "https:";
 
     if (route === "health") return json(200, { ok: true });
+
+    const door = frontDoorRoute(request, route, url);
+    if (door) return door;
 
     if (route.startsWith("assets/")) return assetRoute(route.slice("assets/".length));
 
@@ -934,7 +1027,13 @@ export function createEnidSite(config: EnidSiteConfig) {
     name: "enid-public",
     version: "0.1.0",
     cacheScope: "public",
-    tools: publicTools(config.actions?.runner, config.actions?.exposure ?? (() => undefined)),
+    instructions: config.frontDoor
+      ? "Ask questions about this site with the ask tool: answers are quoted from its published pages, with sources. Other tools are the site's public actions."
+      : undefined,
+    tools: [
+      ...(config.frontDoor ? [config.frontDoor.askTool()] : []),
+      ...publicTools(config.actions?.runner, config.actions?.exposure ?? (() => undefined)),
+    ],
     allowedOrigins: config.allowedOrigins ?? [],
   });
 
@@ -947,7 +1046,15 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   /** POST /_enid/mcp (operator, bearer token only) and /_enid/mcp/public (anonymous actions only). */
   async function mcpRoute(request: Request, rest: string[]): Promise<Response> {
-    if (rest.length === 1 && rest[0] === "public") return publicMcp.handle(request, { type: "external-agent", id: "anonymous" });
+    if (rest.length === 1 && rest[0] === "public") {
+      const door = config.frontDoor;
+      if (door) {
+        const admitted = door.admit("mcp", addressOf(request));
+        if (!admitted.ok) return tooMany(admitted.retryAfter, "requests");
+        await door.mcpHit();
+      }
+      return publicMcp.handle(request, { type: "external-agent", id: "anonymous" });
+    }
     if (rest.length !== 0) return json(404, { error: "The MCP endpoints are /_enid/mcp and /_enid/mcp/public." });
     if (!config.tokens) return json(404, { error: "The operator MCP endpoint needs operator tokens. Configure tokens in createEnidSite." });
     const who = await callerFor(request, true);
@@ -1012,6 +1119,20 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (!crossSite.ok) return json(403, { error: crossSite.message, reason: crossSite.reason });
     const parts = (await context.params).path ?? [];
     if (parts[0] === "mcp") return mcpRoute(request, parts.slice(1));
+    if (parts[0] === "ask" && parts.length === 1) {
+      const raw = await readCapped(request, 4096);
+      if (!raw) return json(413, { error: "Send a question of at most 500 characters." });
+      let body: unknown = null;
+      try {
+        body = JSON.parse(new TextDecoder().decode(raw));
+      } catch {
+        /* answered below */
+      }
+      const keys = body !== null && typeof body === "object" && !Array.isArray(body) ? Object.keys(body) : [];
+      const question = keys.length === 1 && keys[0] === "question" ? (body as { question: unknown }).question : undefined;
+      if (typeof question !== "string") return json(400, { error: 'Send {"question": "..."} as JSON, with no other keys.' });
+      return askRoute(request, question);
+    }
     if (parts[0] !== "api") return json(404, { error: "No Enid handler here. Operator routes are under /_enid/api/." });
     const [first, id, ...rest] = parts.slice(1);
     if (first === "actions" && id && rest.length === 0 && handleAction) {

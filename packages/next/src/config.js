@@ -6,10 +6,21 @@
  *
  * - Compiles the @enidjs packages, which ship TypeScript source.
  * - Adds baseline security headers on every route, and no-store / noindex on /_enid routes.
+ * - Serves the front door (M3-13) at the addresses agents look for: /llms.txt, /<path>.md,
+ *   /.well-known/agent-card.json, and /.well-known/ai-catalog.json, rewritten to /_enid. The app's
+ *   own rewrites keep working; ours run after its files and before its dynamic routes.
  * - Refuses cacheComponents: it turns on Partial Prerendering, which the Next.js docs call
  *   incompatible with a nonce-based Content-Security-Policy (guides/content-security-policy.md).
  */
 const ENID_PACKAGES = ["@enidjs/core", "@enidjs/react", "@enidjs/server", "@enidjs/next"];
+
+/** The front door's public addresses (M3-13). A page path is at most 120 characters; .md is added. */
+const FRONT_DOOR = [
+  { source: "/llms.txt", destination: "/_enid/llms.txt" },
+  { source: "/.well-known/agent-card.json", destination: "/_enid/agent-card.json" },
+  { source: "/.well-known/ai-catalog.json", destination: "/_enid/ai-catalog.json" },
+  { source: "/:path+.md", destination: "/_enid/md/:path+.md" },
+];
 
 /**
  * @param {import("next").NextConfig} [config]
@@ -22,10 +33,20 @@ export function withEnid(config = {}) {
     );
   }
   const userHeaders = config.headers;
+  const userRewrites = config.rewrites;
   return {
     ...config,
     poweredByHeader: false,
     transpilePackages: [...new Set([...(config.transpilePackages ?? []), ...ENID_PACKAGES])],
+    async rewrites() {
+      const theirs = userRewrites ? await userRewrites() : [];
+      if (Array.isArray(theirs)) return { beforeFiles: [], afterFiles: [...FRONT_DOOR, ...theirs], fallback: [] };
+      return {
+        beforeFiles: theirs.beforeFiles ?? [],
+        afterFiles: [...FRONT_DOOR, ...(theirs.afterFiles ?? [])],
+        fallback: theirs.fallback ?? [],
+      };
+    },
     async headers() {
       return [
         {
@@ -37,13 +58,15 @@ export function withEnid(config = {}) {
           ],
         },
         {
-          // Every handler is uncached and noindex, except the stylesheet and uploaded files (M3-6),
-          // which set their own caching.
+          // Every handler is noindex, except the stylesheet and uploaded files (M3-6).
           source: "/_enid/:path((?!theme\\.css$|assets/).*)",
-          headers: [
-            { key: "Cache-Control", value: "no-store" },
-            { key: "X-Robots-Tag", value: "noindex" },
-          ],
+          headers: [{ key: "X-Robots-Tag", value: "noindex" }],
+        },
+        {
+          // Every handler is uncached, except the stylesheet, uploaded files, and the front door's
+          // artifacts (M3-13), which set their own caching per published version.
+          source: "/_enid/:path((?!theme\\.css$|assets/|llms\\.txt$|agent-card\\.json$|ai-catalog\\.json$|md/).*)",
+          headers: [{ key: "Cache-Control", value: "no-store" }],
         },
         ...(userHeaders ? await userHeaders() : []),
       ];

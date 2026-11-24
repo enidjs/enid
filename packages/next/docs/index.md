@@ -27,6 +27,7 @@ These docs ship inside the `@enidjs/next` package, so they always match the vers
 - [CLI](cli.md): every `enid` command.
 - [Operator API](operator-api.md): the HTTP routes under `/_enid/api`.
 - [MCP](mcp.md): connecting agents to the operator and public endpoints.
+- [Front door](front-door.md): llms.txt, pages as Markdown, ask, and agent visits.
 - [Security](security.md): tokens, roles, step-up, freeze, cross-site protection.
 - [Troubleshooting](troubleshooting.md): common errors and what to do.
 

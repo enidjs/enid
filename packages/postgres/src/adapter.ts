@@ -61,6 +61,9 @@ import {
   type ReportSources,
   type ReportStore,
   type WeeklyReport,
+  type AgentVisit,
+  type VisitStats,
+  type VisitStore,
   type BlobStore,
   type TaskRunStore,
   type DraftStore,
@@ -210,7 +213,8 @@ export interface PostgresStorageAdapter
     ActionMetricsStore,
     MonitorStore,
     ReportSources,
-    ReportStore {
+    ReportStore,
+    VisitStore {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -415,6 +419,56 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         if (e === refused) return false;
         throw e;
       }
+    },
+
+    /* ---------- VisitStore (M3-13; agent_visits from 0001, bounded by 0011) ---------- */
+
+    async recordVisit(projectId, v: AgentVisit) {
+      const project = uuid("projectId", projectId);
+      await run((tx) =>
+        tx.query(
+          `insert into agent_visits (org_id, project_id, tier, caller, surface, question, answered, used_model) values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            tx.orgId,
+            project,
+            v.tier,
+            v.caller?.slice(0, 200) ?? null,
+            v.surface,
+            v.question?.slice(0, 200) ?? null,
+            v.answered,
+            v.usedModel,
+          ],
+        ),
+      );
+    },
+
+    async visitStats(projectId, from, to): Promise<VisitStats> {
+      const project = uuid("projectId", projectId);
+      return run(async (tx) => {
+        const surfaces = (
+          await tx.query<{ surface: string; n: string; answered: string; used_model: string }>(
+            `select surface, count(*)::text as n, count(*) filter (where answered)::text as answered, count(*) filter (where used_model)::text as used_model
+               from agent_visits where project_id = $1 and at >= $2 and at < $3 group by surface order by surface`,
+            [project, from, to],
+          )
+        ).rows;
+        const gaps = (
+          await tx.query<{ question: string; n: string }>(
+            `select question, count(*)::text as n from agent_visits
+              where project_id = $1 and at >= $2 and at < $3 and answered = false and question is not null
+              group by question order by count(*) desc, question limit 20`,
+            [project, from, to],
+          )
+        ).rows;
+        const sum = (k: "n" | "answered" | "used_model") => surfaces.reduce((t, r) => t + Number(r[k]), 0);
+        return {
+          total: sum("n"),
+          answered: sum("answered"),
+          usedModel: sum("used_model"),
+          bySurface: Object.fromEntries(surfaces.map((r) => [r.surface, Number(r.n)])),
+          unanswered: gaps.map((g) => ({ question: g.question, count: Number(g.n) })),
+        };
+      });
     },
 
     /* ---------- ReportSources and ReportStore (M3-12; migration 0010) ---------- */
