@@ -633,6 +633,31 @@ await test("assets (M3-6): an asset node names an uploaded file as stored; pages
   assert.deepEqual([plain.status, plain.findings[0]?.code], ["invalid", "asset.missing"]);
 });
 
+await test("SEO (M3-7): seo settings are checked, a canonical names a page, and removing a canonical page is refused", async () => {
+  const w = await world();
+  const seo = (value: unknown): Operation => ({ op: "setField", nodeId: "home", path: ["seo"], value: value as JsonObject });
+  const bad = await propose(w, w.owner, [seo({ title: "x", jsonLd: { "@type": "Thing" } })]);
+  assert.deepEqual([bad.status, bad.findings[0]?.code], ["invalid", "seo.invalid"], "no free JSON-LD");
+  const missing = await propose(w, w.owner, [seo({ canonical: "/nope" })]);
+  assert.deepEqual([missing.status, missing.findings[0]?.code], ["invalid", "seo.canonical"]);
+  const about: Operation[] = [
+    { op: "createNode", nodeId: "about", type: "page", data: { title: "About", slots: { main: [box("a1")] } } as unknown as JsonObject },
+    { op: "createNode", nodeId: "route:/about", type: "route", data: { page: "about" } },
+  ];
+  const ok = await propose(w, w.owner, [
+    ...about,
+    seo({ title: "Home", canonical: "/about", structured: { type: "faq", questions: [{ question: "Q?", answer: "A." }] } }),
+  ]);
+  assert.equal(ok.status, "approved", JSON.stringify(ok.findings));
+  await w.svc.publish(P, ok.id, "production");
+  const gone = await propose(w, w.owner, [{ op: "deleteNode", nodeId: "route:/about" }]);
+  assert.deepEqual(
+    [gone.status, gone.findings.map((f) => [f.code, f.nodeId])],
+    ["invalid", [["seo.canonical", "home"]]],
+    "removing the page another names as canonical is refused, naming that page",
+  );
+});
+
 await test("theme tokens (M3-1): an unreadable or malformed theme is refused; a valid one is rung 2 and waits for approval", async () => {
   const w = await world();
   const unreadable = await propose(w, w.owner, [{ op: "setField", nodeId: "theme", path: ["tokens", "color", "text"], value: "#d4d4d4" }]);

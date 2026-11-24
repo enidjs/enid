@@ -20,6 +20,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
   createRegistry,
+  SiteSeo,
   type DraftStore,
   type BlobStore,
   type NewRecord,
@@ -101,6 +102,11 @@ export interface EnidAppOptions {
    * the submission. Pass the job id on as an idempotency key. See Forms in the docs.
    */
   deliveries?: Readonly<Record<string, { collections: readonly string[]; deliver: DeliveryHandler }>>;
+  /**
+   * Site-wide SEO (M3-7): siteName, titleTemplate ("%s | Acme"), defaultDescription, logo, image,
+   * and organization (Organization or LocalBusiness). Pages add their own under "seo". See SEO in the docs.
+   */
+  seo?: SiteSeo;
 }
 
 const JOB_KIND = /^[a-z][a-z0-9._-]{0,63}$/;
@@ -193,6 +199,11 @@ const WELCOME: Record<Id, { type: "page" | "route"; data: JsonObject }> = {
 export function createEnidApp(options: EnidAppOptions = {}) {
   const projectId = options.projectId ?? "site";
   const production = env().NODE_ENV === "production";
+  const seo = options.seo === undefined ? undefined : SiteSeo.safeParse(options.seo);
+  if (seo && !seo.success) {
+    const i = seo.error.issues[0];
+    throw new Error(`createEnidApp seo.${i?.path.join(".") || "(seo)"}: ${i?.message ?? "not valid"}`);
+  }
   const conventions = options.conventions;
   const registry = createRegistry([...PRIMITIVES, ...(conventions?.components ?? [])]);
   const actions = conventions?.actions ?? [];
@@ -338,6 +349,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const site = createEnidSite({
     projectId,
     storage: readyStorage,
+    baseUrl: resource,
+    ...(seo?.success ? { seo: seo.data } : {}),
     registry,
     provides,
     policy: options.policy ?? { imageHosts: [] },

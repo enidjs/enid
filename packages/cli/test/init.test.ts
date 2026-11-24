@@ -102,11 +102,17 @@ try {
       "app/%5Fenid/[...path]/route.ts",
       "app/.well-known/oauth-protected-resource/[...path]/route.ts",
       "app/[...slug]/page.tsx",
+      "app/robots.ts",
+      "app/sitemap.ts",
       "components/",
       "enid.gen.ts",
       "enid/site.ts",
     ]);
     assert.ok(!(await exists(join(root, "app/[[...slug]]"))), "the app's own home page keeps /: Enid's pages take the other paths");
+    assert.equal(
+      await readFile(join(root, "app/sitemap.ts"), "utf8"),
+      'import { enid } from "../enid/site";\n\nexport default enid.sitemap;\n',
+    );
     assert.ok(
       report.skipped.some((s) => s.file === "proxy.ts" && /Content-Security-Policy/.test(s.why)),
       "no proxy unless asked for",
@@ -128,6 +134,15 @@ try {
     assert.match(await readFile(join(root, "enid/site.ts"), "utf8"), /import \{ conventions \} from "\.\.\/enid\.gen";/);
     assert.match(await readFile(join(root, "app/[...slug]/page.tsx"), "utf8"), /from "\.\.\/\.\.\/enid\/site"/);
     assert.match(await readFile(join(root, "app/%5Fenid/[...path]/route.ts"), "utf8"), /export const POST = enid\.POST;/);
+  });
+
+  await test("an app with its own sitemap or robots keeps it; Enid's is not added", async () => {
+    const root = await existingApp({ "app/sitemap.xml": "<urlset/>\n" });
+    const report = await init(root);
+    assert.ok(!report.created.includes("app/sitemap.ts"));
+    assert.ok(report.created.includes("app/robots.ts"));
+    assert.match(report.skipped.find((s) => s.file === "app/sitemap.xml")?.why ?? "", /its own sitemap/);
+    assert.equal(await readFile(join(root, "app/sitemap.xml"), "utf8"), "<urlset/>\n");
   });
 
   await test("running init again changes nothing; existing files are never overwritten", async () => {

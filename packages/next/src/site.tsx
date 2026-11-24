@@ -48,7 +48,7 @@
  * cached with those tags, and warms the configured paths after the response.
  */
 import { cache, createElement, Fragment, type ReactNode } from "react";
-import { cookies, draftMode } from "next/headers";
+import { cookies, draftMode, headers } from "next/headers";
 import { notFound, permanentRedirect, redirect } from "next/navigation";
 import { after, connection } from "next/server";
 import { revalidateTag } from "next/cache";
@@ -71,6 +71,12 @@ import {
   FACT_COMPONENT,
   buildFacts,
   REDIRECT_PREFIX,
+  imageHostReason,
+  inSitemap,
+  jsonLdText,
+  pageMetadata,
+  structuredData,
+  type SiteSeo,
   AssetData,
   IMAGE_TYPES,
   MAX_BLOB_BYTES,
@@ -163,6 +169,10 @@ export interface EnidSiteConfig {
   blobs?: BlobStore;
   /** Other origins whose pages may call the mutation routes from a browser. Default: this site only. */
   allowedOrigins?: readonly string[];
+  /** Site-wide SEO settings (M3-7): site name, title template, logo, organization. */
+  seo?: SiteSeo;
+  /** The site's public origin for canonical URLs and the sitemap, e.g. https://example.com. Default: the request's origin. */
+  baseUrl?: string;
   /**
    * Operator tokens (BUILD_PLAN M2-4): minted at /_enid/api/tokens by signed-in users, accepted as
    * "Authorization: Bearer" on the operator API and required by the operator MCP endpoint. Its
@@ -360,8 +370,21 @@ export function createEnidSite(config: EnidSiteConfig) {
         .filter((s) => !SLOT_ORDER.includes(s))
         .sort(),
     ];
+    // Structured data (M3-7): built by Enid from typed fields, escaped so it cannot end its block.
+    const nonce = (await headers()).get("x-nonce") ?? undefined;
+    const ld = structuredData(
+      config.seo,
+      page.page,
+      { baseUrl: await baseUrl(), path: page.path, crumbs: await crumbsFor(page.version, page.path) },
+      allowedImage,
+    );
     return (
       <>
+        {ld.map((item, i) => (
+          <script key={`ld${i}`} type="application/ld+json" nonce={nonce}>
+            {jsonLdText(item)}
+          </script>
+        ))}
         {/* The theme and the primitives' styles, from this site (style-src 'self'); React hoists it into <head>. */}
         <link rel="stylesheet" href={`${route("theme.css")}?v=${encodeURIComponent(page.version)}`} precedence="enid" />
         {names.map((name) => (
@@ -371,15 +394,80 @@ export function createEnidSite(config: EnidSiteConfig) {
     );
   }
 
+  /** The site's public origin: configured, else this request's. Never a trailing slash. */
+  async function baseUrl(): Promise<string> {
+    if (config.baseUrl) return config.baseUrl.replace(/\/+$/, "");
+    const h = await headers();
+    const host = h.get("host") ?? "localhost";
+    const proto = h.get("x-forwarded-proto") === "https" || !/^(localhost|127\.0\.0\.1)(:|$)/.test(host) ? "https" : "http";
+    return `${proto}://${host}`;
+  }
+  /** An image may be shared when it is on this site or on one of its image hosts. */
+  const allowedImage = (url: string) => imageHostReason(url, config.policy.imageHosts) === null;
+
   async function generateMetadata({ params }: { params: Promise<{ slug?: string[] }> }) {
     const page = await load((await params).slug);
     if (!page) return {};
+    const meta = pageMetadata(config.seo, page.page, { baseUrl: await baseUrl(), path: page.path }, allowedImage);
+    // In preview, or a page that asks for it (a thin combination page, M3-5): not indexed.
+    const noindex = page.preview || meta.noindex;
     return {
-      ...(page.page.title ? { title: page.page.title } : {}),
-      ...(page.page.description ? { description: page.page.description } : {}),
-      // In preview, or a page that asks for it (a thin combination page, M3-5).
-      ...(page.preview || page.page.noindex === true ? { robots: { index: false, follow: !page.preview } } : {}),
+      ...(meta.title ? { title: { absolute: meta.title } } : {}),
+      ...(meta.description ? { description: meta.description } : {}),
+      alternates: { canonical: meta.canonical },
+      openGraph: {
+        type: "website",
+        url: meta.canonical,
+        ...(meta.title ? { title: meta.title } : {}),
+        ...(meta.description ? { description: meta.description } : {}),
+        ...(meta.siteName ? { siteName: meta.siteName } : {}),
+        ...(meta.image ? { images: [{ url: meta.image.url, ...(meta.image.alt ? { alt: meta.image.alt } : {}) }] } : {}),
+      },
+      twitter: { card: meta.image ? "summary_large_image" : "summary" },
+      ...(noindex ? { robots: { index: false, follow: !page.preview } } : {}),
     };
+  }
+
+  /** The pages above a path, from the home page down, that resolve in the version: the breadcrumbs. */
+  async function crumbsFor(version: string, path: string): Promise<{ path: string; title: string }[]> {
+    if (path === "/") return [];
+    const storage = await getStorage();
+    const parts = path.split("/").filter(Boolean);
+    const out: { path: string; title: string }[] = [];
+    for (const prefix of ["/", ...parts.slice(0, -1).map((_, i) => `/${parts.slice(0, i + 1).join("/")}`)]) {
+      const p = await resolveInVersion(storage, config.projectId, version, prefix);
+      if (p) out.push({ path: prefix, title: p.page.title ?? prefix });
+    }
+    return out;
+  }
+
+  /**
+   * sitemap.xml (M3-7): every published page that is indexed and canonical to itself. Mount it as
+   * app/sitemap.ts: export default enid.sitemap. Redirects and noindex pages are left out.
+   */
+  async function sitemap(): Promise<{ url: string }[]> {
+    await connection();
+    const storage = await getStorage();
+    const version = await storage.getPublishedVersion(config.projectId, env);
+    if (!version) return [];
+    const origin = await baseUrl();
+    const nodes = await storage.listNodes(config.projectId, version, ["route", "page"]);
+    const pages = new Map(nodes.filter((n) => n.type === "page").map((n) => [n.id, n.data as Record<string, unknown>]));
+    const out: { url: string }[] = [];
+    for (const r of nodes) {
+      if (r.type !== "route" || !r.id.startsWith("route:")) continue;
+      const path = r.id.slice("route:".length);
+      const page = pages.get(String((r.data as { page?: unknown }).page));
+      if (page && inSitemap(page, path)) out.push({ url: `${origin}${path}` });
+      if (out.length >= 50_000) break;
+    }
+    return out.sort((a, b) => (a.url < b.url ? -1 : 1));
+  }
+
+  /** robots.txt (M3-7): everything but /_enid/, and where the sitemap is. Mount as app/robots.ts: export default enid.robots. */
+  async function robots() {
+    const origin = await baseUrl();
+    return { rules: [{ userAgent: "*", allow: "/", disallow: ["/_enid/"] }], sitemap: `${origin}/sitemap.xml` };
   }
 
   const json = (status: number, body: unknown) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -975,5 +1063,5 @@ export function createEnidSite(config: EnidSiteConfig) {
     );
   }
 
-  return { Page, generateMetadata, GET, POST, purge, protectedResource };
+  return { Page, generateMetadata, sitemap, robots, GET, POST, purge, protectedResource };
 }

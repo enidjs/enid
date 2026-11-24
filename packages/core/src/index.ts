@@ -15,3 +15,4 @@ export * from "./tools";
 export * from "./facts";
 export * from "./redirects";
 export * from "./assets";
+export * from "./seo";

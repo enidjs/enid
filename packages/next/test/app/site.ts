@@ -460,6 +460,20 @@ function seed(): MemoryStore {
       "route:/rates": route("rates"),
       loan: loanPage,
       "route:/loan": route("loan"),
+      // SEO (M3-7): a service page with its own metadata and structured data, a hostile name included.
+      roofing: {
+        type: "page",
+        data: {
+          title: "Roofing",
+          description: "Roof repair in Austin.",
+          seo: {
+            title: "Roof repair",
+            structured: { type: "service", name: "Roof </script><script>alert(1)</script>", areaServed: ["Austin, TX"] },
+          },
+          slots: { main: [box("roof-text", "text@1", { text: "Roofs" })] },
+        } as JsonObject,
+      },
+      "route:/services/roofing": route("roofing"),
       ...xssPages(),
     }),
     changeSetId: null,
@@ -576,6 +590,11 @@ const hostProvides = { actions: ACTIONS.map((a) => a.id), agents: provides.agent
 
 export const site = createEnidSite({
   projectId: PROJECT,
+  seo: {
+    siteName: "Enid Test",
+    titleTemplate: "%s | Enid Test",
+    organization: { type: "LocalBusiness", name: "Enid Test Roofing", telephone: "+1 512 555 0100" },
+  },
   storage: store,
   registry,
   provides: hostProvides,

@@ -61,6 +61,8 @@ import {
   AssetData,
   assetFindings,
   ASSET_PATH,
+  seoFindings,
+  seoOf,
   type BlobStore,
   type VersionHistory,
   treeRefs,
@@ -365,6 +367,35 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     // stored; pages and composites link only to the version's assets.
     const assetProblems = await checkAssets(projectId, base, named, graph, result.graph);
     if (assetProblems.length) return { ok: false, findings: assetProblems.slice(0, 50), types };
+    // SEO (M3-7): seo settings are valid, and a canonical names a page of the version.
+    const seoPages = named.filter((id) => {
+      const n = result.graph.get(id);
+      return n?.type === "page" && (n.data as { seo?: unknown }).seo !== undefined;
+    });
+    const goneRoutes = named.filter((id) => graph.get(id)?.type === "route" && result.graph.get(id)?.type !== "route");
+    if (seoPages.length || goneRoutes.length) {
+      const paths = new Set(
+        (await storage.listNodes(projectId, base, ["route"])).map((n) => n.id).filter((id) => !goneRoutes.includes(id)),
+      );
+      for (const id of named) if (result.graph.get(id)?.type === "route") paths.add(id);
+      const routePaths = new Set([...paths].filter((id) => id.startsWith("route:")).map((id) => id.slice("route:".length)));
+      const seoProblems = seoPages.flatMap((id) => seoFindings(id, result.graph.get(id)?.data as Record<string, unknown>, routePaths));
+      const gonePaths = new Set(goneRoutes.map((id) => id.slice("route:".length)));
+      if (gonePaths.size)
+        for (const pg of await storage.listNodes(projectId, base, ["page"])) {
+          if (named.includes(pg.id)) continue;
+          const c = seoOf(pg.data as Record<string, unknown>).canonical;
+          if (c && gonePaths.has(c))
+            seoProblems.push({
+              level: "error",
+              step: "structural",
+              code: "seo.canonical",
+              nodeId: pg.id,
+              message: `Page "${pg.id}" names ${c} as its canonical page, which this change removes. Point its seo.canonical elsewhere in the same change.`,
+            });
+        }
+      if (seoProblems.length) return { ok: false, findings: seoProblems.slice(0, 50), types };
+    }
     // Facts and the content policy (M3-5; SPEC §5.3 step 3).
     const factCheck = await checkFacts(projectId, base, named, graph, result.graph);
     if (factCheck.errors.length) return { ok: false, findings: factCheck.errors.slice(0, 50), types };

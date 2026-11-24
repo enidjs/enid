@@ -12,6 +12,7 @@
  *   app/%5Fenid/[...path]/route.ts                  the /_enid handlers (API, preview, MCP)
  *   app/.well-known/oauth-protected-resource/...    MCP authorization metadata
  *   app/[[...slug]]/page.tsx                        Enid's pages (app/[...slug] when app/page.* exists)
+ *   app/sitemap.ts, app/robots.ts                   the sitemap and robots.txt (unless the app has its own)
  *   components/ actions/ agents/  and enid.gen.ts   the file conventions (enid generate)
  *   AGENTS.md                                       Enid's managed section for coding agents (only
  *                                                   between its markers; created if missing)
@@ -124,6 +125,19 @@ export const GET = enid.protectedResource;
   );
 
   const entries = await readdir(appDir);
+  // The sitemap and robots.txt (M3-7), unless the app already has its own, in any form.
+  for (const [name, handler] of [
+    ["sitemap", "sitemap"],
+    ["robots", "robots"],
+  ] as const) {
+    const own = entries.find((e) => e.startsWith(`${name}.`));
+    if (own) {
+      report.skipped.push({ file: rel(join(appDir, own)), why: `the app has its own ${name}; Enid's (enid.${handler}) was not added` });
+      continue;
+    }
+    const file = join(appDir, `${name}.ts`);
+    await create(file, `import { enid } from "${importFrom(file, siteModule)}";\n\nexport default enid.${handler};\n`);
+  }
   const catchAll = entries.find((e) => /^\[\[?\.\.\./.test(e));
   if (catchAll) {
     report.skipped.push({

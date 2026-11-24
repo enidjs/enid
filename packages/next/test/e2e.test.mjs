@@ -51,7 +51,7 @@ try {
     html,
     /<section class="enid-box"><h1 class="enid-text">Welcome to Enid<\/h1><img src="https:\/\/cdn\.example\.com\/hero\.jpg" alt="Hero"/,
   );
-  assert.match(html, /<title>Home<\/title>/);
+  assert.match(html, /<title>Home \| Enid Test<\/title>/);
   assert.match(html, /<meta name="description" content="The Enid test site"\/>/);
   assert.match(html, /<span class="enid-badge">Built from components\/<\/span>/, "a component from components/ renders");
   ok("the catch-all page renders the published version's page tree and metadata, including a component from components/");
@@ -159,6 +159,35 @@ try {
   assert.equal((await postForm({ kind: "quote" }, { "content-type": "application/json" })).status, 415);
   assert.equal((await postForm({ kind: "quote" }, {}, "form%3Anope")).status, 404);
   ok("forms: a two-step form posts without JavaScript, branches, keeps a draft by cookie, asks for consent, and refuses cross-site posts");
+
+  /* M3-7: metadata, canonical URLs, structured data, the sitemap, and robots.txt. */
+  const roof = await (await get("/services/roofing")).text();
+  assert.match(roof, /<title>Roof repair \| Enid Test<\/title>/, "the title through the site's template");
+  assert.match(roof, new RegExp(`<link rel="canonical" href="${base}/services/roofing"/>`));
+  assert.match(roof, /<meta property="og:title" content="Roof repair \| Enid Test"\/>/);
+  assert.match(roof, /<meta property="og:site_name" content="Enid Test"\/>/);
+  assert.match(roof, /<meta name="description" content="Roof repair in Austin\."\/>/);
+  const blocks = [...roof.matchAll(/<script type="application\/ld\+json" nonce="[^"]+">([^<]*)<\/script>/g)].map((m) => JSON.parse(m[1]));
+  assert.deepEqual(
+    blocks.map((b) => b["@type"]),
+    ["WebSite", "LocalBusiness", "WebPage", "BreadcrumbList", "Service"],
+    "every block carries the nonce and parses",
+  );
+  assert.equal(blocks[4].name, "Roof </script><script>alert(1)</script>", "the hostile name is kept as data");
+  assert.doesNotMatch(roof, /<script>alert\(1\)/, "and never becomes markup");
+  assert.deepEqual(
+    blocks[3].itemListElement.map((i) => i.name),
+    ["Home", "Roof repair"],
+    "breadcrumbs from the pages above that exist",
+  );
+  const sitemap = await (await get("/sitemap.xml")).text();
+  assert.match(sitemap, new RegExp(`<loc>${base}/services/roofing</loc>`));
+  assert.match(sitemap, new RegExp(`<loc>${base}/</loc>`));
+  assert.doesNotMatch(sitemap, /\/rates<|\/old-loan<|_enid/, "no noindex pages, redirects, or handlers");
+  const robotsTxt = await (await get("/robots.txt")).text();
+  assert.match(robotsTxt, /Disallow: \/_enid\//);
+  assert.match(robotsTxt, new RegExp(`Sitemap: ${base}/sitemap.xml`));
+  ok("M3-7: titles through the template, canonical and Open Graph tags, escaped JSON-LD with the nonce, the sitemap, and robots.txt");
 
   /* M3-6 (T-31): an upload is re-made and stored, and served only once a published version has its asset node. */
   const sameSite = (who) => ({ "x-test-user": who, origin: base, "sec-fetch-site": "same-origin", "x-enid-csrf": "1" });
