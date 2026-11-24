@@ -52,15 +52,14 @@ npx enid budget
 
 - `meter.charge(usd)` refuses and throws `BudgetStoppedError`. Nothing is charged.
 - Time and bytes that were already used are still recorded in the ledger, because they happened. If a budget refuses them, the run is stopped. The overshoot is at most that one entry.
-- A stopped run stays stopped:
-  - its `signal` is aborted;
-  - every later `charge` throws;
-  - every outbound request is refused with `EgressError` code `budget_stopped`.
-- **What it is recorded as:**
-  - a task run: `budget_stopped`;
-  - a delivery attempt: a failed attempt, retried later with the usual backoff, so the lead is not lost;
-  - an agent run: `status: "budget_stopped"`.
+- A stopped run stays stopped: its `signal` is aborted, every later `charge` throws, and every outbound request is refused with `EgressError` code `budget_stopped`.
 - Every refusal says which budget is spent, and the command that raises it.
+
+| Run | Recorded as |
+|---|---|
+| A scheduled task run | `budget_stopped` |
+| A delivery attempt | A failed attempt, retried later with the usual backoff, so the lead is not lost |
+| An agent run | `status: "budget_stopped"` |
 
 ## Estimates and approval
 

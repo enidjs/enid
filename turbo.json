@@ -11,6 +11,10 @@
     "test:pg": {
       "cache": false,
       "passThroughEnv": ["DATABASE_URL", "PG_BIN"]
+    },
+    "docs-site#test": {
+      "dependsOn": ["^typecheck"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/next/docs/**"]
     }
   }
 }
