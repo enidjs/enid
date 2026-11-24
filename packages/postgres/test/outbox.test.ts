@@ -84,8 +84,13 @@ try {
     timeoutMs: 1500,
   });
   assert.equal((await next.runDue(project, { limit: 20 })).sent, 0, "the killed worker's claims hold until the lease runs out");
-  await new Promise((r) => setTimeout(r, 2200));
-  assert.equal((await next.runDue(project, { limit: 20 })).sent, 8, "then another worker takes every unfinished job");
+  // Wait for the killed worker's lease (6 s) to run out, by asking, not by a fixed sleep.
+  let taken = 0;
+  for (const until = Date.now() + 20_000; taken === 0 && Date.now() < until;) {
+    await new Promise((r) => setTimeout(r, 250));
+    taken = (await next.runDue(project, { limit: 20 })).sent;
+  }
+  assert.equal(taken, 8, "then another worker takes every unfinished job, all at once");
 
   assert.deepEqual(await statuses(), [{ status: "sent", n: 10 }], "every job delivered");
   assert.equal(

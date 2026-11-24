@@ -24,7 +24,9 @@ const receive = async (d: { idempotencyKey: string }) => {
     await new Promise(() => undefined); // never returns: the test kills this process here
   }
 };
-await outboxWorker({ outbox: store, records: store, handlers: { notify: receive, crm: receive }, leaseMs: 2000, timeoutMs: 1500 }).runDue(
+// The lease covers a whole delivery with 2 s to spare, so a slow machine (a fresh process, a first
+// connection) cannot make the worker skip the third job as stale before it stops there.
+await outboxWorker({ outbox: store, records: store, handlers: { notify: receive, crm: receive }, leaseMs: 6000, timeoutMs: 4000 }).runDue(
   project,
   { limit: 10 },
 );
