@@ -120,12 +120,17 @@ await test("A3.5: a worker stopped mid-delivery loses no lead and duplicates non
   // Worker 1 delivers two jobs, then stops in the middle of the third: it never hears back.
   let n = 0;
   let release: () => void = () => undefined;
+  // Resolved when the worker reaches the third delivery, so the test waits for that point, not for a clock.
+  let reachedStop: () => void = () => undefined;
+  const atStop = new Promise<void>((r) => (reachedStop = r));
   const stopped = w
     .worker({
       notify: async (d) => {
         if (++n === 2) {
           arrived.push(d.idempotencyKey); // the receiver got it, but the worker never hears back
-          await new Promise<void>((r) => (release = r));
+          const held = new Promise<void>((r) => (release = r));
+          reachedStop();
+          await held;
           return;
         }
         await receive(d);
@@ -133,7 +138,7 @@ await test("A3.5: a worker stopped mid-delivery loses no lead and duplicates non
       crm: receive,
     })
     .runDue(P, { limit: 10 });
-  await new Promise((r) => setTimeout(r, 10));
+  await atStop;
   assert.equal(w.store.outbox.filter((j) => j.status === "sent").length, 2, "two delivered before the stop");
 
   // Worker 2 starts while worker 1's lease holds: nothing is due. Once the lease runs out, it
