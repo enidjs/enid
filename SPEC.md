@@ -1,6 +1,6 @@
 # Enid — Build Specification
 
-**Version 2.1 · November 21, 2026 · Status: ready to build**
+**Version 2.2 · November 23, 2026 · Status: ready to build**
 
 This is the single source of truth for what is being built. It replaces plan versions 1.0–1.4 and build specification 2.0, which used the working name AgentWeb. It states decisions, not history. The words **must**, **must not**, and **may** are requirements.
 
@@ -32,6 +32,8 @@ Three properties follow from that one choice:
 **AI-native** means both directions: agents can *build* on the framework correctly (typed contracts, machine-readable diagnostics, bundled docs), and agents can *operate* a deployed app safely (typed, permissioned, versioned actions).
 
 **AI-native, not AI-dependent.** Conventional code serves visitors and runs routine work. A model is called only for judgment, synthesis, or creation, under a hard budget. A model-provider outage must not affect a public site.
+
+**Self-operating software.** Enid's line is "the open-source framework for self-operating software": every application describes itself (its graph, actions, contracts, tests, metrics, and history), so people and agents can observe it, change it safely, and keep it working, within permissions, budgets, and tests. §19 states what that adds to the framework and where each part is built.
 
 **Enid Cloud** is the hosted operation of the framework, as a hosting platform is to Next.js. Everything Cloud does goes through the framework's public APIs.
 
@@ -549,6 +551,10 @@ The reference application and first hosted product. Built only on public APIs.
 | D14 | Open source under Apache-2.0, pending legal review. Public `0.x` at the end of M2 |
 | D15 | First vertical: lead-generation service businesses. The starter is a marketing site |
 | D16 | Security work is part of each milestone's exit criteria, not a later phase |
+| D17 | The self-operation features (§19) are built under the Enid name, in the milestones that already cover each one; M3 is finished first, and nothing is built ahead of its milestone |
+| D18 | Autonomy defaults stay as in §9: a new site starts at L1 and earns more per change class. The owner-facing presets Conservative, Balanced, and Advanced are L1, L2, and L3 |
+| D19 | Agents repair what is data through change sets. For application code they open a pull request with a failing regression test and the fix; deploying code stays a human step (rung 7), and rung 6 modules wait for M8 |
+| D20 | The application graph in PostgreSQL is the digital twin. No separate graph database; observed runtime relationships supplement the declared graph and never override it |
 
 ### Open
 
@@ -560,3 +566,86 @@ The reference application and first hosted product. Built only on public APIs.
 | O4 | Hosting target for the hosted starter | M5 |
 | O5 | Isolate runtime for rung 6, hosted and self-hosted | M8 |
 | O6 | Legal review: license, privacy terms, data processing agreement | Before M5 (design partners) |
+| O7 | Durable workflow engine for Cloud's queue executor (Temporal or equivalent) versus the built-in runner | M7 |
+| O8 | Which browser and UI agent standards to adopt directly (WebMCP, AG-UI, A2UI) versus wrap in adapters | M6 |
+| O9 | Trace format for agent and model spans (OpenTelemetry GenAI conventions) and where traces are kept | M4 |
+| O10 | The benchmark a developer would choose Enid on: publish time, runtime overhead, agent cost per site, repair success rate | M5 |
+
+---
+
+## 19. Self-Operation
+
+An Enid application can be observed, changed, and kept working by people and agents through the same typed contracts. Ordinary traffic never needs a model (§1). This section lists the parts, what exists, and where the rest is built (BUILD_PLAN task ids). It merges the self-operation addendum of November 23, 2026 (`docs/proposals/2026-11-23-self-operation.md`) under decisions D17–D20.
+
+### 19.1 The application twin
+
+The versioned graph (§4) is the twin: pages, routes, redirects, components, collections, forms, calculators, facts, assets, theme, policy, agents, and links, with every version and change set.
+
+- **Impact analysis.** Before a change, `analyzeChange` lists what it affects: renaming or retiring a collection field reaches its forms, the pages that place them, actions that read the collection, and delivery jobs; a component change reaches every composite and page that uses it. Dependencies the twin cannot see (custom code reading a field by a computed name) are reported as risks, not ignored. Today the publish pipeline already refuses the known cases (expand-only collections, forms, assets, calculators, facts, canonicals, composites); M4-12 makes the analysis a query any agent or person can run before proposing.
+- **Observed relationships.** Traces (§16) add which actions, endpoints, and pages call which, as evidence beside the declared graph (D20). M4-12.
+
+### 19.2 Capabilities and contracts
+
+`defineAction` (§8) is the capability registry: one typed declaration serves forms, HTTP, MCP, agents, and scheduled steps, with one policy check and one audit entry. It grows a contract:
+
+- An output schema, checked on every call; contract tests generated from the schemas; and service objectives (p95 latency, error rate) with the action. M3-11.
+- Telemetry per action: calls, latency, errors, cost. M3-11 records it; the weekly report shows it (M3-12).
+- Maintenance settings: whether the API Monitor probes it and what an agent may do when it regresses (`propose` only, or graph-level repair). Declaring them proves nothing about generated behavior; tests and monitors do. M4-13.
+
+### 19.3 Self-maintaining actions and endpoints
+
+A regression is found by deterministic monitoring (the API Monitor, M3-11; the post-publish watch, M4-6), not by a model. Only then does an agent look:
+
+1. It reads the traces and the change history around the regression (tier 1–2 first, a model only for a novel diagnosis).
+2. It writes a failing regression test that reproduces the problem on synthetic or sanitized fixtures, never by replaying real transactions.
+3. It proposes the fix: a change set for what is data (configuration, cache settings, a calculator, a redirect), or a pull request with the test for code (D19).
+4. The fix passes the validation ladder, is published or merged under policy, and is watched; a regression rolls it back.
+
+Consequential semantics (money, consent, personal data) are never changed by an automatic repair. M4-13, with M4-6 and M4-14.
+
+### 19.4 Workflows
+
+The workflow compiler (§10) turns a request that recurs into a typed workflow built from existing actions and the expression language: intent → workflow spec → static validation → tests on fixtures → approval → schedule → telemetry → escalation on exceptions. Scheduled runs use no model; an unusual failure escalates. Workflows are graph data (rung 4) and use only typed primitives; generated code is never run in the host (rule 13). M6, on the executors of M3-8.
+
+### 19.5 Agents as a managed operating system
+
+Agents (§10) are definitions, state, and permissions, woken by schedules and events: installs, triggers, capabilities, budgets, concurrency, checkpoints, approvals, and run history exist or are planned for M3-8, M3-10, and M4. The twin adds an agent's working memory as typed records, and event subscriptions (a published change, a failed probe, a new lead) as triggers. M4-15.
+
+### 19.6 Self-healing
+
+Known faults have deterministic remedies: retries with backoff (the outbox), circuit breakers on outbound calls (M3-9), kill switches and freeze, post-publish watch and automatic rollback (M4-6), and a library of tested repair playbooks for recurring incidents (M5-9). A model is asked only about a novel fault. Rollback restores versions, not the outside world: actions with external effects declare their own compensation or are marked irreversible.
+
+### 19.7 Evolution history
+
+Every change set already records who, what, the intent, the classification, findings, decisions, and the version. M4-6 adds the evidence that prompted it (an incident, a probe, a metric), the tests that covered it, its cost, its measured outcome, and whether it was kept or reverted, so a failed attempt is not repeated. The weekly report shows them (M3-12).
+
+### 19.8 Interfaces for agents and people
+
+- **Agent-aware components.** A component declares, besides its props, the operations an agent may perform on it (edit content, reorder, start an experiment), checked as part of validation. M6.
+- **Agent-accessible apps.** MCP, A2A, and the ask endpoint (§11). Browser-agent interfaces such as WebMCP are evaluated against O8. Discovery never implies authorization. M3-13, M4-11, M6.
+- **Generative UI that persists.** A generated view is a composite (rung 5) or a page: validated, versioned, and edited by the visual editor and by agents through the same representation. M6.
+
+### 19.9 Testing
+
+Contract tests, permission (authorization matrix) tests, visual regression, accessibility, calculator test vectors, synthetic form submissions, and evals exist or are planned (M3, M4-7). Agents add a regression test for each detected failure (M4-14). Replay uses synthetic or sanitized fixtures only.
+
+### 19.10 Data
+
+Collections only expand; destructive steps are delayed and approved (T-34). Query telemetry and index suggestions arrive with Cloud (M7). Agents never receive raw production SQL.
+
+### 19.11 Extensions and marketplace
+
+Signed, versioned packages with permission manifests (components, actions, workflows, agents) run in isolates with network allowlists, scoped secrets, and resource limits (M8). WebAssembly components are evaluated for narrow portable workloads (O5). The marketplace waits for its gate (M9).
+
+### 19.12 Cost-aware execution
+
+The cheapest reliable path runs each operation (§10 cost tiers): pages are rendered or cached, forms and APIs are typed functions, audits are scripts or compiled workflows, classification is rules first, and only complex diagnosis or creation calls an advanced model, in a bounded task. The ledger records tokens, runtime, storage, egress, and outside fees; budgets are hard; a task that may cost more than a set amount shows its estimate first (M3-10).
+
+### 19.13 The managed platform
+
+For owners who configure nothing: automatic setup from a description (a site with pages, forms, lead capture, analytics, and its agents), one-click agent teams with safe defaults, autonomy presets (D18), a time machine over editions that separates reversible state from outside effects, scheduled operations without prompts, a business goal engine for bounded experiments, bring-your-own model keys where practical, and plans with included usage and hard overage limits. M7 and M9 (BUILD_PLAN §8).
+
+### 19.14 Exit tests
+
+- **P0 (M4, A4.8):** an outside authorized agent inspects an application, proposes and publishes a page change, and investigates a seeded API regression to a proposed fix, all with recorded costs and versions.
+- **Launch demonstration (M5, A5.5):** create a site from a description; repair a seeded regression in a test environment; an SEO fix applied on schedule with no prompt and its cost reported; a package from another developer that reaches only the capabilities it was granted. Every mutation is policy-checked and logged, ordinary requests make no model call, the budget is visible, and a rollback is shown.

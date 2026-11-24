@@ -1,8 +1,10 @@
 # Enid — Build Plan
 
-**Version 2.1 · November 21, 2026**
+**Version 2.2 · November 23, 2026**
 
 How to build what `SPEC.md` describes, in order, with a test for every claim. Threat ids (T-xx) refer to `SECURITY-MODEL.md`.
+
+Version 2.2 merges the self-operation addendum (SPEC §19, decisions D17–D20) into the milestones that already cover each part: new work is in M3-9 to M3-12, M4-6, M4-12 to M4-15, M5-9, and the M6–M9 rows. The order is unchanged: M3 is finished first.
 
 ---
 
@@ -141,10 +143,10 @@ A real marketing site runs on the framework, watches itself at zero routine mode
 | M3-6 | Uploads (sniffing, caps, re-encoding); redirects with a same-site rule |
 | M3-7 | SEO basics: metadata, canonical URLs, structured data, sitemap |
 | M3-8 | Executors: `inline` and `tick`; `enid worker` |
-| M3-9 | Secret broker; egress guard with the private-range blocklist and pinned resolution |
-| M3-10 | Budgets and the cost ledger with hard stops |
-| M3-11 | API Monitor (synthetic form and calculator tests, endpoint probes) and the deterministic SEO scanner |
-| M3-12 | Weekly report |
+| M3-9 | Secret broker; egress guard with the private-range blocklist and pinned resolution; circuit breakers on outbound calls (SPEC §19.6) |
+| M3-10 | Budgets and the cost ledger with hard stops; tokens, runtime, storage, egress, and outside fees per run; a cost estimate shown before a task that may exceed a set amount (SPEC §19.12) |
+| M3-11 | API Monitor (synthetic form and calculator tests, endpoint probes) and the deterministic SEO scanner. Action contracts (SPEC §19.2): output schemas checked on every call, service objectives (p95 latency, error rate), per-action telemetry (calls, latency, errors, cost), and contract tests generated from the schemas |
+| M3-12 | Weekly report, with per-action telemetry against objectives and the outcome of each change |
 | M3-13 | Front door, read tier: `llms.txt`, Markdown pages, agent card, ARD catalog, deterministic ask endpoint, public MCP, visit recording |
 | M3-14 | The marketing starter: about 15 components as composites where possible; the reference site |
 
@@ -175,12 +177,16 @@ Agents change the site through the same pipeline as people, and two apps work to
 | M4-3 | Site Manager agent; SEO Manager proposals for selected fixes |
 | M4-4 | Validation ladder steps 2–4: quality checks, policy checks, model review for content |
 | M4-5 | Approvals page and daily digest |
-| M4-6 | Post-publish watch, automatic rollback, autonomy promotion and demotion |
+| M4-6 | Post-publish watch, automatic rollback, autonomy promotion and demotion. Evolution history (SPEC §19.7): each change set records its evidence, covering tests, cost, measured outcome, and whether it was kept or reverted |
 | M4-7 | `enid eval`, golden task suites, and the injection corpus (at least 100 cases) |
 | M4-8 | App identity keys, key rotation, RFC 9421 signing and verification |
 | M4-9 | Link handshake, approval on both sides, revoke; organization ring |
 | M4-10 | Typed exchange with the first shared schemas (lead, availability); consent attachment for personal data |
 | M4-11 | A2A endpoint for the identified tier |
+| M4-12 | Impact analysis (SPEC §19.1): `analyzeChange` over the graph, as an operator API route, an MCP tool, and a CLI command; observed call relationships from traces beside the declared ones; unknown dependencies reported as risks |
+| M4-13 | API Maintenance agent (SPEC §19.3): from a regression the API Monitor or the watch reports, read traces and history, write a failing regression test on synthetic fixtures, and propose the fix as a change set (data) or a pull request (code, D19). Maintenance settings on actions say what it may do |
+| M4-14 | Regression tests from failures (SPEC §19.9): each detected failure adds a test to the site's suite, run on every later change |
+| M4-15 | Agent event subscriptions and working memory as typed records (SPEC §19.5) |
 
 **Acceptance**
 
@@ -191,6 +197,8 @@ Agents change the site through the same pipeline as people, and two apps work to
 - A4.5 Repeat cross-app calls use zero model tokens.
 - A4.6 Forged, wrong-key, expired, replayed, out-of-scope, and transitive requests are all refused and audited.
 - A4.7 Personal data is refused on a link without the `personal` class or without a consent record.
+- A4.8 An outside authorized agent inspects an application, proposes and publishes a page change, and investigates a seeded API regression to a proposed fix with a failing test, all with recorded costs and versions.
+- A4.9 Impact analysis of a seeded field rename lists every affected form, page, action, and delivery job, and flags one dependency it cannot see as a risk.
 
 **Security gate:** T-08, T-09, T-17 (watch), T-20, T-21, T-22, T-23.
 
@@ -210,6 +218,7 @@ Real sites, real leads, and the evidence for the week-12 decision.
 | M5-6 | Legal review: license, privacy terms, data processing agreement (open item O6) |
 | M5-7 | Onboard three developer or agency partners and three to five owner sites |
 | M5-8 | Weekly margin review from the cost ledger |
+| M5-9 | Repair playbooks for recurring incidents (SPEC §19.6); the launch demonstration (SPEC §19.14) and the published benchmark (O10) |
 
 **Acceptance**
 
@@ -217,6 +226,7 @@ Real sites, real leads, and the evidence for the week-12 decision.
 - A5.2 The incident drill covers freeze, rollback, key rotation, and owner notification.
 - A5.3 No open critical or high finding from the review.
 - A5.4 Partners are live, and at least one cross-app link is in real use.
+- A5.5 The launch demonstration runs end to end: create from a description, repair a seeded regression in a test environment, a scheduled SEO fix with its cost reported, and a package from another developer limited to its granted capabilities. Every mutation is policy-checked and logged, ordinary requests make no model call, and a rollback is shown.
 
 **Security gate:** T-18 (alerts), T-27, T-28, T-35.
 
@@ -238,10 +248,10 @@ All five: continue to M6. Developer signal strong and owner signal weak: continu
 
 | Milestone | Scope | Gate |
 |---|---|---|
-| **M6 Studio and logic** | Visual editor (spike, then adopt behind own types); site import with URL parity and redirects; rung 4 declarative logic; Content and Conversion Managers; answer-engine citation monitoring | Five nontechnical testers, four launch unaided in under 60 minutes |
-| **M7 Cloud** | Control plane, queue executor, billing with plan-derived budgets, Network services (directory, identity verification, metering, reputation), fleet learning | Service levels met for 60 days; cost ledger reconciles to invoices within 5%; multi-tenant penetration test (T-28) |
-| **M8 Live code** | Rung 6: sandboxed build, isolate runtime behind `ModuleRuntime` (open item O5), capability-limited modules | External review of the isolate runtime (T-29) |
-| **M9 Marketplace** | Package registry, signed releases, publisher portal, payments | Start only with at least 100 paying sites and 10 unsolicited developer requests |
+| **M6 Studio and logic** | Visual editor (spike, then adopt behind own types); site import with URL parity and redirects; rung 4 declarative logic; Content and Conversion Managers; answer-engine citation monitoring. Workflow compiler (SPEC §19.4); agent edit contracts on components and persisted generated views (§19.8); browser and UI agent standards per O8; autonomy presets Conservative, Balanced, Advanced in Studio (D18) | Five nontechnical testers, four launch unaided in under 60 minutes |
+| **M7 Cloud** | Control plane, queue executor (O7), billing with plan-derived budgets, Network services (directory, identity verification, metering, reputation), fleet learning. Managed platform (SPEC §19.13): automatic setup from a description, one-click agent teams, the edition time machine, scheduled operations, bring-your-own model keys, included usage with hard overage limits; query telemetry and index suggestions (§19.10) | Service levels met for 60 days; cost ledger reconciles to invoices within 5%; multi-tenant penetration test (T-28) |
+| **M8 Live code** | Rung 6: sandboxed build, isolate runtime behind `ModuleRuntime` (open item O5), capability-limited modules; signed extension packages with permission manifests (SPEC §19.11) | External review of the isolate runtime (T-29) |
+| **M9 Marketplace** | Package registry, signed releases, publisher portal, payments; the business goal engine for bounded, evidence-based experiments (SPEC §19.13) | Start only with at least 100 paying sites and 10 unsolicited developer requests |
 
 ---
 
