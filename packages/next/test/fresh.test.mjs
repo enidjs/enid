@@ -131,9 +131,15 @@ try {
   assert.match(readFileSync(join(app, ".enid/dev-store.json"), "utf8"), /A headline written by an agent/, "the dev store saved it");
   ok("an agent proposes and publishes a change over MCP, and it is live (A2.1 rehearsal)");
 } finally {
-  server?.kill("SIGTERM");
-  await sleep(300);
-  rmSync(app, { recursive: true, force: true });
+  // Wait for next dev (and its workers) to exit before removing the app: a server still writing
+  // .next/ makes the removal fail with ENOTEMPTY. Retry the removal for stragglers.
+  if (server && server.exitCode === null && server.signalCode === null) {
+    const exited = new Promise((resolve) => server.once("exit", resolve));
+    server.kill("SIGTERM");
+    await Promise.race([exited, sleep(5000)]);
+    if (server.exitCode === null && server.signalCode === null) server.kill("SIGKILL");
+  }
+  rmSync(app, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
 
 console.log(`\n${passed} checks passed`);
