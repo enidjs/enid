@@ -1,0 +1,33 @@
+{
+  "name": "@enidjs/starter-marketing",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "The marketing starter: composite components as graph data and the seed content of a lead-generation site.",
+  "files": [
+    "src",
+    "!src/**/*.test.*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "test": "tsx --tsconfig tsconfig.test.json test/starter.test.ts",
+    "test:security": "tsx --tsconfig tsconfig.test.json test/starter.test.ts"
+  },
+  "dependencies": {
+    "@enidjs/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@enidjs/react": "workspace:*",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "react": "^19.3.1",
+    "react-dom": "19.3.1"
+  }
+}

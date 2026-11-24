@@ -48,7 +48,9 @@ const LEDGER = `${NAMES.dbSchema}.schema_migrations`;
 /** Advisory lock key: ('enid' as int4, 1). */
 const LOCK: readonly [number, number] = [0x656e6964, 1];
 
-export const DEFAULT_MIGRATIONS_DIR = new URL("../migrations/", import.meta.url);
+// Joined at run time, so a bundler does not take the folder for an asset of the page: an app bundles
+// this module (through connectAsApp) but never runs migrations from it; enid-postgres setup does.
+export const DEFAULT_MIGRATIONS_DIR = new URL(["..", "migrations", ""].join("/"), import.meta.url);
 
 /**
  * The ledger is migration-runner state, not tenant data, so it has no org_id.

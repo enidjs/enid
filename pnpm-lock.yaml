@@ -39,6 +39,55 @@ importers:
         specifier: 1.7.0
         version: 1.7.0(zod@4.6.7)
 
+  apps/example-marketing:
+    dependencies:
+      '@enidjs/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@enidjs/next':
+        specifier: workspace:*
+        version: link:../../packages/next
+      '@enidjs/postgres':
+        specifier: workspace:*
+        version: link:../../packages/postgres
+      '@enidjs/react':
+        specifier: workspace:*
+        version: link:../../packages/react
+      '@enidjs/server':
+        specifier: workspace:*
+        version: link:../../packages/server
+      '@enidjs/starter-marketing':
+        specifier: workspace:*
+        version: link:../../packages/starter-marketing
+      next:
+        specifier: ^16.4.5
+        version: 16.4.5(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.3.1
+        version: 19.3.1(react@19.3.1)
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@enidjs/cli':
+        specifier: workspace:*
+        version: link:../../packages/cli
+      '@types/node':
+        specifier: ^24.19.2
+        version: 24.19.2
+      '@types/react':
+        specifier: ^19.3.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: ^19.3.0
+        version: 19.3.0(@types/react@19.3.0)
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   packages/cli:
     dependencies:
       '@enidjs/core':
@@ -79,6 +128,9 @@ importers:
         specifier: workspace:*
         version: link:../server
     devDependencies:
+      '@enidjs/starter-marketing':
+        specifier: workspace:*
+        version: link:../starter-marketing
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
@@ -109,6 +161,9 @@ importers:
       pg:
         specifier: ^8.23.1
         version: 8.23.1
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
     devDependencies:
       '@electric-sql/pglite':
         specifier: ^0.3.0
@@ -157,6 +212,28 @@ importers:
       sharp:
         specifier: ^0.35.5
         version: 0.35.5(@types/node@24.19.2)
+
+  packages/starter-marketing:
+    dependencies:
+      '@enidjs/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@enidjs/react':
+        specifier: workspace:*
+        version: link:../react
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: 19.3.0
+        version: 19.3.0(@types/react@19.3.0)
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
 
 packages:
 

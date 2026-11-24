@@ -24,7 +24,7 @@ const NODE_BUILTINS = ["fs", "path", "os", "crypto", "http", "https", "net", "ch
 const DB_DRIVERS = String.raw`^(pg|pg-[^/]+|postgres|kysely|drizzle-orm|mysql2?|better-sqlite3|@vercel/postgres)(/.*)?$|^@(electric-sql|neondatabase|prisma)/`;
 
 export default tseslint.config(
-  { ignores: ["**/node_modules/**", "**/dist/**", "**/.turbo/**"] },
+  { ignores: ["**/node_modules/**", "**/dist/**", "**/.turbo/**", "**/.next/**"] },
   js.configs.recommended,
   ...tseslint.configs.strict,
   {

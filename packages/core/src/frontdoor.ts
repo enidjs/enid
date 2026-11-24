@@ -14,6 +14,7 @@
  */
 import type { FactData } from "./facts";
 import type { RichTextDoc } from "./richtext";
+import { bindProps } from "./composites";
 
 type Node = { id: string; type: string; data: unknown };
 type Inst = { id?: string; component?: string; props?: Record<string, unknown>; slots?: Record<string, Inst[]> };
@@ -64,16 +65,35 @@ function richBlocks(blocks: unknown, prefix = ""): string[] {
 }
 
 export interface MarkdownContext {
-  /** Approved facts by node id; others are left out. */
+  /** Approved facts by key (fact@1 names a fact by key); others are left out. */
   facts: ReadonlyMap<string, FactData>;
   /** Titles of forms and calculators, by node id, to name them. */
   titles: ReadonlyMap<string, string>;
+  /** The version's composites by ref ("marketing.price@1"), read as their trees (M3-14). */
+  composites?: ReadonlyMap<string, { root: Inst[]; defaults: Record<string, unknown> }>;
+}
+
+/** A composite instance as its tree: bindings filled (defaults first), outlets replaced by the instance's children. */
+function expandComposite(inst: Inst, c: { root: Inst[]; defaults: Record<string, unknown> }): Inst[] {
+  const values = { ...c.defaults, ...(inst.props ?? {}) };
+  const map = (list: readonly Inst[]): Inst[] =>
+    list.flatMap((node) => {
+      if (node.component === "outlet@1") return inst.slots?.[String(node.props?.slot ?? "")] ?? [];
+      const slots = node.slots ? Object.fromEntries(Object.entries(node.slots).map(([k, v]) => [k, map(v ?? [])])) : undefined;
+      return [{ ...node, props: bindProps(node.props ?? {}, values), ...(slots ? { slots } : {}) }];
+    });
+  return map(c.root);
 }
 
 const STRING_PROPS = ["text", "label", "title", "heading", "body", "description", "caption"];
 
 function instanceLines(inst: Inst, ctx: MarkdownContext, out: string[], depth = 0): void {
   if (depth > 64 || !inst || typeof inst !== "object") return;
+  const composite = inst.component ? ctx.composites?.get(inst.component) : undefined;
+  if (composite) {
+    for (const child of expandComposite(inst, composite)) instanceLines(child, ctx, out, depth + 1);
+    return;
+  }
   const name = (inst.component ?? "").split("@")[0] ?? "";
   const p = inst.props ?? {};
   const str = (k: string) => (typeof p[k] === "string" ? (p[k] as string).trim() : "");
@@ -122,13 +142,20 @@ export interface PageForAgents {
 }
 
 /** A page as Markdown: its title, its description, then its content in order. */
+/** Slots that hold the site's chrome rather than a page's own content. */
+const CHROME_SLOTS = new Set(["header", "footer"]);
+
 export function pageMarkdown(path: string, data: Record<string, unknown>, ctx: MarkdownContext): PageForAgents {
   const seo = (data.seo ?? {}) as { title?: string; description?: string };
   const title = (seo.title ?? (typeof data.title === "string" ? data.title : "") ?? "").trim() || path;
   const description = (seo.description ?? (typeof data.description === "string" ? data.description : "")).trim();
   const lines: string[] = [];
   const slots = (data.slots ?? {}) as Record<string, Inst[]>;
-  for (const children of Object.values(slots)) for (const child of children ?? []) instanceLines(child, ctx, lines);
+  // The header and footer are the site's chrome, the same on every page: a page's content is the rest.
+  for (const [slot, children] of Object.entries(slots)) {
+    if (CHROME_SLOTS.has(slot)) continue;
+    for (const child of children ?? []) instanceLines(child, ctx, lines);
+  }
   const body = lines.map((l) => l.trim()).filter(Boolean);
   const head = [`# ${inlineMd(title)}`, ...(description ? ["", inlineMd(description)] : [])];
   return { path, title, description, markdown: `${[...head, "", ...body.flatMap((l) => [l, ""])].join("\n").trimEnd()}\n` };
@@ -149,8 +176,19 @@ export function siteForAgents(nodes: readonly Node[]): PageForAgents[] {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const facts = new Map<string, FactData>();
   const titles = new Map<string, string>();
+  const composites = new Map<string, { root: Inst[]; defaults: Record<string, unknown> }>();
   for (const n of nodes) {
-    if (n.type === "fact" && (n.data as FactData).status === "approved") facts.set(n.id, n.data as FactData);
+    if (n.type === "component") {
+      const d = n.data as { name?: unknown; version?: unknown; props?: Record<string, { default?: unknown }>; slots?: { root?: Inst[] } };
+      if (typeof d.name === "string" && typeof d.version === "number" && Array.isArray(d.slots?.root))
+        composites.set(`${d.name}@${d.version}`, {
+          root: d.slots.root,
+          defaults: Object.fromEntries(
+            Object.entries(d.props ?? {}).flatMap(([k, spec]) => (spec?.default === undefined ? [] : [[k, spec.default]])),
+          ),
+        });
+    }
+    if (n.type === "fact" && (n.data as FactData).status === "approved") facts.set((n.data as FactData).key, n.data as FactData);
     if ((n.type === "form" || n.type === "tool") && typeof (n.data as { title?: unknown }).title === "string")
       titles.set(n.id, (n.data as { title: string }).title);
   }
@@ -160,7 +198,7 @@ export function siteForAgents(nodes: readonly Node[]): PageForAgents[] {
     if (!page || page.type !== "page") continue;
     const data = page.data as Record<string, unknown>;
     if (data.noindex === true) continue;
-    out.push(pageMarkdown(r.id.slice("route:".length) || "/", data, { facts, titles }));
+    out.push(pageMarkdown(r.id.slice("route:".length) || "/", data, { facts, titles, composites }));
   }
   return out;
 }
@@ -177,7 +215,13 @@ const STOP = new Set(
 
 /** Lowercase words with stop words dropped and common endings trimmed. */
 export function terms(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+  // A Markdown link or image counts by its text, not its address.
+  return (
+    text
+      .replace(/\]\([^)\s]*\)/g, "] ")
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu) ?? []
+  )
     .filter((w) => !STOP.has(w))
     .map((w) => (w.length > 4 ? w.replace(/(ings|ing|ies|ied|es|ed|ly|s)$/, (m) => (m === "ies" || m === "ied" ? "y" : "")) : w));
 }

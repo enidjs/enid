@@ -15,7 +15,7 @@ It is on by default. `createEnidApp({ frontDoor: false })` turns it off.
 | `/_enid/ask` | Ask a question: `GET ?q=<question>` or `POST {"question": "..."}`, 1 to 500 characters. |
 | `/_enid/mcp/public` | The public MCP endpoint gains an `ask` tool. See [MCP](mcp.md). |
 
-**Which pages.** Every page reachable at a route, except pages marked `noindex` and preview versions. Facts appear only when approved, with their source. Forms and calculators are named, not filled in. See [Facts](facts.md).
+**Which pages.** Every page reachable at a route, except pages marked `noindex` and preview versions. Composite components are read as visitors see them: their trees with the props filled in and the page's children in their slots. Facts appear only when approved, with their source. Forms and calculators are named, not filled in. See [Facts](facts.md).
 
 **Markdown pages for search engines.** Each HTML page links its Markdown version with `<link rel="alternate" type="text/markdown">`. A Markdown page is sent with `X-Robots-Tag: noindex` and a `Link` header naming the HTML page as canonical, so search engines index the HTML page only.
 

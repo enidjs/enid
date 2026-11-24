@@ -36,3 +36,4 @@ export {
 } from "./audit";
 export { postgresAdapter, CommitRefusedError, StorageError, type PostgresStorageAdapter } from "./adapter";
 export { RecordStorageError } from "./records";
+export { provisionDatabase, ProvisionError, type ProvisionOptions, type ProvisionResult } from "./provision";

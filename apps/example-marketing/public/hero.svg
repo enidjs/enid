@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640" role="img" aria-label="A water heater">
+  <rect width="960" height="640" fill="#e0f2fe"/>
+  <rect x="380" y="120" width="200" height="380" rx="40" fill="#0369a1"/>
+  <rect x="420" y="170" width="120" height="40" rx="10" fill="#bae6fd"/>
+  <rect x="455" y="500" width="50" height="60" fill="#075985"/>
+  <path d="M300 560h360" stroke="#075985" stroke-width="16" stroke-linecap="round"/>
+</svg>

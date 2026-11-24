@@ -42,6 +42,7 @@ import {
   type GraphScanner,
   type Id,
   type JsonObject,
+  NodeType,
   type PolicyContextProvider,
   type ProjectControl,
   type StorageAdapter,
@@ -122,8 +123,14 @@ export interface EnidAppOptions {
    * same list to enidProxy, which opens frame-src to exactly those players. Default none.
    */
   embeds?: readonly EmbedProvider[];
+  /**
+   * The first content of a new project (M3-14), published in place of the welcome page as one change
+   * set, e.g. starterGraph() from @enidjs/starter-marketing. A graph that does not validate stops
+   * the app with its findings.
+   */
+  initialGraph?: () => Record<Id, { type: NodeType; data: JsonObject }>;
   env?: Environment;
-  /** On a project with nothing published yet, publish a welcome page at "/". Default true. */
+  /** On a project with nothing published yet, publish a welcome page at "/" (or initialGraph). Default true. */
   seed?: boolean;
   /** Where the dev store is saved. Default .enid/dev-store.json under the working directory. */
   devStoreFile?: string;
@@ -381,17 +388,40 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     await setupOnce(s, () => setup(s));
   });
   async function setup(s: AppStorage): Promise<void> {
-    if (await s.getPublishedVersion(projectId, "production")) return;
-    const b = (s as Bootstrappable).bootstrap;
-    if (!b) throw new Error(`Project ${projectId} has no published version. Bootstrap it first (the Postgres adapter's bootstrap).`);
-    await b.call(s, projectId);
+    const live = await s.getPublishedVersion(projectId, "production");
+    if (live) {
+      // With an initialGraph, a site whose live version is still the empty first one (a seed that was
+      // refused, or a start that stopped before publishing) is seeded now. A site with content never is.
+      if (!options.initialGraph || options.seed === false) return;
+      if ((await s.listNodes(projectId, live, NodeType.options)).length) return;
+    } else {
+      const b = (s as Bootstrappable).bootstrap;
+      if (!b) throw new Error(`Project ${projectId} has no published version. Bootstrap it first (the Postgres adapter's bootstrap).`);
+      await b.call(s, projectId);
+    }
     if (options.seed === false) return;
-    const ops = Object.entries(WELCOME).map(([nodeId, n]) => ({ op: "createNode" as const, nodeId, type: n.type, data: n.data }));
-    const proposed = await changeSets.propose({ projectId, intent: "Welcome page", ops }, SYSTEM);
+    const initial = options.initialGraph?.();
+    const ops = Object.entries(initial ?? WELCOME).map(([nodeId, n]) => ({
+      op: "createNode" as const,
+      nodeId,
+      type: n.type,
+      data: n.data,
+    }));
+    const proposed = await changeSets.propose({ projectId, intent: initial ? "The site's first content" : "Welcome page", ops }, SYSTEM);
+    if (initial && proposed.status !== "approved")
+      throw new Error(
+        `createEnidApp initialGraph does not validate (${proposed.status}). ${proposed.findings
+          .filter((f) => f.level !== "warning")
+          .map((f) => f.message)
+          .join(" ")} Fix the graph, then start the app again.`,
+      );
     if (proposed.status === "approved") await changeSets.publish(projectId, proposed.id, "production");
   }
   // Pages and handlers read through this one, so the first request waits for the setup above.
-  const readyStorage = lazy(ready.then(() => raw));
+  const readyRaw = ready.then(() => raw);
+  // A failed setup reaches every caller through readyStorage; this copy alone must not crash the process.
+  readyRaw.catch(() => undefined);
+  const readyStorage = lazy(readyRaw);
 
   // Forms (M3-2, M3-3): records, their delivery jobs, and drafts go to the storage when it
   // stores them (the dev store and the Postgres adapter do). Otherwise drafts stay in this

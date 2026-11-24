@@ -16,6 +16,7 @@ import {
   pathOfMarkdown,
   redactQuestion,
   siteForAgents,
+  terms,
 } from "./frontdoor";
 
 let passed = 0;
@@ -57,7 +58,7 @@ const NODES = [
       text(
         "Burst pipe or overflowing toilet? Our emergency line answers around the clock and a plumber can be at your door within 90 minutes.",
       ),
-      { id: "f1", component: "fact@1", props: { fact: "fact:license" } },
+      { id: "f1", component: "fact@1", props: { fact: "license" } },
       { id: "b1", component: "button@1", props: { label: "Get a quote", href: "/contact" } },
     ),
   },
@@ -257,6 +258,110 @@ test("llms.txt, the agent card, and the AI catalog point at the Markdown pages, 
     ["ask", "action.site.hours"],
   );
   assert.equal(aiCatalog(site).agents[0]?.card, `${BASE}/.well-known/agent-card.json`);
+});
+
+test("composites are read as visitors see them: bindings filled (with defaults), outlets filled with the page's children", () => {
+  const nodes = [
+    route("/prices", "prices"),
+    {
+      id: "component:price",
+      type: "component",
+      data: {
+        name: "site.price",
+        version: 1,
+        props: {
+          name: { type: "text", max: 60 },
+          price: { type: "text", max: 20 },
+          period: { type: "text", max: 20, default: "per visit" },
+        },
+        accepts: ["items"],
+        slots: {
+          root: [
+            { id: "n", component: "text@1", props: { text: { $prop: "name" }, as: "h2" } },
+            { id: "p", component: "text@1", props: { text: { $prop: "price" } } },
+            { id: "q", component: "text@1", props: { text: { $prop: "period" } } },
+            { id: "o", component: "outlet@1", props: { slot: "items" } },
+          ],
+        },
+      },
+    },
+    {
+      id: "prices",
+      type: "page",
+      data: page("Prices", "What it costs.", {
+        id: "c",
+        component: "site.price@1",
+        props: { name: "Call-out", price: "$89" },
+        slots: { items: [text("Covers the first 30 minutes of work.")] },
+      }),
+    },
+  ];
+  const md = siteForAgents(nodes)[0]?.markdown ?? "";
+  assert.match(md, /## Call-out\n\n\$89\n\nper visit\n\nCovers the first 30 minutes of work\./);
+  const a = ask(buildAskIndex(passagesOf(siteForAgents(nodes), nodes)), "How much is the call-out?", BASE);
+  assert.equal(a.answered, true, JSON.stringify(a));
+  assert.match(a.answer, /\$89/);
+});
+
+test("a composite inside a composite expands too, and an outlet with no children adds nothing", () => {
+  const nodes = [
+    route("/", "home"),
+    {
+      id: "component:inner",
+      type: "component",
+      data: {
+        name: "site.inner",
+        version: 1,
+        props: { t: { type: "text", max: 40 } },
+        slots: { root: [{ id: "i", component: "text@1", props: { text: { $prop: "t" } } }] },
+      },
+    },
+    {
+      id: "component:outer",
+      type: "component",
+      data: {
+        name: "site.outer",
+        version: 1,
+        props: { t: { type: "text", max: 40 } },
+        accepts: ["items"],
+        slots: {
+          root: [
+            { id: "o", component: "site.inner@1", props: { t: { $prop: "t" } } },
+            { id: "s", component: "outlet@1", props: { slot: "items" } },
+          ],
+        },
+      },
+    },
+    {
+      id: "home",
+      type: "page",
+      data: { title: "Home", slots: { main: [{ id: "x", component: "site.outer@1", props: { t: "Nested words" } }] } },
+    },
+  ];
+  const md = siteForAgents(nodes)[0]?.markdown ?? "";
+  assert.match(md, /\n\nNested words\n$/);
+});
+
+test("the site's chrome is not a page's content: header and footer slots are left out, and link targets are not words", () => {
+  const nodes = [
+    route("/", "home"),
+    {
+      id: "home",
+      type: "page",
+      data: {
+        title: "Home",
+        slots: {
+          header: [{ id: "nav", component: "link@1", props: { href: "/services/water-heaters", text: "Services" } }],
+          main: [text("We fix leaks.")],
+          footer: [text("100 River Road")],
+        },
+      },
+    },
+  ];
+  const md = siteForAgents(nodes)[0]?.markdown ?? "";
+  assert.match(md, /We fix leaks\./);
+  assert.ok(!md.includes("Services") && !md.includes("River Road"), md);
+  assert.deepEqual(terms("[Services](/services/water-heaters) and ![a pipe](/pipe.png) leak"), ["servic", "pipe", "leak"]);
 });
 
 test("questions are stored redacted: no email address, phone number, or long number; at most 200 characters", () => {

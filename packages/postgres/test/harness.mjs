@@ -153,3 +153,30 @@ async function openEphemeralCluster() {
     cleanup: async () => stop(),
   });
 }
+
+/**
+ * A connection URL for another login on the same database as adminConfig, from either kind of
+ * config: { connectionString } (DATABASE_URL in CI) or discrete fields (the private cluster, whose
+ * Unix socket directory goes in ?host=). user and password are encoded; password may be omitted.
+ */
+export function loginUrl(adminConfig, user, password) {
+  if (adminConfig.connectionString) {
+    const u = new URL(adminConfig.connectionString);
+    u.username = encodeURIComponent(user);
+    u.password = password ? encodeURIComponent(password) : "";
+    return u.toString();
+  }
+  const socket = typeof adminConfig.host === "string" && adminConfig.host.startsWith("/");
+  const auth = `${encodeURIComponent(user)}${password ? `:${encodeURIComponent(password)}` : ""}`;
+  const u = new URL(
+    `postgres://${auth}@${socket ? "localhost" : (adminConfig.host ?? "localhost")}:${adminConfig.port ?? 5432}/${adminConfig.database}`,
+  );
+  if (socket) u.searchParams.set("host", adminConfig.host);
+  return u.toString();
+}
+
+/** The admin's own URL, from either kind of config. */
+export function adminUrl(adminConfig) {
+  if (adminConfig.connectionString) return adminConfig.connectionString;
+  return loginUrl(adminConfig, adminConfig.user, adminConfig.password);
+}

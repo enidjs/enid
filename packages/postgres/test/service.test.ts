@@ -106,7 +106,10 @@ try {
   assert.deepEqual([await statusOf(a.id), await statusOf(b.id), await statusOf(c.id)], ["published", "published", "conflict"]);
   ok("A1.3: a different instance rebases and publishes; the same instance conflicts; statuses are stored");
 
-  const data = await propose([{ op: "createNode", nodeId: "leads", type: "collection", data: { name: "leads", fields: { name: { type: "text", label: "Name" } } } }], editor);
+  const data = await propose(
+    [{ op: "createNode", nodeId: "leads", type: "collection", data: { name: "leads", fields: { name: { type: "text", label: "Name" } } } }],
+    editor,
+  );
   assert.equal(data.status, "awaiting_approval");
   await svc.approve(P, data.id, owner);
   const decided = await first<{ decided_by: string; decided: boolean }>(

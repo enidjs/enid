@@ -111,6 +111,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:pg
+      # The reference marketing site in production on this PostgreSQL: setup, build, start, and its flows (M3-14).
+      - if: matrix.pg == '17'
+        run: pnpm --filter example-marketing test:e2e
+        env:
+          ENID_TEST_DB: postgres
 
   # T-26: fail on any known vulnerability of moderate severity or higher, in any dependency.
   audit:

@@ -194,6 +194,39 @@ export async function connectAsApp(config: ConnectionConfig): Promise<Storage> {
   };
 }
 
+/** One admin transaction, for setting a database up (provision.ts): never the app's connection. */
+export interface AdminTx {
+  query<R extends Row = Row>(sql: string, params?: readonly unknown[]): Promise<{ rows: R[]; rowCount: number }>;
+  /** Quotes a role name for DDL, which takes no parameters. */
+  identifier(name: string): string;
+  /** Quotes a value for DDL, such as a password, which takes no parameters. */
+  literal(value: string): string;
+}
+
+/** Runs fn in one transaction on the admin (migration) login, committing only if it returns. */
+export async function withAdmin<T>(config: ConnectionConfig, fn: (tx: AdminTx) => Promise<T>): Promise<T> {
+  const client = new pg.Client(poolConfig(config));
+  await client.connect();
+  try {
+    await client.query("begin");
+    const result = await fn({
+      query: async <R extends Row = Row>(sql: string, params?: readonly unknown[]) => {
+        const r = await client.query<R>(sql, params ? [...params] : undefined);
+        return { rows: r.rows, rowCount: r.rowCount ?? 0 };
+      },
+      identifier: (name) => client.escapeIdentifier(name),
+      literal: (value) => client.escapeLiteral(value),
+    });
+    await client.query("commit");
+    return result;
+  } catch (e) {
+    await client.query("rollback").catch(() => undefined);
+    throw e;
+  } finally {
+    await client.end();
+  }
+}
+
 /** Applies pending migrations. Connect as the migration role (the schema owner), never as enid_app. */
 export async function migrateDatabase(
   config: ConnectionConfig,

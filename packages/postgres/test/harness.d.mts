@@ -22,3 +22,7 @@ export interface PostgresTestDb extends TestDbBase {
 export type TestDb = PgliteTestDb | PostgresTestDb;
 
 export function openTestDb(): Promise<TestDb>;
+/** A connection URL for another login on the test database, in either harness mode. */
+export function loginUrl(adminConfig: pg.ClientConfig, user: string, password?: string): string;
+/** The admin's own connection URL, in either harness mode. */
+export function adminUrl(adminConfig: pg.ClientConfig): string;

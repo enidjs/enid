@@ -40,7 +40,7 @@ import {
 import type { Environment } from "./changesets";
 import type { McpTool } from "./mcp";
 
-const TYPES: readonly NodeType[] = ["route", "page", "fact", "form", "tool"];
+const TYPES: readonly NodeType[] = ["route", "page", "fact", "form", "tool", "component"];
 const MAX_QUESTION = 500;
 const CACHED_VERSIONS = 4;
 
