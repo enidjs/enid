@@ -20,3 +20,4 @@ export * from "./executor";
 export * from "./egress";
 export * from "./meter";
 export * from "./budgets";
+export * from "./monitor";

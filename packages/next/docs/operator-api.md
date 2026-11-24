@@ -33,6 +33,9 @@ Bodies are JSON with exactly the listed keys; unknown keys are rejected. Errors 
 | `GET /_enid/api/runs` | `?status=waiting_approval\|approved\|running\|succeeded\|failed\|cancelled\|budget_stopped`, `?limit=` | `{runs: [{id, task, slot, status, estimateUsd, costUsd, decidedBy, startedAt, finishedAt, error}]}` (`analytics.read`) |
 | `POST /_enid/api/runs/<id>/approve` | `{}` | `{decided: true}`; 409 unless the run is waiting for approval; owner or admin with step-up |
 | `POST /_enid/api/runs/<id>/cancel` | `{}` | `{decided: true}`; 409 unless the run is waiting for approval |
+| `GET /_enid/api/checks` | `?source=monitor\|seo`, `?limit=` | `{runs: [{id, source, at, version, passed, failed, results: [{kind, target, ok, problems, ms}]}]}` (`analytics.read`). See [Monitoring](monitor.md) |
+| `POST /_enid/api/checks/run` | `{}` | `{runs}`: the API Monitor and the SEO scanner, run now (`data.write`, audited) |
+| `GET /_enid/api/actions/metrics` | `?hours=` (default 24) | `{hours, actions: [{action, calls, errors, errorRate, p95Ms, costUsd}]}` (`analytics.read`) |
 
 Other routes under `/_enid`:
 

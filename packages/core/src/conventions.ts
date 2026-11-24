@@ -14,6 +14,7 @@
  * (granting it capabilities) is an owner's decision, made later in a signed-in session.
  */
 import { z } from "zod";
+import { actionContractProblems } from "./action-contracts";
 import { AgentManifest, type ActionDef, type ComponentDef } from "./contracts";
 
 const AGENT = Symbol.for("enid.agent");
@@ -96,7 +97,11 @@ export function loadConventions(sources: readonly ConventionSource[]): Conventio
     } else if (kind === "actions") {
       const defs = values.filter(isActionDef);
       if (!defs.length) problems.push(`${file} exports no action. Export defineAction({ id, description, input, requires, run }).`);
-      for (const d of defs) if (claim("actions", d.id, file, "action")) out.actions.push(d);
+      for (const d of defs) {
+        const contract = actionContractProblems(d);
+        if (contract.length) problems.push(...contract.map((p) => `${file}: ${p}`));
+        else if (claim("actions", d.id, file, "action")) out.actions.push(d);
+      }
     } else {
       const defs = values.filter(isAgentDef);
       const folder = /agents\/([^/]+)\/agent\.[cm]?[jt]sx?$/.exec(file.replace(/\\/g, "/"))?.[1];

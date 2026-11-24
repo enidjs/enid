@@ -38,6 +38,8 @@ const lookup = defineAction({
   input: z.object({}),
   requires: "graph.read",
   expose: "anonymous",
+  output: z.object({ open: z.string() }).strict(),
+  objectives: { p95Ms: 200, errorRate: 0.01 },
   run: () => ({ open: "9-5" }),
 });
 

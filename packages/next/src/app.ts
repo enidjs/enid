@@ -22,6 +22,8 @@ import {
   SiteSeo,
   pricesProblems,
   type BudgetStore,
+  type ActionMetricsStore,
+  type MonitorStore,
   type CostLedger,
   type Prices,
   type DraftStore,
@@ -68,6 +70,9 @@ import {
   type SecretDeclaration,
   budgetService,
   type Meter,
+  apiMonitor,
+  monitorService,
+  seoScanner,
   unavailableRecords,
   type KeyProvider,
   actionRunner,
@@ -84,6 +89,7 @@ import {
 } from "@enidjs/server";
 import { nodeResolve, nodeTransport } from "./egress";
 import { snapshotFile } from "./dev-file";
+import { pageProbe } from "./probe";
 import { createEnidSite } from "./site";
 
 /** Storage that serves every part of the app: the Postgres adapter and the dev store both do. */
@@ -239,6 +245,11 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const projectId = options.projectId ?? "site";
   const production = env().NODE_ENV === "production";
   const schedules = options.schedules ?? {};
+  const reserved = Object.keys(schedules).filter((name) => name.startsWith("enid."));
+  if (reserved.length)
+    throw new Error(
+      `createEnidApp schedules: ${reserved.join(", ")} use the enid. prefix, which is the framework's own (enid.monitor, enid.seo). Rename them.`,
+    );
   const scheduleIssues = scheduleProblems(schedules);
   if (scheduleIssues.length) throw new Error(`createEnidApp schedules: ${scheduleIssues.join(" ")}`);
   const allow = options.egress?.allow ?? [];
@@ -460,11 +471,43 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     decideTaskRun: async (project, runId, decision, userId) => (await taskRunsOf()).decideTaskRun(project, runId, decision, userId),
     startApprovedRuns: async (project, task) => (await taskRunsOf()).startApprovedRuns(project, task),
   };
+  // The API Monitor and the SEO scanner (M3-11): deterministic, zero tokens, on built-in schedules.
+  const metricsOf = async (): Promise<ActionMetricsStore & MonitorStore> => {
+    const s = (await raw) as Partial<ActionMetricsStore & MonitorStore>;
+    if (typeof s.recordActionCall !== "function" || typeof s.saveMonitorRun !== "function")
+      throw new Error("This storage keeps no telemetry or monitor runs. Use the Postgres adapter or the dev store.");
+    return s as ActionMetricsStore & MonitorStore;
+  };
+  const metrics: ActionMetricsStore = {
+    recordActionCall: async (project, action, at, call) => (await metricsOf()).recordActionCall(project, action, at, call),
+    actionMetrics: async (project, hours) => (await metricsOf()).actionMetrics(project, hours),
+  };
+  const monitorRuns: MonitorStore = {
+    saveMonitorRun: async (project, run) => (await metricsOf()).saveMonitorRun(project, run),
+    listMonitorRuns: async (project, limit, source) => (await metricsOf()).listMonitorRuns(project, limit, source),
+  };
+  const forms = formService({ storage: readyStorage, records, drafts, control: readyStorage, keys, jobsFor });
+  const monitor = apiMonitor({
+    projectId,
+    storage: readyStorage,
+    registry,
+    provides,
+    forms,
+    actions,
+    metrics,
+    pages: pageProbe(registry, options.policy ?? { imageHosts: [] }),
+    runs: monitorRuns,
+  });
+  const seoScan = seoScanner({ projectId, storage: readyStorage, runs: monitorRuns });
   const work = makeExecutor({
     projectId,
     runs: taskRuns,
     outbox: worker,
-    tasks: schedules,
+    tasks: {
+      ...schedules,
+      "enid.monitor": { cron: "*/15 * * * *", timeoutMs: 120_000, run: async () => void (await monitor.run()) },
+      "enid.seo": { cron: "0 6 * * *", timeoutMs: 120_000, run: async () => void (await seoScan.run()) },
+    },
     fetch: appFetch,
     redact: secrets.redact,
     budgets,
@@ -516,12 +559,13 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     uploads: uploadService({ blobs, policy, control: readyStorage, audit, budgets, ledger, prices }),
     blobs,
     graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
-    forms: formService({ storage: readyStorage, records, drafts, control: readyStorage, keys, jobsFor }),
+    forms,
     deliver: () => worker.runDue(projectId),
     records: recordsService({ records, outbox, keys, policy, audit }),
     budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
+    monitor: monitorService({ monitor, seo: seoScan, runs: monitorRuns, metrics, policy, audit }),
     actions: {
-      runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit }),
+      runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit, metrics }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
     },
   });

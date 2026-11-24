@@ -454,6 +454,7 @@ try {
     ["/_enid/api/outbox/00000000-0000-4000-8000-000000000000/retry", {}],
     ["/_enid/api/budgets", { scope: "project", period: "month", limitUsd: 999 }],
     ["/_enid/api/runs/00000000-0000-4000-8000-000000000000/approve", {}],
+    ["/_enid/api/checks/run", {}],
     ["/_enid/api/uploads", {}],
     ["/_enid/not-a-route", {}],
   ];
@@ -553,6 +554,36 @@ try {
   assert.equal((await get("/_enid/api/versions", bearer(otherMint.token))).status, 401, "and the other way round");
   assert.equal((await get("/other-enid/api/versions", bearer(otherMint.token))).status, 200);
   ok("operator tokens: minted by a session within its grants, used as Bearer, refused when bad, from a URL, or on another project");
+
+  assert.equal((await get("/_enid/api/checks")).status, 401, "monitor runs need a session");
+  assert.equal((await operatorPost("/_enid/api/checks/run", {}, "viewer")).status, 403, "a viewer may not run the monitor");
+  const ran = await operatorPost("/_enid/api/checks/run", {}, "editor");
+  assert.equal(ran.status, 200, await ran.clone().text());
+  const { runs: ranRuns } = await ran.json();
+  assert.deepEqual(
+    ranRuns.map((r) => r.source),
+    ["monitor", "seo"],
+  );
+  const monitorRun = ranRuns[0];
+  assert.ok(monitorRun.passed > 0, "the monitor checked something");
+  assert.ok(
+    monitorRun.results.some((r) => r.kind === "contract" && r.target === "action:site.echo" && r.ok),
+    "the echo action's contract tests pass",
+  );
+  assert.ok(
+    monitorRun.results.some((r) => r.kind === "page" && r.target.startsWith("render:")),
+    "pages were rendered in process",
+  );
+  const monitorList = await (await get("/_enid/api/checks?source=monitor", { "x-test-user": "viewer" })).json();
+  assert.ok(monitorList.runs.length >= 1);
+  const metricsResponse = await get("/_enid/api/actions/metrics?hours=24", { "x-test-user": "viewer" });
+  assert.equal(metricsResponse.status, 200);
+  const metrics = await metricsResponse.json();
+  assert.ok(
+    metrics.actions.some((m) => m.action === "site.echo" && m.calls >= 1),
+    JSON.stringify(metrics),
+  );
+  ok("M3-11: the API Monitor and SEO scanner run over the operator API; action telemetry is recorded and read");
 
   const prm = await get("/.well-known/oauth-protected-resource/_enid/mcp");
   assert.equal(prm.status, 200);

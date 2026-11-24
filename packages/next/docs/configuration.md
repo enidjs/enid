@@ -28,7 +28,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `keys` | `ENID_RECORDS_KEY` and `ENID_RECORDS_OLD_KEYS` | The key that encrypts personal fields and form drafts. See [Forms](forms.md#encryption). |
 | `seo` | none | Site-wide SEO: `siteName`, `titleTemplate`, `defaultDescription`, `logo`, `image`, `organization`. See [SEO](seo.md). |
 | `deliveries` | none | Handlers that deliver each submission, by kind. See [Forms](forms.md#delivery). |
-| `schedules` | none | Tasks that run on a cron schedule, by name. See [Scheduled work](#scheduled-work). |
+| `schedules` | none | Tasks that run on a cron schedule, by name; names starting with `enid.` are the framework's own (the [API Monitor and SEO scanner](monitor.md)). See [Scheduled work](#scheduled-work). |
 | `inline` | on in development, off in production | Run due work in this process every 30 seconds. |
 | `egress` | none: every outbound request is refused | `{ allow: [...] }`, the hosts delivery handlers and scheduled tasks may call. See [Outbound requests](#outbound-requests). |
 | `prices` | every price 0 | `{ computeMsUsd, egressGbUsd, storageGbUsd }` in USD, for the cost ledger and budgets. See [Budgets](budgets.md). |

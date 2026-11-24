@@ -629,6 +629,46 @@ try {
   assert.ok(cancelled?.finishedAt, "a cancelled run is finished");
   await assert.rejects(store.listTaskRuns(pA, 5, "bogus" as never), /status is one of/);
   ok("runs that wait: approved or cancelled once, by this tenant, started by one tick, finished with their cost");
+
+  /* ---------- M3-11: per-action telemetry and monitor runs ---------- */
+  const callAt = new Date();
+  await Promise.all(
+    Array.from({ length: 20 }, (_, i) =>
+      store.recordActionCall(pA, "site.hours", callAt, { ms: i < 19 ? 8 : 400, ok: i !== 0, costUsd: 0.001 }),
+    ),
+  );
+  const [hourly] = await store.actionMetrics(pA, 1);
+  assert.deepEqual(
+    [hourly?.action, hourly?.calls, hourly?.errors, hourly?.buckets[0], hourly?.buckets[5], hourly?.costUsd],
+    ["site.hours", 20, 1, 19, 1, 0.02],
+    "twenty racing calls add up in one hourly row",
+  );
+  assert.deepEqual(await storeB.actionMetrics(pA, 1), [], "another tenant sees none");
+  const shrink = (sql: string) =>
+    assert.rejects(
+      storage.withTenant(A, (tx) => tx.query(sql)),
+      /only grow|permission denied/,
+    );
+  await shrink("update action_metrics set calls = 0");
+  await shrink("update action_metrics set buckets[1] = 0");
+  await shrink(["de", "lete from action_metrics"].join(""));
+  const monitorRun = {
+    id: "0b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a4b",
+    source: "monitor" as const,
+    at: new Date().toISOString(),
+    version: null,
+    passed: 3,
+    failed: 1,
+    results: [{ kind: "form" as const, target: "form:quote", ok: false, problems: ["Form quote: the project is frozen."], ms: 4 }],
+  };
+  await store.saveMonitorRun(pA, monitorRun);
+  await store.saveMonitorRun(pA, { ...monitorRun, id: "1b1c2d3e-4f50-4a61-8b72-9c8d7e6f5a4b", source: "seo", results: [] });
+  const [latestMonitor] = await store.listMonitorRuns(pA, 5, "monitor");
+  assert.deepEqual([latestMonitor?.failed, latestMonitor?.results[0]?.target], [1, "form:quote"]);
+  assert.equal((await store.listMonitorRuns(pA, 5)).length, 2);
+  assert.deepEqual(await storeB.listMonitorRuns(pA, 5), []);
+  await shrink("update monitor_runs set failed = 0");
+  ok("telemetry rows add up across racing calls and only grow; monitor runs are append-only; both per tenant");
 } finally {
   await storage.close();
 }

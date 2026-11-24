@@ -10,14 +10,18 @@
  *      the same input replays the stored result, with different input it is refused, and while
  *      the first call runs a second one is told to retry;
  *   4. the action runs, and its output is checked against its output schema;
- *   5. every decision is audited, with the input stored only as a SHA-256 hash.
+ *   5. every decision is audited, with the input stored only as a SHA-256 hash;
+ *   6. each call that ran is added to its action's telemetry (M3-11): time, and whether it failed
+ *      (threw, or broke its output schema). Refusals before the run are not counted as failures.
  *
  * An action that changes the app does it by proposing a change set; it gets no graph access here.
  */
 import { z } from "zod";
 import {
+  actionContractProblems,
   decide,
   type ActionDef,
+  type ActionMetricsStore,
   type ActorRef,
   type AuditEvent,
   type Classification,
@@ -87,6 +91,8 @@ export interface ActionRunnerDeps {
   idempotency: IdempotencyStore;
   audit: (event: AuditEvent) => Promise<void>;
   now?: () => Date;
+  /** Per-action telemetry (M3-11). A failure to record never fails the call. */
+  metrics?: ActionMetricsStore;
 }
 
 const ACTION_ID = /^[a-z0-9][a-z0-9.-]*$/;
@@ -121,6 +127,8 @@ export function actionRunner(deps: ActionRunnerDeps) {
     if (byId.has(a.id)) throw new Error(`Action "${a.id}" is defined twice. Give each action its own id.`);
     if (!(a.input instanceof z.ZodObject))
       throw new Error(`Action "${a.id}" must declare its input with z.object({...}), so unknown fields are rejected.`);
+    const contract = actionContractProblems(a);
+    if (contract.length) throw new Error(contract.join(" "));
     byId.set(a.id, a);
   }
   const now = deps.now ?? (() => new Date());
@@ -183,6 +191,9 @@ export function actionRunner(deps: ActionRunnerDeps) {
     }
 
     let result: ActionResult;
+    const started = Date.now();
+    const record = (ok: boolean) =>
+      deps.metrics?.recordActionCall(deps.projectId, actionId, now(), { ms: Date.now() - started, ok }).catch(() => undefined);
     try {
       const output = await action.run({
         input: parsed.data,
@@ -199,6 +210,7 @@ export function actionRunner(deps: ActionRunnerDeps) {
       result = { ok: true, output: checked.data, replayed: false };
     } catch (e) {
       if (!(e instanceof ActionError)) {
+        await record(false);
         // Unexpected: free the key so a retry can run, and never leak internals to the caller.
         await deps.idempotency.release(scope, idempotencyKey);
         await audit("allow", "error:internal");
@@ -206,6 +218,8 @@ export function actionRunner(deps: ActionRunnerDeps) {
       }
       result = { ok: false, status: e.status, error: e.message };
     }
+    // An ActionError is the action refusing its caller (4xx); a 5xx it chose is its own failure.
+    await record(result.ok || result.status < 500);
     await deps.idempotency.complete(scope, idempotencyKey, { requestHash: inputHash, result });
     await audit("allow", result.ok ? "ok" : `error:${result.status}`);
     return result;

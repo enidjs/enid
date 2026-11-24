@@ -24,6 +24,7 @@ export const refer = defineAction({
 - `input` must be `z.object({...})`; unknown fields are rejected.
 - `requires`: the capability the caller must hold (see [Security](security.md)).
 - `expose`: who may call it. `private` (the default) means signed-in callers only. `anonymous` lets anyone call it, and lists it on the public MCP endpoint. New actions should stay `private` unless they are meant for the public.
+- `output`, `objectives`, `monitor`: the action's contract. An exposed action must declare an output schema and objectives (`{ p95Ms, errorRate }`); `monitor.input` lets the API Monitor call it. See [Monitoring](monitor.md#action-contracts).
 
 ## Calling an action
 

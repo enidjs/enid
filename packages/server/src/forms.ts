@@ -26,6 +26,7 @@ import {
   isPersonal,
   nextStep,
   parseAnswer,
+  syntheticAnswer,
   SUBMIT,
   type Actor,
   type Answers,
@@ -197,6 +198,68 @@ export function formService(deps: FormsDeps) {
 
   return {
     definition,
+
+    /**
+     * The API Monitor's dry run (M3-11): the published form, end to end, with an answer for every
+     * field, along the path those answers take; consent, sealing, the freeze, and record storage
+     * are checked too. It stores no record, queues no delivery, and keeps no draft.
+     * Returns the problems, each a sentence that says what to fix; none means the form works.
+     */
+    async dryRun(projectId: Id, formId: Id, version: string): Promise<string[]> {
+      const def = await definition(projectId, version, formId);
+      if (!def)
+        return [
+          `Form "${formId}" does not build in the published version: its collection is missing or one of them is not valid. Run enid check.`,
+        ];
+      const { form, collection } = def;
+      const problems: string[] = [];
+      const answers: Answers = {};
+      for (const [name, spec] of Object.entries(collection.fields)) answers[name] = syntheticAnswer(spec);
+      const seen = new Set<string>();
+      let step = (form.steps[0] as FormData["steps"][number]).id;
+      for (;;) {
+        if (seen.has(step)) {
+          problems.push(`Form "${formId}": the steps go round in a loop at "${step}", so the form can never be sent. Fix its branches.`);
+          break;
+        }
+        seen.add(step);
+        if (!form.steps.some((s) => s.id === step)) {
+          problems.push(`Form "${formId}": a branch goes to step "${step}", which does not exist. Point it at a step or at submit.`);
+          break;
+        }
+        const errors = check(form, collection, step, answers);
+        if (Object.keys(errors).length) {
+          problems.push(
+            `Form "${formId}": step "${step}" refuses every answer the monitor can give (${Object.entries(errors)
+              .map(([k, v]) => `${k}: ${v}`)
+              .join("; ")}). Check the field's limits.`,
+          );
+          break;
+        }
+        const next = nextStep(form, step, answers);
+        if (next === SUBMIT) break;
+        step = next;
+      }
+      const personal = Object.values(collection.fields).some((spec) => isPersonal(spec));
+      if (personal) {
+        try {
+          if (!deps.keys) throw new KeyError("no key");
+          await seal(deps.keys, "{}", recordContext(projectId, collection.name, "monitor-dry-run-0000"));
+        } catch (e) {
+          if (!(e instanceof KeyError)) throw e;
+          problems.push(
+            `Form "${formId}" collects personal data, and there is no records key to seal it, so every submission is refused. Set ENID_RECORDS_KEY.`,
+          );
+        }
+      }
+      if (deps.records === unavailableRecords)
+        problems.push(
+          `Form "${formId}": this site's storage keeps no records, so every submission is refused. Use the Postgres adapter or the dev store.`,
+        );
+      if (await deps.control.isFrozen(projectId))
+        problems.push(`Form "${formId}": the project is frozen, so every submission is refused. Unfreeze it when the incident is over.`);
+      return problems;
+    },
 
     /** What to show for a form on a page, for this visitor. */
     async view(

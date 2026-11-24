@@ -35,6 +35,9 @@ import {
   uploadService,
   recordsService,
   budgetService,
+  apiMonitor,
+  monitorService,
+  seoScanner,
   sealedDrafts,
   staticKeys,
   readCookie,
@@ -47,7 +50,7 @@ import {
 import { compileTree, PRIMITIVES, type SitePolicy } from "@enidjs/react";
 import { MemoryStore } from "../../../server/test/memory";
 import { OTHER, STRINGS } from "../../../react/test/corpus";
-import { createEnidSite } from "../../src/index";
+import { createEnidSite, pageProbe } from "../../src/index";
 // Components, actions, and agents from this app's convention folders (enid generate, M2-3).
 import { actions as appActions, components as appComponents, provides } from "./enid.gen";
 
@@ -554,9 +557,11 @@ const changes = changeSetService({
 const echo = defineAction({
   id: "site.echo",
   description: "Echo a message (test)",
-  input: z.object({ message: z.string().max(100) }),
+  input: z.object({ message: z.string().max(100) }).strict(),
   requires: "graph.read",
   expose: "anonymous",
+  output: z.object({ echoed: z.string() }).strict(),
+  objectives: { p95Ms: 200, errorRate: 0.01 },
   run: ({ input }) => ({ echoed: input.message }),
 });
 
@@ -599,6 +604,28 @@ const work = executor({
   tasks: { heartbeat: { cron: "* * * * *", run: async () => undefined } },
 });
 
+// The API Monitor and the SEO scanner (M3-11), over the same store and forms.
+const forms = formService({
+  storage: store,
+  records: store,
+  drafts: sealedDrafts(store, keys),
+  control: store,
+  keys,
+  jobsFor: (collection) => (collection === "leads" ? ["lead.notify"] : []),
+});
+const monitorRuns = apiMonitor({
+  projectId: PROJECT,
+  storage: store,
+  registry,
+  provides: hostProvides,
+  forms,
+  actions: ACTIONS,
+  metrics: store,
+  pages: pageProbe(registry, sitePolicy),
+  runs: store,
+});
+const seoRuns = seoScanner({ projectId: PROJECT, storage: store, runs: store });
+
 export const site = createEnidSite({
   projectId: PROJECT,
   executor: work,
@@ -618,19 +645,13 @@ export const site = createEnidSite({
   versions: versionService({ storage: store, history: store, policy, registry, provides: hostProvides }),
   changeSets: changes,
   graph: graphService({ storage: store, policy, control: store }),
-  forms: formService({
-    storage: store,
-    records: store,
-    drafts: sealedDrafts(store, keys),
-    control: store,
-    keys,
-    jobsFor: (collection) => (collection === "leads" ? ["lead.notify"] : []),
-  }),
+  forms,
   // Deliveries (M3-3): the handler stands in for a notification; the e2e test reads its job back.
   deliver: () => outboxWorker({ outbox: store, records: store, keys, handlers: { "lead.notify": async () => undefined } }).runDue(PROJECT),
   records: recordsService({ records: store, outbox: store, keys, policy, audit }),
   // Budgets and scheduled runs (M3-10).
   budgets: budgetService({ budgets: store, runs: store, policy, audit }),
+  monitor: monitorService({ monitor: monitorRuns, seo: seoRuns, runs: store, metrics: store, policy, audit }),
   uploads: uploadService({ blobs: store, policy, control: store, audit }),
   blobs: store,
   actions: {
@@ -641,6 +662,7 @@ export const site = createEnidSite({
       control: store,
       idempotency: memoryIdempotencyStore(),
       audit: (event) => store.appendAudit(event),
+      metrics: store,
     }),
     exposure: (id) => ACTIONS.find((a) => a.id === id)?.expose,
   },

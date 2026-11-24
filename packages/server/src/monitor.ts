@@ -1,0 +1,344 @@
+/**
+ * The API Monitor and the SEO scanner (BUILD_PLAN M3-11; SPEC §19.2, §19.3). Deterministic: they
+ * call no model and spend no tokens. Each run checks the published version and records a
+ * MonitorRun whose failed results say what to fix.
+ *
+ * The API Monitor:
+ * - every component tree, calculator (its test vectors), collection, and form against this
+ *   deployment (checkAgainstHost, as `enid check`), and every route against its page;
+ * - every form by a dry run (FormService.dryRun): no record, no delivery, no draft;
+ * - every page rendered in process, when the host gives a page probe;
+ * - every action: its contract tests (generated from its input schema), a call with its monitor
+ *   input when it declares one, and its objectives against the last 24 hours of telemetry.
+ *
+ * The SEO scanner: each indexed page's title and description (present, of a sensible length,
+ * not shared with another page), its seo data (canonical, structured data), internal links that
+ * lead nowhere, and images with no alt text.
+ */
+import {
+  checkAgainstHost,
+  contractProblems,
+  decide,
+  DRIFT_TYPES,
+  objectiveProblems,
+  seoFindings,
+  seoOf,
+  summarize,
+  type ActionDef,
+  type ActionMetricsStore,
+  type ActorRef,
+  type AuditEvent,
+  type Classification,
+  type GraphScanner,
+  type HostProvides,
+  type Id,
+  type JsonObject,
+  type MonitorKind,
+  type MonitorResult,
+  type MonitorRun,
+  type MonitorStore,
+  type NodeType,
+  type PolicyContextProvider,
+  type Registry,
+  type StorageAdapter,
+} from "@enidjs/core";
+import { PolicyDeniedError } from "./changesets";
+import type { FormService } from "./forms";
+import { tokenGuard } from "./policy";
+
+type ScannedNode = { id: Id; type: NodeType; data: JsonObject };
+
+export interface MonitorDeps {
+  projectId: Id;
+  storage: Pick<StorageAdapter, "getPublishedVersion"> & GraphScanner;
+  registry: Registry;
+  provides?: HostProvides;
+  forms?: Pick<FormService, "dryRun">;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each action has its own types
+  actions?: readonly ActionDef<any, any>[];
+  metrics?: ActionMetricsStore;
+  /** Renders each page in process; one result per page. Given by the host (it has the renderer). */
+  pages?: (version: string, nodes: readonly ScannedNode[]) => Promise<MonitorResult[]>;
+  runs: MonitorStore;
+  now?: () => Date;
+}
+
+const SCANNED: readonly NodeType[] = [...new Set<NodeType>([...DRIFT_TYPES, "route", "page", "redirect"])];
+const KIND_OF: Partial<Record<NodeType, MonitorKind>> = {
+  tool: "calculator",
+  form: "form",
+  collection: "form",
+  page: "page",
+  route: "page",
+};
+const MONITOR_ACTOR = { type: "system" as const, id: "system:monitor" };
+
+const record = (kind: MonitorKind, target: string, problems: string[], ms = 0): MonitorResult => ({
+  kind,
+  target,
+  ok: problems.length === 0,
+  problems,
+  ms,
+});
+const routePath = (routeId: string) => routeId.slice("route:".length) || "/";
+
+async function finish(
+  deps: { projectId: Id; runs: MonitorStore; now?: () => Date },
+  source: MonitorRun["source"],
+  version: string | null,
+  results: MonitorResult[],
+) {
+  const run: MonitorRun = {
+    id: globalThis.crypto.randomUUID(),
+    source,
+    at: (deps.now ?? (() => new Date()))().toISOString(),
+    version,
+    passed: results.filter((r) => r.ok).length,
+    failed: results.filter((r) => !r.ok).length,
+    results,
+  };
+  await deps.runs.saveMonitorRun(deps.projectId, run);
+  return run;
+}
+
+export function apiMonitor(deps: MonitorDeps) {
+  async function actionResults(): Promise<MonitorResult[]> {
+    const out: MonitorResult[] = [];
+    const summaries = deps.metrics ? summarize(await deps.metrics.actionMetrics(deps.projectId, 24)) : [];
+    for (const def of deps.actions ?? []) {
+      out.push(record("contract", `action:${def.id}`, contractProblems(def)));
+      if (def.monitor) {
+        const started = Date.now();
+        const problems: string[] = [];
+        try {
+          const input = def.input.parse(def.monitor.input);
+          const output = await def.run({
+            input,
+            ctx: {
+              actor: MONITOR_ACTOR,
+              principal: MONITOR_ACTOR,
+              projectId: deps.projectId,
+              idempotencyKey: `monitor-${globalThis.crypto.randomUUID()}`,
+              tainted: false,
+            },
+          });
+          if (def.output && !def.output.safeParse(output).success)
+            problems.push(`Action "${def.id}" returned output that does not match its output schema. Fix the action or its schema.`);
+        } catch (e) {
+          problems.push(
+            `Action "${def.id}" failed when called with its monitor input: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`,
+          );
+        }
+        const ms = Date.now() - started;
+        if (def.objectives && ms > def.objectives.p95Ms * 10)
+          problems.push(
+            `Action "${def.id}" took ${ms} ms on the monitor's call, ten times its p95 objective of ${def.objectives.p95Ms} ms.`,
+          );
+        out.push(record("action", `action:${def.id}`, problems, ms));
+      }
+      if (def.objectives)
+        out.push(
+          record(
+            "objective",
+            `action:${def.id}`,
+            objectiveProblems(
+              def,
+              summaries.find((s) => s.action === def.id),
+            ),
+          ),
+        );
+    }
+    return out;
+  }
+
+  return {
+    async run(): Promise<MonitorRun> {
+      const version = await deps.storage.getPublishedVersion(deps.projectId, "production");
+      const results: MonitorResult[] = [];
+      if (version) {
+        const nodes = (await deps.storage.listNodes(deps.projectId, version, SCANNED)) as ScannedNode[];
+        const ids = new Set(nodes.map((n) => n.id));
+        // The deployment's own check, grouped by node: one result per page, calculator, and form.
+        const findings = checkAgainstHost(deps.registry, nodes, deps.provides ?? {});
+        const byNode = new Map<string, string[]>();
+        for (const f of findings) {
+          if (f.level !== "error") continue;
+          const key = f.nodeId ?? "(version)";
+          byNode.set(key, [...(byNode.get(key) ?? []), f.message]);
+        }
+        for (const n of nodes) {
+          const kind = KIND_OF[n.type];
+          if (!kind || n.type === "route") continue;
+          results.push(record(kind, `${n.type}:${n.id}`, byNode.get(n.id) ?? []));
+          byNode.delete(n.id);
+        }
+        for (const [key, messages] of byNode) results.push(record("page", key, messages));
+        for (const r of nodes.filter((n) => n.type === "route")) {
+          const page = (r.data as { page?: unknown }).page;
+          results.push(
+            record(
+              "page",
+              `route:${routePath(r.id)}`,
+              typeof page === "string" && ids.has(page)
+                ? []
+                : [
+                    `The route ${routePath(r.id)} points at page "${String(page)}", which this version does not have. Point it at a page or remove it.`,
+                  ],
+            ),
+          );
+        }
+        if (deps.forms)
+          for (const f of nodes.filter((n) => n.type === "form")) {
+            const started = Date.now();
+            results.push(record("form", `form:${f.id}`, await deps.forms.dryRun(deps.projectId, f.id, version), Date.now() - started));
+          }
+        if (deps.pages) results.push(...(await deps.pages(version, nodes)));
+      }
+      results.push(...(await actionResults()));
+      return finish(deps, "monitor", version, results);
+    },
+  };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* SEO                                                                                        */
+/* ------------------------------------------------------------------------------------------ */
+
+/** Visits every object in a JSON value. */
+function walk(value: unknown, visit: (o: Record<string, unknown>) => void, depth = 0): void {
+  if (depth > 40 || value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const v of value) walk(v, visit, depth + 1);
+    return;
+  }
+  const o = value as Record<string, unknown>;
+  visit(o);
+  for (const v of Object.values(o)) walk(v, visit, depth + 1);
+}
+
+export function seoScanner(deps: Pick<MonitorDeps, "projectId" | "storage" | "runs" | "now">) {
+  return {
+    async run(): Promise<MonitorRun> {
+      const version = await deps.storage.getPublishedVersion(deps.projectId, "production");
+      const results: MonitorResult[] = [];
+      if (version) {
+        const nodes = (await deps.storage.listNodes(deps.projectId, version, ["route", "page", "redirect"])) as ScannedNode[];
+        const pages = new Map(nodes.filter((n) => n.type === "page").map((n) => [n.id, n.data as Record<string, unknown>]));
+        const routes = nodes.filter((n) => n.type === "route");
+        const paths = new Set([
+          ...routes.map((r) => routePath(r.id)),
+          ...nodes.filter((n) => n.type === "redirect").map((n) => n.id.slice("redirect:".length)),
+        ]);
+        const titles = new Map<string, string[]>();
+        const descriptions = new Map<string, string[]>();
+        const perPath = new Map<string, string[]>();
+        for (const r of routes) {
+          const path = routePath(r.id);
+          const page = pages.get((r.data as { page?: string }).page ?? "");
+          if (!page || page.noindex === true) continue;
+          const problems: string[] = [];
+          const seo = seoOf(page as never);
+          const title = (seo.title ?? (typeof page.title === "string" ? page.title : "")).trim();
+          const description = (seo.description ?? "").trim();
+          if (!title) problems.push(`${path} has no title. Give the page a title (seo.title), 10 to 60 characters.`);
+          else if (title.length < 10 || title.length > 60)
+            problems.push(`${path}'s title is ${title.length} characters; 10 to 60 show well in search results.`);
+          if (!description)
+            problems.push(`${path} has no description. Add seo.description, 50 to 160 characters, saying what the page offers.`);
+          else if (description.length < 50 || description.length > 160)
+            problems.push(`${path}'s description is ${description.length} characters; 50 to 160 show well in search results.`);
+          if (title) titles.set(title, [...(titles.get(title) ?? []), path]);
+          if (description) descriptions.set(description, [...(descriptions.get(description) ?? []), path]);
+          for (const f of seoFindings(r.id, page, paths)) if (f.level === "error") problems.push(f.message);
+          walk(page, (o) => {
+            const href = o.href;
+            if (typeof href === "string" && href.startsWith("/") && !href.startsWith("//")) {
+              const target = href.split(/[?#]/)[0] as string;
+              if (!paths.has(target) && !paths.has(target.replace(/\/$/, "") || "/"))
+                problems.push(
+                  `${path} links to ${target}, which is not a page or a redirect on this site. Fix the link or add a redirect.`,
+                );
+            }
+            if (typeof o.src === "string" && "alt" in o && (typeof o.alt !== "string" || o.alt.trim() === ""))
+              problems.push(
+                `${path} has an image (${String(o.src).slice(0, 60)}) with no alt text. Describe it in alt, or mark it decorative.`,
+              );
+          });
+          perPath.set(path, problems);
+        }
+        for (const [title, where] of titles)
+          if (where.length > 1)
+            for (const p of where)
+              perPath
+                .get(p)
+                ?.push(`${p} shares its title "${title}" with ${where.filter((w) => w !== p).join(", ")}. Give each page its own.`);
+        for (const [, where] of descriptions)
+          if (where.length > 1)
+            for (const p of where)
+              perPath.get(p)?.push(`${p} shares its description with ${where.filter((w) => w !== p).join(", ")}. Give each page its own.`);
+        for (const [path, problems] of perPath) results.push(record("seo", `page:${path}`, [...new Set(problems)]));
+      }
+      return finish(deps, "seo", version, results);
+    },
+  };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* For operators                                                                              */
+/* ------------------------------------------------------------------------------------------ */
+
+const READ: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
+
+export interface MonitorServiceDeps {
+  monitor: { run(): Promise<MonitorRun> };
+  seo: { run(): Promise<MonitorRun> };
+  runs: MonitorStore;
+  metrics?: ActionMetricsStore;
+  policy: PolicyContextProvider;
+  audit: (event: AuditEvent) => Promise<void>;
+  now?: () => Date;
+}
+
+/**
+ * GET /_enid/api/checks (recent runs), POST /_enid/api/checks/run (run both now), and
+ * GET /_enid/api/actions/metrics (per-action calls, errors, p95, and cost). Reading needs
+ * analytics.read; running needs data.write and is audited (it calls monitored actions).
+ */
+export function monitorService(deps: MonitorServiceDeps) {
+  const policy = tokenGuard(deps.policy);
+  const now = deps.now ?? (() => new Date());
+  async function allowed(projectId: Id, by: ActorRef, capability: "analytics.read" | "data.write") {
+    const ctx = await policy.policyContext(projectId, by, READ);
+    const d = ctx ? decide({ ...ctx, capability, classification: READ }) : { decision: "deny" as const, reason: "unknown_actor" };
+    return { ctx, d };
+  }
+  return {
+    async list(projectId: Id, by: ActorRef, query: { source?: string; limit?: number } = {}): Promise<{ runs: MonitorRun[] }> {
+      const { d } = await allowed(projectId, by, "analytics.read");
+      if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
+      const source = query.source === "monitor" || query.source === "seo" ? query.source : undefined;
+      const limit = Math.min(Math.max(Number.isInteger(query.limit) ? (query.limit as number) : 20, 1), 200);
+      return { runs: await deps.runs.listMonitorRuns(projectId, limit, source) };
+    },
+    async runNow(projectId: Id, by: ActorRef): Promise<{ runs: MonitorRun[] }> {
+      const { ctx, d } = await allowed(projectId, by, "data.write");
+      const actor = ctx?.actor ?? { type: by.type, id: by.id };
+      const audit = (decision: "allow" | "deny", reason: string) =>
+        deps.audit({ at: now().toISOString(), projectId, actor, action: "monitor.run", decision, reason });
+      if (d.decision !== "allow") {
+        await audit("deny", d.reason);
+        throw new PolicyDeniedError(d.reason);
+      }
+      await audit("allow", d.reason);
+      return { runs: [await deps.monitor.run(), await deps.seo.run()] };
+    },
+    async metrics(projectId: Id, by: ActorRef, hours = 24) {
+      const { d } = await allowed(projectId, by, "analytics.read");
+      if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
+      const h = Math.min(Math.max(Number.isInteger(hours) ? hours : 24, 1), 24 * 31);
+      return { hours: h, actions: summarize(deps.metrics ? await deps.metrics.actionMetrics(projectId, h) : []) };
+    },
+  };
+}
+
+export type MonitorService = ReturnType<typeof monitorService>;

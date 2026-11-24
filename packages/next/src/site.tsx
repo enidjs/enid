@@ -119,6 +119,7 @@ import {
   RecordsError,
   BudgetError,
   type BudgetService,
+  type MonitorService,
   UploadError,
   resolveInVersion,
   type ActionRouterDeps,
@@ -168,6 +169,8 @@ export interface EnidSiteConfig {
   records?: RecordsService;
   /** Budgets and scheduled runs (M3-10): GET and POST /_enid/api/budgets, GET /_enid/api/runs, POST /_enid/api/runs/<id>/approve or /cancel. */
   budgets?: BudgetService;
+  /** The API Monitor and SEO scanner (M3-11): GET /_enid/api/checks, POST /_enid/api/checks/run, GET /_enid/api/actions/metrics. */
+  monitor?: MonitorService;
   /** Uploads (M3-6): POST /_enid/api/uploads for signed-in callers. */
   uploads?: UploadService;
   /** Where uploaded files are kept, to serve the ones a version has asset nodes for at /_enid/assets/. */
@@ -687,6 +690,26 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
     }
 
+    if (route === "api/checks" || route === "api/actions/metrics") {
+      const by = await operator(request, Boolean(config.monitor), "Sign in to read the monitor.");
+      if (by instanceof Response || !config.monitor) return by as Response;
+      try {
+        if (route === "api/checks") {
+          const source = url.searchParams.get("source");
+          const limit = url.searchParams.get("limit");
+          return json(
+            200,
+            await config.monitor.list(config.projectId, by, { ...(source ? { source } : {}), ...(limit ? { limit: Number(limit) } : {}) }),
+          );
+        }
+        const hours = url.searchParams.get("hours");
+        return json(200, await config.monitor.metrics(config.projectId, by, hours ? Number(hours) : 24));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+
     if (route === "api/budgets" || route === "api/runs") {
       const by = await operator(request, Boolean(config.budgets), "Sign in to read budgets and runs.");
       if (by instanceof Response || !config.budgets) return by as Response;
@@ -1008,6 +1031,16 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof UploadError) return json(e.status, { error: e.message });
+        throw e;
+      }
+    }
+    if (first === "checks" && id === "run" && rest.length === 0) {
+      const by = await operator(request, Boolean(config.monitor), "Sign in to run the monitor.");
+      if (by instanceof Response || !config.monitor) return by as Response;
+      try {
+        return json(200, await config.monitor.runNow(config.projectId, by));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
       }
     }

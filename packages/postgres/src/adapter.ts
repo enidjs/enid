@@ -48,6 +48,13 @@ import {
   type BudgetPeriodState,
   type BudgetStore,
   type SpendResult,
+  bucketOf,
+  BUCKET_COUNT,
+  hourOf,
+  type ActionMetric,
+  type ActionMetricsStore,
+  type MonitorRun,
+  type MonitorStore,
   type BlobStore,
   type TaskRunStore,
   type DraftStore,
@@ -193,7 +200,9 @@ export interface PostgresStorageAdapter
     DraftStore,
     BlobStore,
     TaskRunStore,
-    BudgetStore {
+    BudgetStore,
+    ActionMetricsStore,
+    MonitorStore {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -398,6 +407,126 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         if (e === refused) return false;
         throw e;
       }
+    },
+
+    /* ---------- ActionMetricsStore and MonitorStore (M3-11; migration 0009) ---------- */
+
+    async recordActionCall(projectId, action, at, call) {
+      const project = uuid("projectId", projectId);
+      if (!/^[a-z0-9][a-z0-9.-]{0,127}$/.test(action))
+        throw new StorageError(`recordActionCall: "${action.slice(0, 80)}" is not an action id.`);
+      const buckets = Array<number>(BUCKET_COUNT).fill(0);
+      buckets[bucketOf(call.ms)] = 1;
+      await run((tx) =>
+        tx.query(
+          `insert into action_metrics (org_id, project_id, action, hour, calls, errors, buckets, total_ms, cost_usd)
+           values ($1, $2, $3, $4, 1, $5, $6::bigint[], $7, $8)
+           on conflict (project_id, action, hour) do update set
+             calls = action_metrics.calls + 1,
+             errors = action_metrics.errors + excluded.errors,
+             buckets = (select array_agg(a + b order by i) from unnest(action_metrics.buckets, excluded.buckets) with ordinality as t(a, b, i)),
+             total_ms = action_metrics.total_ms + excluded.total_ms,
+             cost_usd = action_metrics.cost_usd + excluded.cost_usd`,
+          [
+            tx.orgId,
+            project,
+            action,
+            hourOf(at),
+            call.ok ? 0 : 1,
+            buckets,
+            Math.max(0, Math.round(call.ms)),
+            Math.max(0, call.costUsd ?? 0),
+          ],
+        ),
+      );
+    },
+
+    async actionMetrics(projectId, hours): Promise<ActionMetric[]> {
+      const project = uuid("projectId", projectId);
+      if (!Number.isInteger(hours) || hours < 1 || hours > 24 * 400)
+        throw new StorageError("actionMetrics: hours is a whole number from 1 to 9600.");
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{
+              action: string;
+              hour: string;
+              calls: string;
+              errors: string;
+              buckets: string[];
+              total_ms: string;
+              cost_usd: string;
+            }>(
+              `select action, to_char(hour at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as hour, calls::text as calls, errors::text as errors,
+                      buckets::text[] as buckets, total_ms::text as total_ms, cost_usd::text as cost_usd
+                 from action_metrics where project_id = $1 and hour >= date_trunc('hour', now() - make_interval(hours => $2))
+                order by hour, action`,
+              [project, hours],
+            )
+          ).rows,
+      );
+      return rows.map((r) => ({
+        action: r.action,
+        hour: r.hour,
+        calls: Number(r.calls),
+        errors: Number(r.errors),
+        buckets: r.buckets.map(Number),
+        totalMs: Number(r.total_ms),
+        costUsd: Number(r.cost_usd),
+      }));
+    },
+
+    async saveMonitorRun(projectId, r: MonitorRun) {
+      const project = uuid("projectId", projectId);
+      await run((tx) =>
+        tx.query(
+          `insert into monitor_runs (id, org_id, project_id, source, at, version_id, passed, failed, results) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [
+            uuid("run id", r.id),
+            tx.orgId,
+            project,
+            r.source,
+            r.at,
+            r.version === null ? null : uuid("version", r.version),
+            r.passed,
+            r.failed,
+            JSON.stringify(r.results),
+          ],
+        ),
+      );
+    },
+
+    async listMonitorRuns(projectId, limit, source): Promise<MonitorRun[]> {
+      const project = uuid("projectId", projectId);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200)
+        throw new StorageError("listMonitorRuns: limit is a whole number from 1 to 200.");
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{
+              id: string;
+              source: MonitorRun["source"];
+              at: string;
+              version_id: string | null;
+              passed: number;
+              failed: number;
+              results: MonitorRun["results"];
+            }>(
+              `select id::text as id, source, to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at, version_id::text as version_id, passed, failed, results
+                 from monitor_runs where project_id = $1 and ($3::text is null or source = $3) order by at desc limit $2`,
+              [project, limit, source ?? null],
+            )
+          ).rows,
+      );
+      return rows.map((r) => ({
+        id: r.id,
+        source: r.source,
+        at: r.at,
+        version: r.version_id,
+        passed: r.passed,
+        failed: r.failed,
+        results: r.results,
+      }));
     },
 
     /* ---------- BudgetStore (M3-10; migration 0008) ---------- */

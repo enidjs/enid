@@ -279,6 +279,10 @@ export interface ActionDef<I, O> {
   schema?: string;
   /** Data classes this action may return or accept across a link. */
   dataClasses?: DataClass[];
+  /** Service objectives (M3-11), measured from per-action telemetry. Required when exposed. */
+  objectives?: { p95Ms: number; errorRate: number };
+  /** The API Monitor calls the action with this input on every run (M3-11). Only for actions safe to repeat. */
+  monitor?: { input: I };
   run: (args: { input: I; ctx: ActionContext }) => Promise<O> | O;
 }
 export const defineAction = <I, O>(def: ActionDef<I, O>): ActionDef<I, O> => def;

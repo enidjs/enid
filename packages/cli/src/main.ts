@@ -69,6 +69,9 @@ Operate
   runs [--status <status>] [--limit <n>]       scheduled runs, with estimates and costs
   runs approve <run id>  |  runs cancel <run id>
                                                decide a run that waits for approval
+  monitor [--source monitor|seo] [--limit <n>] the API Monitor's and SEO scanner's recent runs
+  monitor run                                  run both now and print what failed
+  metrics [--hours <n>]                        per-action calls, errors, p95, and cost
 
 Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.`;
 
@@ -259,6 +262,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         every: { type: "string" },
         once: { type: "boolean" },
         status: { type: "string" },
+        source: { type: "string" },
+        hours: { type: "string" },
       },
     });
   } catch (e) {
@@ -645,6 +650,49 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         for (const x of runs)
           lines.push(
             `${x.id}  ${x.task.padEnd(24)} ${x.slot}  ${x.status.padEnd(16)} cost $${x.costUsd}${x.estimateUsd === null ? "" : `, estimate $${x.estimateUsd}`}`,
+          );
+        print(lines.join("\n"), r);
+        return 0;
+      }
+
+      case "monitor": {
+        type Run = {
+          source: string;
+          at: string;
+          passed: number;
+          failed: number;
+          results: { target: string; ok: boolean; problems: string[] }[];
+        };
+        const show = (runs: Run[]) => {
+          const lines: string[] = runs.length ? [] : ["No monitor runs yet. Run one: enid monitor run."];
+          for (const run of runs) {
+            lines.push(`${run.source} at ${run.at}: ${run.passed} passed, ${run.failed} failed`);
+            for (const r of run.results.filter((x) => !x.ok)) for (const p of r.problems) lines.push(`  ${r.target}: ${p}`);
+          }
+          return lines.join("\n");
+        };
+        if (args[0] === "run") {
+          const r = await api.call("POST", "checks/run", {});
+          const runs = (r.runs as Run[] | undefined) ?? [];
+          print(show(runs), r);
+          return runs.some((x) => x.failed > 0) ? 1 : 0;
+        }
+        if (args[0] !== undefined) throw usage(`Unknown monitor command "${args[0]}". Use enid monitor, or enid monitor run.`);
+        const r = await api.call("GET", `checks${q({ source: o.source, limit: o.limit })}`);
+        print(show((r.runs as Run[] | undefined) ?? []), r);
+        return 0;
+      }
+
+      case "metrics": {
+        const r = await api.call("GET", `actions/metrics${q({ hours: o.hours })}`);
+        const actions =
+          (r.actions as
+            { action: string; calls: number; errors: number; errorRate: number; p95Ms: number | null; costUsd: number }[] | undefined) ??
+          [];
+        const lines = actions.length ? [] : [`No action calls in the last ${String(r.hours)} hours.`];
+        for (const a of actions)
+          lines.push(
+            `${a.action.padEnd(28)} ${String(a.calls).padStart(7)} calls  ${(a.errorRate * 100).toFixed(1).padStart(5)}% errors  p95 ${a.p95Ms === null ? "-" : a.p95Ms === Infinity || a.p95Ms === null ? ">30000" : a.p95Ms} ms  $${a.costUsd}`,
           );
         print(lines.join("\n"), r);
         return 0;

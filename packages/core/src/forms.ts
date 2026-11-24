@@ -262,6 +262,35 @@ export function parseAnswer(
   }
 }
 
+/**
+ * An answer the API Monitor gives a field in a dry run (M3-11): the simplest valid one for its
+ * type and limits. A field that no answer can satisfy (a number with min above max) shows up as a
+ * step that refuses the monitor.
+ */
+export function syntheticAnswer(f: FieldSpec): string {
+  switch (f.type) {
+    case "text":
+    case "longtext":
+      return "Monitor".slice(0, f.max ?? 7);
+    case "email":
+      return "monitor@example.com";
+    case "tel":
+      return "+1 555 0100";
+    case "url":
+      return "https://example.com/";
+    case "number": {
+      const n = f.min ?? (f.max !== undefined ? Math.min(f.max, 1) : 1);
+      return String(f.integer ? Math.ceil(n) : n);
+    }
+    case "date":
+      return "2026-01-15";
+    case "boolean":
+      return "on";
+    case "enum":
+      return f.options[0]?.value ?? "";
+  }
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* A version's collections and forms                                                          */
 /* ------------------------------------------------------------------------------------------ */

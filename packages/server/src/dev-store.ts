@@ -30,6 +30,14 @@ import {
   type TaskRunStatus,
   type TaskRunStore,
   type BudgetLimit,
+  bucketOf,
+  BUCKET_COUNT,
+  hourOf,
+  type ActionCall,
+  type ActionMetric,
+  type ActionMetricsStore,
+  type MonitorRun,
+  type MonitorStore,
   type BudgetLimitInput,
   type BudgetPeriodState,
   type BudgetStore,
@@ -97,7 +105,9 @@ export class DevStore
     DraftStore,
     BlobStore,
     TaskRunStore,
-    BudgetStore
+    BudgetStore,
+    ActionMetricsStore,
+    MonitorStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
@@ -122,6 +132,10 @@ export class DevStore
   readonly taskRuns = new Map<string, TaskRun & { projectId: Id }>();
   /** Budget limits (M3-10), by project, scope, and period; saved in the snapshot. */
   readonly limits = new Map<string, BudgetLimit & { projectId: Id }>();
+  /** Per-action telemetry (M3-11), by project, action, and hour; saved in the snapshot. */
+  readonly actionMetricRows = new Map<string, ActionMetric & { projectId: Id }>();
+  /** API Monitor and SEO runs (M3-11), newest last; the last 200 per project are kept and saved. */
+  readonly monitorRuns: (MonitorRun & { projectId: Id })[] = [];
   /** Open budget periods, by project, scope, period, and start; saved in the snapshot. */
   readonly budgetRows = new Map<string, BudgetPeriodState & { projectId: Id }>();
   commits = 0;
@@ -277,6 +291,54 @@ export class DevStore
     for (const r of rows) r.spentUsd = Math.round((r.spentUsd + amountUsd) * 1e6) / 1e6;
     this.changed();
     return true;
+  }
+
+  /* ---------- ActionMetricsStore and MonitorStore (M3-11) ---------- */
+
+  async recordActionCall(project: Id, action: string, at: Date, call: ActionCall) {
+    const hour = hourOf(at);
+    const key = `${project}:${action}:${hour}`;
+    const row = this.actionMetricRows.get(key) ?? {
+      projectId: project,
+      action,
+      hour,
+      calls: 0,
+      errors: 0,
+      buckets: Array<number>(BUCKET_COUNT).fill(0),
+      totalMs: 0,
+      costUsd: 0,
+    };
+    row.calls++;
+    if (!call.ok) row.errors++;
+    const b = bucketOf(call.ms);
+    row.buckets[b] = (row.buckets[b] ?? 0) + 1;
+    row.totalMs += Math.max(0, Math.round(call.ms));
+    row.costUsd = Math.round((row.costUsd + (call.costUsd ?? 0)) * 1e6) / 1e6;
+    this.actionMetricRows.set(key, row);
+    this.changed();
+  }
+
+  async actionMetrics(project: Id, hours: number): Promise<ActionMetric[]> {
+    const since = hourOf(new Date(this.clock().getTime() - hours * 3_600_000));
+    return [...this.actionMetricRows.values()]
+      .filter((r) => r.projectId === project && r.hour >= since)
+      .map((r) => ({ ...withoutProject(r), buckets: [...r.buckets] }))
+      .sort((a, b) => (a.hour === b.hour ? (a.action < b.action ? -1 : 1) : a.hour < b.hour ? -1 : 1));
+  }
+
+  async saveMonitorRun(project: Id, run: MonitorRun) {
+    this.monitorRuns.push({ ...run, projectId: project });
+    const mine = this.monitorRuns.filter((r) => r.projectId === project);
+    if (mine.length > 200) this.monitorRuns.splice(this.monitorRuns.indexOf(mine[0] as MonitorRun & { projectId: Id }), 1);
+    this.changed();
+  }
+
+  async listMonitorRuns(project: Id, limit: number, source?: MonitorRun["source"]): Promise<MonitorRun[]> {
+    return this.monitorRuns
+      .filter((r) => r.projectId === project && (source === undefined || r.source === source))
+      .slice(-limit)
+      .reverse()
+      .map((r) => withoutProject(r));
   }
 
   /* ---------- BudgetStore (M3-10): the same rules as migration 0008 ---------- */
@@ -610,6 +672,8 @@ export class DevStore
       blobs: [...this.blobs].map(([k, b]) => [k, { ...b, bytes: toBase64(b.bytes) }]),
       limits: [...this.limits],
       taskRuns: [...this.taskRuns],
+      actionMetricRows: [...this.actionMetricRows],
+      monitorRuns: this.monitorRuns,
       budgetRows: [...this.budgetRows],
     });
   }
@@ -629,6 +693,8 @@ export class DevStore
       blobs?: [string, Omit<StoredBlob, "bytes"> & { bytes: string }][];
       limits?: [string, BudgetLimit & { projectId: Id }][];
       taskRuns?: [string, TaskRun & { projectId: Id }][];
+      actionMetricRows?: [string, ActionMetric & { projectId: Id }][];
+      monitorRuns?: (MonitorRun & { projectId: Id })[];
       budgetRows?: [string, BudgetPeriodState & { projectId: Id }][];
     };
     if (s.format !== 1)
@@ -647,6 +713,9 @@ export class DevStore
     for (const [k, v] of s.tokens) this.tokens.set(k, v);
     this.blobs.clear();
     for (const [k, b] of s.blobs ?? []) this.blobs.set(k, { ...b, bytes: fromBase64(b.bytes) });
+    this.actionMetricRows.clear();
+    for (const [k, r] of s.actionMetricRows ?? []) this.actionMetricRows.set(k, r);
+    this.monitorRuns.splice(0, this.monitorRuns.length, ...(s.monitorRuns ?? []));
     this.taskRuns.clear();
     for (const [k, r] of s.taskRuns ?? []) this.taskRuns.set(k, r);
     this.limits.clear();

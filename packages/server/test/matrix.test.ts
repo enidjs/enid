@@ -20,6 +20,7 @@ import {
 import {
   actionRunner,
   budgetService,
+  monitorService,
   changeSetService,
   freezeService,
   graphService,
@@ -152,6 +153,16 @@ const spends = async (ref: ActorRef, frozen: boolean) => {
   );
 };
 const budgets = budgetService({ budgets: store, runs: store, policy: dir, audit: async () => undefined });
+// The monitor (M3-11): reading needs analytics.read; running it now needs data.write.
+const emptyRun = async () => ({ id: "r", source: "monitor" as const, at: "", version: null, passed: 0, failed: 0, results: [] });
+const monitoring = monitorService({
+  monitor: { run: emptyRun },
+  seo: { run: emptyRun },
+  runs: store,
+  metrics: store,
+  policy: dir,
+  audit: async () => undefined,
+});
 const notFound = (p: Promise<unknown>) =>
   p.then(
     () => true,
@@ -261,7 +272,22 @@ for (const frozen of [false, true]) {
       await spends(ref, frozen),
       `${ref.type}:${ref.id} approving a run (frozen: ${frozen})`,
     );
-    cells += 19;
+    assert.equal(
+      await notFound(monitoring.list(P, ref)),
+      await reads("analytics.read"),
+      `${ref.type}:${ref.id} reading monitor runs (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await notFound(monitoring.metrics(P, ref)),
+      await reads("analytics.read"),
+      `${ref.type}:${ref.id} reading action metrics (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await notFound(monitoring.runNow(P, ref)),
+      await reads("data.write"),
+      `${ref.type}:${ref.id} running the monitor (frozen: ${frozen})`,
+    );
+    cells += 22;
   }
 }
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);

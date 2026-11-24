@@ -3,3 +3,4 @@ export * from "./proxy";
 export * from "./site";
 export * from "./app";
 export * from "./egress";
+export * from "./probe";

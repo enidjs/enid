@@ -210,7 +210,7 @@ await test("A2.4: the public tool list holds only anonymous actions; operator to
       description: id,
       input: z.object({ x: z.string().optional() }),
       requires: "graph.read",
-      ...(expose ? { expose } : {}),
+      ...(expose ? { expose, output: z.object({ ok: z.boolean() }).strict(), objectives: { p95Ms: 200, errorRate: 0.01 } } : {}),
       run: () => ({ ok: true }),
     });
   const runner = actionRunner({
