@@ -309,6 +309,43 @@ try {
   assert.equal(retry.status, 409, await retry.clone().text());
   ok("M3-3: a submission is stored sealed with its delivery job, delivered after the response, and readable with leads.read only");
 
+  const operatorPost = (path, body, user) =>
+    fetch(`${base}${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-test-user": user,
+        origin: base,
+        "sec-fetch-site": "same-origin",
+        "x-enid-csrf": "1",
+      },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await get("/_enid/api/budgets")).status, 401, "budgets need a session");
+  const viewed = await get("/_enid/api/budgets", { "x-test-user": "viewer" });
+  assert.equal(viewed.status, 200);
+  assert.ok(Array.isArray((await viewed.json()).limits));
+  const monthly = { scope: "project", period: "month", limitUsd: 20 };
+  assert.equal((await operatorPost("/_enid/api/budgets", monthly, "editor")).status, 403, "an editor may not set a budget");
+  assert.notEqual((await operatorPost("/_enid/api/budgets", monthly, "owner-stale")).status, 200, "an owner must have signed in recently");
+  assert.equal((await operatorPost("/_enid/api/budgets", { ...monthly, limitUsd: -5 }, "owner")).status, 400);
+  assert.equal((await operatorPost("/_enid/api/budgets", { ...monthly, extra: 1 }, "owner")).status, 400);
+  const setLimit = await operatorPost("/_enid/api/budgets", monthly, "owner");
+  assert.equal(setLimit.status, 200, await setLimit.clone().text());
+  const afterSet = await setLimit.json();
+  assert.ok(afterSet.limits.some((l) => l.scope === "project" && l.period === "month" && l.limitUsd === 20 && l.setBy === "user:olive"));
+  assert.ok(afterSet.periods.some((p) => p.scope === "project" && p.period === "month" && p.limitUsd === 20));
+  const runs = await get("/_enid/api/runs?status=waiting_approval", { "x-test-user": "viewer" });
+  assert.equal(runs.status, 200);
+  assert.ok(Array.isArray((await runs.json()).runs));
+  assert.equal((await get("/_enid/api/runs?status=lost", { "x-test-user": "viewer" })).status, 400);
+  assert.equal((await operatorPost("/_enid/api/runs/00000000-0000-4000-8000-000000000000/approve", {}, "owner")).status, 409);
+  assert.equal((await operatorPost("/_enid/api/runs/not-a-run/cancel", {}, "owner")).status, 400);
+  assert.equal((await operatorPost("/_enid/api/runs/00000000-0000-4000-8000-000000000000/approve", {}, "editor")).status, 403);
+  ok(
+    "M3-10: budgets are read by anyone signed in and set only by an owner with step-up; runs are listed and decided over the operator API",
+  );
+
   const call = (key) =>
     fetch(`${base}/_enid/api/actions/site.echo`, {
       method: "POST",
@@ -415,6 +452,8 @@ try {
     ["/_enid/api/rollback", { version: "v-draft", env: "production" }],
     ["/_enid/api/freeze", { frozen: true }],
     ["/_enid/api/outbox/00000000-0000-4000-8000-000000000000/retry", {}],
+    ["/_enid/api/budgets", { scope: "project", period: "month", limitUsd: 999 }],
+    ["/_enid/api/runs/00000000-0000-4000-8000-000000000000/approve", {}],
     ["/_enid/api/uploads", {}],
     ["/_enid/not-a-route", {}],
   ];

@@ -64,6 +64,11 @@ Develop
 Operate
   worker [--every <seconds>] [--once]          run due work (deliveries, schedules) by calling the
                                                site's /_enid/tick; needs ENID_TICK_SECRET
+  budget                                       limits and what today's and this month's have spent
+  budget set <scope> <day|month|run> <usd>     set a limit (owner or admin, with step-up)
+  runs [--status <status>] [--limit <n>]       scheduled runs, with estimates and costs
+  runs approve <run id>  |  runs cancel <run id>
+                                               decide a run that waits for approval
 
 Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.`;
 
@@ -253,6 +258,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         "fail-over": { type: "string" },
         every: { type: "string" },
         once: { type: "boolean" },
+        status: { type: "string" },
       },
     });
   } catch (e) {
@@ -587,6 +593,60 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         const env = envFlag();
         const r = await api.call("POST", "rollback", { version: need(args[0], "the version"), ...(env ? { env } : {}) });
         print(`Rolled back from ${String(r.from)} to ${String(r.to)} in ${String(r.ms)} ms.`, r);
+        return 0;
+      }
+
+      case "budget": {
+        if (args[0] === "set") {
+          const [, scope, period, usd] = args;
+          const limitUsd = Number(need(usd, "the limit in USD"));
+          if (!Number.isFinite(limitUsd)) throw usage("The limit is a number of dollars, e.g. enid budget set project month 20.");
+          const r = await api.call("POST", "budgets", {
+            scope: need(scope, "the scope (project, task:<name>, ...)"),
+            period: need(period, "the period (day, month, or run)"),
+            limitUsd,
+          });
+          print(`Set the ${period} limit of ${scope} to $${limitUsd}.`, r);
+          return 0;
+        }
+        if (args[0] !== undefined)
+          throw usage(`Unknown budget command "${args[0]}". Use enid budget, or enid budget set <scope> <period> <usd>.`);
+        const r = await api.call("GET", "budgets");
+        const limits = (r.limits as { scope: string; period: string; limitUsd: number }[] | undefined) ?? [];
+        const periods =
+          (r.periods as { scope: string; period: string; start: string; limitUsd: number; spentUsd: number }[] | undefined) ?? [];
+        const lines = limits.length
+          ? []
+          : ["No limits are set, so nothing that costs money runs. Set one: enid budget set project month <usd>."];
+        for (const l of limits) {
+          const open = periods.find((p) => p.scope === l.scope && p.period === l.period);
+          lines.push(
+            `${l.scope.padEnd(28)} ${l.period.padEnd(6)} $${l.limitUsd}${open ? `  spent $${open.spentUsd} since ${open.start}` : ""}`,
+          );
+        }
+        print(lines.join("\n"), r);
+        return 0;
+      }
+
+      case "runs": {
+        if (args[0] === "approve" || args[0] === "cancel") {
+          const id = need(args[1], "the run id");
+          const r = await api.call("POST", `runs/${encodeURIComponent(id)}/${args[0]}`, {});
+          print(args[0] === "approve" ? `Approved run ${id}; it runs on the next tick.` : `Cancelled run ${id}.`, r);
+          return 0;
+        }
+        if (args[0] !== undefined)
+          throw usage(`Unknown runs command "${args[0]}". Use enid runs, enid runs approve <id>, or enid runs cancel <id>.`);
+        const r = await api.call("GET", `runs${q({ status: o.status, limit: o.limit })}`);
+        const runs =
+          (r.runs as
+            { id: string; task: string; slot: string; status: string; estimateUsd: number | null; costUsd: number }[] | undefined) ?? [];
+        const lines = runs.length ? [] : ["No runs."];
+        for (const x of runs)
+          lines.push(
+            `${x.id}  ${x.task.padEnd(24)} ${x.slot}  ${x.status.padEnd(16)} cost $${x.costUsd}${x.estimateUsd === null ? "" : `, estimate $${x.estimateUsd}`}`,
+          );
+        print(lines.join("\n"), r);
         return 0;
       }
 

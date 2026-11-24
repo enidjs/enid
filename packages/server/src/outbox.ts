@@ -19,11 +19,27 @@
  * - The handler gets the record with its personal fields opened; last_error keeps the handler's
  *   error message, cut to 500 characters, so a handler should not put personal data in errors.
  *
- * Runs use no model and spend no tokens. Webhook deliveries to outside addresses come with the
- * egress guard (M3-9); a handler that calls out today uses the host's own fetch.
+ * Runs use no model and spend no tokens. Handlers call out through the egress guard (M3-9).
+ *
+ * Costs (M3-10): each attempt has a meter. Its time and outbound bytes are recorded in the cost
+ * ledger and charged to the "project" and "delivery:<kind>" budgets; a handler charges outside
+ * fees with meter.charge(usd) first. An attempt a budget refuses fails like any other, with a
+ * budget_stopped error, and is retried later (a new day's budget, or a raised limit).
  */
-import type { FieldValue, Id, OutboxJob, OutboxStore, RecordStore, StoredRecord } from "@enidjs/core";
+import {
+  runLimitOf,
+  type BudgetStore,
+  type CostLedger,
+  type FieldValue,
+  type Id,
+  type OutboxJob,
+  type OutboxStore,
+  type Prices,
+  type RecordStore,
+  type StoredRecord,
+} from "@enidjs/core";
 import { noEgress, type EgressFetch } from "./egress";
+import { meter, type Meter } from "./meter";
 import { KeyError, open, recordContext, type KeyProvider } from "./keys";
 
 /** A record as a delivery handler gets it: personal fields opened. */
@@ -43,10 +59,12 @@ export interface Delivery {
   idempotencyKey: string;
   /** The record the job belongs to, or null if it has none. */
   record: DeliveredRecord | null;
-  /** Aborted when the delivery runs past its time limit. */
+  /** Aborted when the delivery runs past its time limit, or a budget stops it. */
   signal: AbortSignal;
-  /** Outbound requests, through the egress guard (M3-9). */
+  /** Outbound requests, through the egress guard (M3-9), metered. */
   fetch: EgressFetch;
+  /** This attempt's meter: charge(usd) before an outside fee (M3-10). */
+  meter: Meter;
 }
 
 export type DeliveryHandler = (delivery: Delivery) => Promise<void>;
@@ -68,10 +86,14 @@ export interface OutboxWorkerDeps {
   backoff?: (attempt: number) => number;
   /** The worker's clock, for the next attempt's time. Default the system clock. */
   now?: () => Date;
-  /** The egress guard's fetch for handlers. Without it, every outbound request is refused. */
-  fetch?: EgressFetch;
+  /** The egress guard's fetch for one attempt, metered by its meter. Without it, every outbound request is refused. */
+  fetch?: (meter: Meter) => EgressFetch;
   /** Removes secret values from an error before it is stored (the secret broker's redact). */
   redact?: (text: string) => string;
+  /** Budgets and run limits (M3-10). Without them, an attempt that costs money is stopped. */
+  budgets?: BudgetStore;
+  ledger?: CostLedger;
+  prices?: Prices;
 }
 
 export interface RunResult {
@@ -122,9 +144,19 @@ export function outboxWorker(deps: OutboxWorkerDeps) {
     };
   }
 
-  async function deliver(projectId: Id, job: OutboxJob, handler: DeliveryHandler): Promise<void> {
+  async function deliver(projectId: Id, job: OutboxJob, handler: DeliveryHandler, runLimitUsd: number | null): Promise<void> {
     const record = await recordOf(projectId, job);
+    const m = meter({
+      projectId,
+      scope: `delivery:${job.kind}`,
+      runLimitUsd,
+      ...(deps.budgets ? { budgets: deps.budgets } : {}),
+      ...(deps.ledger ? { ledger: deps.ledger } : {}),
+      ...(deps.prices ? { prices: deps.prices } : {}),
+    });
+    const started = now().getTime();
     const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, m.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -134,11 +166,13 @@ export function outboxWorker(deps: OutboxWorkerDeps) {
     });
     try {
       await Promise.race([
-        handler({ job, idempotencyKey: job.id, record, signal: controller.signal, fetch: deps.fetch ?? noEgress }),
+        handler({ job, idempotencyKey: job.id, record, signal, fetch: deps.fetch ? deps.fetch(m) : noEgress, meter: m }),
         timeout,
       ]);
     } finally {
       clearTimeout(timer);
+      // Recorded even when a budget refuses it: the time was used. A delivery that finished stands.
+      await m.record("compute_ms", Math.max(0, now().getTime() - started));
     }
     // A handler that returns once it is aborted has not delivered: the time limit decides.
     if (controller.signal.aborted) throw new Error(`The delivery took longer than ${timeoutMs} ms.`);
@@ -150,6 +184,8 @@ export function outboxWorker(deps: OutboxWorkerDeps) {
       const result: RunResult = { sent: 0, failed: 0, dead: 0, stale: 0 };
       const claimedAt = now().getTime();
       const jobs = await deps.outbox.claimJobs(projectId, { limit: options.limit ?? 20, leaseMs });
+      // Read on every run, never kept: an owner's change applies to the next attempt.
+      const limits = deps.budgets && jobs.length ? await deps.budgets.budgetLimits(projectId) : [];
       for (const job of jobs) {
         // Deliver only while this claim's lease still covers a whole delivery; otherwise another
         // run may hold the job by now, and delivering it here would send it twice.
@@ -178,7 +214,7 @@ export function outboxWorker(deps: OutboxWorkerDeps) {
           continue;
         }
         try {
-          await deliver(projectId, job, handler);
+          await deliver(projectId, job, handler, runLimitOf(limits, ["project", `delivery:${job.kind}`]));
         } catch (e) {
           await fail(describe(e, deps.redact), job.attempts >= maxAttempts);
           continue;

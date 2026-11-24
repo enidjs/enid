@@ -45,6 +45,7 @@ import {
   type Id,
   type SecretBroker,
 } from "@enidjs/core";
+import type { Meter } from "./meter";
 import type { DeliveryHandler } from "./outbox";
 
 /* ------------------------------------------------------------------------------------------ */
@@ -143,7 +144,8 @@ export type EgressErrorCode =
   | "too_large"
   | "too_many_redirects"
   | "network"
-  | "secret";
+  | "secret"
+  | "budget_stopped";
 
 export class EgressError extends Error {
   constructor(
@@ -622,7 +624,7 @@ export function egressGuard(deps: EgressGuardDeps) {
     };
   }
 
-  async function run(caller: EgressCaller, req: EgressRequest): Promise<EgressResponse> {
+  async function run(caller: EgressCaller, req: EgressRequest, meter: Meter | undefined): Promise<EgressResponse> {
     const p = parseRequest(req);
     const first = target(p.url);
     await authorize(caller, "net.fetch", "net.fetch", first.origin, false);
@@ -652,6 +654,10 @@ export function egressGuard(deps: EgressGuardDeps) {
     );
     const onCallerAbort = () => controller.abort(new EgressError("timeout", "The request was cancelled by its caller."));
     if (p.signal?.aborted) onCallerAbort();
+    // A run stopped by its budget (M3-10) cannot call out, and a request under way stops with it.
+    const onStop = () => controller.abort(new EgressError("budget_stopped", meter?.stopped()?.message ?? "budget_stopped"));
+    if (meter?.signal.aborted) onStop();
+    meter?.signal.addEventListener("abort", onStop, { once: true });
     p.signal?.addEventListener("abort", onCallerAbort, { once: true });
     const signal = controller.signal;
 
@@ -662,6 +668,8 @@ export function egressGuard(deps: EgressGuardDeps) {
         let body = p.body;
         let carry = true; // still on the first origin: secrets and credentials go along
         for (let hop = 0; ; hop++) {
+          const stoppedBy = meter?.stopped();
+          if (stoppedBy) throw new EgressError("budget_stopped", stoppedBy.message);
           circuitCheck(t.origin);
           const headers: Record<string, string> = { "user-agent": NAMES.product };
           for (const [k, v] of Object.entries(p.plain)) if (carry || !CREDENTIAL_HEADERS.has(k)) headers[k] = v;
@@ -701,7 +709,8 @@ export function egressGuard(deps: EgressGuardDeps) {
               if (e.code === "too_large") circuitRecord(t.origin, true);
               throw e;
             }
-            circuitRecord(t.origin, false);
+            const ownStop = signal.aborted && signal.reason instanceof EgressError && signal.reason.code === "budget_stopped";
+            if (!ownStop) circuitRecord(t.origin, false); // a budget stop is not the destination failing
             if (signal.aborted)
               throw signal.reason instanceof EgressError
                 ? signal.reason
@@ -713,6 +722,8 @@ export function egressGuard(deps: EgressGuardDeps) {
             );
           }
           circuitRecord(t.origin, res.status < 500);
+          // Bytes both ways, recorded whether or not the budget allows them: they were sent.
+          await meter?.record("egress", (body?.length ?? 0) + res.body.length);
           if (res.body.length > p.maxBytes)
             throw new EgressError("too_large", `The response from ${t.host} is larger than ${p.maxBytes} bytes.`);
 
@@ -740,13 +751,14 @@ export function egressGuard(deps: EgressGuardDeps) {
     } finally {
       clearTimeout(timer);
       p.signal?.removeEventListener("abort", onCallerAbort);
+      meter?.signal.removeEventListener("abort", onStop);
     }
   }
 
   return {
     /** A fetch for one caller. Each call is decided, checked, and capped as described above. */
-    fetchFor(caller: EgressCaller): EgressFetch {
-      return (req) => run(caller, req);
+    fetchFor(caller: EgressCaller, options: { meter?: Meter } = {}): EgressFetch {
+      return (req) => run(caller, req, options.meter);
     },
     /** Destinations with failures or an open circuit, for operators and tests. */
     circuits(): CircuitState[] {

@@ -39,6 +39,10 @@ Enid's proxy (`proxy.ts`, from `enidProxy`) sets a fresh nonce per request and a
 
 App code calls out only through the egress guard (the `fetch` given to delivery handlers and scheduled tasks): `https` only, to allowlisted host names, never to a private, loopback, link-local, or metadata address, checked again on each redirect, with time and size limits and a circuit breaker per host. Secrets are declared by id with the hosts they may go to; code never sees a value, and every use is audited. A run that has read untrusted content may not call out or use a secret. See [Outbound requests](configuration.md#outbound-requests).
 
+## Budgets
+
+Anything that costs money is charged to a budget first, and a budget that is spent stops the run. Nothing costs money until the project has a limit. Limits come from an owner or admin with step-up, never from an agent, and every change is audited. The app cannot raise its own limit. See [Budgets](budgets.md).
+
 ## What never to do
 
 - Do not put HTML or scripts in the graph, or render graph data with `dangerouslySetInnerHTML`.

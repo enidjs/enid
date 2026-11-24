@@ -117,6 +117,8 @@ import {
   normalizePath,
   PolicyDeniedError,
   RecordsError,
+  BudgetError,
+  type BudgetService,
   UploadError,
   resolveInVersion,
   type ActionRouterDeps,
@@ -164,6 +166,8 @@ export interface EnidSiteConfig {
   freeze?: FreezeService;
   /** Form records and the outbox, for signed-in callers (M3-3): GET /_enid/api/records, /_enid/api/outbox. */
   records?: RecordsService;
+  /** Budgets and scheduled runs (M3-10): GET and POST /_enid/api/budgets, GET /_enid/api/runs, POST /_enid/api/runs/<id>/approve or /cancel. */
+  budgets?: BudgetService;
   /** Uploads (M3-6): POST /_enid/api/uploads for signed-in callers. */
   uploads?: UploadService;
   /** Where uploaded files are kept, to serve the ones a version has asset nodes for at /_enid/assets/. */
@@ -683,6 +687,27 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
     }
 
+    if (route === "api/budgets" || route === "api/runs") {
+      const by = await operator(request, Boolean(config.budgets), "Sign in to read budgets and runs.");
+      if (by instanceof Response || !config.budgets) return by as Response;
+      try {
+        if (route === "api/budgets") return json(200, await config.budgets.status(config.projectId, by));
+        const status = url.searchParams.get("status");
+        const limitParam = url.searchParams.get("limit");
+        return json(
+          200,
+          await config.budgets.runs(config.projectId, by, {
+            ...(status === null ? {} : { status }),
+            ...(limitParam === null ? {} : { limit: Number(limitParam) }),
+          }),
+        );
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof BudgetError) return json(e.status, { error: e.message });
+        throw e;
+      }
+    }
+
     if (route === "api/records" || route === "api/outbox") {
       const by = await operator(request, Boolean(config.records), "Sign in to read form records.");
       if (by instanceof Response || !config.records) return by as Response;
@@ -983,6 +1008,34 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof UploadError) return json(e.status, { error: e.message });
+        throw e;
+      }
+    }
+    if (first === "budgets" && id === undefined) {
+      const by = await operator(request, Boolean(config.budgets), "Sign in to set a budget.");
+      if (by instanceof Response || !config.budgets) return by as Response;
+      const body = await strictBody(request, ["scope", "period", "limitUsd"]);
+      if (!body) return json(400, { error: 'Send {"scope": "project", "period": "month", "limitUsd": 20}.' });
+      try {
+        return json(200, await config.budgets.setLimit(config.projectId, by, body));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof BudgetError) return json(e.status, { error: e.message });
+        throw e;
+      }
+    }
+    if (first === "runs" && id && rest.length === 1 && (rest[0] === "approve" || rest[0] === "cancel")) {
+      const by = await operator(request, Boolean(config.budgets), "Sign in to decide a run.");
+      if (by instanceof Response || !config.budgets) return by as Response;
+      try {
+        const result = await config.budgets.decideRun(config.projectId, by, id, rest[0] === "approve" ? "approved" : "cancelled");
+        return json(
+          result.decided ? 200 : 409,
+          result.decided ? result : { ...result, error: "Only a run waiting for approval can be approved or cancelled." },
+        );
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof BudgetError) return json(e.status, { error: e.message });
         throw e;
       }
     }

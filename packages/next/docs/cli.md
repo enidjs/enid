@@ -59,6 +59,10 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 
 | Command | Does |
 |---|---|
+| `enid budget` | The limits, and what today's and this month's periods have spent. See [Budgets](budgets.md). |
+| `enid budget set <scope> <day\|month\|run> <usd>` | Sets a limit, e.g. `enid budget set project month 20`. Needs an owner or admin token with step-up. |
+| `enid runs [--status <status>] [--limit <n>]` | Scheduled runs, newest first, with their estimates and costs. |
+| `enid runs approve <run id>` \| `enid runs cancel <run id>` | Decides a run that waits for approval; an approved run starts on the next tick. |
 | `enid worker [--every <seconds>] [--once]` | Runs the site's due work (form deliveries and scheduled tasks) by calling `POST /_enid/tick` every `--every` seconds (default 30, from 5 to 3600) until stopped. Errors are retried with growing delays, never fatal. `--once` runs one tick and exits 1 if it failed, for cron. Needs `ENID_TICK_SECRET`, sent only over `https:` (or `http:` to this machine). See [Scheduled work](configuration.md#scheduled-work). |
 
 ## In CI

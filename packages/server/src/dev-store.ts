@@ -25,7 +25,15 @@ import {
   type JobStatus,
   type StoredBlob,
   type TaskRun,
+  type TaskRunClaim,
+  type TaskRunOutcome,
+  type TaskRunStatus,
   type TaskRunStore,
+  type BudgetLimit,
+  type BudgetLimitInput,
+  type BudgetPeriodState,
+  type BudgetStore,
+  type SpendResult,
   type NewRecord,
   type OutboxJob,
   type OutboxStore,
@@ -59,6 +67,13 @@ interface Version {
 }
 
 const uuid = () => globalThis.crypto.randomUUID();
+
+/** A copy of a stored row without the project it is kept under. */
+function withoutProject<T extends { projectId: Id }>(row: T): Omit<T, "projectId"> {
+  const copy: Partial<T> = { ...row };
+  delete copy.projectId;
+  return copy as Omit<T, "projectId">;
+}
 /** Base64 in chunks, so a large file does not overflow the call stack. */
 const toBase64 = (bytes: Uint8Array) => {
   let s = "";
@@ -81,7 +96,8 @@ export class DevStore
     OutboxStore,
     DraftStore,
     BlobStore,
-    TaskRunStore
+    TaskRunStore,
+    BudgetStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
@@ -101,6 +117,10 @@ export class DevStore
   readonly blobs = new Map<string, StoredBlob>();
   /** Scheduled runs (M3-8), by project, task, and slot. */
   readonly taskRuns = new Map<string, TaskRun & { projectId: Id }>();
+  /** Budget limits (M3-10), by project, scope, and period; saved in the snapshot. */
+  readonly limits = new Map<string, BudgetLimit & { projectId: Id }>();
+  /** Open budget periods, by project, scope, period, and start; saved in the snapshot. */
+  readonly budgetRows = new Map<string, BudgetPeriodState & { projectId: Id }>();
   commits = 0;
   private seq = 0;
   /** Runs just before each compare-and-swap; tests use it to publish something else first. */
@@ -244,8 +264,90 @@ export class DevStore
     this.changed();
   }
 
-  async trySpend() {
-    return false;
+  /** One scope, as the StorageAdapter contract has it: no budget means no spend. */
+  async trySpend(project: Id, scope: string, amountUsd: number) {
+    if (!(Number.isFinite(amountUsd) && amountUsd >= 0))
+      throw new Error(`trySpend: amount must be a non-negative number, got ${amountUsd}.`);
+    const rows = this.openPeriods(project, scope);
+    if (rows.length === 0) return false;
+    if (rows.some((r) => r.spentUsd + amountUsd > r.limitUsd + 1e-9)) return false;
+    for (const r of rows) r.spentUsd = Math.round((r.spentUsd + amountUsd) * 1e6) / 1e6;
+    this.changed();
+    return true;
+  }
+
+  /* ---------- BudgetStore (M3-10): the same rules as migration 0008 ---------- */
+
+  private periodStarts(): { day: string; month: string } {
+    const day = this.clock().toISOString().slice(0, 10);
+    return { day, month: `${day.slice(0, 7)}-01` };
+  }
+
+  /** Opens today's and this month's rows of a scope from its limits, and returns them. */
+  private openPeriods(project: Id, scope: string): (BudgetPeriodState & { projectId: Id })[] {
+    const starts = this.periodStarts();
+    const out: (BudgetPeriodState & { projectId: Id })[] = [];
+    for (const period of ["day", "month"] as const) {
+      const key = `${project}:${scope}:${period}:${starts[period]}`;
+      let row = this.budgetRows.get(key);
+      const limit = this.limits.get(`${project}:${scope}:${period}`);
+      if (!row && limit) {
+        row = { projectId: project, scope, period, start: starts[period], limitUsd: limit.limitUsd, spentUsd: 0 };
+        this.budgetRows.set(key, row);
+      }
+      if (row) out.push(row);
+    }
+    return out;
+  }
+
+  async spend(project: Id, scopes: readonly string[], amountUsd: number): Promise<SpendResult> {
+    if (!(Number.isFinite(amountUsd) && amountUsd >= 0)) throw new Error(`spend: amount must be a non-negative number, got ${amountUsd}.`);
+    const charged: (BudgetPeriodState & { projectId: Id })[] = [];
+    for (const scope of new Set(scopes)) {
+      const rows = this.openPeriods(project, scope);
+      if (rows.length === 0 && scope === "project") return { ok: false, scope, reason: "no_budget" };
+      const full = rows.find((r) => r.spentUsd + amountUsd > r.limitUsd + 1e-9);
+      if (full) return { ok: false, scope, reason: "exhausted" };
+      charged.push(...rows);
+    }
+    for (const r of charged) r.spentUsd = Math.round((r.spentUsd + amountUsd) * 1e6) / 1e6;
+    this.changed();
+    return { ok: true };
+  }
+
+  async budgetLimits(project: Id): Promise<BudgetLimit[]> {
+    return [...this.limits.values()]
+      .filter((l) => l.projectId === project)
+      .map((l) => withoutProject(l))
+      .sort((a, b) => (a.scope + a.period < b.scope + b.period ? -1 : 1));
+  }
+
+  async budgetPeriods(project: Id): Promise<BudgetPeriodState[]> {
+    const starts = this.periodStarts();
+    for (const l of this.limits.values()) if (l.projectId === project && l.period !== "run") this.openPeriods(project, l.scope);
+    return [...this.budgetRows.values()]
+      .filter((r) => r.projectId === project && r.start === starts[r.period])
+      .map((r) => withoutProject(r))
+      .sort((a, b) => (a.scope + a.period < b.scope + b.period ? -1 : 1));
+  }
+
+  async setBudgetLimit(project: Id, limit: BudgetLimitInput, userId: string) {
+    const at = this.clock().toISOString();
+    this.limits.set(`${project}:${limit.scope}:${limit.period}`, { projectId: project, ...limit, setBy: `user:${userId}`, setAt: at });
+    if (limit.period !== "run") {
+      const starts = this.periodStarts();
+      const row = this.budgetRows.get(`${project}:${limit.scope}:${limit.period}:${starts[limit.period]}`);
+      if (row) row.limitUsd = Math.max(limit.limitUsd, row.spentUsd);
+    }
+    await this.appendAudit({
+      at,
+      projectId: project,
+      actor: { type: "user", id: userId },
+      action: "budget.set",
+      target: `${limit.scope} ${limit.period} ${limit.limitUsd.toFixed(6)}`,
+      decision: "allow",
+      reason: "limit_set",
+    });
   }
 
   async recordCost(entry: CostEntry) {
@@ -382,37 +484,64 @@ export class DevStore
     return true;
   }
 
-  async claimTaskSlot(project: Id, task: string, slot: Date) {
+  async claimTaskSlot(project: Id, task: string, slot: Date, claim: TaskRunClaim = {}) {
     const key = `${project}:${task}:${slot.toISOString()}`;
     if (this.taskRuns.has(key)) return false;
     this.taskRuns.set(key, {
       projectId: project,
+      id: claim.id ?? uuid(),
       task,
       slot: slot.toISOString(),
-      status: "running",
+      status: claim.waitForApproval ? "waiting_approval" : "running",
       startedAt: this.clock().toISOString(),
       finishedAt: null,
       error: null,
+      estimateUsd: claim.estimateUsd ?? null,
+      costUsd: 0,
+      decidedBy: null,
     });
     this.changed();
     return true;
   }
 
-  async finishTaskRun(project: Id, task: string, slot: Date, outcome: { ok: boolean; error?: string }) {
+  async finishTaskRun(project: Id, task: string, slot: Date, outcome: TaskRunOutcome) {
     const r = this.taskRuns.get(`${project}:${task}:${slot.toISOString()}`);
     if (!r || r.status !== "running") return;
-    r.status = outcome.ok ? "succeeded" : "failed";
+    const o = outcome as { ok: boolean; error?: string; costUsd?: number; budgetStopped?: boolean };
+    r.status = o.ok ? "succeeded" : o.budgetStopped ? "budget_stopped" : "failed";
     r.finishedAt = this.clock().toISOString();
-    r.error = outcome.ok ? null : (outcome.error ?? "failed").slice(0, 2000);
+    r.error = o.ok ? null : (o.error ?? "failed").slice(0, 2000);
+    r.costUsd = Math.max(r.costUsd, o.costUsd ?? 0);
     this.changed();
   }
 
-  async listTaskRuns(project: Id, limit: number) {
+  async listTaskRuns(project: Id, limit: number, status?: TaskRunStatus): Promise<TaskRun[]> {
     return [...this.taskRuns.values()]
-      .filter((r) => r.projectId === project)
+      .filter((r) => r.projectId === project && (status === undefined || r.status === status))
       .sort((a, b) => (a.startedAt < b.startedAt ? 1 : a.startedAt > b.startedAt ? -1 : 0))
       .slice(0, limit)
-      .map((r) => ({ task: r.task, slot: r.slot, status: r.status, startedAt: r.startedAt, finishedAt: r.finishedAt, error: r.error }));
+      .map((r) => withoutProject(r));
+  }
+
+  async decideTaskRun(project: Id, runId: string, decision: "approved" | "cancelled", userId: string) {
+    const r = [...this.taskRuns.values()].find((x) => x.projectId === project && x.id === runId);
+    if (!r || r.status !== "waiting_approval") return false;
+    r.status = decision;
+    r.decidedBy = `user:${userId}`;
+    if (decision === "cancelled") r.finishedAt = this.clock().toISOString();
+    this.changed();
+    return true;
+  }
+
+  async startApprovedRuns(project: Id, task: string): Promise<TaskRun[]> {
+    const started: TaskRun[] = [];
+    for (const r of this.taskRuns.values()) {
+      if (r.projectId !== project || r.task !== task || r.status !== "approved") continue;
+      r.status = "running";
+      started.push(withoutProject(r));
+    }
+    if (started.length) this.changed();
+    return started;
   }
 
   async putBlob(project: Id, blob: StoredBlob) {
@@ -476,6 +605,8 @@ export class DevStore
       frozen: [...this.frozen],
       tokens: [...this.tokens],
       blobs: [...this.blobs].map(([k, b]) => [k, { ...b, bytes: toBase64(b.bytes) }]),
+      limits: [...this.limits],
+      budgetRows: [...this.budgetRows],
     });
   }
 
@@ -492,6 +623,8 @@ export class DevStore
       frozen: Id[];
       tokens: [Id, OperatorToken & { hash: string }][];
       blobs?: [string, Omit<StoredBlob, "bytes"> & { bytes: string }][];
+      limits?: [string, BudgetLimit & { projectId: Id }][];
+      budgetRows?: [string, BudgetPeriodState & { projectId: Id }][];
     };
     if (s.format !== 1)
       throw new Error(`The dev store snapshot has format ${String(s.format)}; this version reads format 1. Delete it to start over.`);
@@ -509,6 +642,10 @@ export class DevStore
     for (const [k, v] of s.tokens) this.tokens.set(k, v);
     this.blobs.clear();
     for (const [k, b] of s.blobs ?? []) this.blobs.set(k, { ...b, bytes: fromBase64(b.bytes) });
+    this.limits.clear();
+    for (const [k, l] of s.limits ?? []) this.limits.set(k, l);
+    this.budgetRows.clear();
+    for (const [k, r] of s.budgetRows ?? []) this.budgetRows.set(k, r);
     this.seq = s.seq;
   }
 }

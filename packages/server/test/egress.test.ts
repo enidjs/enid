@@ -555,7 +555,7 @@ await test("webhook(): deliveries are POSTed through the guard, signed, and retr
   const worker = outboxWorker({
     outbox: store,
     records: store,
-    fetch: w.fetch,
+    fetch: () => w.fetch,
     redact: w.secrets.redact,
     handlers: {
       crm: webhook("https://hooks.example.net/leads", { sign: "hook" }),
@@ -608,7 +608,7 @@ await test("scheduled tasks get the same guarded fetch", async () => {
     projectId: P,
     runs: store,
     now: () => new Date(w.clock.t),
-    fetch: w.fetch,
+    fetch: () => w.fetch,
     redact: w.secrets.redact,
     tasks: {
       probe: { cron: "* * * * *", run: async ({ fetch }) => void (await fetch({ url: "https://api.crm.example/health" })) },

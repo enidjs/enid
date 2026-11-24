@@ -42,6 +42,12 @@ import {
   type VersionHistory,
   type CostEntry,
   type CostLedger,
+  budgetLimitProblems,
+  type BudgetLimit,
+  type BudgetLimitInput,
+  type BudgetPeriodState,
+  type BudgetStore,
+  type SpendResult,
   type BlobStore,
   type TaskRunStore,
   type DraftStore,
@@ -153,6 +159,26 @@ const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   createdAt: r.created_at,
 });
 
+const SCOPE = /^(project|ask-endpoint|(agent|task|delivery|link):[a-z0-9][a-z0-9._:-]{0,127})$/;
+/** Today's and this month's rows, in UTC. */
+const OPEN = `((period = 'day' and period_start = (now() at time zone 'UTC')::date) or (period = 'month' and period_start = date_trunc('month', now() at time zone 'UTC')::date))`;
+
+/** Opens the current periods of a scope from its limits (migration 0008 writes the owner's limit). */
+async function openPeriods(
+  tx: { orgId: string; query: (sql: string, params?: unknown[]) => Promise<unknown> },
+  project: string,
+  scope: string,
+) {
+  await tx.query(
+    `insert into budgets (org_id, project_id, scope, period, period_start, limit_usd)
+     select l.org_id, l.project_id, l.scope, l.period,
+            case l.period when 'day' then (now() at time zone 'UTC')::date else date_trunc('month', now() at time zone 'UTC')::date end, l.limit_usd
+       from budget_limits l where l.project_id = $1 and l.scope = $2 and l.period in ('day', 'month')
+     on conflict (project_id, scope, period, period_start) do nothing`,
+    [project, scope],
+  );
+}
+
 export interface PostgresStorageAdapter
   extends
     StorageAdapter,
@@ -166,7 +192,8 @@ export interface PostgresStorageAdapter
     OutboxStore,
     DraftStore,
     BlobStore,
-    TaskRunStore {
+    TaskRunStore,
+    BudgetStore {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -350,6 +377,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       const refused = new Error("budget refused");
       try {
         return await run(async (tx) => {
+          await openPeriods(tx, project, scope);
           // Today's and this month's budgets for the scope, in UTC. All must accept, or none is charged.
           const budgets = await tx.query<{ id: string }>(
             `select id::text as id from budgets
@@ -370,6 +398,99 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         if (e === refused) return false;
         throw e;
       }
+    },
+
+    /* ---------- BudgetStore (M3-10; migration 0008) ---------- */
+
+    async spend(projectId, scopes, amountUsd): Promise<SpendResult> {
+      const project = uuid("projectId", projectId);
+      if (!Number.isFinite(amountUsd) || amountUsd < 0)
+        throw new StorageError(`spend: amount must be a non-negative number, got ${amountUsd}.`);
+      const unique = [...new Set(scopes)];
+      for (const scope of unique) if (!SCOPE.test(scope)) throw new StorageError(`spend: "${scope.slice(0, 80)}" is not a budget scope.`);
+      let refusal: SpendResult | null = null;
+      const refused = new Error("budget refused");
+      try {
+        await run(async (tx) => {
+          for (const scope of unique) {
+            await openPeriods(tx, project, scope);
+            const rows = (
+              await tx.query<{ id: string }>(
+                `select id::text as id from budgets where project_id = $1 and scope = $2 and ${OPEN} order by period desc`,
+                [project, scope],
+              )
+            ).rows;
+            if (rows.length === 0 && scope === "project") {
+              refusal = { ok: false, scope, reason: "no_budget" };
+              throw refused;
+            }
+            for (const b of rows) {
+              const r = (await tx.query<{ ok: boolean }>(`select enid.try_spend($1, $2) as ok`, [b.id, amountUsd])).rows[0];
+              if (r?.ok !== true) {
+                refusal = { ok: false, scope, reason: "exhausted" };
+                throw refused; // rolls back what this charge already took from the other budgets
+              }
+            }
+          }
+        });
+      } catch (e) {
+        if (e === refused && refusal) return refusal;
+        throw e;
+      }
+      return { ok: true };
+    },
+
+    async budgetLimits(projectId): Promise<BudgetLimit[]> {
+      const project = uuid("projectId", projectId);
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{ scope: string; period: BudgetLimit["period"]; limit_usd: string; set_by: string; set_at: string }>(
+              `select scope, period, limit_usd::text as limit_usd, set_by, to_char(set_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as set_at
+                 from budget_limits where project_id = $1 order by scope, period`,
+              [project],
+            )
+          ).rows,
+      );
+      return rows.map((r) => ({ scope: r.scope, period: r.period, limitUsd: Number(r.limit_usd), setBy: r.set_by, setAt: r.set_at }));
+    },
+
+    async budgetPeriods(projectId): Promise<BudgetPeriodState[]> {
+      const project = uuid("projectId", projectId);
+      const rows = await run(async (tx) => {
+        const scopes = (
+          await tx.query<{ scope: string }>(`select distinct scope from budget_limits where project_id = $1 and period <> 'run'`, [project])
+        ).rows;
+        for (const s of scopes) await openPeriods(tx, project, s.scope);
+        return (
+          await tx.query<{ scope: string; period: "day" | "month"; start: string; limit_usd: string; spent_usd: string }>(
+            `select scope, period, to_char(period_start, 'YYYY-MM-DD') as start, limit_usd::text as limit_usd, spent_usd::text as spent_usd
+               from budgets where project_id = $1 and ${OPEN} order by scope, period`,
+            [project],
+          )
+        ).rows;
+      });
+      return rows.map((r) => ({
+        scope: r.scope,
+        period: r.period,
+        start: r.start,
+        limitUsd: Number(r.limit_usd),
+        spentUsd: Number(r.spent_usd),
+      }));
+    },
+
+    async setBudgetLimit(projectId, limit: BudgetLimitInput, userId) {
+      const project = uuid("projectId", projectId);
+      const problems = budgetLimitProblems(limit);
+      if (problems.length) throw new StorageError(`setBudgetLimit: ${problems.join(" ")}`);
+      // The audit entry and the open period's new limit are written by the budget_limits trigger (0008).
+      await run(async (tx) => {
+        await tx.query(
+          `insert into budget_limits (org_id, project_id, scope, period, limit_usd, set_by) values ($1, $2, $3, $4, $5, $6)
+           on conflict (project_id, scope, period) do update set limit_usd = excluded.limit_usd, set_by = excluded.set_by, set_at = now()`,
+          [tx.orgId, project, limit.scope, limit.period, limit.limitUsd, `user:${userId}`],
+        );
+      });
     },
 
     /* ---------- CostLedger ---------- */

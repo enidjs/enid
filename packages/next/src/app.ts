@@ -21,6 +21,10 @@ import { dirname, resolve } from "node:path";
 import {
   createRegistry,
   SiteSeo,
+  pricesProblems,
+  type BudgetStore,
+  type CostLedger,
+  type Prices,
   type DraftStore,
   type BlobStore,
   type TaskRunStore,
@@ -63,6 +67,8 @@ import {
   noEgress,
   secretProblems,
   type SecretDeclaration,
+  budgetService,
+  type Meter,
   unavailableRecords,
   type KeyProvider,
   actionRunner,
@@ -140,6 +146,12 @@ export interface EnidAppOptions {
    * headers: { authorization: secretHeader("crm", "Bearer {secret}") }; it never sees the value.
    */
   secrets?: Readonly<Record<string, SecretDeclaration>>;
+  /**
+   * Prices for what runs use (M3-10), in USD: computeMsUsd (per millisecond of a run),
+   * egressGbUsd (per GB through the egress guard), storageGbUsd (per GB uploaded). All 0 by
+   * default; quantities are recorded in the cost ledger either way. See Budgets in the docs.
+   */
+  prices?: Prices;
 }
 
 const JOB_KIND = /^[a-z][a-z0-9._-]{0,63}$/;
@@ -239,6 +251,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const secretDeclarations = options.secrets ?? {};
   const egressIssues = [...(options.egress ? egressProblems(options.egress.allow) : []), ...secretProblems(secretDeclarations, allow)];
   if (egressIssues.length) throw new Error(`createEnidApp egress: ${egressIssues.join(" ")}`);
+  const priceIssues = options.prices === undefined ? [] : pricesProblems(options.prices);
+  if (priceIssues.length) throw new Error(`createEnidApp ${priceIssues.join(" ")}`);
+  const prices: Prices = { ...(options.prices ?? {}) };
   const tickSecret = env().ENID_TICK_SECRET?.trim() || undefined;
   if (tickSecret !== undefined && tickSecret.length < 32)
     throw new Error("ENID_TICK_SECRET is shorter than 32 characters. Use a long random value, e.g. openssl rand -base64 32.");
@@ -404,13 +419,36 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   // Outbound requests (M3-9): app code calls out only through the guard; secrets stay in the broker.
   const secrets = envSecretBroker(secretDeclarations, (name) => env()[name]);
   const guard = options.egress ? egressGuard({ projectId, allow, resolve: nodeResolve, transport: nodeTransport(), secrets, audit }) : null;
-  const appFetch = guard ? guard.fetchFor(APP_CALLER) : noEgress;
+  const appFetch = (meter: Meter) => (guard ? guard.fetchFor(APP_CALLER, { meter }) : noEgress);
+  // Budgets (M3-10): limits are the owner's, read from storage on every run.
+  const budgetsOf = async (): Promise<BudgetStore> => {
+    const s = (await raw) as Partial<BudgetStore>;
+    if (typeof s.spend !== "function") throw new Error("This storage keeps no budgets. Use the Postgres adapter or the dev store.");
+    return s as BudgetStore;
+  };
+  const budgets: BudgetStore = {
+    spend: async (project, scopes, usd) => (await budgetsOf()).spend(project, scopes, usd),
+    budgetLimits: async (project) => (await budgetsOf()).budgetLimits(project),
+    budgetPeriods: async (project) => (await budgetsOf()).budgetPeriods(project),
+    setBudgetLimit: async (project, limit, userId) => (await budgetsOf()).setBudgetLimit(project, limit, userId),
+  };
+  const ledger: CostLedger = {
+    recordCost: async (entry) => {
+      const s = (await raw) as Partial<CostLedger>;
+      if (typeof s.recordCost !== "function")
+        throw new Error("This storage has no cost ledger. Use the Postgres adapter or the dev store.");
+      await s.recordCost(entry);
+    },
+  };
   const worker = outboxWorker({
     outbox,
     records,
     keys,
     fetch: appFetch,
     redact: secrets.redact,
+    budgets,
+    ledger,
+    prices,
     handlers: Object.fromEntries(Object.entries(deliveries).map(([kind, d]) => [kind, d.deliver])),
   });
 
@@ -422,11 +460,23 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     return s as TaskRunStore;
   };
   const taskRuns: TaskRunStore = {
-    claimTaskSlot: async (project, task, slot) => (await taskRunsOf()).claimTaskSlot(project, task, slot),
+    claimTaskSlot: async (project, task, slot, claim) => (await taskRunsOf()).claimTaskSlot(project, task, slot, claim),
     finishTaskRun: async (project, task, slot, outcome) => (await taskRunsOf()).finishTaskRun(project, task, slot, outcome),
-    listTaskRuns: async (project, limit) => (await taskRunsOf()).listTaskRuns(project, limit),
+    listTaskRuns: async (project, limit, status) => (await taskRunsOf()).listTaskRuns(project, limit, status),
+    decideTaskRun: async (project, runId, decision, userId) => (await taskRunsOf()).decideTaskRun(project, runId, decision, userId),
+    startApprovedRuns: async (project, task) => (await taskRunsOf()).startApprovedRuns(project, task),
   };
-  const work = makeExecutor({ projectId, runs: taskRuns, outbox: worker, tasks: schedules, fetch: appFetch, redact: secrets.redact });
+  const work = makeExecutor({
+    projectId,
+    runs: taskRuns,
+    outbox: worker,
+    tasks: schedules,
+    fetch: appFetch,
+    redact: secrets.redact,
+    budgets,
+    ledger,
+    prices,
+  });
   const tick = async () => {
     await ready;
     return work.tick();
@@ -469,12 +519,13 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       redirectHosts,
       blobs,
     }),
-    uploads: uploadService({ blobs, policy, control: readyStorage, audit }),
+    uploads: uploadService({ blobs, policy, control: readyStorage, audit, budgets, ledger, prices }),
     blobs,
     graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
     forms: formService({ storage: readyStorage, records, drafts, control: readyStorage, keys, jobsFor }),
     deliver: () => worker.runDue(projectId),
     records: recordsService({ records, outbox, keys, policy, audit }),
+    budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
     actions: {
       runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,

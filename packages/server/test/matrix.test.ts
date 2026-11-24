@@ -19,6 +19,7 @@ import {
 } from "@enidjs/core";
 import {
   actionRunner,
+  budgetService,
   changeSetService,
   freezeService,
   graphService,
@@ -139,6 +140,18 @@ const records = recordsService({ records: store, outbox: store, policy: dir, aud
 const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="), (c) =>
   c.charCodeAt(0),
 );
+// Budgets and runs (M3-10): reading needs analytics.read; setting a limit and deciding a run are
+// policy.manage on a security-class decision, and only a person may do either.
+const SPENDING: Classification = { rung: 0, riskClass: "security", destructive: false, routing: false, touched: [] };
+const spends = async (ref: ActorRef, frozen: boolean) => {
+  const ctx = await dir.policyContext(P, ref);
+  return (
+    ctx !== null &&
+    ctx.actor.type === "user" &&
+    decide({ ...ctx, capability: "policy.manage", classification: SPENDING, projectFrozen: frozen }).decision === "allow"
+  );
+};
+const budgets = budgetService({ budgets: store, runs: store, policy: dir, audit: async () => undefined });
 const notFound = (p: Promise<unknown>) =>
   p.then(
     () => true,
@@ -228,7 +241,27 @@ for (const frozen of [false, true]) {
       await reads("data.write"),
       `${ref.type}:${ref.id} retrying a delivery (frozen: ${frozen})`,
     );
-    cells += 15;
+    assert.equal(
+      await notFound(budgets.status(P, ref)),
+      await reads("analytics.read"),
+      `${ref.type}:${ref.id} reading budgets (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await notFound(budgets.runs(P, ref)),
+      await reads("analytics.read"),
+      `${ref.type}:${ref.id} listing runs (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await notFound(budgets.setLimit(P, ref, { scope: "project", period: "day", limitUsd: 1 })),
+      await spends(ref, frozen),
+      `${ref.type}:${ref.id} setting a budget limit (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await notFound(budgets.decideRun(P, ref, "00000000-0000-4000-8000-000000000000", "approved")),
+      await spends(ref, frozen),
+      `${ref.type}:${ref.id} approving a run (frozen: ${frozen})`,
+    );
+    cells += 19;
   }
 }
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);

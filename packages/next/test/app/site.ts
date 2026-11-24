@@ -34,6 +34,7 @@ import {
   executor,
   uploadService,
   recordsService,
+  budgetService,
   sealedDrafts,
   staticKeys,
   readCookie,
@@ -628,6 +629,8 @@ export const site = createEnidSite({
   // Deliveries (M3-3): the handler stands in for a notification; the e2e test reads its job back.
   deliver: () => outboxWorker({ outbox: store, records: store, keys, handlers: { "lead.notify": async () => undefined } }).runDue(PROJECT),
   records: recordsService({ records: store, outbox: store, keys, policy, audit }),
+  // Budgets and scheduled runs (M3-10).
+  budgets: budgetService({ budgets: store, runs: store, policy, audit }),
   uploads: uploadService({ blobs: store, policy, control: store, audit }),
   blobs: store,
   actions: {

@@ -18,13 +18,17 @@
  */
 import {
   assetUrl,
+  costOf,
   decide,
   MAX_BLOB_BYTES,
   MAX_IMAGE_SIDE,
   type ActorRef,
   type AuditEvent,
   type BlobStore,
+  type BudgetStore,
   type Classification,
+  type CostLedger,
+  type Prices,
   type Id,
   type ImageType,
   type PolicyContextProvider,
@@ -36,7 +40,7 @@ import { frozenAware } from "./policy";
 export class UploadError extends Error {
   override name = "UploadError";
   constructor(
-    readonly status: 400 | 413 | 415 | 503,
+    readonly status: 400 | 402 | 413 | 415 | 503,
     message: string,
   ) {
     super(message);
@@ -183,6 +187,10 @@ export interface UploadServiceDeps {
   control: ProjectControl;
   audit: (event: AuditEvent) => Promise<void>;
   now?: () => Date;
+  /** Storage costs (M3-10): bytes are recorded in the ledger; when priced, charged to "project" first. */
+  budgets?: BudgetStore;
+  ledger?: CostLedger;
+  prices?: Prices;
 }
 
 export interface UploadResult {
@@ -224,7 +232,22 @@ export function uploadService(deps: UploadServiceDeps) {
         throw new PolicyDeniedError(d.reason);
       }
       const image = await processImage(input);
+      // A priced upload is charged before it is stored; a budget that refuses stops it (402).
+      const usd = costOf("storage", image.bytes.length, deps.prices);
+      if (usd > 0) {
+        const spent = deps.budgets ? await deps.budgets.spend(projectId, ["project"], usd) : null;
+        if (!spent?.ok) {
+          await audit("deny", "budget_stopped", image.sha256);
+          throw new UploadError(
+            402,
+            spent && !spent.ok && spent.reason === "exhausted"
+              ? "budget_stopped: the project's budget is spent, so this upload was not stored. An owner can raise it with enid budget set project month <usd>."
+              : "budget_stopped: the project has no budget, so nothing that costs money runs. An owner sets one with enid budget set project month <usd>.",
+          );
+        }
+      }
       const { created } = await deps.blobs.putBlob(projectId, image);
+      await deps.ledger?.recordCost({ projectId, scope: "project", kind: "storage", quantity: image.bytes.length, costUsd: usd });
       await audit("allow", created ? d.reason : `${d.reason}; already stored`, image.sha256);
       return {
         sha256: image.sha256,

@@ -109,16 +109,46 @@ export function latestSlot(s: CronSchedule, now: Date, lookbackMinutes = 7 * 24 
 /* Claiming slots                                                                             */
 /* ------------------------------------------------------------------------------------------ */
 
+/**
+ * How a run stands. A run claimed with waitForApproval starts as waiting_approval (its estimate is
+ * above its run limit, M3-10); a person approves or cancels it; an approved run is started by the
+ * next tick. budget_stopped: a budget refused its spending.
+ */
+export const TASK_RUN_STATUSES = ["waiting_approval", "approved", "running", "succeeded", "failed", "cancelled", "budget_stopped"] as const;
+export type TaskRunStatus = (typeof TASK_RUN_STATUSES)[number];
+
 /** One run of a scheduled task, for one slot. */
 export interface TaskRun {
+  /** A UUID, for approving the run and for its cost entries. */
+  id: string;
   task: string;
   /** The slot, as an ISO time (a whole minute, UTC). */
   slot: string;
-  status: "running" | "succeeded" | "failed";
+  status: TaskRunStatus;
   startedAt: string;
   finishedAt: string | null;
   error: string | null;
+  /** What the task said the run would cost, if it said. */
+  estimateUsd: number | null;
+  /** What the run spent, as charged to its budgets. */
+  costUsd: number;
+  /** "user:<id>" for a run a person approved or cancelled. */
+  decidedBy: string | null;
 }
+
+export interface TaskRunClaim {
+  /** The run's id, a UUID the caller makes. Default: one the store makes. */
+  id?: string;
+  estimateUsd?: number;
+  /** Claim the slot as waiting_approval instead of running. */
+  waitForApproval?: boolean;
+}
+
+export type TaskRunOutcome =
+  | { ok: true; costUsd?: number }
+  | { ok: false; error: string; costUsd?: number; budgetStopped?: boolean }
+  /** M3-8 callers. */
+  | { ok: boolean; error?: string };
 
 /**
  * Where scheduled runs are recorded. Claiming a slot is atomic: of any number of ticks or
@@ -126,9 +156,13 @@ export interface TaskRun {
  */
 export interface TaskRunStore {
   /** True for the one caller that claims this task's slot. */
-  claimTaskSlot(projectId: string, task: string, slot: Date): Promise<boolean>;
+  claimTaskSlot(projectId: string, task: string, slot: Date, claim?: TaskRunClaim): Promise<boolean>;
   /** Records how a claimed run ended. Only a running run is finished. */
-  finishTaskRun(projectId: string, task: string, slot: Date, outcome: { ok: boolean; error?: string }): Promise<void>;
-  /** Recent runs, newest first. */
-  listTaskRuns(projectId: string, limit: number): Promise<TaskRun[]>;
+  finishTaskRun(projectId: string, task: string, slot: Date, outcome: TaskRunOutcome): Promise<void>;
+  /** Recent runs, newest first; only those with this status when it is given. */
+  listTaskRuns(projectId: string, limit: number, status?: TaskRunStatus): Promise<TaskRun[]>;
+  /** Approves or cancels a waiting run. False when there is no such waiting run. */
+  decideTaskRun(projectId: string, runId: string, decision: "approved" | "cancelled", userId: string): Promise<boolean>;
+  /** Moves a task's approved runs to running and returns them; each is returned to one caller only. */
+  startApprovedRuns(projectId: string, task: string): Promise<TaskRun[]>;
 }

@@ -28,6 +28,11 @@ Bodies are JSON with exactly the listed keys; unknown keys are rejected. Errors 
 | `GET /_enid/api/outbox` | `?status=pending\|sent\|failed\|dead`, `?limit=` | `{jobs: [{id, recordId, kind, status, attempts, nextAttemptAt, lastError}]}` |
 | `POST /_enid/api/uploads` | the file as the body (at most 10 MB) | 201 `{sha256, type, width, height, bytes, url, asset}`; 415 for a type that is not accepted, 413 when too large; see [Uploads](uploads.md) |
 | `POST /_enid/api/outbox/<id>/retry` | `{}` | `{retried: true}`; 409 unless the job is dead |
+| `GET /_enid/api/budgets` | | `{limits: [{scope, period, limitUsd, setBy, setAt}], periods: [{scope, period, start, limitUsd, spentUsd}]}` (`analytics.read`) |
+| `POST /_enid/api/budgets` | `{scope, period, limitUsd}` | the same, after the change; 403 unless an owner or admin with step-up. See [Budgets](budgets.md) |
+| `GET /_enid/api/runs` | `?status=waiting_approval\|approved\|running\|succeeded\|failed\|cancelled\|budget_stopped`, `?limit=` | `{runs: [{id, task, slot, status, estimateUsd, costUsd, decidedBy, startedAt, finishedAt, error}]}` (`analytics.read`) |
+| `POST /_enid/api/runs/<id>/approve` | `{}` | `{decided: true}`; 409 unless the run is waiting for approval; owner or admin with step-up |
+| `POST /_enid/api/runs/<id>/cancel` | `{}` | `{decided: true}`; 409 unless the run is waiting for approval |
 
 Other routes under `/_enid`:
 

@@ -162,6 +162,7 @@ export const enid = createEnidApp({
 - A job is delivered at least once. If the process stops in the middle of a delivery, the job is delivered again later, so pass `idempotencyKey` (the job's id) on to the receiver, which can then drop a repeat.
 - A delivery has 30 seconds; after that `signal` is aborted and the attempt counts as failed.
 - Call other services with the `fetch` the handler is given: it goes only to the hosts in `egress.allow`, and sends secrets by id. `webhook(url)` is a ready-made handler. See [Outbound requests](configuration.md#outbound-requests).
+- Charge an outside fee with `meter.charge(usd)` before paying it. An attempt a budget refuses fails with a `budget_stopped` error and is retried later. See [Budgets](budgets.md).
 - The handler gets every field, personal ones opened. Keep personal data out of the errors it throws: the error message is stored with the job.
 - A job that comes due later (a retry, or one left by a restart) runs with the next submission, or when your code calls `enid.outbox.runDue(projectId)`, for example from a scheduled route. A built-in schedule (`enid worker`) comes with executors.
 

@@ -16,6 +16,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Facts](facts.md): sourced, reviewed fact nodes shown with fact@1, the content policy's regulated terms, and the guardrails for programmatic combination pages
 - [Uploads](uploads.md): uploading images, what the server does to them, asset nodes, and how files are served
 - [SEO](seo.md): site settings in code, each page's seo fields, canonical URLs, the closed set of structured data types, the sitemap, and robots.txt
+- [Budgets](budgets.md): the cost ledger, budget limits by scope and period, the run meter and budget_stopped, estimates that wait for approval, and prices
 - [Actions](actions.md): defineAction, exposure, idempotency keys, and calling actions over HTTP and MCP
 - [Agents](agents.md): defineAgent manifests in agents/<name>/agent.ts, declared by code and installed by an owner
 - [CLI](cli.md): every enid command, its options, environment variables, and exit codes

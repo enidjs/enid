@@ -28,6 +28,7 @@ import type {
   TaskRun,
   TaskRunStore,
 } from "@enidjs/core";
+import { TASK_RUN_STATUSES } from "@enidjs/core";
 import type { Tx } from "./connect";
 
 export class RecordStorageError extends Error {
@@ -143,6 +144,33 @@ const toBase64 = (bytes: Uint8Array) => {
 const BLOB_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/avif"]);
 
 const TASK = /^[a-z][a-z0-9._-]{0,63}$/;
+
+type TaskRunRow = {
+  id: string;
+  task: string;
+  slot: string;
+  status: TaskRun["status"];
+  started_at: string;
+  finished_at: string | null;
+  error: string | null;
+  estimate_usd: string | null;
+  cost_usd: string;
+  decided_by: string | null;
+};
+const TASK_RUN_COLUMNS = `id::text as id, task, ${iso("slot")} as slot, status, ${iso("started_at")} as started_at,
+  ${iso("finished_at")} as finished_at, error, estimate_usd::text as estimate_usd, cost_usd::text as cost_usd, decided_by`;
+const taskRunOf = (r: TaskRunRow): TaskRun => ({
+  id: r.id,
+  task: r.task,
+  slot: r.slot,
+  status: r.status,
+  startedAt: r.started_at,
+  finishedAt: r.finished_at,
+  error: r.error,
+  estimateUsd: r.estimate_usd === null ? null : Number(r.estimate_usd),
+  costUsd: Number(r.cost_usd),
+  decidedBy: r.decided_by,
+});
 const wholeMinute = (d: Date) => {
   if (!(d instanceof Date) || Number.isNaN(d.getTime()) || d.getUTCSeconds() !== 0 || d.getUTCMilliseconds() !== 0)
     throw new RecordStorageError("A slot is a whole minute (UTC), as latestSlot gives it.");
@@ -467,18 +495,22 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
       };
     },
 
-    /* ---------- TaskRunStore (M3-8) ---------- */
+    /* ---------- TaskRunStore (M3-8; M3-10 approvals and costs, migration 0008) ---------- */
 
-    async claimTaskSlot(projectId, task, slot) {
+    async claimTaskSlot(projectId, task, slot, claim = {}) {
       const p = project(projectId);
       if (!TASK.test(task)) throw new RecordStorageError(`Task name "${task}" is not valid.`);
+      if (claim.id !== undefined && !UUID.test(claim.id)) throw new RecordStorageError("A task run id is a UUID.");
+      if (claim.estimateUsd !== undefined && !(Number.isFinite(claim.estimateUsd) && claim.estimateUsd >= 0))
+        throw new RecordStorageError("estimateUsd is a non-negative number of dollars.");
       const at = wholeMinute(slot);
       return run(async (tx) => {
         await ownProject(tx, p);
         const r = await tx.query(
-          `insert into task_runs (org_id, project_id, task, slot) values ($1, $2, $3, $4)
+          `insert into task_runs (org_id, project_id, task, slot, id, status, estimate_usd)
+           values ($1, $2, $3, $4, coalesce($5::uuid, gen_random_uuid()), $6, $7)
            on conflict (project_id, task, slot) do nothing returning task`,
-          [tx.orgId, p, task, at],
+          [tx.orgId, p, task, at, claim.id ?? null, claim.waitForApproval ? "waiting_approval" : "running", claim.estimateUsd ?? null],
         );
         return r.rows.length === 1;
       });
@@ -488,43 +520,65 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
       const p = project(projectId);
       if (!TASK.test(task)) return;
       const at = wholeMinute(slot);
+      const o = outcome as { ok: boolean; error?: string; costUsd?: number; budgetStopped?: boolean };
+      const status = o.ok ? "succeeded" : o.budgetStopped ? "budget_stopped" : "failed";
+      const cost = Number.isFinite(o.costUsd) && (o.costUsd as number) >= 0 ? (o.costUsd as number) : 0;
       await run(async (tx) =>
         tx.query(
-          `update task_runs set status = $4, finished_at = now(), error = $5
+          `update task_runs set status = $4, finished_at = now(), error = $5, cost_usd = greatest(cost_usd, $6)
             where project_id = $1 and task = $2 and slot = $3 and status = 'running'`,
-          [p, task, at, outcome.ok ? "succeeded" : "failed", outcome.ok ? null : (outcome.error ?? "failed").slice(0, 2000)],
+          [p, task, at, status, o.ok ? null : (o.error ?? "failed").slice(0, 2000), cost],
         ),
       );
     },
 
-    async listTaskRuns(projectId, limit) {
+    async listTaskRuns(projectId, limit, status) {
       const p = project(projectId);
       if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw new RecordStorageError("limit must be a whole number from 1 to 500.");
+      if (status !== undefined && !(TASK_RUN_STATUSES as readonly string[]).includes(status))
+        throw new RecordStorageError(`status is one of ${TASK_RUN_STATUSES.join(", ")}.`);
       const rows = await run(
         async (tx) =>
           (
-            await tx.query<{
-              task: string;
-              slot: string;
-              status: TaskRun["status"];
-              started_at: string;
-              finished_at: string | null;
-              error: string | null;
-            }>(
-              `select task, ${iso("slot")} as slot, status, ${iso("started_at")} as started_at, ${iso("finished_at")} as finished_at, error
-                 from task_runs where project_id = $1 order by started_at desc, task limit $2`,
-              [p, limit],
+            await tx.query<TaskRunRow>(
+              `select ${TASK_RUN_COLUMNS} from task_runs where project_id = $1 and ($3::text is null or status = $3)
+                order by started_at desc, task limit $2`,
+              [p, limit, status ?? null],
             )
           ).rows,
       );
-      return rows.map((r) => ({
-        task: r.task,
-        slot: r.slot,
-        status: r.status,
-        startedAt: r.started_at,
-        finishedAt: r.finished_at,
-        error: r.error,
-      }));
+      return rows.map(taskRunOf);
+    },
+
+    async decideTaskRun(projectId, runId, decision, userId) {
+      const p = project(projectId);
+      if (!UUID.test(runId)) return false;
+      if (decision !== "approved" && decision !== "cancelled") throw new RecordStorageError("A decision is approved or cancelled.");
+      return run(async (tx) => {
+        const r = await tx.query(
+          `update task_runs set status = $3, decided_by = $4, decided_at = now(),
+                  finished_at = case when $3 = 'cancelled' then now() else finished_at end
+            where project_id = $1 and id = $2 and status = 'waiting_approval' returning id`,
+          [p, runId, decision, `user:${userId}`.slice(0, 200)],
+        );
+        return r.rows.length === 1;
+      });
+    },
+
+    async startApprovedRuns(projectId, task) {
+      const p = project(projectId);
+      if (!TASK.test(task)) return [];
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<TaskRunRow>(
+              `update task_runs set status = 'running' where project_id = $1 and task = $2 and status = 'approved'
+               returning ${TASK_RUN_COLUMNS}`,
+              [p, task],
+            )
+          ).rows,
+      );
+      return rows.map(taskRunOf);
     },
   };
 }

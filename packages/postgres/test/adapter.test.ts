@@ -557,6 +557,78 @@ try {
   await refusedRun("update task_runs set slot = slot + interval '1 minute'");
   await refusedRun(["de", "lete from task_runs"].join(""));
   ok("scheduled runs: one claim per slot across racing workers, finished once, per tenant; only the outcome can change");
+
+  /* ---------- M3-10: budgets set by owners, and runs that wait for approval ---------- */
+  assert.deepEqual(await storeB.spend(pB, ["project"], 0.1), { ok: false, scope: "project", reason: "no_budget" });
+  assert.deepEqual(
+    await storeB.spend(pB, ["project"], 0),
+    { ok: false, scope: "project", reason: "no_budget" },
+    "the store refuses; callers skip zero charges",
+  );
+  await storeB.setBudgetLimit(pB, { scope: "project", period: "day", limitUsd: 0.3 }, "owner-b");
+  await storeB.setBudgetLimit(pB, { scope: "project", period: "month", limitUsd: 1 }, "owner-b");
+  await storeB.setBudgetLimit(pB, { scope: "task:report", period: "day", limitUsd: 0.1 }, "owner-b");
+  await storeB.setBudgetLimit(pB, { scope: "task:report", period: "run", limitUsd: 2 }, "owner-b");
+  assert.deepEqual(await storeB.spend(pB, ["project", "task:report"], 0.1), { ok: true });
+  assert.deepEqual(await storeB.spend(pB, ["project", "task:report"], 0.1), { ok: false, scope: "task:report", reason: "exhausted" });
+  const periodsB = async () =>
+    Object.fromEntries((await storeB.budgetPeriods(pB)).map((p) => [`${p.scope} ${p.period}`, [p.limitUsd, p.spentUsd]]));
+  assert.deepEqual(
+    await periodsB(),
+    { "project day": [0.3, 0.1], "project month": [1, 0.1], "task:report day": [0.1, 0.1] },
+    "all or nothing",
+  );
+  const racing = await Promise.all(Array.from({ length: 10 }, () => storeB.spend(pB, ["project"], 0.05)));
+  assert.equal(racing.filter((r) => r.ok).length, 4, "ten racing charges of $0.05 against $0.20 left: four go through");
+  assert.deepEqual((await periodsB())["project day"], [0.3, 0.3]);
+  assert.deepEqual(
+    (await storeB.budgetLimits(pB)).map((l) => [l.scope, l.period, l.limitUsd, l.setBy]),
+    [
+      ["project", "day", 0.3, "user:owner-b"],
+      ["project", "month", 1, "user:owner-b"],
+      ["task:report", "day", 0.1, "user:owner-b"],
+      ["task:report", "run", 2, "user:owner-b"],
+    ],
+  );
+  await storeB.setBudgetLimit(pB, { scope: "project", period: "day", limitUsd: 0.5 }, "owner-b");
+  assert.deepEqual(await storeB.spend(pB, ["project"], 0.2), { ok: true }, "a raised limit applies at once");
+  assert.deepEqual(await store.budgetLimits(pB), [], "another tenant sees no limits");
+  await assert.rejects(storeB.setBudgetLimit(pB, { scope: "project", period: "day", limitUsd: -1 }, "owner-b"), /limitUsd is a number/);
+  const budgetAudit = (
+    await db.query(`select actor_id, target from audit_log where org_id = $1 and action = 'budget.set' order by seq`, [B])
+  ).rows as { actor_id: string; target: string }[];
+  assert.deepEqual(
+    budgetAudit.map((r) => r.target),
+    ["project day 0.300000", "project month 1.000000", "task:report day 0.100000", "task:report run 2.000000", "project day 0.500000"],
+  );
+  assert.ok(budgetAudit.every((r) => r.actor_id === "owner-b"));
+  ok("budgets: nothing is charged without a project budget, limits are the owner's and audited, charges are all or nothing under races");
+
+  const waitSlot = new Date("2026-11-23T10:00:00Z");
+  const runId = "6f0b5c2e-1d2a-4c3b-9e8f-7a6b5c4d3e2f";
+  assert.equal(await store.claimTaskSlot(pA, "report.daily", waitSlot, { id: runId, estimateUsd: 3, waitForApproval: true }), true);
+  const [waiting] = await store.listTaskRuns(pA, 5, "waiting_approval");
+  assert.deepEqual(
+    [waiting?.id, waiting?.status, waiting?.estimateUsd, waiting?.costUsd, waiting?.finishedAt],
+    [runId, "waiting_approval", 3, 0, null],
+  );
+  assert.deepEqual(await store.startApprovedRuns(pA, "report.daily"), [], "a waiting run is not started");
+  assert.equal(await storeB.decideTaskRun(pA, runId, "approved", "owner-b"), false, "another tenant cannot approve it");
+  assert.equal(await store.decideTaskRun(pA, runId, "approved", "owner-1"), true);
+  assert.equal(await store.decideTaskRun(pA, runId, "approved", "owner-1"), false, "only once");
+  const starts = await Promise.all(Array.from({ length: 4 }, () => store.startApprovedRuns(pA, "report.daily")));
+  assert.equal(starts.flat().length, 1, "four racing ticks: one starts it");
+  await store.finishTaskRun(pA, "report.daily", waitSlot, { ok: false, error: "budget_stopped: ...", budgetStopped: true, costUsd: 1.25 });
+  const [stopped] = await store.listTaskRuns(pA, 1, "budget_stopped");
+  assert.deepEqual([stopped?.id, stopped?.costUsd, stopped?.decidedBy], [runId, 1.25, "user:owner-1"]);
+  const cancelSlot = new Date("2026-11-23T10:01:00Z");
+  await store.claimTaskSlot(pA, "report.daily", cancelSlot, { estimateUsd: 9, waitForApproval: true });
+  const [toCancel] = await store.listTaskRuns(pA, 1, "waiting_approval");
+  assert.equal(await store.decideTaskRun(pA, toCancel?.id as string, "cancelled", "owner-1"), true);
+  const [cancelled] = await store.listTaskRuns(pA, 1, "cancelled");
+  assert.ok(cancelled?.finishedAt, "a cancelled run is finished");
+  await assert.rejects(store.listTaskRuns(pA, 5, "bogus" as never), /status is one of/);
+  ok("runs that wait: approved or cancelled once, by this tenant, started by one tick, finished with their cost");
 } finally {
   await storage.close();
 }

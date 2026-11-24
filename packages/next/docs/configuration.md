@@ -31,6 +31,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `schedules` | none | Tasks that run on a cron schedule, by name. See [Scheduled work](#scheduled-work). |
 | `inline` | on in development, off in production | Run due work in this process every 30 seconds. |
 | `egress` | none: every outbound request is refused | `{ allow: [...] }`, the hosts delivery handlers and scheduled tasks may call. See [Outbound requests](#outbound-requests). |
+| `prices` | every price 0 | `{ computeMsUsd, egressGbUsd, storageGbUsd }` in USD, for the cost ledger and budgets. See [Budgets](budgets.md). |
 | `secrets` | none | Secrets by id: the environment variable that holds each, and the hosts it may be sent to. See [Outbound requests](#outbound-requests). |
 
 ## Development
@@ -78,6 +79,7 @@ export const enid = createEnidApp({
 - `cron` has the five standard fields, in UTC: minute, hour, day of month, month, day of week (0 or 7 is Sunday). Each is `*`, a number, a range `1-5`, a step `*/15`, or a list `1,15`. Names like `MON` and shortcuts like `@daily` are not accepted; an error says what to write.
 - Each task runs once for each time its schedule matches, however many ticks or servers try at once. A tick that comes late runs the latest slot it missed, once (looking back up to a week). A task has 60 seconds by default (`timeoutMs`, up to 10 minutes); `signal` is aborted when the time is up, and the run is recorded as failed. A failure does not stop the other tasks.
 - A task gets `fetch` for calling other services, through the egress guard: see [Outbound requests](#outbound-requests).
+- A task gets `meter` too: `meter.charge(usd)` before paying an outside fee. Its time and bytes are recorded, and charged to its budgets. A task may set `estimateUsd`: above its run limit, each run waits for an owner's approval. See [Budgets](budgets.md).
 - **In development**, the app runs due work in its own process every 30 seconds (`inline`).
 - **In production**, something must call `POST /_enid/tick` with the header `X-Enid-Tick-Secret` set to `ENID_TICK_SECRET` (32 or more characters, e.g. `openssl rand -base64 32`; without it the route is off). Either a cron job of your host (every minute is fine), or `enid worker` on any machine that can reach the site:
 
