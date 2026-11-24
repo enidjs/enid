@@ -71,7 +71,13 @@ try {
     if (i > 300) throw new Error(`next dev did not come up:\n${log}`);
     await sleep(300);
   }
-  const home = await fetch(`${base}/`);
+  // The first request can come while next dev compiles and the app seeds its welcome page; allow a
+  // few seconds, then fail with what the dev store holds.
+  let home = await fetch(`${base}/`);
+  for (let i = 0; i < 20 && home.status !== 200; i++) {
+    await sleep(300);
+    home = await fetch(`${base}/`);
+  }
   if (home.status !== 200) {
     // Say what the dev store holds, so a failure here shows whether the welcome page was seeded.
     let store = "(no .enid/dev-store.json)";
