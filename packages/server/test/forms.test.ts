@@ -78,7 +78,9 @@ interface World {
   post: (fields: Record<string, string>, draftId?: string | null, extra?: Partial<SubmitInput>) => Promise<FormOutcome>;
 }
 
-async function world(options: { records?: RecordStore; limit?: number; noKeys?: boolean; jobs?: readonly string[] } = {}): Promise<World> {
+async function world(
+  options: { records?: RecordStore; limit?: number; noKeys?: boolean; jobs?: readonly string[]; consent?: Record<string, unknown> } = {},
+): Promise<World> {
   const store = new MemoryStore();
   const keys = await ephemeralKeys();
   const clock = { t: Date.parse("2026-11-23T12:00:00Z") };
@@ -87,7 +89,7 @@ async function world(options: { records?: RecordStore; limit?: number; noKeys?: 
   store.sets.set("cs", { id: "cs" } as never);
   const v1 = await store.commit(P, v0, "cs", [
     { op: "createNode", nodeId: "collection:leads", type: "collection", data: leads },
-    { op: "createNode", nodeId: FORM, type: "form", data: quote },
+    { op: "createNode", nodeId: FORM, type: "form", data: options.consent ? { ...quote, consent: options.consent } : quote },
   ] as Operation[]);
   store.envs.set(`${P}:production`, v1);
   const svc = formService({
@@ -182,11 +184,26 @@ await test("steps branch on the answers; Next validates; the last step asks for 
     [r.consent?.text, r.consent?.version, r.consent?.acceptedAt],
     ["You may contact me about my request.", "2026-11", "2026-11-23T12:00:00.000Z"],
   );
+  assert.equal(Object.hasOwn(r.consent ?? {}, "publish"), false, "no publication consent unless the form asks for it");
   assert.equal(r.deleteAfter, "2027-11-23T12:00:00.000Z", "retention");
   const done = await view(w, id);
   assert.deepEqual(done?.done, { message: "Thanks! We will be in touch." });
   assert.deepEqual(w.store.drafts.get(id as string)?.answers, {}, "the draft forgets the answers once sent");
   assert.ok(!JSON.stringify([...w.store.drafts.values()]).includes("Ada"), "drafts hold answers only sealed");
+});
+
+await test("consent to publish (M3-14) is stamped on the record, so the record says what was agreed whatever the form says later", async () => {
+  const w = await world({ consent: { text: "You may publish what I write here.", version: "t1", publish: true } });
+  let id = draftOf(await w.post({ _action: "next", _step: "service", service: "other" }));
+  id = draftOf(await w.post({ _action: "next", _step: "details", details: "Great work" }, id));
+  draftOf(await w.post({ _action: "next", _step: "contact", _final: "1", _consent: "on", name: "Ada", email: "ada@example.com" }, id));
+  const [r] = await w.store.listRecords(P, { collection: "leads", limit: 10 });
+  assert.deepEqual(r?.consent, {
+    text: "You may publish what I write here.",
+    version: "t1",
+    acceptedAt: "2026-11-23T12:00:00.000Z",
+    publish: true,
+  });
 });
 
 await test("the other branch: details instead of budget, and no budget in the record", async () => {

@@ -154,6 +154,33 @@ test("the policy allows scripts only by nonce, and images only from the site and
   assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval|\*/);
 });
 
+test("frames: none by default; with embeds, only the allowed players' hosts", () => {
+  const nonce = createNonce();
+  const frame = (embeds?: readonly ("youtube" | "vimeo")[]) =>
+    contentSecurityPolicy({ nonce, ...(embeds ? { embeds } : {}) })
+      .split("; ")
+      .find((d) => d.startsWith("frame-src"));
+  assert.equal(frame(), "frame-src 'none'");
+  assert.equal(frame([]), "frame-src 'none'");
+  assert.equal(frame(["youtube"]), "frame-src https://www.youtube-nocookie.com");
+  assert.equal(frame(["vimeo", "youtube"]), "frame-src https://www.youtube-nocookie.com https://player.vimeo.com");
+  assert.throws(() => contentSecurityPolicy({ nonce, embeds: ["evil" as "youtube"] }), /Use youtube, vimeo/);
+});
+
+test("an embed renders only for a provider the site allows", () => {
+  const video = (provider: string, id: string) => ({
+    main: [{ id: "v", component: "embed@1", props: { provider, id, title: "Our work" } }],
+  });
+  const refused = compileTree(registry, video("youtube", "dQw4w9WgXcQ"), policy, "test");
+  assert.equal(refused.ok, false);
+  assert.deepEqual(!refused.ok && refused.findings.map((f) => f.message), [
+    'Instance "v" (embed@1) uses youtube, which this site does not allow. Add it to embeds in createEnidApp and enidProxy.',
+  ]);
+  const allowed = compileTree(registry, video("youtube", "dQw4w9WgXcQ"), { ...policy, embeds: ["youtube"] }, "test");
+  assert.equal(allowed.ok, true);
+  assert.equal(compileTree(registry, video("vimeo", "76979871"), { ...policy, embeds: ["youtube"] }, "test").ok, false);
+});
+
 test("nothing can inject a directive into the header", () => {
   const nonce = createNonce();
   for (const host of [

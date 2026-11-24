@@ -13,6 +13,17 @@ The CLI and agents authenticate with operator tokens.
 
 Mint one while signed in with `POST /_enid/api/tokens` and `{"scopes": ["graph.read", "pages.write", "publish"]}`, or on a dev site with `enid token --dev-user owner`.
 
+## The token-only owner sign-in
+
+A site with no sign-in of its own, such as the marketing starter under `docker compose up`, can run in production with the token-only owner sign-in. `createEnidApp` uses it when it runs in production with no `auth` and `ENID_OWNER_SECRET` set (32 or more characters, e.g. `openssl rand -base64 32`). A host that passes its own `auth` never gets it.
+
+- No browser session signs in. The only principal is the user `owner`, with the owner role's grants, reached only through operator tokens.
+- `enid owner token` sends the secret in `X-Enid-Owner-Secret` to `POST /_enid/api/owner/token` and prints a short-lived owner token with the scopes asked for.
+- The secret is compared in constant time. Ten attempts a minute per address are allowed, then `429`. Every attempt is audited as `owner.token`, allow or deny, never with the secret.
+- A token is never a recent sign-in, so what needs step-up (unfreezing, setting budgets) needs a real sign-in. For those, give the app an `auth` of your own.
+- The per-address limit reads the first `X-Forwarded-For` entry unless the site sets `clientAddress`. Behind a proxy, set `clientAddress` to the address your proxy reports; reached directly, a client can claim any address, so the limit across all addresses (30 a minute) is what holds.
+- Keep the secret like a password: in the server's environment only, never in git, a URL, or a log.
+
 ## Capabilities
 
 `graph.read`, `pages.write`, `data.read`, `data.write`, `records.create`, `leads.read`, `logic.write`, `components.write`, `modules.write`, `publish`, `rollback`, `analytics.read`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`. Roles grant them as listed in [Concepts](concepts.md). Nothing new is granted to anything by default.
@@ -34,6 +45,8 @@ Every `POST` under `/_enid` from a browser must come from the site's own pages: 
 ## Content-Security-Policy
 
 Enid's proxy (`proxy.ts`, from `enidProxy`) sets a fresh nonce per request and a strict Content-Security-Policy, and issues the per-session token cookie. `create-enid-app` adds it; `enid init` adds it to an existing app only with `--with-proxy`, because the policy blocks inline scripts the app's own pages may use. Without it, Enid's pages still render safely (there is no HTML in the graph), and the CLI and MCP still work.
+
+Frames are refused (`frame-src 'none'`) unless the site allows video players with `embeds`, in both `createEnidApp` and `enidProxy`. Then `frame-src` names only those players' hosts. An `embed@1` holds a provider and a video id, never a URL: the frame's address is built from the two, and the frame is sandboxed and lazy-loaded.
 
 ## Outbound requests
 

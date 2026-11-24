@@ -110,6 +110,20 @@ try {
   await assert.rejects(store.listNodes(pA, randomUUID(), ["page"]), /is not in project/);
   ok("listNodes returns every node of the given types in a version (the drift check's whole-version read)");
 
+  // Migration 0012: a testimonial node (M3-14) is stored like any other; a type NodeType lacks is refused.
+  const csT = await propose(v1, [
+    { op: "createNode", nodeId: "testimonial:one", type: "testimonial", data: { record: NO_SUCH, status: "draft" } },
+  ]);
+  const vT = await commit(v1, csT);
+  assert.deepEqual(await store.readNode(pA, vT, "testimonial:one"), { type: "testimonial", data: { record: NO_SUCH, status: "draft" } });
+  await assert.rejects(
+    storage.withTenant(A, (tx) =>
+      tx.query(`insert into node_revs (org_id, project_id, node_id, type, data) values ($1, $2, 'x', 'bogus', '{}')`, [A, pA]),
+    ),
+    /node_revs_type_check/,
+  );
+  ok("a testimonial node is stored and read back; node_revs refuses a type that NodeType does not have");
+
   const revsBefore = await count(`node_revs where project_id = $1`, [pA]);
   const cs2 = await propose(v1, [{ op: "setField", nodeId: "home", path: ["title"], value: "Welcome" }]);
   const v2 = await commit(v1, cs2);
@@ -381,6 +395,16 @@ try {
     [rid],
   );
   assert.equal(await storeB.getRecord(pA, rid), null, "another organization does not see it");
+  const said = await store.insertRecord({
+    ...lead("lead-key-publish-0000001", []),
+    collection: "testimonials",
+    consent: { text: "You may publish this.", version: "t1", acceptedAt: "2026-11-23T12:00:00.000Z", publish: true },
+  });
+  assert.deepEqual(
+    (await store.getRecord(pA, said.id))?.consent,
+    { text: "You may publish this.", version: "t1", acceptedAt: "2026-11-23T12:00:00.000Z", publish: true },
+    "consent to publish (M3-14) is kept with the record",
+  );
   await assert.rejects(storeB.insertRecord(lead("lead-key-000000000002")), /not found in this organization/, "nor write to the project");
   await assert.rejects(
     store.insertRecord({ ...lead("lead-key-000000000003"), pii: { ciphertext: "plain text!", keyId: "k_0123456789abcdef" } }),

@@ -87,7 +87,19 @@ A `form` node:
 - `successPath`: a same-site path to go to after submitting, instead of showing `successMessage`.
 - `graceHours` (default 72): see the grace window below.
 
+- **Consent to publish.** `"publish": true` in the consent means its wording lets the site publish what the visitor writes. The record stores `"publish": true` with the rest of the consent, so it keeps what was agreed whatever the form says later.
+
 A form is checked against its collection when it is proposed: every field must exist and not be deprecated, step ids must be unique, and branches must go forward.
+
+## Testimonials
+
+A testimonial is words a person gives to be published, kept in their own record. A testimonials collection has `"testimonials": true` and these fields, each marked `"personal": false`, since people give them to be shown:
+
+- `quote`: text or longtext, required;
+- `displayName`: text, required, asked as something like "How should we show your name?";
+- `location`: text, optional.
+
+A form that stores into it must ask consent to publish: `"publish": true`, and left required. The version check refuses a testimonials collection or form that does not, and says what to change. A page shows one with `testimonial@1`, which reads the words from the record when the page renders; see [Components](components.md).
 
 ## On a page
 

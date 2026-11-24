@@ -8,6 +8,7 @@
  * cannot inject a directive.
  */
 import { HOST } from "@enidjs/core";
+import { EMBED_HOSTS, EMBED_PROVIDERS, type EmbedProvider } from "./embed-hosts";
 
 const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const NONCE = /^[A-Za-z0-9+/]{22,}={0,2}$/;
@@ -40,6 +41,8 @@ export interface CspOptions {
   nonce: string;
   /** The site's image hosts (SitePolicy.imageHosts). */
   imageHosts?: readonly string[];
+  /** Video players embed@1 may frame (SitePolicy.embeds); without them, no frames at all. */
+  embeds?: readonly EmbedProvider[];
   /** Same-site path that receives violation reports, e.g. "/_enid/csp-report". */
   reportPath?: string;
 }
@@ -49,12 +52,17 @@ export class CspError extends Error {
 }
 
 /** The Content-Security-Policy header value for one response. */
-export function contentSecurityPolicy({ nonce, imageHosts = [], reportPath }: CspOptions): string {
+export function contentSecurityPolicy({ nonce, imageHosts = [], embeds = [], reportPath }: CspOptions): string {
   if (!NONCE.test(nonce)) throw new CspError("The nonce must be base64 from createNonce(); create a new one for every response.");
   for (const host of imageHosts) {
     if (!HOST.test(host))
       throw new CspError(`Image host "${host}" is not a plain host name. Use lowercase host names like "cdn.example.com".`);
   }
+  for (const p of embeds) {
+    if (!(EMBED_PROVIDERS as readonly string[]).includes(p))
+      throw new CspError(`Embed provider "${String(p)}" is not one Enid can frame. Use ${EMBED_PROVIDERS.join(", ")}.`);
+  }
+  const frames = EMBED_PROVIDERS.filter((p) => embeds.includes(p)).map((p) => EMBED_HOSTS[p]);
   if (reportPath !== undefined && !/^\/[A-Za-z0-9/_.-]*$/.test(reportPath)) {
     throw new CspError(`reportPath must be a same-site path of letters, digits, "/", "_", ".", and "-".`);
   }
@@ -66,7 +74,7 @@ export function contentSecurityPolicy({ nonce, imageHosts = [], reportPath }: Cs
     "font-src 'self'",
     "connect-src 'self'",
     "object-src 'none'",
-    "frame-src 'none'",
+    frames.length ? `frame-src ${frames.join(" ")}` : "frame-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
     "frame-ancestors 'none'",

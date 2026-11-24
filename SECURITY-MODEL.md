@@ -55,6 +55,7 @@ Short names are used in code comments, reviews, and test names.
 | Linked app | RFC 9421 signature, active link | Scoped | Actions in the link's scopes, within its data classes |
 | Owner, admin, editor, viewer | Host session through `AuthAdapter`; MFA for owner and admin | By role | Owner API, operator MCP, Studio |
 | Developer / CLI / coding agent | Scoped, short-lived token | By token scope | Owner API, operator MCP |
+| Owner on a token-only deployment (M3-14) | `ENID_OWNER_SECRET`, presented once to `POST /_enid/api/owner/token`, which mints scoped, short-lived owner tokens. No browser session and no MFA. On only in production with no host `AuthAdapter` | By token scope; never step-up | Owner API, operator MCP, CLI |
 | Internal agent | Run-scoped capability set | By grants and autonomy level | Actions its capabilities allow |
 | System | In-process | Trusted | Canary checks, automatic rollback |
 | Model provider | API key through the broker | Untrusted output | Receives only what the gateway sends |
@@ -102,7 +103,7 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 | ID | Threat | Control | Test | M |
 |---|---|---|---|---|
 | T-17 | A bad change reaches every visitor within seconds | Validation ladder; approvals rising with the rung; post-publish watch; automatic rollback; R-REVERSIBLE | Seeded bad changes roll back automatically; rollback timed | M1 rollback, M4 watch |
-| T-18 | A compromised account ships changes instantly | MFA for owner and admin; step-up for rung 3+ and security class; publish rate limits; anomaly alerts; freeze switch | Step-up tests; frozen project refuses publish (I3) | M2, alerts M5 |
+| T-18 | A compromised account ships changes instantly | MFA for owner and admin; step-up for rung 3+ and security class; publish rate limits; anomaly alerts; freeze switch. A token-only owner (M3-14) has no MFA: its tokens are short-lived and scoped, and never count as step-up, so what needs a recent sign-in (unfreezing, budgets) needs a host sign-in. Residual risk: whoever holds the secret is the owner, so it is kept like a password, in the server environment only | Step-up tests; frozen project refuses publish (I3); a token is refused unfreezing | M2, alerts M5 |
 | T-34 | A data-model change destroys records | Expand → migrate → contract; destructive steps delayed and approved; backups | Migration tests; restore test | M3 |
 
 ### Web content
@@ -111,7 +112,7 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 |---|---|---|---|---|
 | T-05 | Script injected through graph content: props, rich text, links, embeds | No raw-HTML prop type; rich text sanitized against an allowlist; URL scheme allowlist; embed provider allowlist; Content-Security-Policy with nonces | XSS corpus run against every prop of every component, coded and composite | M1 renderer, M3 starter |
 | T-06 | Cross-site request forgery on mutation routes | SameSite cookies; Origin check; per-session token for browser calls; bearer tokens for CLI and MCP | CSRF tests on every mutation route | M2 |
-| T-07 | Unauthenticated or over-scoped access to the owner API, operator MCP, or CLI | Scoped, short-lived tokens per project following the current MCP authorization specification; no tokens in URLs; operator and public MCP are separate endpoints | Scope tests; public endpoint lists no operator tools | M2 |
+| T-07 | Unauthenticated or over-scoped access to the owner API, operator MCP, or CLI | Scoped, short-lived tokens per project following the current MCP authorization specification; no tokens in URLs; operator and public MCP are separate endpoints. On a token-only deployment (M3-14), the owner secret: at least 32 characters, compared in constant time, 10 attempts a minute per address and 30 across all addresses, every attempt audited without the secret; the CLI sends it only over https (plain http to this machine) and never follows a redirect | Scope tests; public endpoint lists no operator tools; owner sign-in tests (secret, limits, audit, no browser session, no step-up) | M2, M3 |
 | T-31 | Malicious upload: scripted SVG, oversized file, polyglot | Type sniffing; size caps; images re-encoded; SVG sanitized or served as a download from a separate origin | Upload corpus | M3 |
 | T-32 | Open redirect through redirect nodes | Targets must be same-site or on an explicit allowlist | Redirect tests | M3 |
 

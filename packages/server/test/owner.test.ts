@@ -1,0 +1,137 @@
+/**
+ * The token-only owner sign-in (BUILD_PLAN M3-14): production with no browser sign-in. The owner
+ * presents ENID_OWNER_SECRET and gets a short-lived owner token; nothing else signs in.
+ * Run: tsx test/owner.test.ts
+ */
+import assert from "node:assert/strict";
+import { freezeService, ownerSignIn, ownerTokenAuth, PolicyDeniedError, ROLE_CAPABILITIES, tokenScoped, tokenService } from "../src/index";
+import type { Classification } from "@enidjs/core";
+import { MemoryStore } from "./memory";
+
+let passed = 0;
+const test = async (name: string, fn: () => Promise<void>) => {
+  await fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+
+const P = "site";
+const SECRET = "owner-secret-for-tests-only-0123456789abcdef";
+
+function world() {
+  const store = new MemoryStore();
+  store.bootstrap(P);
+  const auth = ownerTokenAuth();
+  const policy = tokenScoped(auth, store);
+  const clock = { t: Date.parse("2026-11-24T12:00:00Z") };
+  const tokens = tokenService({
+    tokens: store,
+    policy,
+    control: store,
+    audience: "https://site.example",
+    audit: (e) => store.appendAudit(e),
+  });
+  const owner = ownerSignIn({ secret: SECRET, tokens, audit: (e) => store.appendAudit(e), now: () => clock.t });
+  assert.ok(owner);
+  return { store, auth, policy, tokens, owner, clock };
+}
+const ownerAudits = (store: MemoryStore) => store.audit.filter((e) => e.action === "owner.token");
+
+await test("off without a secret; a short secret is refused at start, with how to make one", async () => {
+  const { tokens, store } = world();
+  assert.equal(ownerSignIn({ secret: undefined, tokens, audit: (e) => store.appendAudit(e) }), null);
+  assert.equal(ownerSignIn({ secret: "", tokens, audit: (e) => store.appendAudit(e) }), null);
+  assert.throws(
+    () => ownerSignIn({ secret: "short", tokens, audit: (e) => store.appendAudit(e) }),
+    /ENID_OWNER_SECRET is shorter than 32 characters\. Use openssl rand -base64 32\./,
+  );
+});
+
+await test("the right secret mints an owner token with the scopes asked for; a wrong or missing one is 401 and says nothing more", async () => {
+  const { owner, tokens, store } = world();
+  const good = await owner.mint(P, SECRET, "203.0.113.1", { scopes: ["graph.read", "pages.write"], ttlSeconds: 600 });
+  assert.equal(good.status, 201);
+  // The same shape as POST /_enid/api/tokens: the token and its record.
+  const { token, ...info } = good.body as { token: string; scopes: string[]; actor: { id: string } };
+  assert.deepEqual(info.scopes, ["graph.read", "pages.write"]);
+  assert.equal(info.actor.id, "owner");
+  const verified = await tokens.verify(P, token);
+  assert.equal(verified.ok, true);
+
+  for (const presented of [null, "", "wrong", `${SECRET}x`, SECRET.slice(0, -1)]) {
+    const bad = await owner.mint(P, presented, "203.0.113.2", { scopes: ["graph.read"] });
+    assert.equal(bad.status, 401, String(presented));
+    assert.deepEqual(bad.body, { error: "Send the owner secret in the X-Enid-Owner-Secret header (the site's ENID_OWNER_SECRET)." });
+  }
+  const audits = ownerAudits(store);
+  assert.deepEqual(
+    audits.map((e) => e.decision),
+    ["allow", "deny", "deny", "deny", "deny", "deny"],
+  );
+  assert.ok(!JSON.stringify(store.audit).includes(SECRET), "the secret is never audited");
+  assert.ok(!JSON.stringify(good.body).includes(SECRET), "nor returned");
+});
+
+await test("the 11th attempt in a minute from one address is 429 with Retry-After; another address is not limited", async () => {
+  const { owner, clock, store } = world();
+  for (let i = 0; i < 10; i++) assert.equal((await owner.mint(P, "wrong", "198.51.100.9", { scopes: ["graph.read"] })).status, 401);
+  const limited = await owner.mint(P, SECRET, "198.51.100.9", { scopes: ["graph.read"] });
+  assert.equal(limited.status, 429, "even the right secret waits once the limit is reached");
+  assert.ok((limited.retryAfter ?? 0) >= 1);
+  assert.equal((await owner.mint(P, SECRET, "198.51.100.10", { scopes: ["graph.read"] })).status, 201);
+  assert.equal(ownerAudits(store).at(-2)?.reason, "rate_limited");
+  clock.t += 60_000;
+  assert.equal((await owner.mint(P, SECRET, "198.51.100.9", { scopes: ["graph.read"] })).status, 201, "a new minute opens");
+});
+
+await test("a bad request is 400 with what to send, and audited too: every attempt is", async () => {
+  const { owner, store } = world();
+  const bad = await owner.mint(P, SECRET, "203.0.113.3", { scopes: ["nope"] });
+  assert.equal(bad.status, 400);
+  assert.match((bad.body as { error: string }).error, /Send \{"scopes"/);
+  const notJson = await owner.mint(P, SECRET, "203.0.113.3", null);
+  assert.equal(notJson.status, 400);
+  assert.match((notJson.body as { error: string }).error, /Send \{"scopes"/);
+  assert.deepEqual(
+    ownerAudits(store).map((e) => [e.decision, e.reason]),
+    [
+      ["deny", "bad_request"],
+      ["deny", "bad_request"],
+    ],
+  );
+});
+
+await test("guessing from many addresses meets a site-wide ceiling of 30 a minute, so a spoofed address does not help", async () => {
+  const { owner, clock } = world();
+  const statuses: number[] = [];
+  for (let i = 0; i < 31; i++) statuses.push((await owner.mint(P, "guess", `10.0.${i}.1`, { scopes: ["graph.read"] })).status);
+  assert.deepEqual(statuses.slice(0, 30), Array(30).fill(401));
+  assert.equal(statuses[30], 429, "the 31st attempt in a minute is refused, whatever address it claims");
+  clock.t += 60_000;
+  assert.equal((await owner.mint(P, SECRET, "10.0.99.1", { scopes: ["graph.read"] })).status, 201);
+});
+
+await test("a browser never signs in; only the owner principal gets the owner's grants; a token is never a recent sign-in", async () => {
+  const { auth, policy, owner, store } = world();
+  const request = { headers: new Headers({ cookie: "enid_dev_user=owner", authorization: "Bearer x" }) };
+  assert.equal(await auth.authenticate(request as never), null);
+  const c: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
+  const ctx = await auth.policyContext(P, { type: "user", id: "owner" }, c);
+  assert.deepEqual(ctx?.granted, [...ROLE_CAPABILITIES.owner]);
+  assert.equal(ctx?.actor.role, "owner");
+  for (const other of [
+    { type: "user" as const, id: "admin" },
+    { type: "agent" as const, id: "owner" },
+    { type: "external-agent" as const, id: "anonymous" },
+  ])
+    assert.equal(await auth.policyContext(P, other, c), null, `${other.type}:${other.id}`);
+
+  const minted = await owner.mint(P, SECRET, "203.0.113.4", { scopes: ["policy.manage"] });
+  const info = minted.body as { id: string };
+  const freeze = freezeService({ control: store, policy, audit: (e) => store.appendAudit(e) });
+  const asToken = { type: "user" as const, id: "owner", token: info.id };
+  await freeze.set(P, true, asToken);
+  await assert.rejects(freeze.set(P, false, asToken), (e: Error) => e instanceof PolicyDeniedError && e.reason === "step_up_required");
+});
+
+console.log(`\n${passed} tests passed`);

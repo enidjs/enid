@@ -23,6 +23,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `auth` | development sign-in (development only) | Who is signed in, and what they may do. Required in production. |
 | `resource` | `ENID_RESOURCE`, else `http://localhost:$PORT` | This deployment's address; operator tokens are bound to it. Set it to the public URL in production. |
 | `policy` | `{ imageHosts: [] }` | `imageHosts`: the hosts `image@1` may load `https:` images from, e.g. `["cdn.example.com"]`. `redirectHosts`: the hosts redirect nodes may send visitors to, e.g. `["shop.example.com"]` (default none: redirects stay on this site). |
+| `embeds` | none: no video frames | The video players `embed@1` may use: `"youtube"` (from youtube-nocookie.com) and `"vimeo"`. Pass the same list to `enidProxy({ embeds })` in `proxy.ts`, which opens the Content-Security-Policy's `frame-src` to exactly those players on every page. An `embed@1` for a provider not listed fails validation. |
 | `seed` | `true` | On an empty project, publish a welcome page at `/`. |
 | `devStoreFile` | `.enid/dev-store.json` | Where the dev store saves. |
 | `keys` | `ENID_RECORDS_KEY` and `ENID_RECORDS_OLD_KEYS` | The key that encrypts personal fields and form drafts. See [Forms](forms.md#encryption). |
@@ -63,6 +64,7 @@ export const enid = createEnidApp({
 - Set `ENID_RESOURCE` (or `resource`) to the site's public URL.
 - Set `ENID_RECORDS_KEY` if any form collects personal data (`openssl rand -base64 32`). It is read on the server only. See [Forms](forms.md#encryption).
 - Set `ENID_TICK_SECRET` and run due work on a schedule (see below).
+- Without a sign-in of your own, set `ENID_OWNER_SECRET` instead of passing `auth`: the site runs with the token-only owner sign-in, and you operate it with `enid owner token`. See [Security](security.md#the-token-only-owner-sign-in).
 
 ## Scheduled work
 

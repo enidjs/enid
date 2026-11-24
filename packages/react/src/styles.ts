@@ -142,6 +142,17 @@ for (const [k, step] of Object.entries({ sm: -1, md: 0, lg: 1 })) rule(`.enid-ri
 rule(".enid-link", "color:var(--enid-color-accent);text-decoration:underline;text-underline-offset:0.15em");
 rule(".enid-link:hover", "text-decoration-thickness:2px");
 rule(".enid-image", "display:block;max-width:100%;height:auto;border-radius:var(--enid-radius)");
+rule(
+  ".enid-embed",
+  "position:relative;width:100%;aspect-ratio:16 / 9;border-radius:var(--enid-radius);overflow:hidden;background:var(--enid-color-muted)",
+);
+rule(".enid-embed iframe", "position:absolute;inset:0;width:100%;height:100%;border:0");
+rule(
+  ".enid-testimonial",
+  `margin:0;padding:${space(6)};background:var(--enid-color-surface);border:1px solid var(--enid-color-border);border-radius:var(--enid-radius)`,
+);
+rule(".enid-testimonial-quote", `margin:0;font-size:${size(SIZES.lg)}`);
+rule(".enid-testimonial-name", `margin-top:${space(2)};color:var(--enid-color-text-muted);font-size:${size(SIZES.sm)}`);
 rule(".enid-image.enid-fit-cover", "object-fit:cover");
 rule(".enid-image.enid-fit-contain", "object-fit:contain");
 rule(".enid-icon", "display:inline-block;vertical-align:middle;flex:none;width:1.25em;height:1.25em");

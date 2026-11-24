@@ -19,6 +19,7 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | Command | Does |
 |---|---|
 | `enid init [--with-proxy]` | Adds Enid to the Next.js app in this directory. Adds files, never overwrites one; edits only `package.json`, `next.config`, and `.gitignore`. `--with-proxy` also adds Enid's proxy. |
+| `enid owner token [--scope <capability>]... [--ttl <seconds>]` | Mints an owner token on a site that runs the token-only owner sign-in, by sending `ENID_OWNER_SECRET` in the `X-Enid-Owner-Secret` header, over https (plain http only to this machine). Prints only the token; the secret is never printed. Default scopes: graph.read, pages.write, data.write, publish, rollback, leads.read. See [Security](security.md#the-token-only-owner-sign-in). |
 | `enid token --dev-user <id> [--scope <capability>]... [--ttl <seconds>]` | Mints an operator token on a local development site as a development user (`owner`, `editor`, or `viewer`) and prints only the token. Default scopes: graph.read, pages.write, publish, rollback. |
 
 ## Develop

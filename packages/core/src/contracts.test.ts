@@ -225,6 +225,16 @@ test("facts (M3-5): a change to a fact is data at rung 0, never published by an 
   const viewer = { type: "user" as const, id: "v", role: "viewer" as const };
   assert.equal(decide({ actor: viewer, granted: ["pages.write"], capability: "pages.write", classification: c }).decision, "deny");
 });
+test("testimonials (M3-14): citing or approving one is data at rung 0, never published by an agent alone; a person may", () => {
+  const ops: Operation[] = [{ op: "setField", nodeId: "testimonial:maria", path: ["status"], value: "approved" }];
+  const c = classify(ops, (id) => (id === "testimonial:maria" ? "testimonial" : undefined));
+  assert.deepEqual([c.rung, c.riskClass], [0, "data"]);
+  const created = classify([{ op: "createNode", nodeId: "testimonial:new", type: "testimonial", data: {} }], () => undefined);
+  assert.equal(created.riskClass, "data");
+  for (const level of ["L1", "L2", "L3"] as const) assert.equal(pub(c, level, { lowRisk: true }), "require_approval", level);
+  const editor = { type: "user" as const, id: "e", role: "editor" as const };
+  assert.equal(decide({ actor: editor, granted: ["pages.write"], capability: "pages.write", classification: c }).decision, "allow");
+});
 test("agent with exhausted budget cannot write", () => {
   assert.equal(pub(content, "L3", { budgetRemainingUsd: 0 }), "deny");
 });

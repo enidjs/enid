@@ -54,6 +54,8 @@ Change it
 Set up
   init [--with-proxy]                          add Enid to this Next.js app (adds files; never overwrites)
   token --dev-user <id> [--scope <cap>]...     mint an operator token on a local dev site (prints it)
+  owner token [--scope <cap>]... [--ttl <s>]   mint an owner token with ENID_OWNER_SECRET, on a site
+                                               that runs the token-only owner sign-in (prints it)
 
 Develop
   docs                                         where this version's docs are (start with llms.txt)
@@ -75,6 +77,57 @@ Operate
   report [--week <monday>] [--preview]         the weekly report, as Markdown (--json for the data)
 
 Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.`;
+
+/**
+ * enid owner token (BUILD_PLAN M3-14): mints an owner token on a site that runs the token-only
+ * owner sign-in, by sending ENID_OWNER_SECRET in X-Enid-Owner-Secret. The secret goes only over
+ * https, or plain http to this machine, and is never printed. Prints the token alone on stdout.
+ */
+async function ownerToken(
+  io: Io,
+  urlFlag: string | undefined,
+  opts: { scopes: string[] | undefined; ttl: string | undefined },
+): Promise<number> {
+  const raw = urlFlag ?? io.env.ENID_URL;
+  if (!raw) throw new Exit(2, "Set ENID_URL to your site's address (e.g. https://site.example), or pass --url.");
+  let site: URL;
+  try {
+    site = new URL(raw);
+  } catch {
+    throw new Exit(2, `ENID_URL "${raw}" is not a URL. Use e.g. https://site.example.`);
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(site.hostname);
+  if (site.protocol !== "https:" && !(site.protocol === "http:" && local))
+    throw new Exit(2, `Refusing to send the owner secret to ${site.origin}: use https (plain http only for this machine).`);
+  const secret = io.env.ENID_OWNER_SECRET?.trim();
+  if (!secret) throw new Exit(2, "Set ENID_OWNER_SECRET to the same value the site has (32 or more characters).");
+  const ttl = opts.ttl === undefined ? undefined : Number(opts.ttl);
+  if (ttl !== undefined && !Number.isInteger(ttl)) throw usage("--ttl must be a whole number of seconds.");
+  let res: Response;
+  try {
+    res = await (io.fetch ?? fetch)(`${site.origin}/_enid/api/owner/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-enid-owner-secret": secret },
+      // A redirect would carry the secret to wherever it points, over http too: refuse it.
+      redirect: "error",
+      body: JSON.stringify({
+        scopes: opts.scopes ?? ["graph.read", "pages.write", "data.write", "publish", "rollback", "leads.read"],
+        ...(ttl === undefined ? {} : { ttlSeconds: ttl }),
+        label: "enid owner token",
+      }),
+    });
+  } catch (e) {
+    throw new Exit(1, `Could not reach ${site.origin} (${(e as Error).message}). Check ENID_URL and that the site is running.`);
+  }
+  const body = (await res.json().catch(() => ({}))) as Json;
+  if (res.status !== 201 || typeof body.token !== "string") {
+    const retry = res.headers.get("retry-after");
+    throw new Exit(1, `${typeof body.error === "string" ? body.error : `HTTP ${res.status}`}${retry ? ` (retry in ${retry} s)` : ""}`);
+  }
+  io.out(body.token);
+  io.err(`Owner token for ${site.origin}, scopes ${((body.scopes ?? []) as string[]).join(" ")}, expires ${String(body.expiresAt)}.`);
+  return 0;
+}
 
 /**
  * enid worker (BUILD_PLAN M3-8): runs a site's due work by calling POST /_enid/tick with the
@@ -109,6 +162,8 @@ async function worker(
       const res = await doFetch(`${site.origin}/_enid/tick`, {
         method: "POST",
         headers: { "x-enid-tick-secret": secret, accept: "application/json" },
+        // A redirect would carry the secret to wherever it points: refuse it.
+        redirect: "error",
       });
       const body = (await res.json().catch(() => ({}))) as {
         error?: string;
@@ -308,6 +363,11 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       ];
       print(["Enid added to this app.", ...lines].join("\n"), r);
       return 0;
+    }
+
+    if (command === "owner") {
+      if (args[0] !== "token" || args.length !== 1) throw usage("Use enid owner token [--scope <cap>]... [--ttl <seconds>].");
+      return await ownerToken(io, o.url, { scopes: o.scope, ttl: o.ttl });
     }
 
     if (command === "token") {

@@ -18,6 +18,8 @@ A component is referenced from a page as `"name@version"`. Pages may use the pri
 | `form@1` | `form` (required, the id of a form node; see [Forms](forms.md)) | none |
 | `calculator@1` | `tool` (required, the id of a calculator node; see [Calculators](calculators.md)) | none |
 | `fact@1` | `fact` (required, the key of an approved fact; see [Facts](facts.md)), `as` (`p` or `span`, default `p`) | none |
+| `embed@1` | `provider` (required): youtube, vimeo; `id` (required, the video's id: 11 letters, digits, - and _ for YouTube; digits for Vimeo); `title` (required, plain text, what the video shows); `start`: 0 to 86400 seconds. The site must allow the provider: see [Configuration](configuration.md) | none |
+| `testimonial@1` | `testimonial` (required, the id of an approved testimonial node). The words are read from its record when the page renders, and show only while the record exists and its consent lets the site publish them; see [Forms](forms.md#testimonials) | none |
 | `richtext@1` | `doc` (required, a rich-text document, below); `size`: sm, md, lg | none |
 
 ### Icons

@@ -54,6 +54,15 @@ const registry = createRegistry([
   defineComponent({ id: "calculator", version: 1, props: z.object({ tool: z.string() }), render: () => null }),
   // Shows a fact (M3-5), as the host's fact@1 does.
   defineComponent({ id: "fact", version: 1, props: z.object({ fact: z.string() }), render: () => null }),
+  // Shows a testimonial (M3-14), as the host's testimonial@1 does.
+  defineComponent({ id: "testimonial", version: 1, props: z.object({ testimonial: z.string() }), render: () => null }),
+  // A video from an allowed player (M3-14), as the host's embed@1 does.
+  defineComponent({
+    id: "embed",
+    version: 1,
+    props: z.object({ provider: z.enum(["youtube", "vimeo"]), id: z.string(), title: z.string() }),
+    render: () => null,
+  }),
 ]);
 
 interface World {
@@ -72,7 +81,16 @@ interface World {
 async function world(): Promise<World> {
   const store = new MemoryStore();
   const dir = new Directory();
-  const svc = changeSetService({ storage: store, changeSets: store, control: store, policy: dir, registry, history: store });
+  const svc = changeSetService({
+    storage: store,
+    changeSets: store,
+    control: store,
+    policy: dir,
+    registry,
+    history: store,
+    records: store,
+    embeds: ["youtube"],
+  });
   const w: World = {
     store,
     dir,
@@ -750,6 +768,193 @@ await test("composites (M3-1): a page can use one; a change that would break a p
   assert.equal(byAgent.status, "awaiting_approval");
   assert.match(byAgent.findings[0]?.message ?? "", /enid preview <change set id> --visual/);
   assert.equal((live(w, "component:banner") as { description?: string }).description, undefined, "nothing waiting reached the live graph");
+});
+
+await test("testimonials (M3-14): one cites a consented record from a testimonials collection; a person approves it; publish checks the record again", async () => {
+  const w = await world();
+  const said = {
+    name: "testimonials",
+    testimonials: true,
+    fields: {
+      quote: { type: "longtext", label: "Your words", personal: false },
+      displayName: { type: "text", label: "Name to show", personal: false },
+    },
+  };
+  const leads = { name: "leads", fields: { note: { type: "longtext", label: "Note" } } };
+  const setup = await propose(w, w.owner, [
+    { op: "createNode", nodeId: "collection:testimonials", type: "collection", data: said },
+    { op: "createNode", nodeId: "collection:leads", type: "collection", data: leads },
+  ]);
+  assert.equal((await w.svc.publish(P, setup.id, "production")).status, "published");
+  const consent = (publish: boolean) => ({
+    text: "You may publish this.",
+    version: "t1",
+    acceptedAt: "2026-11-24T10:00:00.000Z",
+    ...(publish ? { publish: true as const } : {}),
+  });
+  const record = async (key: string, collection: string, publish: boolean) =>
+    (
+      await w.store.insertRecord({
+        projectId: P,
+        collection,
+        data: { quote: "Fixed in an hour.", displayName: "Maria G." },
+        pii: null,
+        consent: consent(publish),
+        source: "form:form:t@v1",
+        idempotencyKey: `key-${key}-0000000000`,
+        deleteAfter: null,
+        jobs: [],
+      })
+    ).id;
+  const good = await record("good", "testimonials", true);
+  const noConsent = await record("noconsent", "testimonials", false);
+  const lead = await record("lead", "leads", true);
+  const cite = (nodeId: string, rec: string, st = "draft"): Operation => ({
+    op: "createNode",
+    nodeId,
+    type: "testimonial",
+    data: { record: rec, status: st },
+  });
+  const place = (id: string, testimonial: string): Operation => ({
+    op: "addInstance",
+    nodeId: "home",
+    parentId: null,
+    slot: "main",
+    index: 0,
+    instance: { id, component: "testimonial@1", props: { testimonial } },
+  });
+  const riskOf = (id: string) => w.store.sets.get(id)?.classification.riskClass;
+  const problem = async (ops: Operation[]) => {
+    const r = await propose(w, w.owner, ops);
+    assert.equal(r.status, "invalid", JSON.stringify(r));
+    return r.findings.map((f) => [f.code, f.message]);
+  };
+
+  // A record that cannot back one is refused, saying why.
+  assert.match(
+    String((await problem([cite("testimonial:x", "00000000-0000-4000-8000-000000000000")]))[0]?.[1]),
+    /does not exist in this project/,
+  );
+  assert.match(String((await problem([cite("testimonial:x", noConsent)]))[0]?.[1]), /consent does not let the site publish/);
+  assert.match(String((await problem([cite("testimonial:x", lead)]))[0]?.[1]), /not in a testimonials collection/);
+  assert.deepEqual((await problem([cite("testimonial:x", lead)]))[0]?.[0], "testimonial.record");
+
+  // An agent may cite one, but a person approves it, at every autonomy level.
+  const byAgent = await propose(w, w.agentL3, [cite("testimonial:maria", good)]);
+  assert.deepEqual([byAgent.status, riskOf(byAgent.id)], ["awaiting_approval", "data"]);
+  await w.svc.approve(P, byAgent.id, w.owner);
+  assert.equal((await w.svc.publish(P, byAgent.id, "production")).status, "published");
+
+  // A page places only an approved one.
+  assert.deepEqual((await problem([place("t1", "testimonial:maria")]))[0]?.[0], "testimonial.reference");
+  const shown = await propose(w, w.owner, [
+    { op: "setField", nodeId: "testimonial:maria", path: ["status"], value: "approved" },
+    place("t1", "testimonial:maria"),
+  ]);
+  assert.equal(shown.status, "approved");
+  // The record is erased before the publish: the publish checks it again and refuses.
+  const index = w.store.records.findIndex((r) => r.id === good);
+  const erased = w.store.records.splice(index, 1);
+  const refused = await w.svc.publish(P, shown.id, "production");
+  assert.equal(refused.status, "invalid");
+  assert.match(JSON.stringify(refused), /does not exist in this project/);
+  w.store.records.splice(index, 0, ...erased);
+  const again = await propose(w, w.owner, [
+    { op: "setField", nodeId: "testimonial:maria", path: ["status"], value: "approved" },
+    place("t1", "testimonial:maria"),
+  ]);
+  assert.equal((await w.svc.publish(P, again.id, "production")).status, "published");
+
+  // Taking one down is never blocked, even after its record is gone; the page must stop placing it first.
+  w.store.records.splice(
+    w.store.records.findIndex((r) => r.id === good),
+    1,
+  );
+  assert.deepEqual(
+    (await problem([{ op: "setField", nodeId: "testimonial:maria", path: ["status"], value: "retired" }])).map(([c]) => c),
+    ["testimonial.reference"],
+    "retiring one a page places is refused, naming the page",
+  );
+  const down = await propose(w, w.owner, [
+    { op: "removeInstance", nodeId: "home", instanceId: "t1" },
+    { op: "setField", nodeId: "testimonial:maria", path: ["status"], value: "retired" },
+  ]);
+  assert.equal(down.status, "approved");
+
+  // Without the records store, a deployment cannot check testimonials and refuses them.
+  const blind = changeSetService({ storage: w.store, changeSets: w.store, control: w.store, policy: w.dir, registry, history: w.store });
+  const r = await blind.propose({ projectId: P, intent: "test", ops: [cite("testimonial:y", noConsent)] }, w.owner);
+  assert.equal(r.status, "invalid");
+  assert.match(r.findings[0]?.message ?? "", /This deployment cannot check testimonials\. Pass the records store to changeSetService\./);
+});
+
+await test("trees inside composites are checked too: facts and testimonials placed in one, and a testimonial bound to a prop", async () => {
+  const w = await world();
+  const composite = (id: string, root: unknown[], props: Record<string, unknown> = {}): Operation => ({
+    op: "createNode",
+    nodeId: id,
+    type: "component",
+    data: { name: id.replace("component:", "site."), version: 1, props, slots: { root } } as JsonObject,
+  });
+  const codes = async (ops: Operation[]) => {
+    const r = await propose(w, w.owner, ops);
+    assert.equal(r.status, "invalid", JSON.stringify(r));
+    return r.findings.map((f) => f.code);
+  };
+  assert.deepEqual(
+    await codes([composite("component:quotes", [{ id: "t", component: "testimonial@1", props: { testimonial: "testimonial:none" } }])]),
+    ["testimonial.reference"],
+  );
+  assert.deepEqual(await codes([composite("component:rate", [{ id: "f", component: "fact@1", props: { fact: "apr.none" } }])]), [
+    "fact.unknown",
+  ]);
+  const bound = await propose(w, w.owner, [
+    composite("component:quote", [{ id: "t", component: "testimonial@1", props: { testimonial: { $prop: "which" } } }], {
+      which: { type: "text", max: 100 },
+    }),
+  ]);
+  assert.deepEqual([bound.status, bound.findings.map((f) => f.code)], ["invalid", ["testimonial.binding"]]);
+  assert.match(bound.findings[0]?.message ?? "", /names its testimonial directly/);
+});
+
+await test("embeds (M3-14): validation refuses a provider the site does not allow, on pages and through composites", async () => {
+  const w = await world();
+  const video = (id: string, provider: unknown): Operation => ({
+    op: "addInstance",
+    nodeId: "home",
+    parentId: null,
+    slot: "main",
+    index: 0,
+    instance: { id, component: "embed@1", props: { provider, id: "dQw4w9WgXcQ", title: "Our work" } },
+  });
+  assert.equal((await propose(w, w.owner, [video("v1", "youtube")])).status, "approved");
+  const vimeo = await propose(w, w.owner, [video("v2", "vimeo")]);
+  assert.deepEqual([vimeo.status, vimeo.findings.map((f) => f.code)], ["invalid", ["embed.provider"]]);
+  assert.match(
+    vimeo.findings[0]?.message ?? "",
+    /uses vimeo, which this site does not allow\. Add it to embeds in createEnidApp and enidProxy\./,
+  );
+  const player = (options: string[]): Operation => ({
+    op: "createNode",
+    nodeId: "component:player",
+    type: "component",
+    data: {
+      name: "site.player",
+      version: 1,
+      props: { provider: { type: "enum", options } },
+      slots: { root: [{ id: "e", component: "embed@1", props: { provider: { $prop: "provider" }, id: "dQw4w9WgXcQ", title: "x" } }] },
+    } as JsonObject,
+  });
+  assert.equal((await propose(w, w.owner, [player(["youtube"])])).status, "approved", "a binding whose every option is allowed");
+  const loose = await propose(w, w.owner, [player(["youtube", "vimeo"])]);
+  assert.deepEqual(
+    [loose.status, loose.findings.map((f) => f.code)],
+    ["invalid", ["embed.provider"]],
+    "a binding that could pick a provider the site does not allow",
+  );
+  const none = changeSetService({ storage: w.store, changeSets: w.store, control: w.store, policy: w.dir, registry, history: w.store });
+  const denied = await none.propose({ projectId: P, intent: "t", ops: [video("v3", "youtube")] }, w.owner);
+  assert.deepEqual([denied.status, denied.findings[0]?.code], ["invalid", "embed.provider"], "without embeds, no provider is allowed");
 });
 
 console.log(`\n${passed} tests passed`);

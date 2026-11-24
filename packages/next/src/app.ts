@@ -49,7 +49,7 @@ import {
   type VersionHistory,
   type VersionId,
 } from "@enidjs/core";
-import { PRIMITIVES, type SitePolicy } from "@enidjs/react";
+import { PRIMITIVES, type EmbedProvider, type SitePolicy } from "@enidjs/react";
 import {
   ephemeralKeys,
   formService,
@@ -79,6 +79,8 @@ import {
   reportService,
   weeklyReporter,
   frontDoor as makeFrontDoor,
+  ownerSignIn,
+  ownerTokenAuth,
   unavailableRecords,
   type KeyProvider,
   actionRunner,
@@ -115,6 +117,11 @@ export interface EnidAppOptions {
   resource?: string;
   /** Rendering policy: allowed image hosts. */
   policy?: SitePolicy;
+  /**
+   * Video players embed@1 may use (M3-14): "youtube" (youtube-nocookie.com) and "vimeo". Pass the
+   * same list to enidProxy, which opens frame-src to exactly those players. Default none.
+   */
+  embeds?: readonly EmbedProvider[];
   env?: Environment;
   /** On a project with nothing published yet, publish a welcome page at "/". Default true. */
   seed?: boolean;
@@ -283,13 +290,17 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const registry = createRegistry([...PRIMITIVES, ...(conventions?.components ?? [])]);
   const actions = conventions?.actions ?? [];
 
-  if (production && (!options.storage || !options.auth)) {
+  // The token-only owner sign-in (M3-14): in production with no auth of the host's, and a secret set.
+  const ownerSecret = env().ENID_OWNER_SECRET?.trim() || undefined;
+  const ownerOnly = production && !options.auth && ownerSecret !== undefined;
+  if (production && (!options.storage || (!options.auth && !ownerOnly))) {
     throw new Error(
-      "createEnidApp needs storage and auth in production: pass storage (postgresAdapter) and an AuthAdapter backed by your sign-in. The dev store and devAuth run only in development.",
+      "createEnidApp needs storage and auth in production: pass storage (postgresAdapter) and an AuthAdapter backed by your sign-in, or set ENID_OWNER_SECRET to run with the token-only owner sign-in. The dev store and devAuth run only in development.",
     );
   }
   const auth =
     options.auth ??
+    (ownerOnly ? ownerTokenAuth() : undefined) ??
     devAuth({
       users: [
         { id: "owner", role: "owner", stepUp: true },
@@ -317,6 +328,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const policy = tokenScoped(people, storage);
   const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
   const redirectHosts = options.policy?.redirectHosts ?? [];
+  // One rendering policy for pages and the monitor: image hosts, redirect hosts, and the embeds allowed.
+  const sitePolicy: SitePolicy = { ...(options.policy ?? { imageHosts: [] }), embeds: options.embeds ?? options.policy?.embeds ?? [] };
   // Uploaded files (M3-6) go to the storage when it stores them (the dev store and Postgres do).
   const blobsOf = async (): Promise<BlobStore> => {
     const s = (await raw) as Partial<BlobStore>;
@@ -335,7 +348,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     registry,
     history: storage,
     redirectHosts,
+    embeds: sitePolicy.embeds ?? [],
     blobs,
+    // Testimonials (M3-14) cite records; read through the records store, declared below.
+    records: { getRecord: (project, id) => records.getRecord(project, id) },
   });
   const provides = { actions: actions.map((a) => a.id), agents: conventions?.provides.agents ?? [] };
 
@@ -507,7 +523,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     forms,
     actions,
     metrics,
-    pages: pageProbe(registry, options.policy ?? { imageHosts: [] }),
+    pages: pageProbe(registry, sitePolicy),
     runs: monitorRuns,
   });
   const seoScan = seoScanner({ projectId, storage: readyStorage, runs: monitorRuns });
@@ -595,6 +611,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     timers.set(projectId, timer);
   }
 
+  const tokens = tokenService({ tokens: storage, policy, control: storage, audience: resource, audit });
+  // Only when this app runs on the token-only owner sign-in: never next to a host's own sign-in.
+  const owner = ownerOnly ? ownerSignIn({ secret: ownerSecret, tokens, audit }) : null;
   const site = createEnidSite({
     projectId,
     executor: { tick },
@@ -604,12 +623,13 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     ...(seo?.success ? { seo: seo.data } : {}),
     registry,
     provides,
-    policy: options.policy ?? { imageHosts: [] },
+    policy: sitePolicy,
     ...(options.env ? { env: options.env } : {}),
     auth,
     versions: versionService({ storage: readyStorage, history: readyStorage, policy, registry, provides }),
     freeze: freezeService({ control: storage, policy, audit }),
-    tokens: tokenService({ tokens: storage, policy, control: storage, audience: resource, audit }),
+    tokens,
+    ...(owner ? { owner } : {}),
     changeSets: changeSetService({
       storage: readyStorage,
       changeSets: readyStorage,
@@ -618,10 +638,13 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       registry,
       history: readyStorage,
       redirectHosts,
+      embeds: sitePolicy.embeds ?? [],
       blobs,
+      records: { getRecord: (project, id) => records.getRecord(project, id) },
     }),
     uploads: uploadService({ blobs, policy, control: readyStorage, audit, budgets, ledger, prices }),
     blobs,
+    testimonials: records,
     graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
     forms,
     deliver: () => worker.runDue(projectId),

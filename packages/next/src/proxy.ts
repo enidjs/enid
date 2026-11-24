@@ -15,12 +15,14 @@
  * echoes it in the X-Enid-CSRF header on mutations. Secure cookies work on http://localhost.
  */
 import { NextResponse, type NextRequest } from "next/server";
-import { contentSecurityPolicy, createNonce } from "@enidjs/react";
+import { contentSecurityPolicy, createNonce, type EmbedProvider } from "@enidjs/react";
 import { CSRF_COOKIE, newCsrfToken } from "@enidjs/server";
 
 export interface EnidProxyOptions {
   /** The site's image hosts; the same list the renderer enforces (SitePolicy.imageHosts). */
   imageHosts?: readonly string[];
+  /** Video players embed@1 may frame (M3-14): the same list as createEnidApp's embeds. Without it, no frames. */
+  embeds?: readonly EmbedProvider[];
   /** Same-site path for violation reports. */
   reportPath?: string;
 }
@@ -34,6 +36,7 @@ export function enidProxy(options: EnidProxyOptions = {}) {
     const csp = contentSecurityPolicy({
       nonce,
       imageHosts: options.imageHosts ?? [],
+      embeds: options.embeds ?? [],
       ...(options.reportPath ? { reportPath: options.reportPath } : {}),
     });
     // Request headers reach server components only; NextResponse.next({ headers }) would expose them.

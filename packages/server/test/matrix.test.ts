@@ -33,6 +33,8 @@ import {
   uploadService,
   tokenScoped,
   tokenService,
+  ownerTokenAuth,
+  ROLE_CAPABILITIES,
   versionService,
 } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
@@ -311,6 +313,25 @@ for (const frozen of [false, true]) {
       `${ref.type}:${ref.id} previewing a weekly report (frozen: ${frozen})`,
     );
     cells += 25;
+  }
+}
+// The token-only owner sign-in (M3-14): only the owner principal gets grants, and exactly the owner role's.
+{
+  const owner = ownerTokenAuth();
+  const content: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
+  for (const ref of [...actors.map((a) => a.ref), unknown]) {
+    const ctx = await owner.policyContext(P, ref, content);
+    const isOwner = ref.type === "user" && ref.id === "owner";
+    assert.deepEqual(ctx?.granted ?? null, isOwner ? [...ROLE_CAPABILITIES.owner] : null, `ownerTokenAuth for ${ref.type}:${ref.id}`);
+    for (const capability of CAPABILITIES) {
+      const d = ctx ? decide({ ...ctx, capability, classification: content }).decision : "deny";
+      assert.equal(
+        d === "allow",
+        isOwner && ROLE_CAPABILITIES.owner.includes(capability),
+        `${ref.type}:${ref.id} ${capability} through ownerTokenAuth`,
+      );
+      cells++;
+    }
   }
 }
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);

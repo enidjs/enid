@@ -123,6 +123,7 @@ export const NodeType = z.enum([
   "agent",
   "policy",
   "link",
+  "testimonial", // cites a record whose words a person gave to be published (M3-14); holds no text
 ]);
 export type NodeType = z.infer<typeof NodeType>;
 
@@ -448,6 +449,7 @@ const RUNG_BY_TYPE: Record<NodeType, Rung> = {
   agent: 4,
   policy: 4,
   link: 4,
+  testimonial: 0,
 };
 
 const RISK_ORDER: RiskClass[] = ["content", "structure", "data", "logic", "code", "security"];
@@ -458,6 +460,8 @@ function riskOf(type: NodeType, rung: Rung): RiskClass {
   if (SECURITY_TYPES.has(type)) return "security";
   // A fact is a sourced, reviewed statement (M3-5): rung 0, but data, so an agent never publishes one alone.
   if (type === "fact") return "data";
+  // A testimonial shows a person's published words (M3-14): rung 0, but data, so a person always approves it.
+  if (type === "testimonial") return "data";
   if (rung === 6) return "code";
   if (rung >= 4) return "logic";
   if (rung === 3) return "data";

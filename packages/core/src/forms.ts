@@ -79,9 +79,40 @@ export const CollectionData = z
     fields: z.record(FieldName, FieldSpec).refine((f) => Object.keys(f).length >= 1 && Object.keys(f).length <= 100, "1 to 100 fields."),
     /** Records are deleted after this many days. */
     retentionDays: z.number().int().min(1).max(3650).optional(),
+    /**
+     * Testimonials (M3-14): records here are words people give to be published. The collection
+     * holds "quote" and "displayName" (and may hold "location"), marked "personal": false, and its
+     * forms ask consent to publish. A testimonial node cites one record; the words stay in it.
+     */
+    testimonials: z.boolean().optional(),
   })
   .strict();
 export type CollectionData = z.infer<typeof CollectionData>;
+
+/** The fields of a testimonial record: required ones first. */
+export const TESTIMONIAL_FIELDS = { required: ["quote", "displayName"], optional: ["location"] } as const;
+
+export const isTestimonialCollection = (c: CollectionData): boolean => c.testimonials === true;
+
+/** Why a testimonials collection cannot hold publishable words, as fix instructions. */
+function testimonialFieldProblems(c: CollectionData): string[] {
+  if (!isTestimonialCollection(c)) return [];
+  const out: string[] = [];
+  for (const name of [...TESTIMONIAL_FIELDS.required, ...TESTIMONIAL_FIELDS.optional]) {
+    const f = Object.hasOwn(c.fields, name) ? c.fields[name] : undefined;
+    const required = (TESTIMONIAL_FIELDS.required as readonly string[]).includes(name);
+    if (!f) {
+      if (required) out.push(`Testimonials collection "${c.name}" needs a "${name}" text field marked "personal": false.`);
+      continue;
+    }
+    if (f.type !== "text" && f.type !== "longtext") out.push(`Testimonials collection "${c.name}": "${name}" must be text or longtext.`);
+    else if (isPersonal(f))
+      out.push(
+        `Testimonials collection "${c.name}": "${name}" is personal, so it would be sealed and could not be shown. Mark it "personal": false; people give it to be published.`,
+      );
+  }
+  return out;
+}
 
 /** Why a collection change is not an expansion, as fix instructions. Empty when it is one. */
 export function collectionChange(before: CollectionData, after: CollectionData): string[] {
@@ -168,6 +199,8 @@ export const FormData = z
         text: PlainText(2000),
         version: z.string().regex(/^[A-Za-z0-9._-]{1,32}$/, "A short version label, like 2026-11 or v2."),
         required: z.boolean().optional(),
+        /** The wording lets the site publish what the visitor writes (M3-14). Stamped on the record. */
+        publish: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -342,6 +375,7 @@ export function buildForms(nodes: readonly { id: Id; type: NodeType; data: unkno
         ok = false;
       }
     }
+    for (const problem of testimonialFieldProblems(p.data)) add(n.id, "collection.testimonials", problem);
     if (ok) collections.set(p.data.name, { nodeId: n.id, data: p.data });
   }
 
@@ -363,6 +397,12 @@ export function buildForms(nodes: readonly { id: Id; type: NodeType; data: unkno
       );
       continue;
     }
+    if (isTestimonialCollection(coll.data) && (form.consent?.publish !== true || form.consent.required === false))
+      add(
+        n.id,
+        "form.consent",
+        `Form "${n.id}" asks for testimonials, so its consent must say they may be published: set "publish": true, and leave it required.`,
+      );
     const ids = form.steps.map((s) => s.id);
     if (new Set(ids).size !== ids.length) add(n.id, "form.steps", `Form "${n.id}" has steps with the same id. Each step id is unique.`);
     const seen = new Set<string>();
@@ -438,8 +478,8 @@ export interface NewRecord {
   data: Record<string, FieldValue>;
   /** Personal fields, encrypted as one JSON object (T-15); null when there are none. */
   pii: Sealed | null;
-  /** What the visitor agreed to: the wording, its version, and when. */
-  consent: { text: string; version: string; acceptedAt: string } | null;
+  /** What the visitor agreed to: the wording, its version, when, and whether it lets the site publish their words. */
+  consent: { text: string; version: string; acceptedAt: string; publish?: true } | null;
   /** Where it came from, e.g. "form:contact@<version>". */
   source: string;
   /** The same key stores one record, however often it is sent (T-14). */

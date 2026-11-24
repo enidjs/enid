@@ -94,7 +94,17 @@ try {
       const found = [];
       for (const el of document.querySelectorAll("*")) {
         const name = el.tagName.toLowerCase();
-        if (["iframe", "object", "embed", "frame", "base", "form"].includes(name)) found.push(`element <${name}>`);
+        // embed@1 (M3-14) renders the only frame allowed: in its box, an allowed player, the fixed sandbox, these attributes.
+        const embedFrame =
+          name === "iframe" &&
+          el.parentElement?.className === "enid-embed" &&
+          ["https://www.youtube-nocookie.com/", "https://player.vimeo.com/"].some((h) => (el.getAttribute("src") ?? "").startsWith(h)) &&
+          el.getAttribute("sandbox") === "allow-scripts allow-same-origin allow-presentation" &&
+          el.getAttribute("loading") === "lazy" &&
+          el.getAttribute("referrerpolicy") === "strict-origin-when-cross-origin" &&
+          JSON.stringify(el.getAttributeNames().sort()) ===
+            JSON.stringify(["allow", "allowfullscreen", "loading", "referrerpolicy", "sandbox", "src", "title"]);
+        if (["iframe", "object", "embed", "frame", "base", "form"].includes(name) && !embedFrame) found.push(`element <${name}>`);
         if (name === "script" && el.nonce !== nonce) found.push("script without this response's nonce");
         for (const a of el.getAttributeNames()) {
           if (a.startsWith("on")) found.push(`${name}[${a}]`);

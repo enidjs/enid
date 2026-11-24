@@ -41,6 +41,8 @@ import {
   reportService,
   weeklyReporter,
   frontDoor,
+  ownerSignIn,
+  ownerTokenAuth,
   sealedDrafts,
   staticKeys,
   readCookie,
@@ -60,7 +62,8 @@ import { actions as appActions, components as appComponents, provides } from "./
 const PROJECT = "test-site";
 const COMPONENTS = [...PRIMITIVES, ...appComponents];
 const registry = createRegistry(COMPONENTS);
-const sitePolicy: SitePolicy = { imageHosts: ["cdn.example.com"], redirectHosts: ["shop.example.com"] };
+// Both video players are allowed, so the in-browser XSS run covers embed@1's props too (M3-14).
+const sitePolicy: SitePolicy = { imageHosts: ["cdn.example.com"], redirectHosts: ["shop.example.com"], embeds: ["youtube", "vimeo"] };
 const box = (id: string, component: string, props: JsonObject, children?: JsonObject[]) =>
   (children ? { id, component, props, slots: { children } } : { id, component, props }) as JsonObject;
 
@@ -366,6 +369,7 @@ const BASELINE: Record<string, JsonObject> = {
   image: { src: "https://cdn.example.com/a.jpg", alt: "ok" },
   link: { href: "/ok", text: "ok" },
   button: { label: "ok", href: "/ok" },
+  embed: { provider: "youtube", id: "dQw4w9WgXcQ", title: "ok" },
   richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
   "test.badge": { label: "ok" },
 };
@@ -437,6 +441,24 @@ function build(nodes: Parameters<typeof graphFrom>[0]): Graph {
   return r.graph;
 }
 
+const TESTIMONIAL_RECORDS = {
+  consented: "11111111-1111-4111-8111-111111111111",
+  noConsent: "22222222-2222-4222-8222-222222222222",
+  erased: "33333333-3333-4333-8333-333333333333",
+};
+const testimonialsCollection = {
+  type: "collection" as const,
+  data: {
+    name: "testimonials",
+    testimonials: true,
+    fields: {
+      quote: { type: "longtext", label: "Your words", personal: false },
+      displayName: { type: "text", label: "How should we show your name?", personal: false },
+      location: { type: "text", label: "Town", personal: false },
+    },
+  } as JsonObject,
+};
+
 function seed(): MemoryStore {
   const store = new MemoryStore();
   // Fixed ids, ordered before anything the tests publish (the store numbers new versions from 0).
@@ -468,6 +490,25 @@ function seed(): MemoryStore {
       "route:/rates": route("rates"),
       loan: loanPage,
       "route:/loan": route("loan"),
+      // Testimonials (M3-14): the words live in records (seeded below), never in the graph.
+      "collection:testimonials": testimonialsCollection,
+      "testimonial:maria": { type: "testimonial", data: { record: TESTIMONIAL_RECORDS.consented, status: "approved" } },
+      "testimonial:noconsent": { type: "testimonial", data: { record: TESTIMONIAL_RECORDS.noConsent, status: "approved" } },
+      "testimonial:erased": { type: "testimonial", data: { record: TESTIMONIAL_RECORDS.erased, status: "approved" } },
+      reviews: {
+        type: "page",
+        data: {
+          title: "Reviews",
+          slots: {
+            main: [
+              box("r1", "testimonial@1", { testimonial: "testimonial:maria" }),
+              box("r2", "testimonial@1", { testimonial: "testimonial:noconsent" }),
+              box("r3", "testimonial@1", { testimonial: "testimonial:erased" }),
+            ],
+          },
+        },
+      },
+      "route:/reviews": route("reviews"),
       // SEO (M3-7): a service page with its own metadata and structured data, a hostile name included.
       roofing: {
         type: "page",
@@ -521,6 +562,28 @@ function seed(): MemoryStore {
     createdAt: "2026-01-01T00:00:00.000Z",
   });
   store.envs.set(`${PROJECT}:production`, "v-published");
+  // Seeded directly, as if submitted: one with consent to publish, one without. "erased" has no record.
+  const said = (id: string, quote: string, publish: boolean) => ({
+    id,
+    projectId: PROJECT,
+    collection: "testimonials",
+    data: { quote, displayName: "Maria G.", location: "Austin" },
+    pii: null,
+    consent: {
+      text: "You may publish what I write.",
+      version: "t1",
+      acceptedAt: "2026-11-01T00:00:00.000Z",
+      ...(publish ? { publish: true as const } : {}),
+    },
+    source: "form:form:testimonial@v-published",
+    idempotencyKey: `seed-${id}`,
+    deleteAfter: null,
+    createdAt: "2026-11-01T00:00:00.000Z",
+  });
+  store.records.push(
+    said(TESTIMONIAL_RECORDS.consented, "They fixed our heater the same day.", true),
+    said(TESTIMONIAL_RECORDS.noConsent, "This must never be shown.", false),
+  );
   return store;
 }
 const g = globalThis as { __enidTestStore?: MemoryStore };
@@ -554,7 +617,9 @@ const changes = changeSetService({
   registry,
   history: store,
   redirectHosts: sitePolicy.redirectHosts ?? [],
+  embeds: sitePolicy.embeds ?? [],
   blobs: store,
+  records: store,
 });
 
 const echo = defineAction({
@@ -600,6 +665,8 @@ const hostProvides = { actions: ACTIONS.map((a) => a.id), agents: provides.agent
 
 /** Due work (M3-8): a heartbeat every minute, and the outbox. Test-only tick secret, not a real one. */
 export const TEST_TICK_SECRET = "test-tick-secret-for-e2e-only-0123456789";
+/** The token-only owner sign-in (M3-14), on its own principal: test-only secret, not a real one. */
+export const TEST_OWNER_SECRET = "test-owner-secret-for-e2e-only-0123456789";
 const work = executor({
   projectId: PROJECT,
   runs: store,
@@ -645,6 +712,12 @@ export const site = createEnidSite({
   auth,
   freeze: freezeService({ control: store, policy, audit }),
   tokens: tokenService({ tokens: store, policy, control: store, audience: AUDIENCE, audit }),
+  owner:
+    ownerSignIn({
+      secret: TEST_OWNER_SECRET,
+      tokens: tokenService({ tokens: store, policy: tokenScoped(ownerTokenAuth(), store), control: store, audience: AUDIENCE, audit }),
+      audit,
+    }) ?? undefined,
   versions: versionService({ storage: store, history: store, policy, registry, provides: hostProvides }),
   changeSets: changes,
   graph: graphService({ storage: store, policy, control: store }),
@@ -670,6 +743,7 @@ export const site = createEnidSite({
   }),
   uploads: uploadService({ blobs: store, policy, control: store, audit }),
   blobs: store,
+  testimonials: store,
   // The front door (M3-13): llms.txt, Markdown pages, the card and catalog, ask, and visits.
   frontDoor: frontDoor({
     projectId: PROJECT,

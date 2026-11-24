@@ -49,6 +49,12 @@ import {
   calculatorRefs,
   missingTools,
   buildFacts,
+  buildTestimonials,
+  recordProblem,
+  testimonialRefs,
+  TESTIMONIAL_COMPONENT,
+  testimonialReferenceFindings,
+  type RecordStore,
   combinationOf,
   CONTENT_POLICY_ID,
   DEFAULT_WEEKLY_CAP,
@@ -135,6 +141,16 @@ export interface ChangeSetServiceDeps {
   redirectHosts?: readonly string[];
   /** The version history, for the weekly cap on combination pages (M3-5). Without it, only this change set counts. */
   history?: VersionHistory;
+  /**
+   * Form records (M3-14): a testimonial cites one, and its record is checked at proposal and at
+   * publish. Without it, every change that cites or approves a testimonial is refused.
+   */
+  records?: Pick<RecordStore, "getRecord">;
+  /**
+   * Video players embed@1 may use (M3-14; SitePolicy.embeds). Without it, none: every embed@1 is
+   * refused, so a page never asks for a frame the site's Content-Security-Policy blocks.
+   */
+  embeds?: readonly string[];
   /** Compare-and-swap attempts before publish reports busy (SPEC §5.4 step 5). */
   maxPublishAttempts?: number;
   now?: () => Date;
@@ -147,6 +163,7 @@ const CAPABILITY_BY_TYPE: Readonly<Record<NodeType, Capability>> = {
   redirect: "pages.write",
   asset: "pages.write",
   fact: "pages.write",
+  testimonial: "pages.write",
   theme: "pages.write",
   collection: "data.write",
   form: "data.write",
@@ -347,6 +364,17 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       return node?.type === "theme" ? validateTheme(id, node.data) : [];
     });
     if (themeFindings.length) return { ok: false, findings: themeFindings, types };
+    // Embeds (M3-14): only providers this site allows, on pages and through composites' bindings.
+    const embedProblems = [
+      ...[...pages].flatMap(([id, slots]) => embedFindings(id, slots, null)),
+      ...named.flatMap((id) => {
+        const n = result.graph.get(id);
+        if (n?.type !== "component") return [];
+        const data = n.data as { props?: Record<string, { type?: string; options?: string[] }> } & Record<string, unknown>;
+        return embedFindings(id, data[TREE_FIELD] as Record<string, Instance[]> | undefined, data.props ?? {});
+      }),
+    ];
+    if (embedProblems.length) return { ok: false, findings: embedProblems.slice(0, 50), types };
     // Redirects (M3-6, T-32): same-site or an allowed host; no page at the same path; no chains.
     const routing = named.filter((id) => {
       const t = result.graph.get(id)?.type;
@@ -399,6 +427,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     // Facts and the content policy (M3-5; SPEC §5.3 step 3).
     const factCheck = await checkFacts(projectId, base, named, graph, result.graph);
     if (factCheck.errors.length) return { ok: false, findings: factCheck.errors.slice(0, 50), types };
+    // Testimonials (M3-14): each cites a consented record from a testimonials collection; pages place approved ones.
+    const testimonialProblems = await checkTestimonials(projectId, base, named, graph, result.graph);
+    if (testimonialProblems.length) return { ok: false, findings: testimonialProblems.slice(0, 50), types };
     const warnings = [...(types.has("theme") || types.has("component") ? [VISUAL_REVIEW] : []), ...factCheck.warnings];
     return { ok: true, classification: classify(ops, (id) => graph.get(id)?.type), types, warnings };
   }
@@ -439,7 +470,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     for (const id of trees) {
       const n = after.get(id) as GraphNode;
       const data = n.data as Record<string, unknown>;
-      const slots = (n.type === "page" ? data.slots : data.tree) as Parameters<typeof factRefs>[0];
+      const slots = data[TREE_FIELD] as Parameters<typeof factRefs>[0];
       errors.push(...factReferenceFindings(id, slots, facts), ...regulatedFindings(id, data, facts.policy));
       if (n.type === "page") errors.push(...thinFindings(id, data, facts));
     }
@@ -455,7 +486,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       for (const pg of await storage.listNodes(projectId, base, ["page", "component"])) {
         if (named.includes(pg.id)) continue;
         const data = pg.data as Record<string, unknown>;
-        const slots = (pg.type === "page" ? data.slots : data.tree) as Parameters<typeof factRefs>[0];
+        const slots = data[TREE_FIELD] as Parameters<typeof factRefs>[0];
         if (keys.size && factRefs(slots).some((r) => keys.has(r.key))) {
           errors.push(...factReferenceFindings(pg.id, slots, facts));
           if (pg.type === "page") errors.push(...thinFindings(pg.id, data, facts));
@@ -486,6 +517,150 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         });
     }
     return { errors, warnings };
+  }
+
+  /**
+   * embed@1 must use a provider this deployment allows. In a composite, a provider bound to one of
+   * its props is allowed only when that prop is an enum whose every option is allowed, so no page
+   * using the composite can pick another.
+   */
+  function embedFindings(
+    treeId: Id,
+    slots: Record<string, readonly unknown[]> | undefined,
+    compositeProps: Record<string, { type?: string; options?: string[] }> | null,
+  ): Finding[] {
+    const allowed = new Set(deps.embeds ?? []);
+    const out: Finding[] = [];
+    const add = (instanceId: string, message: string) =>
+      out.push({ level: "error", step: "structural", code: "embed.provider", nodeId: treeId, instanceId, message });
+    const walk = (list: readonly unknown[]) => {
+      for (const raw of list) {
+        if (!raw || typeof raw !== "object") continue;
+        const inst = raw as { id: string; component: string; props?: Record<string, unknown>; slots?: Record<string, unknown[]> };
+        if (inst.component === "embed@1") {
+          const p = inst.props?.provider;
+          const bound = p && typeof p === "object" && "$prop" in p ? String((p as { $prop: unknown }).$prop) : null;
+          if (typeof p === "string" && !allowed.has(p))
+            add(
+              inst.id,
+              `Instance "${inst.id}" (embed@1) uses ${p}, which this site does not allow. Add it to embeds in createEnidApp and enidProxy.`,
+            );
+          else if (bound !== null && compositeProps) {
+            const spec = compositeProps[bound];
+            const options = spec?.type === "enum" ? (spec.options ?? []) : null;
+            const outside = options ? options.filter((o) => !allowed.has(o)) : null;
+            if (!outside || outside.length)
+              add(
+                inst.id,
+                outside
+                  ? `Instance "${inst.id}" (embed@1) takes its provider from prop "${bound}", which allows ${outside.join(", ")}, which this site does not allow. Limit the prop's options to allowed providers, or add them to embeds in createEnidApp and enidProxy.`
+                  : `Instance "${inst.id}" (embed@1) takes its provider from prop "${bound}", which is not an enum of providers. Make it an enum whose options this site allows.`,
+              );
+          }
+        }
+        for (const children of Object.values(inst.slots ?? {})) if (Array.isArray(children)) walk(children);
+      }
+    };
+    for (const list of Object.values(slots ?? {})) if (Array.isArray(list)) walk(list);
+    return out;
+  }
+
+  /**
+   * Testimonials (M3-14). A testimonial being drafted or approved must cite a record that exists in
+   * this project, in a testimonials collection, with consent to publish; the record is read here,
+   * so a publish after the record was erased is refused. Retiring or deleting one is never blocked
+   * by its record. A tree may place only approved testimonials, and a change to a testimonial
+   * re-checks the trees that place it.
+   */
+  async function checkTestimonials(
+    projectId: Id,
+    base: VersionId,
+    named: readonly Id[],
+    before: ReadonlyMap<Id, GraphNode>,
+    after: ReadonlyMap<Id, GraphNode>,
+  ): Promise<Finding[]> {
+    const isTestimonial = (n: GraphNode | undefined) => n?.type === "testimonial";
+    const slotsOf = (n: GraphNode) => {
+      const data = n.data as Record<string, unknown>;
+      return data[TREE_FIELD] as Parameters<typeof testimonialRefs>[0];
+    };
+    const touched = named.filter((id) => isTestimonial(before.get(id)) || isTestimonial(after.get(id)));
+    // A composite must name its testimonial directly: a binding would let each page pick one unchecked.
+    const bindings: Finding[] = [];
+    for (const id of named) {
+      const n = after.get(id);
+      if (n?.type !== "component") continue;
+      const walk = (list: readonly unknown[]) => {
+        for (const raw of list) {
+          if (!raw || typeof raw !== "object") continue;
+          const inst = raw as { id: string; component: string; props?: Record<string, unknown>; slots?: Record<string, unknown[]> };
+          if (inst.component === TESTIMONIAL_COMPONENT && typeof inst.props?.testimonial !== "string")
+            bindings.push({
+              level: "error",
+              step: "policy",
+              code: "testimonial.binding",
+              nodeId: id,
+              instanceId: inst.id,
+              message: `Composite "${id}" places testimonial@1 "${inst.id}" through a prop. A composite names its testimonial directly; to let pages choose, give the composite an outlet and place testimonial@1 on the page.`,
+            });
+          for (const children of Object.values(inst.slots ?? {})) if (Array.isArray(children)) walk(children);
+        }
+      };
+      for (const list of Object.values(slotsOf(n) ?? {})) if (Array.isArray(list)) walk(list);
+    }
+    if (bindings.length) return bindings;
+    const trees = named.filter((id) => {
+      const n = after.get(id);
+      return (n?.type === "page" || n?.type === "component") && testimonialRefs(slotsOf(n)).length > 0;
+    });
+    if (!touched.length && !trees.length) return [];
+
+    const nodes = new Map((await storage.listNodes(projectId, base, ["testimonial"])).map((n) => [n.id, n]));
+    for (const id of named) {
+      const n = after.get(id);
+      if (n?.type === "testimonial") nodes.set(id, { id, type: n.type, data: n.data });
+      else nodes.delete(id);
+    }
+    const set = buildTestimonials([...nodes.values()]);
+    const errors: Finding[] = set.findings.filter((f) => f.nodeId !== undefined && touched.includes(f.nodeId));
+    const add = (nodeId: Id, message: string) =>
+      errors.push({ level: "error", step: "policy", code: "testimonial.record", nodeId, message });
+
+    const checked = touched.filter((id) => {
+      const t = set.testimonials.get(id);
+      return t !== undefined && t.status !== "retired";
+    });
+    if (checked.length && !deps.records) {
+      add(checked[0] as Id, "This deployment cannot check testimonials. Pass the records store to changeSetService.");
+    } else if (checked.length && deps.records) {
+      const collections = new Map<string, CollectionData>();
+      const collectionNodes = new Map((await storage.listNodes(projectId, base, ["collection"])).map((n) => [n.id, n.data as unknown]));
+      for (const id of named) {
+        const n = after.get(id);
+        if (n?.type === "collection") collectionNodes.set(id, n.data);
+        else if (before.get(id)?.type === "collection") collectionNodes.delete(id);
+      }
+      for (const data of collectionNodes.values()) {
+        const c = CollectionData.safeParse(data);
+        if (c.success) collections.set(c.data.name, c.data);
+      }
+      for (const id of checked) {
+        const t = set.testimonials.get(id) as { record: string };
+        const record = await deps.records.getRecord(projectId, t.record);
+        const problem = recordProblem(record, record ? (collections.get(record.collection) ?? null) : null);
+        if (problem) add(id, `Testimonial "${id}": ${problem}`);
+      }
+    }
+
+    for (const id of trees) errors.push(...testimonialReferenceFindings(id, slotsOf(after.get(id) as GraphNode), set));
+    if (touched.length)
+      for (const n of await storage.listNodes(projectId, base, ["page", "component"])) {
+        if (named.includes(n.id)) continue;
+        const slots = slotsOf({ type: n.type, data: n.data as JsonObject });
+        if (testimonialRefs(slots).some((r) => touched.includes(r.testimonial)))
+          errors.push(...testimonialReferenceFindings(n.id, slots, set));
+      }
+    return errors;
   }
 
   async function checkAssets(

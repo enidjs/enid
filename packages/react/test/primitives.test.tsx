@@ -6,7 +6,23 @@ import assert from "node:assert/strict";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRegistry, validateTree, type ComponentDef, type Instance } from "@enidjs/core";
-import { BASE_CSS, box, button, grid, icon, ICON_NAMES, image, input, link, PRIMITIVES, stack, text } from "../src/index";
+import {
+  BASE_CSS,
+  box,
+  button,
+  embed,
+  embedSrc,
+  renderTestimonial,
+  grid,
+  icon,
+  ICON_NAMES,
+  image,
+  input,
+  link,
+  PRIMITIVES,
+  stack,
+  text,
+} from "../src/index";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -20,11 +36,12 @@ const test = (name: string, fn: () => void) => {
 const html = (def: ComponentDef<any>, props: Record<string, unknown>, slots: Record<string, unknown> = {}) =>
   renderToStaticMarkup(def.render(def.props.parse(props), slots) as ReactElement);
 
-test("the primitives register as box, button, calculator, fact, form, grid, icon, image, input, link, richtext, stack, text (all @1)", () => {
+test("the primitives register as box, button, calculator, embed, fact, form, grid, icon, image, input, link, richtext, stack, testimonial, text (all @1)", () => {
   assert.deepEqual(createRegistry(PRIMITIVES).refs(), [
     "box@1",
     "button@1",
     "calculator@1",
+    "embed@1",
     "fact@1",
     "form@1",
     "grid@1",
@@ -34,6 +51,7 @@ test("the primitives register as box, button, calculator, fact, form, grid, icon
     "link@1",
     "richtext@1",
     "stack@1",
+    "testimonial@1",
     "text@1",
   ]);
 });
@@ -188,14 +206,16 @@ test("the base stylesheet has a rule for every class any primitive emits", () =>
       form: "form:contact",
       tool: "tool:loan",
       fact: "apr.min",
+      testimonial: "testimonial:a",
     } as Record<string, unknown>;
     const props = Object.fromEntries(Object.entries(base).filter(([k]) => k in shape));
     if (def.id === "icon") props.name = "check";
+    if (def.id === "embed") Object.assign(props, { provider: "youtube", id: "dQw4w9WgXcQ", title: "x" });
     collect(html(def, props, { children: "x" }));
     for (const [key, field] of Object.entries(shape)) {
       let f = field as unknown as { options?: readonly string[]; unwrap?: () => unknown; def?: { innerType?: unknown } };
       for (let i = 0; i < 3 && !f.options && f.unwrap; i++) f = f.unwrap() as typeof f;
-      if (Array.isArray(f.options) && def.id !== "icon")
+      if (Array.isArray(f.options) && def.id !== "icon" && def.id !== "embed")
         for (const option of f.options) collect(html(def, { ...props, [key]: option }, { children: "x" }));
     }
   }
@@ -205,6 +225,55 @@ test("the base stylesheet has a rule for every class any primitive emits", () =>
   const missing = [...classes].filter((c) => !new RegExp(`\\.${c.replace(/[-]/g, "\\-")}(?![\\w-])`).test(BASE_CSS));
   assert.deepEqual(missing, [], "classes with no rule in BASE_CSS");
   assert.ok(classes.size > 40, `checked ${classes.size} classes`);
+});
+
+test("embed@1: the player address is built from the provider and id, never taken from the graph", () => {
+  assert.equal(embedSrc("youtube", "dQw4w9WgXcQ", 30), "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=30");
+  assert.equal(embedSrc("youtube", "dQw4w9WgXcQ"), "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ");
+  assert.equal(embedSrc("vimeo", "76979871"), "https://player.vimeo.com/video/76979871");
+  assert.equal(embedSrc("vimeo", "76979871", 90), "https://player.vimeo.com/video/76979871#t=90s");
+  const out = html(embed, { provider: "youtube", id: "dQw4w9WgXcQ", title: "How we fix a leak" });
+  assert.match(out, /^<div class="enid-embed"><iframe /);
+  for (const attr of [
+    'src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"',
+    'title="How we fix a leak"',
+    'loading="lazy"',
+    'sandbox="allow-scripts allow-same-origin allow-presentation"',
+    'referrerPolicy="strict-origin-when-cross-origin"',
+    'allowfullscreen=""',
+  ])
+    assert.ok(out.toLowerCase().includes(attr.toLowerCase()), `${attr} in ${out}`);
+  assert.match(BASE_CSS, /\.enid-embed\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/, "a fixed 16:9 box, so the layout does not shift");
+});
+
+test("testimonial@1: a quote and the name the person chose, as text; the host renders it from the record", () => {
+  const markup = (t: Parameters<typeof renderTestimonial>[0]) => renderToStaticMarkup(renderTestimonial(t) as ReactElement);
+  assert.equal(
+    markup({ quote: "Fixed in an hour.", displayName: "Maria G.", location: "Austin" }),
+    '<figure class="enid-testimonial"><blockquote class="enid-testimonial-quote"><p class="enid-text">Fixed in an hour.</p></blockquote><figcaption class="enid-testimonial-name">Maria G., Austin</figcaption></figure>',
+  );
+  assert.match(markup({ quote: "x", displayName: "Bo" }), /<figcaption class="enid-testimonial-name">Bo<\/figcaption>/);
+  assert.match(BASE_CSS, /\.enid-testimonial\s*\{/);
+});
+
+test("embed@1: ids are checked per provider, a title is required, and nothing else is accepted", () => {
+  const strictEmbed = (embed.props as unknown as { strict(): { safeParse(v: unknown): { success: boolean } } }).strict();
+  const ok = (p: Record<string, unknown>) => embed.props.safeParse(p).success;
+  assert.ok(ok({ provider: "youtube", id: "dQw4w9WgXcQ", title: "A video" }));
+  assert.ok(ok({ provider: "vimeo", id: "76979871", title: "A video", start: 86400 }));
+  const issue = (p: Record<string, unknown>) => embed.props.safeParse(p).error?.issues[0]?.message ?? "";
+  assert.match(issue({ provider: "youtube", id: "76979871", title: "x" }), /YouTube video ids are 11 characters/);
+  assert.match(issue({ provider: "vimeo", id: "dQw4w9WgXcQ", title: "x" }), /Vimeo video ids are digits/);
+  for (const bad of [
+    { provider: "youtube", id: "dQw4w9WgXcQ" },
+    { provider: "youtube", id: "dQw4w9WgXcQ", title: "" },
+    { provider: "dailymotion", id: "x8abc", title: "x" },
+    { provider: "youtube", id: 'dQw4w9WgXc"', title: "x" },
+    { provider: "youtube", id: "dQw4w9WgXcQ", title: "x", start: -1 },
+    { provider: "youtube", id: "dQw4w9WgXcQ", title: "x", start: 86401 },
+    { provider: "youtube", id: "dQw4w9WgXcQ", title: "x", src: "https://evil.example/" },
+  ])
+    assert.equal(strictEmbed.safeParse(bad).success, false, JSON.stringify(bad));
 });
 
 console.log(`\n${passed} tests passed`);

@@ -24,6 +24,7 @@ Bodies are JSON with exactly the listed keys; unknown keys are rejected. Errors 
 | `GET /_enid/api/tokens` | | your tokens (never the token values) |
 | `POST /_enid/api/tokens` | `{scopes, ttlSeconds?, label?}` | 201 with `token` (shown once) |
 | `POST /_enid/api/tokens/revoke` | `{id}` | `{revoked}` |
+| `POST /_enid/api/owner/token` | header `X-Enid-Owner-Secret`, body `{scopes, ttlSeconds?, label?}` | 201 `{token, id, scopes, expiresAt, ...}` (as for `POST /_enid/api/tokens`) on a site running the token-only owner sign-in; 401 for a wrong or missing secret; 429 with `Retry-After` after 10 attempts a minute from one address; 404 when it is off. See [Security](security.md#the-token-only-owner-sign-in) |
 | `GET /_enid/api/records` | `?collection=<name>`, `?limit=` (at most 200) | `{records: [{id, collection, fields, personal, consent, source, createdAt}]}`; personal fields only with `leads.read` |
 | `GET /_enid/api/outbox` | `?status=pending\|sent\|failed\|dead`, `?limit=` | `{jobs: [{id, recordId, kind, status, attempts, nextAttemptAt, lastError}]}` |
 | `POST /_enid/api/uploads` | the file as the body (at most 10 MB) | 201 `{sha256, type, width, height, bytes, url, asset}`; 415 for a type that is not accepted, 413 when too large; see [Uploads](uploads.md) |

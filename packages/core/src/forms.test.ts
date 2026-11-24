@@ -13,6 +13,7 @@ import {
   formRefs,
   holds,
   isPersonal,
+  isTestimonialCollection,
   missingForms,
   nextStep,
   parseAnswer,
@@ -163,6 +164,59 @@ test("a version's collections and forms are checked together", () => {
     codes([node("f", "form", { collection: "leads", steps: [{ id: "a", fields: [{ field: "kind" }] }], successPath: "//evil.example" })]),
     ["form.invalid"],
   );
+});
+
+test("testimonials (M3-14): the collection holds a quote and a display name given to be published, through a form that asks consent to publish", () => {
+  const words = {
+    quote: { type: "longtext", label: "Your words", personal: false },
+    displayName: { type: "text", label: "How should we show your name?", personal: false },
+    location: { type: "text", label: "Town", personal: false },
+  };
+  const said = { name: "testimonials", fields: words, testimonials: true };
+  const asks = (consent: unknown) => ({
+    collection: "testimonials",
+    steps: [{ id: "a", fields: [{ field: "quote" }, { field: "displayName" }] }],
+    consent,
+  });
+  const publish = { text: "You may publish my words and the name I gave on this site.", version: "v1", publish: true };
+  assert.ok(isTestimonialCollection(CollectionData.parse(said)));
+  assert.equal(isTestimonialCollection(CollectionData.parse(coll(fields))), false);
+  assert.deepEqual(codes([node("t", "collection", said), node("f", "form", asks(publish))]), []);
+  assert.deepEqual(
+    codes([
+      node("c", "collection", coll(fields)),
+      node("f", "form", { collection: "leads", steps: [{ id: "a", fields: [{ field: "kind" }] }], consent: publish }),
+    ]),
+    [],
+    "publish consent is allowed on any form",
+  );
+
+  const missing = buildForms([node("t", "collection", { ...said, fields: { quote: words.quote } })]).findings;
+  assert.deepEqual(
+    missing.map((f) => f.code),
+    ["collection.testimonials"],
+  );
+  assert.match(missing[0]?.message ?? "", /needs a "displayName" text field marked "personal": false/);
+  const personal = buildForms([
+    node("t", "collection", { ...said, fields: { ...words, quote: { type: "longtext", label: "Your words" } } }),
+  ]).findings;
+  assert.match(personal[0]?.message ?? "", /"quote" is personal/);
+  assert.deepEqual(codes([node("t", "collection", { ...said, fields: { ...words, quote: { type: "number", label: "x" } } })]), [
+    "collection.testimonials",
+  ]);
+
+  for (const consent of [undefined, { ...publish, publish: undefined }, { ...publish, required: false }]) {
+    const found = buildForms([node("t", "collection", said), node("f", "form", asks(consent))]).findings;
+    assert.deepEqual(
+      found.map((f) => f.code),
+      ["form.consent"],
+      JSON.stringify(consent),
+    );
+    assert.match(
+      found[0]?.message ?? "",
+      /asks for testimonials, so its consent must say they may be published: set "publish": true, and leave it required/,
+    );
+  }
 });
 
 test("collections only expand (T-34): no removal, retype, rename, or un-marking personal data", () => {

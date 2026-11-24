@@ -503,7 +503,12 @@ export function formService(deps: FormsDeps) {
             pii,
             consent:
               form.consent && f._consent === "on"
-                ? { text: form.consent.text, version: form.consent.version, acceptedAt: at.toISOString() }
+                ? {
+                    text: form.consent.text,
+                    version: form.consent.version,
+                    acceptedAt: at.toISOString(),
+                    ...(form.consent.publish ? { publish: true as const } : {}),
+                  }
                 : null,
             source: `form:${input.formId}@${judged.version}`,
             idempotencyKey: draft.idempotencyKey,

@@ -30,12 +30,15 @@ import {
   type Registry,
 } from "@enidjs/core";
 import type { z } from "zod";
+import type { EmbedProvider } from "./embed-hosts";
 
 export interface SitePolicy {
   /** Hosts images may load from besides this site, e.g. "cdn.example.com". Also feeds img-src in the CSP. */
   imageHosts: readonly string[];
   /** Hosts a redirect node may send visitors to, besides this site (M3-6, T-32). Exact hostnames, e.g. "shop.example.com". */
   redirectHosts?: readonly string[];
+  /** Video players embed@1 may use (M3-14). Also feeds frame-src in the CSP: pass the same list to enidProxy. */
+  embeds?: readonly EmbedProvider[];
 }
 
 export interface PlanNode {
@@ -114,6 +117,12 @@ export function compileTree(
       const reason = imageHostReason(value, policy.imageHosts);
       if (reason) finding("url.host", `Instance "${inst.id}" (${inst.component}) prop "${key}" is refused because ${reason}`, inst.id);
     }
+    if (def.id === "embed" && def.version === 1 && !(policy.embeds ?? []).includes(props.provider as EmbedProvider))
+      finding(
+        "embed.provider",
+        `Instance "${inst.id}" (${inst.component}) uses ${String(props.provider)}, which this site does not allow. Add it to embeds in createEnidApp and enidProxy.`,
+        inst.id,
+      );
     const childSlots: Record<string, readonly PlanNode[]> = {};
     for (const [slot, list] of Object.entries(inst.slots ?? {})) childSlots[slot] = Object.freeze(list.flatMap((i) => compile(i, depth)));
     return [Object.freeze({ id: inst.id, def, props: Object.freeze(props), slots: Object.freeze(childSlots) })];

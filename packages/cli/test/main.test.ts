@@ -69,6 +69,70 @@ await test("configuration: a site URL and a token are required; tokens go only o
   assert.equal((await run(["--help"], fetchFn)).code, 0);
 });
 
+await test("owner token (M3-14): the owner secret goes in its header to the site, over https or to this machine; only the token is printed", async () => {
+  const SECRET = "owner-secret-for-the-cli-test-0123456789abcd";
+  const sent: { url: string; headers: Headers; body: unknown; redirect: RequestInit["redirect"] }[] = [];
+  const answer = (status: number, json: unknown) =>
+    (async (input: string | URL, init?: RequestInit) => {
+      sent.push({
+        url: String(input),
+        headers: new Headers(init?.headers),
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+        redirect: init?.redirect,
+      });
+      return Response.json(json, { status });
+    }) as typeof fetch;
+  const minted = {
+    token: "enid_tok_owner123",
+    id: "t1",
+    scopes: ["graph.read", "leads.read"],
+    expiresAt: "2026-11-24T13:00:00.000Z",
+  };
+
+  const off = await run(["owner", "token"], answer(201, minted), { ENID_OWNER_SECRET: "" });
+  assert.deepEqual([off.code, /Set ENID_OWNER_SECRET/.test(off.err)], [2, true]);
+  const plain = await run(["owner", "token"], answer(201, minted), { ENID_OWNER_SECRET: SECRET, ENID_URL: "http://site.example" });
+  assert.deepEqual([plain.code, /use https/.test(plain.err)], [2, true]);
+  assert.equal(sent.length, 0, "the secret is never sent over plain http to another machine");
+
+  const ok = await run(["owner", "token", "--scope", "graph.read", "--scope", "leads.read", "--ttl", "600"], answer(201, minted), {
+    ENID_OWNER_SECRET: SECRET,
+  });
+  assert.equal(ok.code, 0, ok.err);
+  assert.equal(ok.out, "enid_tok_owner123");
+  assert.equal(sent[0]?.url, "https://site.example/_enid/api/owner/token");
+  assert.equal(sent[0]?.headers.get("x-enid-owner-secret"), SECRET);
+  assert.equal(sent[0]?.redirect, "error", "a redirect never carries the secret anywhere else");
+  assert.deepEqual(sent[0]?.body, { scopes: ["graph.read", "leads.read"], ttlSeconds: 600, label: "enid owner token" });
+  assert.ok(!ok.out.includes(SECRET) && !ok.err.includes(SECRET), "the secret is never printed");
+  const local = await run(["owner", "token"], answer(201, minted), { ENID_OWNER_SECRET: SECRET, ENID_URL: "http://localhost:3000" });
+  assert.equal(local.code, 0, "this machine over http is fine");
+  assert.deepEqual((sent.at(-1)?.body as { scopes: string[] }).scopes, [
+    "graph.read",
+    "pages.write",
+    "data.write",
+    "publish",
+    "rollback",
+    "leads.read",
+  ]);
+
+  const refused = await run(["owner", "token"], answer(401, { error: "Send the owner secret in the X-Enid-Owner-Secret header." }), {
+    ENID_OWNER_SECRET: SECRET,
+  });
+  assert.deepEqual([refused.code, /X-Enid-Owner-Secret/.test(refused.err), refused.err.includes(SECRET)], [1, true, false]);
+});
+
+await test("enid worker sends the tick secret only to the site: it never follows a redirect", async () => {
+  const seen: RequestInit["redirect"][] = [];
+  const fetchFn = (async (_input: string | URL, init?: RequestInit) => {
+    seen.push(init?.redirect);
+    return Response.json({ deliveries: { sent: 0 }, tasks: [] });
+  }) as typeof fetch;
+  const r = await run(["worker", "--once"], fetchFn, { ENID_TICK_SECRET: "tick-secret-for-the-cli-test-0123456789ab" });
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(seen, ["error"]);
+});
+
 await test("every call carries the bearer token, which never appears in output, even on errors", async () => {
   const { fetchFn, calls } = site({
     "GET /_enid/api/versions": () => [401, { error: "The token has expired. Mint a new one.", reason: "invalid_token" }],

@@ -13,7 +13,18 @@ import assert from "node:assert/strict";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { buildComposites, createRegistry, type ComponentDef, type Instance } from "@enidjs/core";
-import { compileTree, icon, ICONS, PRIMITIVES, renderCalculator, renderFact, renderForm, renderPlan } from "../src/index";
+import {
+  compileTree,
+  EMBED_HOSTS,
+  icon,
+  ICONS,
+  PRIMITIVES,
+  renderCalculator,
+  renderFact,
+  renderForm,
+  renderPlan,
+  renderTestimonial,
+} from "../src/index";
 import { OTHER, STRINGS } from "./corpus";
 
 let passed = 0;
@@ -29,6 +40,8 @@ const test = (name: string, fn: () => void) => {
 const ELEMENTS = new Set([
   ...["div", "section", "article", "header", "footer", "main", "aside", "nav", "p", "span", "h1", "h2", "h3", "h4", "h5", "h6"],
   ...["strong", "em", "small", "img", "a", "button", "ul", "ol", "li", "blockquote", "code", "br"],
+  // testimonial@1 (M3-14): a quote with its caption.
+  ...["figure", "figcaption"],
   // input@1 (M3-1): the control inside its label.
   ...["label", "input", "textarea"],
   // A form step (M3-2): its form, choices, and buttons.
@@ -78,6 +91,21 @@ function decodeEntities(s: string): string {
     .replace(/&amp;/g, "&");
 }
 
+/** embed@1's frame (M3-14), the only <iframe> allowed: exactly these attributes, an allowed player, the fixed sandbox. */
+const EMBED_FRAME_ATTRIBUTES = ["allow", "allowfullscreen", "loading", "referrerpolicy", "sandbox", "src", "title"];
+function isEmbedFrame(attrs: string): boolean {
+  const parsed = [...attrs.matchAll(/([^\s"'=/]+)(?:\s*=\s*"([^"]*)")?/g)].map((a) => [(a[1] ?? "").toLowerCase(), a[2] ?? ""] as const);
+  const names = parsed.map(([n]) => n).sort();
+  const value = (n: string) => parsed.find(([k]) => k === n)?.[1] ?? "";
+  return (
+    JSON.stringify(names) === JSON.stringify(EMBED_FRAME_ATTRIBUTES) &&
+    Object.values(EMBED_HOSTS).some((host) => decodeEntities(value("src")).startsWith(`${host}/`)) &&
+    value("sandbox") === "allow-scripts allow-same-origin allow-presentation" &&
+    value("loading") === "lazy" &&
+    value("referrerpolicy") === "strict-origin-when-cross-origin"
+  );
+}
+
 /** Every script vector in a piece of markup. */
 function vectors(html: string): string[] {
   const found: string[] = [];
@@ -103,6 +131,10 @@ function vectors(html: string): string[] {
       } else if (!inIcon || !ICON_SHAPES.has(`${name} ${attrs}`)) {
         found.push(`a <${name}> that is not a built-in icon shape: ${attrs.slice(0, 80)}`);
       }
+      continue;
+    }
+    if (name === "iframe") {
+      if (!closing && !isEmbedFrame(attrs)) found.push(`an <iframe> that is not embed@1's player frame: ${attrs.slice(0, 80)}`);
       continue;
     }
     if (!ELEMENTS.has(name)) found.push(`element <${name}>`);
@@ -145,6 +177,16 @@ test("the checker catches the vectors it is meant to catch", () => {
     vectors(renderToStaticMarkup(createElement(() => icon.render(icon.props.parse({ name: "check", label: "Done" }), {}) as ReactElement))),
     [],
   );
+  const frame = (attrs: string) => `<iframe ${attrs}></iframe>`;
+  const good =
+    'src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ" title="x" loading="lazy" sandbox="allow-scripts allow-same-origin allow-presentation" referrerPolicy="strict-origin-when-cross-origin" allow="fullscreen" allowFullScreen=""';
+  assert.deepEqual(vectors(frame(good)), [], "embed's own frame passes");
+  caught(frame(good.replace("https://www.youtube-nocookie.com", "https://evil.example")));
+  caught(frame(good.replace("https://www.youtube-nocookie.com/", "https://www.youtube-nocookie.com.evil.example/")));
+  caught(frame(good.replace("allow-scripts allow-same-origin allow-presentation", "allow-scripts allow-same-origin allow-top-navigation")));
+  caught(frame(`${good} onload="alert(1)"`));
+  caught(frame(`${good} srcdoc="x"`));
+  caught(frame('src="javascript:alert(1)"'));
   assert.deepEqual(vectors('<a href="/pricing" class="enid-link">&lt;script&gt;</a>'), []);
 });
 
@@ -169,6 +211,8 @@ const BASELINE: Record<string, Record<string, unknown>> = {
   form: { form: "form:contact" },
   calculator: { tool: "tool:loan" },
   fact: { fact: "apr.min" },
+  embed: { provider: "youtube", id: "dQw4w9WgXcQ", title: "ok" },
+  testimonial: { testimonial: "testimonial:a" },
   richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
 };
 
@@ -176,6 +220,11 @@ test("every payload in every prop of every primitive is refused or rendered with
   let refused = 0;
   let rendered = 0;
   const failures: string[] = [];
+  for (const def of PRIMITIVES as AnyDef[]) {
+    // A primitive without a valid baseline would have every payload refused for a missing prop, testing nothing.
+    assert.ok(BASELINE[def.id], `${def.id} has a baseline in the corpus run: add one`);
+    assert.ok(def.props.strict().safeParse(BASELINE[def.id]).success, `${def.id}: its baseline props are valid`);
+  }
   for (const def of PRIMITIVES as AnyDef[]) {
     const props = Object.keys(def.props.shape);
     assert.ok(props.length > 0 || def.id === "box", `${def.id} has props to test`);
@@ -416,6 +465,20 @@ test("facts (M3-5): every payload as a fact's statement is rendered as text", ()
     for (const as of ["p", "span"] as const) {
       const found = vectors(renderToStaticMarkup(createElement("div", null, renderFact(payload, as) as ReactElement)));
       if (found.length) failures.push(`${JSON.stringify(payload).slice(0, 60)} -> ${found.join(", ")}`);
+    }
+  assert.deepEqual(failures, []);
+});
+
+test("testimonials (M3-14): every payload in a record's quote, name, or place is rendered as text", () => {
+  const failures: string[] = [];
+  for (const payload of STRINGS)
+    for (const t of [
+      { quote: payload, displayName: "ok" },
+      { quote: "ok", displayName: payload },
+      { quote: "ok", displayName: "ok", location: payload },
+    ]) {
+      const found = vectors(renderToStaticMarkup(createElement("div", null, renderTestimonial(t) as ReactElement)));
+      if (found.length) failures.push(`${JSON.stringify(t).slice(0, 80)} -> ${found.join(", ")}`);
     }
   assert.deepEqual(failures, []);
 });

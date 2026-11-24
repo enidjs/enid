@@ -102,10 +102,18 @@ import {
   reportMarkdown,
   type WeeklyReport,
   markdownPath,
+  buildTestimonials,
+  CollectionData,
+  recordProblem,
+  TESTIMONIAL_COMPONENT,
+  type RecordStore,
+  type TestimonialData,
 } from "@enidjs/core";
 import {
   calculator as calculatorPrimitive,
   fact as factPrimitive,
+  testimonial as testimonialPrimitive,
+  renderTestimonial,
   renderFact,
   compileTree,
   form as formPrimitive,
@@ -148,6 +156,7 @@ import {
   type TokenService,
   type VersionService,
   type FrontDoor,
+  type OwnerSignIn,
 } from "@enidjs/server";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
@@ -217,6 +226,16 @@ export interface EnidSiteConfig {
   deliver?: () => Promise<unknown>;
   /** The visitor's address, for the form and front-door rate limits. Default: the first X-Forwarded-For entry. */
   clientAddress?: (request: Request) => string;
+  /**
+   * Form records, for testimonial@1 (M3-14): a testimonial's words are read from its record when the
+   * page renders. Without it, testimonials render nothing.
+   */
+  testimonials?: Pick<RecordStore, "getRecord">;
+  /**
+   * The token-only owner sign-in (M3-14): POST /_enid/api/owner/token with X-Enid-Owner-Secret mints
+   * an owner token. createEnidApp sets it only in production with no AuthAdapter of the host's.
+   */
+  owner?: OwnerSignIn;
   /** The front door (M3-13): llms.txt, Markdown pages, the agent card and catalog, ask, and the public MCP ask tool. */
   frontDoor?: FrontDoor;
 }
@@ -289,6 +308,45 @@ export function createEnidSite(config: EnidSiteConfig) {
     const statement = (await factsFor(formRequest().version)).get(factKey);
     return statement === undefined ? null : (renderFact(statement, as) as ReactNode);
   }
+  /** A version's testimonial nodes and collections. Versions never change, so it is cached. */
+  const testimonialSets = new Map<string, { nodes: Map<string, TestimonialData>; collections: Map<string, CollectionData> }>();
+  async function testimonialsFor(version: string) {
+    const cached = testimonialSets.get(version);
+    if (cached) return cached;
+    const nodes = await (await getStorage()).listNodes(config.projectId, version, ["testimonial", "collection"]);
+    const collections = new Map<string, CollectionData>();
+    for (const n of nodes) {
+      const c = n.type === "collection" ? CollectionData.safeParse(n.data) : null;
+      if (c?.success) collections.set(c.data.name, c.data);
+    }
+    const set = { nodes: buildTestimonials(nodes).testimonials, collections };
+    if (testimonialSets.size >= PLAN_CACHE_LIMIT) testimonialSets.delete(testimonialSets.keys().next().value as string);
+    testimonialSets.set(version, set);
+    return set;
+  }
+  /**
+   * testimonial@1 (M3-14): an approved testimonial's words, read from its record now. The record must
+   * still exist, in a testimonials collection, with consent to publish; otherwise nothing renders,
+   * and nothing about the record is logged.
+   */
+  async function TestimonialHost({ id }: { id: string }): Promise<ReactNode> {
+    if (!config.testimonials) return null;
+    const set = await testimonialsFor(formRequest().version);
+    const t = set.nodes.get(id);
+    if (!t || t.status !== "approved") return null;
+    const record = await config.testimonials.getRecord(config.projectId, t.record).catch(() => null);
+    if (recordProblem(record, record ? (set.collections.get(record.collection) ?? null) : null) || !record) return null;
+    const text = (k: string) => (typeof record.data[k] === "string" ? (record.data[k] as string) : "");
+    return renderTestimonial({
+      quote: text("quote"),
+      displayName: text("displayName"),
+      ...(text("location") ? { location: text("location") } : {}),
+    }) as ReactNode;
+  }
+  const hostedTestimonial = {
+    ...testimonialPrimitive,
+    render: (p: { testimonial: string }) => createElement(TestimonialHost, { id: p.testimonial }),
+  } as unknown as ComponentDef<unknown>;
   const hostedFact = {
     ...factPrimitive,
     render: (p: { fact: string; as: "p" | "span" }) => createElement(FactHost, { factKey: p.fact, as: p.as }),
@@ -311,7 +369,9 @@ export function createEnidSite(config: EnidSiteConfig) {
             ? hostedCalculator
             : ref === FACT_COMPONENT
               ? hostedFact
-              : built.get(ref),
+              : ref === TESTIMONIAL_COMPONENT
+                ? hostedTestimonial
+                : built.get(ref),
       refs: () => built.refs(),
     };
     if (registries.size >= PLAN_CACHE_LIMIT) registries.delete(registries.keys().next().value as string);
@@ -1135,6 +1195,27 @@ export function createEnidSite(config: EnidSiteConfig) {
     }
     if (parts[0] !== "api") return json(404, { error: "No Enid handler here. Operator routes are under /_enid/api/." });
     const [first, id, ...rest] = parts.slice(1);
+    if (first === "owner" && id === "token" && rest.length === 0) {
+      if (!config.owner)
+        return json(404, {
+          error:
+            "Owner sign-in is off. It runs only in production, on an app with no sign-in of its own, with ENID_OWNER_SECRET set (32 or more characters).",
+        });
+      // Read at most 4 KB before anyone is known; the body is checked after the secret, and every attempt is audited.
+      const raw = await readCapped(request, 4096);
+      let body: unknown = null;
+      if (raw)
+        try {
+          body = JSON.parse(new TextDecoder().decode(raw));
+        } catch {
+          body = null;
+        }
+      const out = await config.owner.mint(config.projectId, request.headers.get("x-enid-owner-secret"), addressOf(request), body);
+      return Response.json(out.body, {
+        status: out.status,
+        headers: { "Cache-Control": "no-store", ...(out.retryAfter ? { "Retry-After": String(out.retryAfter) } : {}) },
+      });
+    }
     if (first === "actions" && id && rest.length === 0 && handleAction) {
       // A presented token must verify; it never falls back to an anonymous call.
       const who = await callerFor(request);

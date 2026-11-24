@@ -272,6 +272,19 @@ try {
   assert.doesNotMatch(await (await get("/loan")).text(), /name="robots"/, "other pages are indexed");
   ok("M3-5: fact@1 renders approved facts as text and nothing else; a thin combination page is noindex but followed");
 
+  const reviews = await get("/reviews");
+  const reviewsHtml = await reviews.text();
+  assert.equal(reviews.status, 200, "a page whose testimonial's record is gone still renders");
+  assert.match(
+    reviewsHtml,
+    /<figure class="enid-testimonial"><blockquote class="enid-testimonial-quote"><p class="enid-text">They fixed our heater the same day\.<\/p><\/blockquote><figcaption class="enid-testimonial-name">Maria G\., Austin<\/figcaption><\/figure>/,
+  );
+  assert.equal((reviewsHtml.match(/enid-testimonial"/g) ?? []).length, 1, "only the consented testimonial shows");
+  assert.ok(!reviewsHtml.includes("This must never be shown"), "a record without consent to publish is never shown");
+  const reviewsMd = await (await get("/reviews.md")).text();
+  assert.ok(!reviewsMd.includes("They fixed our heater"), "the front door reads only the graph, never a record's words");
+  ok("M3-14: testimonial@1 shows a consented record's words as text, and nothing for a record without consent or one that is gone");
+
   /* M3-4: a calculator computes on the server from the query string; no JavaScript. */
   const loanPage = await (await get("/loan")).text();
   assert.match(loanPage, /<form [^>]*action="\/loan#enid-calc-tool:loan" method="get"/, "a plain GET form to this page");
@@ -447,6 +460,7 @@ try {
   assert.ok(!again.headers.getSetCookie().some((c) => c.startsWith("__Host-enid-csrf=")), "an existing token is kept");
 
   const mutations = [
+    ["/_enid/api/owner/token", { scopes: ["graph.read"] }],
     ["/_enid/api/actions/site.echo", { input: { message: "hi" } }],
     ["/_enid/api/actions/site.publish-headline", { input: { text: "Pwned" } }],
     ["/_enid/api/rollback", { version: "v-draft", env: "production" }],
@@ -667,6 +681,36 @@ try {
   const pubOp = await (await rpc("/_enid/mcp/public", "tools/call", { name: "enid.freeze", arguments: { frozen: true } })).json();
   assert.equal(pubOp.error.code, -32602, "no operator tool on the public endpoint");
   assert.equal((await get("/_enid/mcp")).status, 405);
+  /* The token-only owner sign-in (M3-14): the secret in its header mints an owner token; nothing else does. */
+  const OWNER_SECRET = "test-owner-secret-for-e2e-only-0123456789";
+  const ownerMint = (secret, from = "192.0.2.50") =>
+    fetch(base + "/_enid/api/owner/token", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-forwarded-for": from,
+        ...(secret === null ? {} : { "x-enid-owner-secret": secret }),
+      },
+      body: JSON.stringify({ scopes: ["graph.read"], ttlSeconds: 300 }),
+    });
+  const wrongOwner = await ownerMint("not-the-secret");
+  assert.equal(wrongOwner.status, 401);
+  assert.equal(wrongOwner.headers.get("cache-control"), "no-store");
+  assert.ok(!(await wrongOwner.text()).includes(OWNER_SECRET));
+  assert.equal((await ownerMint(null)).status, 401);
+  const rightOwner = await ownerMint(OWNER_SECRET);
+  assert.equal(rightOwner.status, 201);
+  const ownerBody = await rightOwner.json();
+  assert.match(ownerBody.token, /^enid_/);
+  assert.deepEqual(ownerBody.scopes, ["graph.read"]);
+  let ownerLimited = null;
+  for (let i = 0; i < 11 && !ownerLimited; i++) {
+    const r = await ownerMint("guess", "192.0.2.51");
+    if (r.status === 429) ownerLimited = r;
+  }
+  assert.ok(ownerLimited && Number(ownerLimited.headers.get("retry-after")) >= 1, "guessing is limited per address");
+  ok("M3-14: the owner sign-in mints an owner token only for the secret, says nothing more when it is wrong, and limits guessing");
+
   ok("A2.4: the operator MCP needs a token and offers platform tools under its scopes; the public MCP lists only anonymous actions");
 
   /* The front door (M3-13): llms.txt, Markdown pages, the card and catalog, ask, rate limits, visits. */

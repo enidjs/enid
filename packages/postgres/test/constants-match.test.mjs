@@ -36,6 +36,16 @@ const tokenScopes = [...(scopeChecks.at(-1)?.[1] ?? "").matchAll(/'([a-z.]+)'/g)
 assert.deepEqual(tokenScopes, capabilities, "operator_tokens.scopes must allow exactly contracts.ts CAPABILITIES, in order");
 ok("operator token scopes in SQL match CAPABILITIES in contracts.ts");
 
+const nodeTypes = [...(/export const NodeType = z\.enum\(\[([^\]]*)\]/.exec(contracts)?.[1] ?? "").matchAll(/"([a-z]+)"/g)].map(
+  (m) => m[1],
+);
+assert.ok(nodeTypes.length > 0, "contracts.ts must define NodeType");
+// The latest definition wins, as for scopes: a later migration may replace the check (0012 added testimonial).
+const typeChecks = [...sql.matchAll(/check \(type in \(([^)]*)\)\)/g)];
+const sqlTypes = [...(typeChecks.at(-1)?.[1] ?? "").matchAll(/'([a-z]+)'/g)].map((m) => m[1]);
+assert.deepEqual(sqlTypes, nodeTypes, "node_revs.type must allow exactly contracts.ts NodeType, in order");
+ok("node types in SQL match NodeType in contracts.ts");
+
 const packagesDir = new URL("../../", import.meta.url);
 for (const dirent of readdirSync(packagesDir, { withFileTypes: true }).filter((d) => d.isDirectory())) {
   const manifest = JSON.parse(readFileSync(new URL(`${dirent.name}/package.json`, packagesDir), "utf8"));
