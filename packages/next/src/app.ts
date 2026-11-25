@@ -205,16 +205,20 @@ function keysFrom(vars: Record<string, string | undefined>, dev: boolean): Promi
 
 const env = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 const SYSTEM = { type: "system" as const, id: "enid.setup" };
+/** After a failed storage attempt, the next is made no sooner than this. */
+const STORAGE_RETRY_MS = 1000;
+/** How long /_enid/health waits for a storage attempt in progress. */
+const HEALTH_WAIT_MS = 2000;
 
 /** A storage object whose methods wait for the real storage; the services can be built at once. */
-function lazy(ready: Promise<AppStorage>): AppStorage {
+function lazy(ready: () => Promise<AppStorage>): AppStorage {
   return new Proxy({} as AppStorage, {
     // Not a promise itself: `await storage` must give back the storage, not call a "then" method.
     get: (_t, prop) =>
       prop === "then"
         ? undefined
         : async (...args: unknown[]) => {
-            const s = (await ready) as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>;
+            const s = (await ready()) as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>;
             const fn = s[prop];
             if (typeof fn !== "function") throw new Error(`The storage has no ${String(prop)}. Use the Postgres adapter or the dev store.`);
             return fn.apply(s, args);
@@ -317,12 +321,35 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     });
   const resource = (options.resource ?? env().ENID_RESOURCE ?? `http://localhost:${env().PORT ?? "3000"}`).replace(/\/+$/, "");
 
-  const raw: Promise<AppStorage> =
-    typeof options.storage === "function"
-      ? Promise.resolve(options.storage())
-      : options.storage
-        ? Promise.resolve(options.storage)
+  const given = options.storage;
+  const openStorage = (): Promise<AppStorage> =>
+    typeof given === "function"
+      ? Promise.resolve().then(given) // a factory that throws is a failed attempt like one that rejects
+      : given
+        ? Promise.resolve(given)
         : sharedDevStore(resolve(options.devStoreFile ?? ".enid/dev-store.json"));
+  // The storage: an attempt is kept while it holds. A failed one is forgotten and tried again by
+  // the next call, at most once a second (calls in between fail at once), so a database that was
+  // down when the app started does not leave the app broken until someone restarts it.
+  let attempt: Promise<AppStorage> | undefined;
+  let failure: { at: number; error: unknown } | undefined;
+  const raw = (): Promise<AppStorage> => {
+    if (attempt) return attempt;
+    if (failure && Date.now() - failure.at < STORAGE_RETRY_MS) return Promise.reject(failure.error);
+    const p = openStorage();
+    attempt = p;
+    p.then(
+      () => (failure = undefined),
+      (error: unknown) => {
+        if (attempt === p) attempt = undefined;
+        failure = { at: Date.now(), error };
+        console.error(
+          `enid: the storage could not be opened (${error instanceof Error ? error.message : String(error)}). The next request tries again.`,
+        );
+      },
+    );
+    return p;
+  };
   const storage = lazy(raw);
   // The setup actor (in-process only: no request authenticates as a system actor) seeds the
   // welcome page through the normal pipeline; everyone else is the host's auth to decide.
@@ -339,7 +366,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const sitePolicy: SitePolicy = { ...(options.policy ?? { imageHosts: [] }), embeds: options.embeds ?? options.policy?.embeds ?? [] };
   // Uploaded files (M3-6) go to the storage when it stores them (the dev store and Postgres do).
   const blobsOf = async (): Promise<BlobStore> => {
-    const s = (await raw) as Partial<BlobStore>;
+    const s = (await raw()) as Partial<BlobStore>;
     if (typeof s.putBlob !== "function") throw new Error("This storage does not store uploads. Use the Postgres adapter or the dev store.");
     return s as BlobStore;
   };
@@ -383,10 +410,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     }
     return p;
   };
-  const ready = raw.then(async (s) => {
-    await keysReady; // a malformed ENID_RECORDS_KEY stops the app here, with what to fix
-    await setupOnce(s, () => setup(s));
-  });
+  /** The storage, set up: what every page and handler waits for. A failure is tried again on the next call. */
+  const ensureReady = (): Promise<void> =>
+    raw().then(async (s) => {
+      await keysReady; // a malformed ENID_RECORDS_KEY stops the app here, with what to fix
+      await setupOnce(s, () => setup(s));
+    });
+  // The first attempt starts now; hosts and tests may await it. Unawaited, it must not crash the process.
+  const ready = ensureReady();
+  ready.catch(() => undefined);
   async function setup(s: AppStorage): Promise<void> {
     const live = await s.getPublishedVersion(projectId, "production");
     if (live) {
@@ -417,11 +449,19 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       );
     if (proposed.status === "approved") await changeSets.publish(projectId, proposed.id, "production");
   }
-  // Pages and handlers read through this one, so the first request waits for the setup above.
-  const readyRaw = ready.then(() => raw);
-  // A failed setup reaches every caller through readyStorage; this copy alone must not crash the process.
-  readyRaw.catch(() => undefined);
-  const readyStorage = lazy(readyRaw);
+  // Pages and handlers read through this one, so each request waits for the setup above.
+  const readyStorage = lazy(() => ensureReady().then(raw));
+  /** For /_enid/health: connected and set up, waiting at most HEALTH_WAIT_MS for an attempt in progress. */
+  const healthy = (): Promise<boolean> =>
+    new Promise((done) => {
+      const timer = setTimeout(() => done(false), HEALTH_WAIT_MS);
+      ensureReady()
+        .then(
+          () => done(true),
+          () => done(false),
+        )
+        .finally(() => clearTimeout(timer));
+    });
 
   // Forms (M3-2, M3-3): records, their delivery jobs, and drafts go to the storage when it
   // stores them (the dev store and the Postgres adapter do). Otherwise drafts stay in this
@@ -439,7 +479,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const draftsOf = (s: AppStorage): DraftStore =>
     typeof (s as Partial<DraftStore>).getDraft === "function" ? (s as unknown as DraftStore) : fallbackDrafts;
   const recordsOf = async (): Promise<RecordStore> => {
-    const s = (await raw) as Partial<RecordStore>;
+    const s = (await raw()) as Partial<RecordStore>;
     return typeof s.insertRecord === "function" ? (s as RecordStore) : unavailableRecords;
   };
   const records: RecordStore = {
@@ -449,9 +489,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   };
   const drafts = sealedDrafts(
     {
-      getDraft: async (project, id) => draftsOf(await raw).getDraft(project, id),
-      putDraft: async (draft) => draftsOf(await raw).putDraft(draft),
-      deleteDraft: async (project, id) => draftsOf(await raw).deleteDraft(project, id),
+      getDraft: async (project, id) => draftsOf(await raw()).getDraft(project, id),
+      putDraft: async (draft) => draftsOf(await raw()).putDraft(draft),
+      deleteDraft: async (project, id) => draftsOf(await raw()).deleteDraft(project, id),
     },
     keys,
   );
@@ -468,7 +508,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       .filter(([, d]) => d.collections.includes(collection))
       .map(([kind]) => kind);
   const outboxOf = async (): Promise<OutboxStore> => {
-    const s = (await raw) as Partial<OutboxStore>;
+    const s = (await raw()) as Partial<OutboxStore>;
     if (typeof s.claimJobs !== "function") throw new Error("This storage has no outbox. Use the Postgres adapter or the dev store.");
     return s as OutboxStore;
   };
@@ -485,7 +525,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const appFetch = (meter: Meter) => (guard ? guard.fetchFor(APP_CALLER, { meter }) : noEgress);
   // Budgets (M3-10): limits are the owner's, read from storage on every run.
   const budgetsOf = async (): Promise<BudgetStore> => {
-    const s = (await raw) as Partial<BudgetStore>;
+    const s = (await raw()) as Partial<BudgetStore>;
     if (typeof s.spend !== "function") throw new Error("This storage keeps no budgets. Use the Postgres adapter or the dev store.");
     return s as BudgetStore;
   };
@@ -497,7 +537,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   };
   const ledger: CostLedger = {
     recordCost: async (entry) => {
-      const s = (await raw) as Partial<CostLedger>;
+      const s = (await raw()) as Partial<CostLedger>;
       if (typeof s.recordCost !== "function")
         throw new Error("This storage has no cost ledger. Use the Postgres adapter or the dev store.");
       await s.recordCost(entry);
@@ -517,7 +557,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
 
   // Due work (M3-8): the outbox and the app's schedules, on every tick.
   const taskRunsOf = async (): Promise<TaskRunStore> => {
-    const s = (await raw) as Partial<TaskRunStore>;
+    const s = (await raw()) as Partial<TaskRunStore>;
     if (typeof s.claimTaskSlot !== "function")
       throw new Error("This storage does not record scheduled runs. Use the Postgres adapter or the dev store.");
     return s as TaskRunStore;
@@ -531,7 +571,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   };
   // The API Monitor and the SEO scanner (M3-11): deterministic, zero tokens, on built-in schedules.
   const metricsOf = async (): Promise<ActionMetricsStore & MonitorStore> => {
-    const s = (await raw) as Partial<ActionMetricsStore & MonitorStore>;
+    const s = (await raw()) as Partial<ActionMetricsStore & MonitorStore>;
     if (typeof s.recordActionCall !== "function" || typeof s.saveMonitorRun !== "function")
       throw new Error("This storage keeps no telemetry or monitor runs. Use the Postgres adapter or the dev store.");
     return s as ActionMetricsStore & MonitorStore;
@@ -559,7 +599,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const seoScan = seoScanner({ projectId, storage: readyStorage, runs: monitorRuns });
   // The weekly report (M3-12): built every Monday from the stores, kept as it was.
   const reportsOf = async (): Promise<ReportSources & ReportStore> => {
-    const s = (await raw) as Partial<ReportSources & ReportStore>;
+    const s = (await raw()) as Partial<ReportSources & ReportStore>;
     if (typeof s.publishEvents !== "function" || typeof s.saveReport !== "function")
       throw new Error("This storage keeps no weekly reports. Use the Postgres adapter or the dev store.");
     return s as ReportSources & ReportStore;
@@ -576,7 +616,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   };
   // The front door (M3-13): what outside agents read, and every visit, when the storage keeps them.
   const visitsOf = async (): Promise<VisitStore | null> => {
-    const s = (await raw) as Partial<VisitStore>;
+    const s = (await raw()) as Partial<VisitStore>;
     return typeof s.recordVisit === "function" && typeof s.visitStats === "function" ? (s as VisitStore) : null;
   };
   const visits: VisitStore = {
@@ -625,7 +665,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     prices,
   });
   const tick = async () => {
-    await ready;
+    await ensureReady();
     return work.tick();
   };
   // The inline executor: in development, this process ticks every 30 seconds (once per project,
@@ -649,6 +689,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     executor: { tick },
     ...(tickSecret ? { tickSecret } : {}),
     storage: readyStorage,
+    health: healthy,
     baseUrl: resource,
     ...(seo?.success ? { seo: seo.data } : {}),
     registry,

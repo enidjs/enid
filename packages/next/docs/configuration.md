@@ -62,6 +62,7 @@ export const enid = createEnidApp({
 
 - Set the database up with `npx enid-postgres setup` before the app starts, on every start (it is idempotent). It reads `ENID_DATABASE_ADMIN_URL` (the admin login, used for this step only), `ENID_DATABASE_URL` (the app's own login, created or updated as a member of `enid_app` with nothing more), and `ENID_ORG_ID` and `ENID_PROJECT_ID` (UUIDs chosen once): it applies the migrations, sets up the login, and ensures the organization and project exist. Pass `projectId: process.env.ENID_PROJECT_ID` to `createEnidApp`.
 - Connect the app as that login with `connectAsApp`: it refuses a superuser or the tables' owner, because row-level security must apply.
+- A storage function that fails (the database is down when the app starts, say) is called again by the next request, at most once a second, so the app recovers without a restart. Until it succeeds, pages fail and `GET /_enid/health` answers 503, so a health check or load balancer sees it.
 - `auth` maps your verified session to an actor with a role (`authenticate(request)`), returns each actor's current grants (`policyContext`), and may say where to step up (`stepUpUrl`).
 - Set `ENID_RESOURCE` (or `resource`) to the site's public URL.
 - Set `ENID_RECORDS_KEY` if any form collects personal data (`openssl rand -base64 32`). It is read on the server only. See [Forms](forms.md#encryption).

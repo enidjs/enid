@@ -176,6 +176,11 @@ export interface EnidSiteConfig {
   policy: SitePolicy;
   /** The environment this deployment serves. Default "production". */
   env?: Environment;
+  /**
+   * Whether the storage is reachable and set up, for /_enid/health (503 when not). Without it, health
+   * answers 200 whenever the server is up.
+   */
+  health?: () => Promise<boolean>;
   /** Whether this request may preview unpublished versions. Without it, preview is refused. */
   authorizePreview?: (request: Request) => boolean | Promise<boolean>;
   /** Paths requested after a purge, so the first visitor after a publish does not wait. */
@@ -791,7 +796,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     const url = new URL(request.url);
     const secure = url.protocol === "https:";
 
-    if (route === "health") return json(200, { ok: true });
+    // The body never says why: a failure's reason goes to the server's log only.
+    if (route === "health") return (await (config.health?.() ?? true)) ? json(200, { ok: true }) : json(503, { ok: false });
 
     const door = frontDoorRoute(request, route, url);
     if (door) return door;
