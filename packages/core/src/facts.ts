@@ -207,11 +207,18 @@ export function factComposites(nodes: Iterable<{ type: string; data: unknown }>)
   return out;
 }
 
+/** factProps' answers per composites map: each composite's tree is walked once, however often it is used. */
+const factPropsMemo = new WeakMap<FactComposites, Map<string, Set<string>>>();
+
 /**
  * The props of a composite that reach fact@1's fact prop, through its tree and the composites it
  * nests (to MAX_COMPOSITE_DEPTH; a cycle reaches nothing more).
  */
 function factProps(ref: string, composites: FactComposites, depth = 0, seen = new Set<string>()): Set<string> {
+  let memo = factPropsMemo.get(composites);
+  if (!memo) factPropsMemo.set(composites, (memo = new Map()));
+  const known = memo.get(ref);
+  if (known) return known;
   const out = new Set<string>();
   const c = composites.get(ref);
   if (!c || depth >= MAX_COMPOSITE_DEPTH || seen.has(ref)) return out;
@@ -224,12 +231,16 @@ function factProps(ref: string, composites: FactComposites, depth = 0, seen = ne
         if (isBinding(v)) out.add(v.$prop);
       }
   });
+  // Composite validation refuses cycles, so a composite's answer does not depend on how it was reached.
+  memo.set(ref, out);
   return out;
 }
 
 /** A fact a tree places: by the instance that places it, or (in a composite) by a prop's default. */
 export interface FactRef {
   instanceId?: string;
+  /** The composite the fact is reached through, when it is ("marketing.stat@1"). */
+  component?: string;
   /** The composite prop whose default names the fact. */
   prop?: string;
   key: string;
@@ -247,7 +258,7 @@ export function factRefs(slots: Slots, composites?: FactComposites): FactRef[] {
       const defaults = composites.get(inst.component)?.defaults ?? {};
       for (const p of factProps(inst.component, composites)) {
         const v = inst.props && Object.hasOwn(inst.props, p) ? inst.props[p] : defaults[p];
-        if (typeof v === "string") out.push({ instanceId: inst.id, key: v });
+        if (typeof v === "string") out.push({ instanceId: inst.id, component: inst.component, key: v });
       }
     }
   });

@@ -1036,6 +1036,108 @@ await test("a composite that starts passing a prop to fact@1 re-checks the pages
   );
 });
 
+await test("a composite's change answers only for what it does: not for a stale fact elsewhere on a page; and pages using an outer composite are re-checked", async () => {
+  let clock = new Date("2026-11-01T12:00:00Z");
+  const store = new MemoryStore();
+  const dir = new Directory();
+  const svc = changeSetService({
+    storage: store,
+    changeSets: store,
+    control: store,
+    policy: dir,
+    registry,
+    history: store,
+    records: store,
+    now: () => clock,
+  });
+  const owner = dir.add({ type: "user", id: "owner" }, { role: "owner", granted: ALL, stepUp: true });
+  store.bootstrap(P);
+  const comp = (id: string, name: string, props: Record<string, unknown>, root: unknown[]): Operation => ({
+    op: "createNode",
+    nodeId: id,
+    type: "component",
+    data: { name, version: 1, props, slots: { root } } as JsonObject,
+  });
+  const seed = await svc.propose(
+    {
+      projectId: P,
+      intent: "seed",
+      ops: [
+        {
+          op: "createNode",
+          nodeId: "fact:s",
+          type: "fact",
+          data: {
+            key: "s",
+            statement: "Soon stale.",
+            status: "approved",
+            source: { url: "https://example.com/s", retrievedAt: "2026-10-01" },
+            reviewer: "Dana",
+            reviewBy: "2026-11-15",
+          },
+        },
+        comp("component:inner", "site.inner", { key: { type: "text", max: 100 } }, [
+          { id: "t", component: "core.box@1", props: { label: { $prop: "key" } } },
+        ]),
+        comp("component:outer", "site.outer", { k: { type: "text", max: 100 } }, [
+          { id: "n", component: "site.inner@1", props: { key: { $prop: "k" } } },
+        ]),
+        {
+          op: "createNode",
+          nodeId: "home",
+          type: "page",
+          data: {
+            title: "Home",
+            slots: {
+              main: [
+                { id: "stale-fact", component: "fact@1", props: { fact: "s" } },
+                { id: "o1", component: "site.outer@1", props: { k: "plain" } },
+              ],
+            },
+          } as JsonObject,
+        },
+      ],
+    },
+    owner,
+  );
+  assert.equal(seed.status, "approved", JSON.stringify(seed.findings));
+  await svc.publish(P, seed.id, "production");
+  clock = new Date("2026-12-01T12:00:00Z"); // fact s is past its review-by date now
+
+  // A cosmetic change to the inner composite: the page's stale fact is not this change's business.
+  const cosmetic = await svc.propose(
+    { projectId: P, intent: "tone", ops: [{ op: "setProp", nodeId: "component:inner", instanceId: "t", prop: "tone", value: "warm" }] },
+    owner,
+  );
+  assert.equal(cosmetic.status, "approved", `refused for something it did not do: ${JSON.stringify(cosmetic.findings)}`);
+
+  // The inner composite starts passing its prop to fact@1: the page reaches it through the outer one.
+  const rebound = await svc.propose(
+    {
+      projectId: P,
+      intent: "bind",
+      ops: [
+        {
+          op: "addInstance",
+          nodeId: "component:inner",
+          parentId: null,
+          slot: "root",
+          index: 0,
+          instance: { id: "f", component: "fact@1", props: { fact: { $prop: "key" } } },
+        },
+        { op: "removeInstance", nodeId: "component:inner", instanceId: "t" },
+      ],
+    },
+    owner,
+  );
+  assert.equal(rebound.status, "invalid");
+  assert.deepEqual(
+    rebound.findings.map((x) => [x.code, x.nodeId, x.instanceId]),
+    [["fact.unknown", "home", "o1"]],
+    "the page using only the outer composite is named, for the key it passes; its stale fact is not",
+  );
+});
+
 await test("embeds (M3-14): validation refuses a provider the site does not allow, on pages and through composites", async () => {
   const w = await world();
   const video = (id: string, provider: unknown): Operation => ({

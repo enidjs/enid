@@ -205,8 +205,63 @@ function keysFrom(vars: Record<string, string | undefined>, dev: boolean): Promi
 
 const env = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 const SYSTEM = { type: "system" as const, id: "enid.setup" };
-/** After a failed storage attempt, the next is made no sooner than this. */
-const STORAGE_RETRY_MS = 1000;
+/** After a failed attempt (opening the storage, or the setup), the next waits this long, doubling to RETRY_MAX_MS. */
+const RETRY_MIN_MS = 1000;
+const RETRY_MAX_MS = 30_000;
+/** Opening the storage that takes longer than this has failed (a database that never answers). */
+const STORAGE_OPEN_TIMEOUT_MS = 15_000;
+
+/** A failure that trying again cannot fix (an initial graph that does not validate): it needs a restart. */
+class PermanentFailure extends Error {
+  override name = "PermanentFailure";
+}
+const reported = new WeakSet<object>();
+
+/**
+ * A value made by a function that may fail. An attempt is kept while it holds. A failed one is
+ * forgotten, and the next call tries again once the backoff has passed (1 s, doubling to 30 s);
+ * calls in between fail at once with the last error. A PermanentFailure or KeyError is kept until a
+ * restart. Each failure is logged once, with its reason.
+ */
+function retrying<T>(make: () => Promise<T>, what: string): () => Promise<T> {
+  let attempt: Promise<T> | undefined;
+  let failure: { at: number; wait: number; error: unknown } | undefined;
+  return () => {
+    if (attempt) return attempt;
+    if (failure && Date.now() - failure.at < failure.wait) return Promise.reject(failure.error);
+    const p = make();
+    attempt = p;
+    p.then(
+      () => (failure = undefined),
+      (error: unknown) => {
+        const permanent = error instanceof PermanentFailure || error instanceof KeyError;
+        if (!permanent && attempt === p) attempt = undefined;
+        const wait = failure ? Math.min(failure.wait * 2, RETRY_MAX_MS) : RETRY_MIN_MS;
+        failure = { at: Date.now(), wait, error };
+        if (typeof error === "object" && error !== null) {
+          if (reported.has(error)) return;
+          reported.add(error);
+        }
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(
+          permanent
+            ? `enid: ${what} failed (${reason}). Fix it, then start the app again.`
+            : `enid: ${what} failed (${reason}). Trying again in ${wait / 1000} s.`,
+        );
+      },
+    );
+    return p;
+  };
+}
+
+/** p, or a rejection once ms have passed without it settling. */
+function within<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    (timer as { unref?: () => void }).unref?.();
+    p.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
 /** How long /_enid/health waits for a storage attempt in progress. */
 const HEALTH_WAIT_MS = 2000;
 
@@ -328,28 +383,12 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       : given
         ? Promise.resolve(given)
         : sharedDevStore(resolve(options.devStoreFile ?? ".enid/dev-store.json"));
-  // The storage: an attempt is kept while it holds. A failed one is forgotten and tried again by
-  // the next call, at most once a second (calls in between fail at once), so a database that was
-  // down when the app started does not leave the app broken until someone restarts it.
-  let attempt: Promise<AppStorage> | undefined;
-  let failure: { at: number; error: unknown } | undefined;
-  const raw = (): Promise<AppStorage> => {
-    if (attempt) return attempt;
-    if (failure && Date.now() - failure.at < STORAGE_RETRY_MS) return Promise.reject(failure.error);
-    const p = openStorage();
-    attempt = p;
-    p.then(
-      () => (failure = undefined),
-      (error: unknown) => {
-        if (attempt === p) attempt = undefined;
-        failure = { at: Date.now(), error };
-        console.error(
-          `enid: the storage could not be opened (${error instanceof Error ? error.message : String(error)}). The next request tries again.`,
-        );
-      },
-    );
-    return p;
-  };
+  // The storage, tried again after a failure (see retrying), so a database that was down when the
+  // app started, or that never answered, does not leave the app broken until someone restarts it.
+  const raw = retrying(
+    () => within(openStorage(), STORAGE_OPEN_TIMEOUT_MS, `the storage did not open within ${STORAGE_OPEN_TIMEOUT_MS / 1000} s`),
+    "opening the storage",
+  );
   const storage = lazy(raw);
   // The setup actor (in-process only: no request authenticates as a system actor) seeds the
   // welcome page through the normal pipeline; everyone else is the host's auth to decide.
@@ -410,12 +449,21 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     }
     return p;
   };
-  /** The storage, set up: what every page and handler waits for. A failure is tried again on the next call. */
-  const ensureReady = (): Promise<void> =>
-    raw().then(async (s) => {
-      await keysReady; // a malformed ENID_RECORDS_KEY stops the app here, with what to fix
-      await setupOnce(s, () => setup(s));
-    });
+  /**
+   * The storage, set up: what every page and handler waits for. The whole of it is one attempt
+   * under the same backoff, so requests (health checks included) cannot run a failing setup, and
+   * write its change set and audit entry, more than once per backoff.
+   */
+  const readyAttempt = retrying(
+    () =>
+      raw().then(async (s) => {
+        await keysReady; // a malformed ENID_RECORDS_KEY stops the app here, with what to fix
+        await setupOnce(s, () => setup(s));
+        return s;
+      }),
+    "setting up the site",
+  );
+  const ensureReady = (): Promise<void> => readyAttempt().then(() => undefined);
   // The first attempt starts now; hosts and tests may await it. Unawaited, it must not crash the process.
   const ready = ensureReady();
   ready.catch(() => undefined);
@@ -441,7 +489,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     }));
     const proposed = await changeSets.propose({ projectId, intent: initial ? "The site's first content" : "Welcome page", ops }, SYSTEM);
     if (initial && proposed.status !== "approved")
-      throw new Error(
+      throw new PermanentFailure(
         `createEnidApp initialGraph does not validate (${proposed.status}). ${proposed.findings
           .filter((f) => f.level !== "warning")
           .map((f) => f.message)
@@ -450,7 +498,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     if (proposed.status === "approved") await changeSets.publish(projectId, proposed.id, "production");
   }
   // Pages and handlers read through this one, so each request waits for the setup above.
-  const readyStorage = lazy(() => ensureReady().then(raw));
+  const readyStorage = lazy(readyAttempt);
   /** For /_enid/health: connected and set up, waiting at most HEALTH_WAIT_MS for an attempt in progress. */
   const healthy = (): Promise<boolean> =>
     new Promise((done) => {

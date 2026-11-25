@@ -199,6 +199,9 @@ export function actionRunner(deps: ActionRunnerDeps) {
       deps.metrics?.recordActionCall(deps.projectId, actionId, now(), { ms: Date.now() - started, ok }).catch(() => undefined);
     const principal: ActorRef = actor.token ? { type: actor.type, id: actor.id, token: actor.token } : { type: actor.type, id: actor.id };
     const changeSets = deps.changeSets;
+    // Change sets this run proposed: a run that fails after one keeps its key, so a retry cannot propose twice.
+    const proposed: string[] = [];
+    let open = true;
     try {
       const output = await action.run({
         input: parsed.data,
@@ -212,8 +215,10 @@ export function actionRunner(deps: ActionRunnerDeps) {
           ...(changeSets
             ? {
                 propose: async (change: { intent: string; ops: unknown[] }) => {
+                  if (!open) throw new Error(`Action "${actionId}" proposed after its run ended. Propose only inside run.`);
                   try {
                     const r = await changeSets.propose({ projectId: deps.projectId, intent: change.intent, ops: change.ops }, principal);
+                    proposed.push(r.id);
                     return { id: r.id, status: r.status, findings: r.findings };
                   } catch (e) {
                     // The caller's problem, said as the API says it: refused (403) or not a valid change (400).
@@ -230,14 +235,23 @@ export function actionRunner(deps: ActionRunnerDeps) {
       if (!checked.success) throw new Error(`Action "${actionId}" returned output that does not match its output schema.`);
       result = { ok: true, output: checked.data, replayed: false };
     } catch (e) {
-      if (!(e instanceof ActionError)) {
+      if (!(e instanceof ActionError) && proposed.length === 0) {
         await record(false);
         // Unexpected: free the key so a retry can run, and never leak internals to the caller.
         await deps.idempotency.release(scope, idempotencyKey);
         await audit("allow", "error:internal");
         throw e;
       }
-      result = { ok: false, status: e.status, error: e.message };
+      result =
+        e instanceof ActionError
+          ? { ok: false, status: e.status, error: e.message }
+          : {
+              ok: false,
+              status: 500,
+              error: `The action failed after proposing change set ${proposed.join(", ")}. A retry with this Idempotency-Key does not propose again: review that change set, or call again with a new key.`,
+            };
+    } finally {
+      open = false;
     }
     // An ActionError is the action refusing its caller (4xx); a 5xx it chose is its own failure.
     await record(result.ok || result.status < 500);

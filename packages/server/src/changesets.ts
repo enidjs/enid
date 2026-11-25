@@ -467,6 +467,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     const facts = buildFacts([...nodes.values()], isoDay(now()));
     // The version's composites, with this change's: a fact key can reach fact@1 through a composite's props.
     const components = new Map((await storage.listNodes(projectId, base, ["component"])).map((n) => [n.id, n]));
+    const compositesBefore = factComposites(components.values());
     for (const id of named) {
       const n = after.get(id);
       if (n?.type === "component") components.set(id, { id, type: n.type, data: n.data });
@@ -521,9 +522,17 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         if (named.includes(pg.id)) continue;
         const data = pg.data as Record<string, unknown>;
         const slots = data[TREE_FIELD] as Parameters<typeof factRefs>[0];
-        if ((keys.size && factRefs(slots, composites).some((r) => keys.has(r.key))) || usesChanged(slots)) {
+        if (keys.size && factRefs(slots, composites).some((r) => keys.has(r.key))) {
           errors.push(...factReferenceFindings(pg.id, slots, facts, composites));
           if (pg.type === "page") errors.push(...thinFindings(pg.id, data, facts, composites));
+        } else if (usesChanged(slots)) {
+          // A page this change does not touch answers only for what the changed composites do to it:
+          // the facts it now reaches through them, and whether they made it thin. A stale fact it
+          // places directly is the next change to that page's business, not this one's.
+          const through = factRefs(slots, composites).filter((r) => r.component !== undefined && changedRefs.has(r.component));
+          errors.push(...factReferenceFindings(pg.id, {}, facts, composites, through));
+          if (pg.type === "page" && thinFindings(pg.id, data, facts, compositesBefore).length === 0)
+            errors.push(...thinFindings(pg.id, data, facts, composites));
         }
         if (policyTouched && warnings.length < 20)
           for (const f of regulatedFindings(pg.id, data, facts.policy))

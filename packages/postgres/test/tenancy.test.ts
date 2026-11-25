@@ -96,6 +96,8 @@ await db.exec(`
   ${good("public.t_project_loose")} alter table public.t_project_loose add column project_id uuid not null references projects (id);
   ${good("public.t_project_keyed")} alter table public.t_project_keyed add column project_id uuid not null,
     add foreign key (project_id, org_id) references projects (id, org_id);
+  ${good("public.t_project_unchecked")} alter table public.t_project_unchecked add column project_id uuid not null,
+    add foreign key (project_id, org_id) references projects (id, org_id) not valid;
 `);
 
 const report = await checkTenancy(session, { ...TENANCY_EXEMPT, "public.gone": "test: a stale exemption" });
@@ -117,6 +119,7 @@ const expected: [string, RegExp][] = [
   ["enid.schema_migrations", /exempt from the tenant rules but enid_app has privileges/],
   ["public.gone", /no such table/],
   ["public.t_project_loose", /project_id that does not reference projects \(id, org_id\) with its org_id/],
+  ["public.t_project_unchecked", /project_id that does not reference projects \(id, org_id\) with its org_id/],
 ];
 for (const [object, pattern] of expected) {
   assert.match(problems(object), pattern, `${object} must be reported:\n${formatTenancyViolations(report.violations)}`);
@@ -139,7 +142,7 @@ ok("applying the suggested fixes makes a leaky table pass");
 
 await db.exec(`
   drop table public.t_no_rls, public.t_not_forced, public.t_no_policy, public.t_wrong_policy, public.t_extra_policy,
-             public.t_no_org, public.t_deletable, public.t_good, public.t_restrictive, public.t_project_loose, public.t_project_keyed;
+             public.t_no_org, public.t_deletable, public.t_good, public.t_restrictive, public.t_project_loose, public.t_project_keyed, public.t_project_unchecked;
   drop view public.v_leak; drop function public.f_leak();
   revoke all on enid.schema_migrations from enid_app;
 `);

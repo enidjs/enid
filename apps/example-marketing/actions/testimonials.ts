@@ -26,10 +26,10 @@ export const citeTestimonialAction = defineAction({
     parent: InstanceId.default("reviews"),
     slot: z.string().min(1).max(64).default("items"),
     index: z.number().int().min(0).max(1000).default(0),
-    /** The new instance's id. Default: t- and the record id's first 8 characters. */
+    /** The new instance's id. Default: t- and the record id. */
     instance: InstanceId.optional(),
   }),
-  output: z.object({ changeSet: z.string(), status: z.string() }),
+  output: z.object({ changeSet: z.string(), status: z.string(), findings: z.array(z.string()) }),
   requires: "data.write",
   run: async ({ input, ctx }) => {
     if (!ctx.propose) throw new Error("This host gives actions no change-set service. Use createEnidApp, or cite with enid propose.");
@@ -45,10 +45,11 @@ export const citeTestimonialAction = defineAction({
           parentId: input.parent,
           slot: input.slot,
           index: input.index,
-          instance: { id: input.instance ?? `t-${input.record.slice(0, 8)}`, component: "testimonial@1", props: { testimonial: node } },
+          instance: { id: input.instance ?? `t-${input.record}`, component: "testimonial@1", props: { testimonial: node } },
         },
       ],
     });
-    return { changeSet: r.id, status: r.status };
+    // An invalid change says why, with what to fix (a page or slot that does not exist, say).
+    return { changeSet: r.id, status: r.status, findings: r.findings.map((f) => f.message) };
   },
 });

@@ -9,7 +9,7 @@
 -- audit_log keeps its nullable, unreferenced project_id: it records events about projects that
 -- may be gone.
 
-alter table projects add constraint projects_id_org_key unique (id, org_id);
+alter table public.projects add constraint projects_id_org_key unique (id, org_id);
 
 do $$
 declare
@@ -23,6 +23,7 @@ begin
       join pg_namespace n on n.oid = c.relnamespace
      where k.contype = 'f'
        and k.confrelid = 'public.projects'::regclass
+       and k.conparentid = 0 -- a partition's copy of a key goes with its parent's
        and n.nspname = 'public'
        and array_length(k.conkey, 1) = 1
        and (select a.attname from pg_attribute a where a.attrelid = c.oid and a.attnum = k.conkey[1]) = 'project_id'
@@ -31,11 +32,11 @@ begin
   loop
     -- A clear refusal first. (The new key's own check also refuses any mismatched row, including
     -- rows that row-level security hides from a non-superuser admin.)
-    execute format('select count(*) from %I x join projects p on p.id = x.project_id where x.org_id <> p.org_id', t.tbl) into bad;
+    execute format('select count(*) from public.%I x join public.projects p on p.id = x.project_id where x.org_id <> p.org_id', t.tbl) into bad;
     if bad > 0 then
       raise exception 'enid: % has % row(s) whose org_id is not their project''s organization. Each row''s org_id must be its project''s: correct or remove those rows, then run the migrations again.', t.tbl, bad;
     end if;
-    execute format('alter table %I drop constraint %I', t.tbl, t.fk);
-    execute format('alter table %I add constraint %I foreign key (project_id, org_id) references projects (id, org_id)', t.tbl, t.tbl || '_project_org_fkey');
+    execute format('alter table public.%I drop constraint %I', t.tbl, t.fk);
+    execute format('alter table public.%I add constraint %I foreign key (project_id, org_id) references public.projects (id, org_id)', t.tbl, t.tbl || '_project_org_fkey');
   end loop;
 end $$;

@@ -27,7 +27,7 @@ const error = console.error;
 console.error = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
 
 try {
-  await test("a storage that fails twice is tried again, no faster than once a second, and then serves", async () => {
+  await test("a storage that fails twice is tried again after a backoff that doubles, and then serves", async () => {
     let calls = 0;
     const store = await devStore();
     const app = createEnidApp({
@@ -46,8 +46,11 @@ try {
     assert.equal(calls, 1, "no attempt within a second of the last failure");
     await sleep(1100);
     assert.equal((await health(app)).status, 503);
-    assert.equal(calls, 2, "the second attempt, after the wait");
+    assert.equal(calls, 2, "the second attempt, after 1 s");
     await sleep(1100);
+    assert.equal((await health(app)).status, 503);
+    assert.equal(calls, 2, "the backoff doubled to 2 s: no attempt yet");
+    await sleep(1000);
     const [a, b] = await Promise.all([health(app), health(app)]);
     assert.deepEqual(a, { status: 200, body: { ok: true } });
     assert.equal(b.status, 200);
@@ -55,11 +58,35 @@ try {
     assert.ok(await store.getPublishedVersion("retry", "production"), "the setup ran once the storage was there");
     assert.equal((await health(app)).status, 200);
     assert.equal(calls, 3, "a storage that holds is kept");
+    assert.deepEqual(
+      logged.filter((l) => l.includes("ECONNREFUSED 10.0.0.5")),
+      [
+        "enid: opening the storage failed (connect ECONNREFUSED 10.0.0.5:5432). Trying again in 1 s.",
+        "enid: opening the storage failed (connect ECONNREFUSED 10.0.0.5:5432). Trying again in 2 s.",
+      ],
+      "each failure goes to the server's log once, with its reason",
+    );
+  });
+
+  await test("a setup that cannot succeed runs once: health checks do not run it again", async () => {
+    const store = await devStore();
+    const app = createEnidApp({
+      projectId: "bad-seed",
+      inline: false,
+      storage: store,
+      initialGraph: () => ({ home: { type: "page", data: { slots: { main: [{ id: "x", component: "nope@1", props: {} }] } } } }),
+    });
+    await assert.rejects(app.ready, /initialGraph does not validate/);
+    const proposals = () => [...store.sets.values()].filter((c) => c.projectId === "bad-seed").length;
+    assert.equal(proposals(), 1);
+    for (let i = 0; i < 5; i++) assert.equal((await health(app)).status, 503);
+    await sleep(1100);
+    for (let i = 0; i < 3; i++) assert.equal((await health(app)).status, 503);
+    assert.equal(proposals(), 1, "no change set (and no audit entry) per health check: the failure needs a restart");
     assert.ok(
       logged.some((l) =>
-        /enid: the storage could not be opened \(connect ECONNREFUSED 10\.0\.0\.5:5432\)\. The next request tries again\./.test(l),
+        /^enid: setting up the site failed \(createEnidApp initialGraph does not validate.*Fix it, then start the app again\.$/s.test(l),
       ),
-      "the reason goes to the server's log",
     );
   });
 

@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { z } from "zod";
 import { createRegistry, defineAction, defineComponent, type Capability, type Operation } from "@enidjs/core";
-import { actionRunner, changeSetService, memoryIdempotencyStore, PolicyDeniedError } from "../src/index";
+import { actionRunner, changeSetService, memoryIdempotencyStore, PolicyDeniedError, tokenScoped, tokenService } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
 let passed = 0;
@@ -23,16 +23,25 @@ const registry = createRegistry([
 ]);
 const label = (text: string): Operation => ({ op: "setProp", nodeId: "home", instanceId: "hero", prop: "label", value: text });
 
+// A run may keep the handle past its end; the test calls it afterwards.
+let kept: ((change: { intent: string; ops: Operation[] }) => Promise<unknown>) | undefined;
 const note = defineAction({
   id: "site.note",
   description: "Propose a new hero label",
-  input: z.object({ text: z.string().min(1).max(100), invalid: z.boolean().optional() }),
+  input: z.object({
+    text: z.string().min(1).max(100),
+    invalid: z.boolean().optional(),
+    crash: z.boolean().optional(),
+    keep: z.boolean().optional(),
+  }),
   output: z.object({ changeSet: z.string(), status: z.string(), proposeGiven: z.boolean() }),
   requires: "data.write",
   run: async ({ input, ctx }) => {
     if (!ctx.propose) return { changeSet: "", status: "none", proposeGiven: false };
     const ops = input.invalid ? ([{ op: "nonsense" }] as unknown as Operation[]) : [label(input.text)];
+    if (input.keep) kept = ctx.propose;
     const r = await ctx.propose({ intent: `Hero label: ${input.text}`, ops });
+    if (input.crash) throw new Error("the storage went away after the proposal");
     return { changeSet: r.id, status: r.status, proposeGiven: true };
   },
 });
@@ -40,11 +49,13 @@ const note = defineAction({
 async function world(withChangeSets = true) {
   const store = new MemoryStore();
   const dir = new Directory();
+  // As createEnidApp does: an operator token narrows its holder's grants to its scopes.
+  const policy = tokenScoped(dir, store);
   const svc = changeSetService({
     storage: store,
     changeSets: store,
     control: store,
-    policy: dir,
+    policy,
     registry,
     history: store,
     records: store,
@@ -57,6 +68,9 @@ async function world(withChangeSets = true) {
     { type: "agent", id: "inbox.reader" },
     { granted: ["pages.write", "data.write", "publish"], autonomy: "L3", tainted: true },
   );
+  // An editor who may write pages, but who calls through a token scoped to data.write only.
+  const editor = dir.add({ type: "user", id: "editor" }, { role: "editor", granted: ["pages.write", "data.write"] });
+  const tokens = tokenService({ tokens: store, policy, control: store, audience: "https://site.example", audit: async () => undefined });
   store.bootstrap(P);
   const seed = await svc.propose(
     {
@@ -77,13 +91,13 @@ async function world(withChangeSets = true) {
   const runner = actionRunner({
     projectId: P,
     actions: [note],
-    policy: dir,
+    policy,
     control: store,
     idempotency: memoryIdempotencyStore(),
     audit: async () => undefined,
     ...(withChangeSets ? { changeSets: svc } : {}),
   });
-  return { store, svc, runner, owner, clerk, tainted };
+  return { store, svc, runner, owner, clerk, tainted, editor, tokens };
 }
 const key = (n: number) => `propose-key-0000-${String(n).padStart(4, "0")}`;
 const liveLabel = (store: MemoryStore) =>
@@ -134,6 +148,42 @@ await test("an invalid change is the caller's problem (400); without the service
   const none = await world(false);
   const r = await none.runner.call("site.note", { text: "x" }, none.owner, key(5));
   assert.equal(r.ok && (r.output as { proposeGiven: boolean }).proposeGiven, false);
+});
+
+await test("a caller's token scopes bind the proposal: a token without pages.write cannot change a page through an action", async () => {
+  const w = await world();
+  const minted = await w.tokens.mint(P, w.editor, { scopes: ["data.write"] });
+  const viaToken = { type: "user" as const, id: "editor", token: minted.info.id };
+  const before = w.store.sets.size;
+  const r = await w.runner.call("site.note", { text: "Scoped" }, viaToken, key(6));
+  assert.equal(!r.ok && r.status, 403, JSON.stringify(r));
+  assert.equal(w.store.sets.size, before, "nothing is stored");
+  // The same person without the token may: the token, not the person, is what was narrowed.
+  assert.ok((await w.runner.call("site.note", { text: "Direct" }, w.editor, key(7))).ok);
+});
+
+await test("a run that fails after proposing keeps its key: the retry says which change set, and proposes nothing more", async () => {
+  const w = await world();
+  const r = await w.runner.call("site.note", { text: "Crash", crash: true }, w.owner, key(8));
+  assert.equal(!r.ok && r.status, 500);
+  const sets = w.store.sets.size;
+  const id = [...w.store.sets.values()].find((c) => c.intent === "Hero label: Crash")?.id;
+  assert.ok(id);
+  assert.match(
+    !r.ok ? r.error : "",
+    new RegExp(`after proposing change set ${id}\\. A retry with this Idempotency-Key does not propose again`),
+  );
+  const retry = await w.runner.call("site.note", { text: "Crash", crash: true }, w.owner, key(8));
+  assert.deepEqual(retry, r, "the stored answer");
+  assert.equal(w.store.sets.size, sets, "no second change set");
+});
+
+await test("the handle closes when the run ends", async () => {
+  const w = await world();
+  assert.ok((await w.runner.call("site.note", { text: "Keep", keep: true }, w.owner, key(9))).ok);
+  const sets = w.store.sets.size;
+  await assert.rejects((kept as NonNullable<typeof kept>)({ intent: "late", ops: [label("late")] }), /proposed after its run ended/);
+  assert.equal(w.store.sets.size, sets);
 });
 
 console.log(`\n${passed} tests passed`);

@@ -125,7 +125,7 @@ export async function checkTenancy(
     `select n.nspname || '.' || c.relname as name,
             exists (
               select 1 from pg_constraint k
-               where k.conrelid = c.oid and k.contype = 'f' and k.confrelid = 'public.projects'::regclass
+               where k.conrelid = c.oid and k.contype = 'f' and k.confrelid = 'public.projects'::regclass and k.convalidated
                  and array(select a.attname::text from unnest(k.conkey) with ordinality u(num, ord)
                              join pg_attribute a on a.attrelid = k.conrelid and a.attnum = u.num order by u.ord) = array['project_id', 'org_id']
                  and array(select a.attname::text from unnest(k.confkey) with ordinality u(num, ord)

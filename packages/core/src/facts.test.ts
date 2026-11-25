@@ -236,10 +236,10 @@ test("a fact key passed through a composite's props is a reference, nested compo
   };
   assert.equal(factRefs(slots).length, 0, "without the composites, nothing is resolved (as before)");
   assert.deepEqual(factRefs(slots, composites), [
-    { instanceId: "s-ok", key: "a" },
-    { instanceId: "s-unknown", key: "nope" },
-    { instanceId: "s-default", key: "d" },
-    { instanceId: "c-draft", key: "d" },
+    { instanceId: "s-ok", component: "x.stat@1", key: "a" },
+    { instanceId: "s-unknown", component: "x.stat@1", key: "nope" },
+    { instanceId: "s-default", component: "x.stat@1", key: "d" },
+    { instanceId: "c-draft", component: "x.card@1", key: "d" },
   ]);
   assert.deepEqual(
     factReferenceFindings("home", slots, s, composites).map((f) => [f.instanceId, f.code]),

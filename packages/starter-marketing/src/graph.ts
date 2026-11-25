@@ -583,7 +583,11 @@ export function starterGraph(options: { demo?: boolean } = {}): SeedGraph {
   return g;
 }
 
-/** The one change that cites a testimonial: a draft node for the record. A person approves it. */
+/**
+ * The node that cites a testimonial's record, as a draft. Shown only once approved: approve it in a
+ * later change, or (as marketing.testimonial.cite does) mark it approved in the change that places
+ * it, so that change set's own approval is the person's review of the words.
+ */
 export function citeTestimonial(record: string): Operation[] {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(record))
     throw new Error(

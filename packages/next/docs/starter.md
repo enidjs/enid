@@ -97,7 +97,7 @@ curl -X POST http://localhost:3000/_enid/api/actions/marketing.testimonial.cite 
 npx enid publish <change set id>
 ```
 
-Find the record's id with `GET /_enid/api/records?collection=testimonials`. The template's home page has no testimonials section: add one, or name another page and slot. Publishing checks that the record still exists and that the person who gave it consented to publication. See [Forms](forms.md) and [Actions](actions.md).
+It answers `{changeSet, status, findings}`: when `status` is `invalid`, `findings` says what to fix. Find the record's id with `GET /_enid/api/records?collection=testimonials`. The template's home page has no testimonials section: add one, or name another page and slot. Publishing checks that the record still exists and that the person who gave it consented to publication. See [Forms](forms.md) and [Actions](actions.md).
 
 ## The reference site
 

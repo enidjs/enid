@@ -26,7 +26,8 @@ begin
                    and v.project_id = new.project_id
                    and v.at < pg_catalog.now() - interval '90 days'
                  order by v.at
-                 limit 100);
+                 limit 100
+                   for update skip locked); -- visits arriving together share the old rows, not wait on each other
   return null;
 end
 $$;
