@@ -37,9 +37,14 @@ try {
   // it says nothing about the page. A slow or failing page is never retried.
   const lighthouseOnce = (url) =>
     lighthouse(url, { port: chrome.port, output: "json", logLevel: "error", onlyCategories: ["performance"] });
+  // Only a dropped DevTools session is measured again ("Session closed"), never a page whose renderer
+  // crashed ("Target closed") or that failed or was slow; and if it happens more than once, the run fails.
+  const retried = [];
   const audit = async (url) => {
     const r = await lighthouseOnce(url).catch((e) => {
-      if (!/Protocol error|Session closed|Target closed/.test(String(e?.message))) throw e;
+      if (!/Session closed\. Most likely the page has been closed/.test(String(e?.message))) throw e;
+      retried.push(url);
+      assert.ok(retried.length <= 1, `Chrome's session dropped more than once (${retried.join(", ")}): something is wrong beyond chance`);
       console.log(`(Chrome's session dropped on ${url}; measuring it again)`);
       return lighthouseOnce(url);
     });

@@ -35,6 +35,8 @@ export async function startProduction({ buildResource } = {}) {
     ENID_PROJECT_ID: randomUUID(),
     ENID_OWNER_SECRET: ownerSecret,
     ENID_RECORDS_KEY: randomBytes(32).toString("base64"),
+    // A key a site still reads older records with: a secret too, so the T-10 scan has it set.
+    ENID_RECORDS_OLD_KEYS: randomBytes(32).toString("base64"),
     ENID_TICK_SECRET: randomBytes(32).toString("base64url"),
     ENID_RESOURCE: base,
   };

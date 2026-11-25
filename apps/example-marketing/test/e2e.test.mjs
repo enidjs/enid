@@ -2,6 +2,7 @@
  * The reference marketing site end to end (BUILD_PLAN M3-14), in production on real PostgreSQL:
  * enid-postgres setup, next build, next start, then the seeded site, its embed policy, its forms,
  * the owner's flow for a testimonial (submitted, cited, approved, published, shown), and the front door.
+ * Also T-10 (no secret in what a browser receives) and A3.6 (an outside MCP client, 18 of 20).
  * Run: ENID_TEST_DB=postgres node test/e2e.test.mjs
  */
 import assert from "node:assert/strict";
@@ -26,22 +27,53 @@ try {
   assert.match(site.setupOutput, /^Database ready: applied 0001_core\.sql/);
   ok("enid-postgres setup prepares the database: migrations, the app's login, the organization, the project");
 
-  /* T-10: nothing secret reaches the browser. The build that just ran had every secret set. */
+  /* T-10: nothing secret reaches the browser. The build that just ran, and the server, had every secret set. */
   {
-    const staticDir = fileURLToPath(new URL("../.next/static", import.meta.url));
-    const files = readdirSync(staticDir, { recursive: true, withFileTypes: true })
-      .filter((d) => d.isFile())
-      .map((d) => join(d.parentPath, d.name));
-    assert.ok(files.length > 0, "the client bundle was built");
-    const secretNames = ["ENID_OWNER_SECRET", "ENID_RECORDS_KEY", "ENID_TICK_SECRET", "ENID_DATABASE_URL", "ENID_DATABASE_ADMIN_URL"];
-    const secretValues = secretNames.map((n) => site.env[n]).filter((v) => typeof v === "string" && v.length >= 8);
-    assert.equal(secretValues.length, secretNames.length, "every secret had a value during the build");
-    for (const file of files) {
-      const body = readFileSync(file, "latin1");
-      for (const value of secretValues) assert.ok(!body.includes(value), `a secret's value is in the client bundle: ${file}`);
-      for (const name of secretNames) assert.ok(!body.includes(name), `${name} is named in the client bundle: ${file}`);
+    const secretNames = [
+      "ENID_OWNER_SECRET",
+      "ENID_RECORDS_KEY",
+      "ENID_RECORDS_OLD_KEYS",
+      "ENID_TICK_SECRET",
+      "ENID_DATABASE_URL",
+      "ENID_DATABASE_ADMIN_URL",
+    ];
+    const secretValues = secretNames.map((n) => site.env[n]);
+    assert.ok(
+      secretValues.every((v) => typeof v === "string" && v.length >= 8),
+      "every secret had a value during the build",
+    );
+    // A database URL's password alone is a secret too.
+    for (const n of ["ENID_DATABASE_URL", "ENID_DATABASE_ADMIN_URL"]) {
+      const password = decodeURIComponent(new URL(site.env[n]).password);
+      if (password.length >= 8) secretValues.push(password);
     }
-    ok(`T-10: the client bundle (${files.length} files) holds no secret's value and names no secret`);
+    const fetchPath = (path, headers = {}) => fetch(base + path, { headers, redirect: "manual" });
+    const check = (where, body) => {
+      for (const value of secretValues) assert.ok(!body.includes(value), `a secret's value is in ${where}`);
+      for (const name of secretNames) assert.ok(!body.includes(name), `${name} is named in ${where}`);
+    };
+    // The checker itself catches a planted value and a planted name, so a pass means something.
+    assert.throws(() => check("self-test", `x${secretValues[0]}x`), /a secret's value is in self-test/);
+    assert.throws(() => check("self-test", "process.env.ENID_TICK_SECRET"), /ENID_TICK_SECRET is named in self-test/);
+    // What the build wrote for browsers: the client bundle and any prerendered output.
+    const built = ["../.next/static", "../.next/server/app"].flatMap((dir) =>
+      readdirSync(fileURLToPath(new URL(dir, import.meta.url)), { recursive: true, withFileTypes: true })
+        .filter((d) => d.isFile() && (dir.endsWith("static") || /\.(html|rsc|body|txt|json)$/.test(d.name)))
+        .map((d) => join(d.parentPath, d.name)),
+    );
+    assert.ok(built.length > 0, "the client bundle was built");
+    for (const file of built) check(file, readFileSync(file, "latin1"));
+    // What the server sends: every page in the sitemap as HTML and as the RSC payload, and the front door.
+    const pages = [...(await (await fetchPath("/sitemap.xml")).text()).matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => new URL(m[1]).pathname);
+    assert.ok(pages.length >= 10, `the sitemap lists the pages: ${pages.length}`);
+    let responses = 0;
+    for (const path of [...pages, "/llms.txt", "/.well-known/agent-card.json", "/_enid/ask?q=water+heater"]) {
+      for (const headers of [{}, { RSC: "1" }]) {
+        check(`${path} ${headers.RSC ? "(RSC)" : ""}`, await (await fetchPath(path, headers)).text());
+        responses++;
+      }
+    }
+    ok(`T-10: ${built.length} built files and ${responses} responses hold no secret's value and name no secret`);
   }
   const get = (path, headers = {}) => fetch(base + path, { headers, redirect: "manual" });
 
@@ -217,11 +249,12 @@ try {
     let right = 0;
     let noModel = 0;
     const missed = [];
-    for (const [question, page] of questions) {
+    for (const [question, page, expected] of questions) {
       const r = await client.callTool({ name: "ask", arguments: { question } });
       const a = r.structuredContent ?? JSON.parse(r.content?.[0]?.text ?? "{}");
       if (a.usedModel === false) noModel++;
-      if (a.answered && a.sources?.[0]?.url === `${base}${page}`) right++;
+      // Right: from the expected page, quoting the passage that answers it (not just any passage there).
+      if (a.answered && a.sources?.[0]?.url === `${base}${page}` && a.answer?.includes(expected)) right++;
       else missed.push(`${question} -> ${a.sources?.[0]?.url ?? "(not answered)"}`);
     }
     assert.ok(right >= 18, `answered from the right page: ${right} of 20. Missed:\n${missed.join("\n")}`);

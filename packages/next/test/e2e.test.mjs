@@ -1,6 +1,7 @@
 /**
  * End to end through Next.js (BUILD_PLAN M1-6): build the test app first, then this starts it
  * with `next start` and checks pages, the CSP nonce, headers, the /_enid handlers, and preview.
+ * Also A3.4 (an agent's section type, live after approval, no build) and T-25 (the public lists).
  * Run: next build test/app && node test/e2e.test.mjs
  */
 import assert from "node:assert/strict";
@@ -748,7 +749,8 @@ try {
     card.skills.map((k) => k.id),
     pubList.result.tools.map((t) => t.name),
   );
-  assert.ok(!card.skills.some((k) => k.id === "action.site.publish-headline"), "a private action is never offered");
+  for (const hidden of ["action.site.publish-headline", "action.site.partner"])
+    assert.ok(!card.skills.some((k) => k.id === hidden), `${hidden} (private or identified) is never offered to anonymous callers`);
   const catalog = await (await get("/.well-known/ai-catalog.json")).json();
   assert.equal(catalog.agents[0].card, `${base}/.well-known/agent-card.json`);
   ok(
@@ -946,12 +948,16 @@ try {
   }
   /* A3.4: an agent creates a new section type from primitives; after a person's approval it is live, with no build. */
   {
+    const { statSync } = await import("node:fs");
+    const buildId = new URL("app/.next/BUILD_ID", import.meta.url);
+    const before = { pid: server.pid, built: statSync(buildId).mtimeMs };
     const asAgent = { "x-test-user": "agent-designer", origin: base, "sec-fetch-site": "same-origin", "x-enid-csrf": "1" };
+    // Only the composite can make this wait: it goes onto an existing page, with no new route.
     const designed = await fetch(`${base}/_enid/api/change-sets`, {
       method: "POST",
       headers: { ...asAgent, "content-type": "application/json" },
       body: JSON.stringify({
-        intent: "A launch banner section, and a page that uses it",
+        intent: "A launch banner section, on the home page",
         ops: [
           {
             op: "createNode",
@@ -974,22 +980,22 @@ try {
             },
           },
           {
-            op: "createNode",
-            nodeId: "launch",
-            type: "page",
-            data: {
-              title: "Launch",
-              slots: { main: [{ id: "b1", component: "e2e.banner@1", props: { headline: "Now open in Austin" } }] },
-            },
+            op: "addInstance",
+            nodeId: "home",
+            parentId: null,
+            slot: "main",
+            index: 0,
+            instance: { id: "launch-banner", component: "e2e.banner@1", props: { headline: "Now open in Austin" } },
           },
-          { op: "createNode", nodeId: "route:/launch", type: "route", data: { page: "launch" } },
         ],
       }),
     });
     assert.equal(designed.status, 201, await designed.clone().text());
     const banner = await designed.json();
-    assert.equal(banner.status, "awaiting_approval", "a composite is rung 5: an agent's change waits for a person at any autonomy level");
-    assert.equal((await get("/launch")).status, 404, "nothing is live before the approval");
+    assert.equal(banner.status, "awaiting_approval", JSON.stringify(banner));
+    assert.equal(banner.reason, "never_automatic", "a composite is rung 5: an agent's change waits for a person at any autonomy level");
+    const shows = async () => /<h2[^>]*>Now open in Austin<\/h2>/.test(await (await get("/")).text());
+    assert.equal(await shows(), false, "nothing is live before the approval");
     const decide = (path) =>
       fetch(`${base}/_enid/api/change-sets/${banner.id}/${path}`, {
         method: "POST",
@@ -998,14 +1004,14 @@ try {
       });
     const approved = await decide("approve");
     assert.equal(approved.status, 200, await approved.clone().text());
+    assert.equal(await shows(), false, "approved is not published");
     const live = await decide("publish");
     assert.equal(live.status, 200, await live.clone().text());
-    const launch = await get("/launch");
-    assert.equal(launch.status, 200);
-    assert.match(
-      await launch.text(),
-      /<h2[^>]*>Now open in Austin<\/h2>/,
-      "the new section type renders, on the server that was already running",
+    assert.equal(await shows(), true, "the new section type renders");
+    assert.deepEqual(
+      { pid: server.pid, built: statSync(buildId).mtimeMs, running: server.exitCode === null },
+      { ...before, running: true },
+      "the same server process, and no new build",
     );
     ok("A3.4: an agent creates a section type from primitives and, after a person's approval, it is live with no build");
   }

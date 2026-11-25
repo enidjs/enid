@@ -361,9 +361,21 @@ test("the site's chrome is not a page's content: header and footer slots are lef
   const md = siteForAgents(nodes)[0]?.markdown ?? "";
   assert.match(md, /We fix leaks\./);
   assert.ok(!md.includes("Services") && !md.includes("River Road"), md);
-  assert.deepEqual(terms("[Services](/services/water-heaters) and ![a pipe](/pipe.png) leak"), ["service", "pipe", "leak"]);
-  // A word and its plural trim to the same term: "-es" only after s, x, z, ch, or sh.
-  assert.deepEqual(terms("serve serves prices boxes wishes towns"), ["serve", "serve", "price", "box", "wish", "town"]);
+  assert.deepEqual(terms("[Services](/services/water-heaters) and ![a pipe](/pipe.png) leak"), ["servic", "pipe", "leak"]);
+  // A word's family trims to one term: plurals, -ed, -ing, and a final e.
+  const family = (words: string) => new Set(terms(words)).size;
+  for (const words of [
+    "serve serves served serving",
+    "price prices priced pricing",
+    "house houses",
+    "license licenses licensed",
+    "class classes",
+    "box boxes",
+    "wish wishes",
+    "city cities",
+    "service services",
+  ])
+    assert.equal(family(words), 1, words);
 });
 
 test("questions are stored redacted: no email address, phone number, or long number; at most 200 characters", () => {

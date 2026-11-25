@@ -1,7 +1,7 @@
 /**
  * The front door over a store (BUILD_PLAN M3-13): artifacts built once per published version,
  * ask with no model, the MCP ask tool, rate limits with Retry-After, and visits recorded with the
- * question redacted, never failing a request.
+ * question redacted, never failing a request. T-24: the abuse burst against the ask.
  * Run: tsx test/frontdoor.test.ts
  */
 import assert from "node:assert/strict";

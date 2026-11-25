@@ -159,7 +159,16 @@ export interface EnidAppOptions {
   schedules?: Readonly<Record<string, ScheduledTask>>;
   /** Run due work in this process (the inline executor). Default: on in development, off in production. */
   inline?: boolean;
-  /** For tests: the clock scheduled work runs by (which slots are due). Default: the system clock. */
+  /**
+   * The visitor's address, for the form and front-door rate limits. Default: the first
+   * X-Forwarded-For entry, which a client reaching the site directly can set to anything. Behind a
+   * proxy, return the address the proxy reports.
+   */
+  clientAddress?: (request: Request) => string;
+  /**
+   * @internal For tests: the clock scheduled work runs by (which slots are due). Refused in
+   * production. Default: the system clock.
+   */
   clock?: () => Date;
   /**
    * Outbound requests (M3-9): the hosts delivery handlers and scheduled tasks may call, through
@@ -331,6 +340,8 @@ const WELCOME: Record<Id, { type: "page" | "route"; data: JsonObject }> = {
 export function createEnidApp(options: EnidAppOptions = {}) {
   const projectId = options.projectId ?? "site";
   const production = env().NODE_ENV === "production";
+  if (production && options.clock)
+    throw new Error("createEnidApp clock is for tests: scheduled work runs by the system clock in production. Remove the clock option.");
   const schedules = options.schedules ?? {};
   const reserved = Object.keys(schedules).filter((name) => name.startsWith("enid."));
   if (reserved.length)
@@ -755,6 +766,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     storage: readyStorage,
     health: healthy,
     baseUrl: resource,
+    ...(options.clientAddress ? { clientAddress: options.clientAddress } : {}),
     ...(seo?.success ? { seo: seo.data } : {}),
     registry,
     provides,

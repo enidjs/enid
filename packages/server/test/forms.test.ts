@@ -346,39 +346,6 @@ await test("A3.7: a form opened before a change still submits within the grace w
   assert.equal(w.store.records.length, 1, "nothing stored from the stale form");
 });
 
-await test("T-34: a record outlives changes to its collection: an additive change, then a rollback, and it still reads", async () => {
-  const w = await world();
-  const id = draftOf(await w.post({ _action: "next", _step: "service", _v: w.v1, _key: KEY, service: "plumbing" }));
-  draftOf(await w.post({ _action: "next", _step: "budget", budget: "12" }, id));
-  draftOf(await w.post({ _action: "next", _step: "contact", _final: "1", _consent: "on", name: "R", email: "r@example.com" }, id));
-  assert.equal(w.store.records.length, 1);
-  const stored = structuredClone(w.store.records[0]);
-  const reads = async () => {
-    const r = w.store.records[0];
-    assert.ok(r);
-    assert.deepEqual(r, stored, "the stored record is untouched");
-    assert.deepEqual(await personalOf(w, r), { name: "R", email: "r@example.com" }, "its sealed fields still open");
-  };
-  // Expand: the collection gains a field (removing, retyping, or renaming one is refused: core forms.test, T-34).
-  w.store.sets.set("cs-expand", { id: "cs-expand" } as never);
-  const v2 = await w.store.commit(P, w.v1, "cs-expand", [
-    {
-      op: "setField",
-      nodeId: "collection:leads",
-      path: [],
-      value: { ...leads, fields: { ...leads.fields, phone: { type: "tel", label: "Phone" } } },
-    },
-  ] as Operation[]);
-  w.store.envs.set(`${P}:production`, v2);
-  await reads();
-  // Roll back to the version the record was made under, then forward again.
-  w.store.envs.set(`${P}:production`, w.v1);
-  await reads();
-  w.store.envs.set(`${P}:production`, v2);
-  await reads();
-  assert.equal(w.store.records[0]?.source, `form:${FORM}@${w.v1}`, "it still names the form version it was given to");
-});
-
 await test("a frozen project still takes leads; every submission is audited without its input", async () => {
   const w = await world();
   await w.store.setFrozen(P, true);

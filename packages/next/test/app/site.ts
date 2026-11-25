@@ -602,7 +602,8 @@ const people: PolicyContextProvider = {
   async policyContext(_project, actor) {
     if (actor.id === "anonymous") return { actor: { ...actor }, granted: ["graph.read"] };
     if (actor.type === DESIGNER.type && actor.id === DESIGNER.id)
-      return { actor: { ...DESIGNER }, granted: ["components.write", "pages.write"], autonomy: "L3" };
+      // It may publish what L3 allows by itself (rung 0-1), so only the composite can make its change wait.
+      return { actor: { ...DESIGNER }, granted: ["components.write", "pages.write", "publish"], autonomy: "L3" };
     const role = actor.type === "user" ? PEOPLE[actor.id] : undefined;
     if (!role) return null;
     return { actor: { ...actor, role }, granted: [...ROLE_CAPABILITIES[role]], stepUp: actor.id === "olive" };
@@ -637,6 +638,18 @@ const echo = defineAction({
   run: ({ input }) => ({ echoed: input.message }),
 });
 
+/** For T-25: an action for identified callers (linked apps). The public front door must not offer it. */
+const partner = defineAction({
+  id: "site.partner",
+  description: "For linked partners (test)",
+  input: z.object({}).strict(),
+  requires: "graph.read",
+  expose: "identified",
+  output: z.object({ ok: z.boolean() }).strict(),
+  objectives: { p95Ms: 200, errorRate: 0.01 },
+  run: () => ({ ok: true }),
+});
+
 /** The edit in the live loop: one change set that sets the home headline, published at once. */
 const publishHeadline = defineAction({
   id: "site.publish-headline",
@@ -664,7 +677,7 @@ const auth: AuthAdapter = {
   stepUpUrl: () => "/sign-in?step-up=1",
 };
 
-const ACTIONS = [echo, publishHeadline, ...appActions];
+const ACTIONS = [echo, partner, publishHeadline, ...appActions];
 /** What this deployment provides beyond its components (the drift check reads it). */
 const hostProvides = { actions: ACTIONS.map((a) => a.id), agents: provides.agents };
 

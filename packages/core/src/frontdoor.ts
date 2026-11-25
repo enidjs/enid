@@ -213,23 +213,32 @@ const STOP = new Set(
   ),
 );
 
+/**
+ * A word's family: serve, serves, served, serving -> serv; price, prices, priced, pricing -> pric;
+ * box, boxes -> box; class, classes -> class; city, cities -> city. Words of four letters or fewer
+ * are kept as they are.
+ */
+function stem(w: string): string {
+  if (w.length <= 4) return w;
+  let s = w;
+  if (/(ss|x|z|ch|sh)es$/.test(s)) s = s.slice(0, -2);
+  else if (/ie[sd]$/.test(s)) s = `${s.slice(0, -3)}y`;
+  else if (/(ings|ing|ed|ly)$/.test(s)) s = s.replace(/(ings|ing|ed|ly)$/, "");
+  else if (/[^s]s$/.test(s)) s = s.slice(0, -1);
+  return s.length > 3 ? s.replace(/e$/, "") : s;
+}
+
 /** Lowercase words with stop words dropped and common endings trimmed. */
 export function terms(text: string): string[] {
   // A Markdown link or image counts by its text, not its address.
   return (
-    (
-      text
-        .replace(/\]\([^)\s]*\)/g, "] ")
-        .toLowerCase()
-        .match(/[\p{L}\p{N}]+/gu) ?? []
-    )
-      .filter((w) => !STOP.has(w))
-      // "-es" only after s, x, z, ch, or sh (boxes, wishes); otherwise just "-s" (serves, prices), so a
-      // word and its plural trim to the same term.
-      .map((w) =>
-        w.length > 4 ? w.replace(/(ings|ing|ies|ied|(?<=[sxz]|ch|sh)es|ed|ly|s)$/, (m) => (m === "ies" || m === "ied" ? "y" : "")) : w,
-      )
-  );
+    text
+      .replace(/\]\([^)\s]*\)/g, "] ")
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu) ?? []
+  )
+    .filter((w) => !STOP.has(w))
+    .map(stem);
 }
 
 export interface Passage {
@@ -329,7 +338,9 @@ export function ask(index: AskIndex, question: string, base: string): AskAnswer 
       return { i, score, coverage: matched / q.length };
     })
     .filter((s) => s.score > 0)
-    .sort((x, y) => y.score - x.score || y.coverage - x.coverage);
+    // Weighted by coverage: a passage holding more of the question's words beats a shorter one holding
+    // fewer (a page's one-line description, say), though length still discounts each word.
+    .sort((x, y) => y.score * y.coverage - x.score * x.coverage || y.coverage - x.coverage);
   const best = scored[0];
   // Confident enough: most of the question's words are in the passage, or a strong match.
   if (!best || (best.coverage < 0.5 && !(best.coverage >= 0.34 && best.score >= 2))) return empty;

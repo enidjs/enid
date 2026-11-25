@@ -1,10 +1,20 @@
 /**
  * Reading records and the outbox (BUILD_PLAN M3-3; T-15): who sees personal fields, who may
- * retry a dead delivery, and what is audited.
+ * retry a dead delivery, and what is audited. T-34: records outlive changes to their collection.
  * Run: tsx test/records.test.ts
  */
 import assert from "node:assert/strict";
-import { ephemeralKeys, PolicyDeniedError, recordContext, recordsService, RecordsError, seal } from "../src/index";
+import { createRegistry, type Capability } from "@enidjs/core";
+import {
+  changeSetService,
+  ephemeralKeys,
+  PolicyDeniedError,
+  recordContext,
+  recordsService,
+  RecordsError,
+  seal,
+  versionService,
+} from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
 let passed = 0;
@@ -121,6 +131,66 @@ await test("dead deliveries: leads.read lists them; retrying needs data.write an
     ],
   );
   assert.equal(w.store.audit.at(-1)?.reason, "not_dead");
+});
+
+await test("T-34: records outlive every change to their collection, a rollback that drops a field included", async () => {
+  const w = await world();
+  const ALL: Capability[] = ["graph.read", "pages.write", "data.write", "publish", "rollback", "leads.read"];
+  const owner = new Directory().add({ type: "user", id: "own" }, { role: "owner", granted: ALL, stepUp: true });
+  const people = new Directory();
+  people.add({ type: "user", id: "own" }, { role: "owner", granted: ALL, stepUp: true });
+  people.add({ type: "user", id: "ed" }, { role: "editor", granted: ["graph.read", "data.write", "leads.read"] });
+  const registry = createRegistry([]);
+  const changes = changeSetService({ storage: w.store, changeSets: w.store, control: w.store, policy: people, registry, history: w.store });
+  const versions = versionService({ storage: w.store, history: w.store, policy: people, registry });
+  const records = recordsService({ records: w.store, outbox: w.store, keys, policy: people, audit: (e) => w.store.appendAudit(e) });
+  w.store.bootstrap("t34");
+  const fields = { service: { type: "text", label: "Service" }, email: { type: "email", label: "Email", personal: true } };
+  const change = async (value: unknown, op: "createNode" | "setField") => {
+    const r = await changes.propose(
+      {
+        projectId: "t34",
+        intent: "collection",
+        ops: [
+          op === "createNode"
+            ? { op, nodeId: "collection:leads", type: "collection", data: value as never }
+            : { op, nodeId: "collection:leads", path: [], value: value as never },
+        ],
+      },
+      owner,
+    );
+    return r;
+  };
+  const published = async (r: { id: string; status: string }) => {
+    assert.equal(r.status, "approved", JSON.stringify(r));
+    await changes.publish("t34", r.id, "production");
+    return (await w.store.getPublishedVersion("t34", "production")) as string;
+  };
+  const v1 = await published(await change({ name: "leads", fields }, "createNode"));
+  // Expand: the collection gains a phone field, and a record uses it.
+  await published(await change({ name: "leads", fields: { ...fields, phone: { type: "tel", label: "Phone" } } }, "setField"));
+  await w.store.insertRecord({
+    projectId: "t34",
+    collection: "leads",
+    data: { service: "plumbing", phone: "555-0100" },
+    pii: await seal(keys, JSON.stringify({ email: "t34@example.com" }), recordContext("t34", "leads", "key-t34-0000000001")),
+    consent: null,
+    source: "form:form:quote@v2",
+    idempotencyKey: "key-t34-0000000001",
+    deleteAfter: null,
+    jobs: [],
+  });
+  const read = async () => (await records.list("t34", { type: "user", id: "ed" }, { collection: "leads" })).records.map((r) => r.fields);
+  const expected = [{ service: "plumbing", phone: "555-0100", email: "t34@example.com" }];
+  assert.deepEqual(await read(), expected);
+  // A change set may not remove the field: collections only expand.
+  const removal = await change({ name: "leads", fields }, "setField");
+  assert.equal(removal.status, "invalid");
+  assert.match(removal.findings.map((x) => x.message).join(" "), /Removing field "phone"/);
+  // A rollback may: it returns the graph to v1, where the collection has no phone field.
+  await versions.rollback("t34", "production", v1, { type: "user", id: "own" });
+  assert.equal(await w.store.getPublishedVersion("t34", "production"), v1);
+  assert.deepEqual(await read(), expected, "the record keeps its phone and its sealed email: records live apart from the graph");
 });
 
 console.log(`\n${passed} tests passed`);
