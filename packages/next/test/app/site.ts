@@ -596,9 +596,13 @@ const keys: KeyProvider = { current: async () => (await testKeys).current(), byI
 const PEOPLE: Record<string, Role> = { olive: "owner", oscar: "owner", eddie: "editor", vic: "viewer" };
 /** oscar is an owner whose sign-in is not recent: no step-up. */
 const BY_HEADER: Record<string, string> = { owner: "olive", "owner-stale": "oscar", editor: "eddie", viewer: "vic" };
+/** A design agent at the highest autonomy level, for A3.4: its composites still wait for a person. */
+const DESIGNER = { type: "agent" as const, id: "e2e.designer" };
 const people: PolicyContextProvider = {
   async policyContext(_project, actor) {
     if (actor.id === "anonymous") return { actor: { ...actor }, granted: ["graph.read"] };
+    if (actor.type === DESIGNER.type && actor.id === DESIGNER.id)
+      return { actor: { ...DESIGNER }, granted: ["components.write", "pages.write"], autonomy: "L3" };
     const role = actor.type === "user" ? PEOPLE[actor.id] : undefined;
     if (!role) return null;
     return { actor: { ...actor, role }, granted: [...ROLE_CAPABILITIES[role]], stepUp: actor.id === "olive" };
@@ -652,6 +656,7 @@ const publishHeadline = defineAction({
 // session (SPEC §12); devAuth refuses to run here because next start is production.
 const auth: AuthAdapter = {
   authenticate: async (request) => {
+    if (request.headers.get("x-test-user") === "agent-designer") return { actor: { ...DESIGNER } };
     const id = BY_HEADER[request.headers.get("x-test-user") ?? readCookie(request, "test_user") ?? ""];
     const role = id ? PEOPLE[id] : undefined;
     return id && role ? { actor: { type: "user", id, role } } : null;

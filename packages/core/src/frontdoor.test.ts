@@ -361,7 +361,9 @@ test("the site's chrome is not a page's content: header and footer slots are lef
   const md = siteForAgents(nodes)[0]?.markdown ?? "";
   assert.match(md, /We fix leaks\./);
   assert.ok(!md.includes("Services") && !md.includes("River Road"), md);
-  assert.deepEqual(terms("[Services](/services/water-heaters) and ![a pipe](/pipe.png) leak"), ["servic", "pipe", "leak"]);
+  assert.deepEqual(terms("[Services](/services/water-heaters) and ![a pipe](/pipe.png) leak"), ["service", "pipe", "leak"]);
+  // A word and its plural trim to the same term: "-es" only after s, x, z, ch, or sh.
+  assert.deepEqual(terms("serve serves prices boxes wishes towns"), ["serve", "serve", "price", "box", "wish", "town"]);
 });
 
 test("questions are stored redacted: no email address, phone number, or long number; at most 200 characters", () => {

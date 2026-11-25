@@ -217,13 +217,19 @@ const STOP = new Set(
 export function terms(text: string): string[] {
   // A Markdown link or image counts by its text, not its address.
   return (
-    text
-      .replace(/\]\([^)\s]*\)/g, "] ")
-      .toLowerCase()
-      .match(/[\p{L}\p{N}]+/gu) ?? []
-  )
-    .filter((w) => !STOP.has(w))
-    .map((w) => (w.length > 4 ? w.replace(/(ings|ing|ies|ied|es|ed|ly|s)$/, (m) => (m === "ies" || m === "ied" ? "y" : "")) : w));
+    (
+      text
+        .replace(/\]\([^)\s]*\)/g, "] ")
+        .toLowerCase()
+        .match(/[\p{L}\p{N}]+/gu) ?? []
+    )
+      .filter((w) => !STOP.has(w))
+      // "-es" only after s, x, z, ch, or sh (boxes, wishes); otherwise just "-s" (serves, prices), so a
+      // word and its plural trim to the same term.
+      .map((w) =>
+        w.length > 4 ? w.replace(/(ings|ing|ies|ied|(?<=[sxz]|ch|sh)es|ed|ly|s)$/, (m) => (m === "ies" || m === "ied" ? "y" : "")) : w,
+      )
+  );
 }
 
 export interface Passage {

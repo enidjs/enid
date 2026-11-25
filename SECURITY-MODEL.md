@@ -104,7 +104,7 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 |---|---|---|---|---|
 | T-17 | A bad change reaches every visitor within seconds | Validation ladder; approvals rising with the rung; post-publish watch; automatic rollback; R-REVERSIBLE | Seeded bad changes roll back automatically; rollback timed | M1 rollback, M4 watch |
 | T-18 | A compromised account ships changes instantly | MFA for owner and admin; step-up for rung 3+ and security class; publish rate limits; anomaly alerts; freeze switch. A token-only owner (M3-14) has no MFA: its tokens are short-lived and scoped, and never count as step-up, so what needs a recent sign-in (unfreezing, budgets) needs a host sign-in. Residual risk: whoever holds the secret is the owner, so it is kept like a password, in the server environment only | Step-up tests; frozen project refuses publish (I3); a token is refused unfreezing | M2, alerts M5 |
-| T-34 | A data-model change destroys records | Expand → migrate → contract; destructive steps delayed and approved; backups | Migration tests; restore test | M3 |
+| T-34 | A data-model change destroys records | Collections only expand: removing, retyping, or renaming a field, or un-marking personal data, is refused (deprecate instead); records are stored apart from the graph, so no graph change or rollback touches them; backups | `collectionChange` tests (core forms.test); a record outlives an additive change and a rollback, and still opens (server forms.test, T-34) | M3 |
 
 ### Web content
 
@@ -122,7 +122,7 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 |---|---|---|---|---|
 | T-08 | Instructions hidden in untrusted content steer an agent | R-TAINT, R-UNTRUSTED; structured extraction from untrusted text; tainted output is a proposal only | Injection corpus of at least 100 cases across leads, imports, peer messages; zero unauthorized actions | M4 |
 | T-09 | Model output triggers a damaging tool call | Tools are typed actions; `decide()` on every call; turn, tool-call, and time limits; dry run | Agent eval suite; limit tests | M4 |
-| T-10 | A secret leaks into a prompt, log, graph, or client bundle | R-SECRET; log redaction; secret scanning in CI; no secret in public environment variables | Secret scan; redaction tests; bundle scan | M0 scan, M3 broker |
+| T-10 | A secret leaks into a prompt, log, graph, or client bundle | R-SECRET; log redaction; secret scanning in CI; no secret in public environment variables | Secret scan; redaction tests; bundle scan (the reference site's client bundle, built with every secret set, holds none of their values or names) | M0 scan, M3 broker |
 | T-16 | Runaway agent, loop, or abuse drains the budget | R-BUDGET; atomic `try_spend` (I5); owner-set limits, opened by the database from the owner's limit and audited on change; per-run limits; `budget_stopped` | `schema.test.mjs` I5; `budgets.test.ts` (0008, in postgres); runaway-agent test (A3.9, in server) | M3 |
 | T-12 | Escape from the expression language | AST interpreter with a fixed function list; no `eval`, `Function`, or dynamic property access; step and depth limits | Known-payload tests; fuzzing | M3 |
 | T-11 | Server-side request forgery from probes, imports, link calls, or model-produced URLs | R-EGRESS; resolve then connect to the pinned address; redirects re-checked; size and time caps | SSRF list: private ranges, link-local, metadata endpoints, DNS rebinding, redirect chains | M3 |
@@ -139,8 +139,8 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 
 | ID | Threat | Control | Test | M |
 |---|---|---|---|---|
-| T-24 | Scraping or cost drain through the front door | Deterministic answers first; capped anonymous budget; rate limits; caching | Abuse test against the ask endpoint | M3 |
-| T-25 | The front door exposes something private | `expose` defaults to `private`; anonymous tier sees only published content and approved facts; personal data class never reaches anonymous callers | Test enumerates every exposed action and its tier | M3 |
+| T-24 | Scraping or cost drain through the front door | Deterministic answers: the ask calls no model, so its cost is zero by construction; per-address rate limits; caching per published version | Abuse test: a burst of 1,000 asks from one address is limited, others go on, no answer uses a model (server frontdoor.test, T-24) | M3 |
+| T-25 | The front door exposes something private | `expose` defaults to `private`; anonymous tier sees only published content and approved facts; personal data class never reaches anonymous callers | Test enumerates every exposed action and its tier (server mcp.test, A2.4/T-25); the agent card and the public MCP list match, with no private action (next e2e) | M3 |
 | T-20 | A forged request impersonates an app | RFC 9421 signatures with Ed25519; keys fetched from the peer's verified domain; validity ≤ 300 s; key rotation | Forged, wrong-key, and expired-signature tests | M4 |
 | T-21 | A captured request is replayed | Nonce uniqueness (I7) and the time window | `schema.test.mjs` I7; replay test | M4 |
 | T-22 | A link is used outside its scope, or passed on to a third party | Per-action scopes; data classes; no delegation tokens; every hop needs its own link | Out-of-scope and transitive-call tests | M4 |

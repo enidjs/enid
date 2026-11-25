@@ -33,8 +33,16 @@ let chrome;
 let staticServer;
 try {
   chrome = await chromeLauncher.launch({ chromeFlags: ["--headless=new", ...(process.env.CI ? ["--no-sandbox"] : [])] });
+  // A run whose browser session dropped (Chrome's protocol, not the page) is measured again once:
+  // it says nothing about the page. A slow or failing page is never retried.
+  const lighthouseOnce = (url) =>
+    lighthouse(url, { port: chrome.port, output: "json", logLevel: "error", onlyCategories: ["performance"] });
   const audit = async (url) => {
-    const r = await lighthouse(url, { port: chrome.port, output: "json", logLevel: "error", onlyCategories: ["performance"] });
+    const r = await lighthouseOnce(url).catch((e) => {
+      if (!/Protocol error|Session closed|Target closed/.test(String(e?.message))) throw e;
+      console.log(`(Chrome's session dropped on ${url}; measuring it again)`);
+      return lighthouseOnce(url);
+    });
     const a = r.lhr.audits;
     if (r.lhr.runtimeError) throw new Error(`Lighthouse failed on ${url}: ${r.lhr.runtimeError.message}`);
     return {

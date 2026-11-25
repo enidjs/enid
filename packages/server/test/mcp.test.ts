@@ -200,7 +200,8 @@ await test("protocol and tool errors: unknown tool, bad arguments, failures that
   assert.throws(() => mcpServer({ name: "x", version: "1", cacheScope: "public", tools: [echo, echo] }), /share a name/);
 });
 
-await test("A2.4: the public tool list holds only anonymous actions; operator tools exist only on the operator list", async () => {
+// T-25: every action is enumerated with its exposure tier (anonymous, identified, private); the public list holds exactly the anonymous ones.
+await test("A2.4, T-25: the public tool list holds only anonymous actions; operator tools exist only on the operator list", async () => {
   const store = new MemoryStore();
   const dir = new Directory();
   store.bootstrap("site");

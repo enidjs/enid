@@ -159,6 +159,8 @@ export interface EnidAppOptions {
   schedules?: Readonly<Record<string, ScheduledTask>>;
   /** Run due work in this process (the inline executor). Default: on in development, off in production. */
   inline?: boolean;
+  /** For tests: the clock scheduled work runs by (which slots are due). Default: the system clock. */
+  clock?: () => Date;
   /**
    * Outbound requests (M3-9): the hosts delivery handlers and scheduled tasks may call, through
    * the fetch they are given: "api.example.com", "*.example.com" (subdomains), or
@@ -698,6 +700,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   });
   const work = makeExecutor({
     projectId,
+    ...(options.clock ? { now: options.clock } : {}),
     runs: taskRuns,
     outbox: worker,
     tasks: {

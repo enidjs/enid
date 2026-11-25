@@ -170,4 +170,27 @@ await test("rate limits: a fixed window per address, refused with the seconds to
   assert.equal(door.admit("mcp", "203.0.113.1").ok, false, "the public MCP allows 60 a minute");
 });
 
+await test("T-24: a burst of anonymous asks is limited per address, other callers go on, and no answer ever uses a model", async () => {
+  const { store, door } = world();
+  publish(store, "v1", "Plumbing in Austin");
+  let admitted = 0;
+  const waits = new Set<number>();
+  for (let i = 0; i < 1_000; i++) {
+    const r = door.admit("ask", "198.51.100.7");
+    if (r.ok) admitted++;
+    else waits.add(r.retryAfter);
+  }
+  assert.equal(admitted, 30, "30 a minute from one address, however many it sends");
+  assert.ok(
+    [...waits].every((s) => s > 0 && s <= 60),
+    "each refusal says how long to wait",
+  );
+  assert.equal(door.admit("ask", "198.51.100.8").ok, true, "another address is unaffected");
+  // The ask is deterministic: there is no model behind it, so an anonymous burst costs nothing to answer.
+  for (const q of ["When are you open on Monday?", "Do you work on Sunday?", "What is your phone number?"]) {
+    const { answer } = await door.ask(q);
+    assert.equal(answer.usedModel, false, q);
+  }
+});
+
 console.log(`\n${passed} tests passed`);

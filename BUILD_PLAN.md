@@ -155,7 +155,7 @@ A real marketing site runs on the framework, watches itself at zero routine mode
 - A3.1 The starter deploys with one command.
 - A3.2 At least 19 of 20 seeded failures in forms, calculators, and endpoints are detected.
 - A3.3 The cost ledger shows zero model tokens for routine and idle runs over 24 hours.
-- A3.4 A scripted agent creates a new section type from primitives and publishes it live with no build.
+- A3.4 A scripted agent creates a new section type from primitives and publishes it live with no build, after a person's approval (a composite is rung 5, so an agent's change to one always waits for a person).
 - A3.5 Killing the worker mid-delivery loses no lead and duplicates none.
 - A3.6 An outside MCP or A2A client with no Enid code answers at least 18 of 20 questions about the site, with sources. At least 80% of ask answers use no model.
 - A3.7 A form opened before a schema change still submits.

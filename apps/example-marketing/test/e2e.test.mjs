@@ -5,6 +5,11 @@
  * Run: ENID_TEST_DB=postgres node test/e2e.test.mjs
  */
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { startProduction } from "./production.mjs";
 
 const { fetch, URLSearchParams } = globalThis;
@@ -20,6 +25,24 @@ const { base, ownerSecret: OWNER_SECRET } = site;
 try {
   assert.match(site.setupOutput, /^Database ready: applied 0001_core\.sql/);
   ok("enid-postgres setup prepares the database: migrations, the app's login, the organization, the project");
+
+  /* T-10: nothing secret reaches the browser. The build that just ran had every secret set. */
+  {
+    const staticDir = fileURLToPath(new URL("../.next/static", import.meta.url));
+    const files = readdirSync(staticDir, { recursive: true, withFileTypes: true })
+      .filter((d) => d.isFile())
+      .map((d) => join(d.parentPath, d.name));
+    assert.ok(files.length > 0, "the client bundle was built");
+    const secretNames = ["ENID_OWNER_SECRET", "ENID_RECORDS_KEY", "ENID_TICK_SECRET", "ENID_DATABASE_URL", "ENID_DATABASE_ADMIN_URL"];
+    const secretValues = secretNames.map((n) => site.env[n]).filter((v) => typeof v === "string" && v.length >= 8);
+    assert.equal(secretValues.length, secretNames.length, "every secret had a value during the build");
+    for (const file of files) {
+      const body = readFileSync(file, "latin1");
+      for (const value of secretValues) assert.ok(!body.includes(value), `a secret's value is in the client bundle: ${file}`);
+      for (const name of secretNames) assert.ok(!body.includes(name), `${name} is named in the client bundle: ${file}`);
+    }
+    ok(`T-10: the client bundle (${files.length} files) holds no secret's value and names no secret`);
+  }
   const get = (path, headers = {}) => fetch(base + path, { headers, redirect: "manual" });
 
   /* The seeded site. */
@@ -179,6 +202,34 @@ try {
   assert.equal(heater.answered, true, JSON.stringify(heater));
   assert.equal(heater.sources[0]?.url, `${base}/pricing`, JSON.stringify(heater));
   ok("ask answers from the starter's pages with a quoted source");
+
+  /* A3.6: an outside MCP client, with no Enid code, answers at least 18 of 20 questions with sources, most with no model. */
+  const client = new Client({ name: "outside-agent", version: "1.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/_enid/mcp/public`)));
+  try {
+    const { tools } = await client.listTools();
+    assert.ok(
+      tools.some((t) => t.name === "ask"),
+      `the public MCP endpoint offers ask: ${tools.map((t) => t.name).join(", ")}`,
+    );
+    const questions = JSON.parse(readFileSync(new URL("./questions.json", import.meta.url), "utf8"));
+    assert.equal(questions.length, 20);
+    let right = 0;
+    let noModel = 0;
+    const missed = [];
+    for (const [question, page] of questions) {
+      const r = await client.callTool({ name: "ask", arguments: { question } });
+      const a = r.structuredContent ?? JSON.parse(r.content?.[0]?.text ?? "{}");
+      if (a.usedModel === false) noModel++;
+      if (a.answered && a.sources?.[0]?.url === `${base}${page}`) right++;
+      else missed.push(`${question} -> ${a.sources?.[0]?.url ?? "(not answered)"}`);
+    }
+    assert.ok(right >= 18, `answered from the right page: ${right} of 20. Missed:\n${missed.join("\n")}`);
+    assert.ok(noModel >= 16, `answered with no model: ${noModel} of 20 (at least 80%)`);
+    ok(`A3.6: an outside MCP client answers ${right} of 20 from the right page with sources, ${noModel} of 20 with no model`);
+  } finally {
+    await client.close();
+  }
 } finally {
   await site.stop();
 }
