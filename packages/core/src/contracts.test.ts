@@ -71,7 +71,8 @@ test("agent manifest requires limits and an egress list", () => {
   };
   assert.equal(AgentManifest.safeParse(base).success, false);
   assert.equal(
-    AgentManifest.safeParse({ ...base, limits: { maxTurns: 10, maxToolCalls: 50, maxSeconds: 300, maxConcurrency: 1 }, egress: [] }).success,
+    AgentManifest.safeParse({ ...base, limits: { maxTurns: 10, maxToolCalls: 50, maxSeconds: 300, maxConcurrency: 1 }, egress: [] })
+      .success,
     true,
   );
 });
@@ -85,7 +86,16 @@ test("prop edit on a page is rung 0 content", () => {
 
 test("adding a section is rung 1 structure", () => {
   const c = classify(
-    [{ op: "addInstance", nodeId: "home", parentId: null, slot: "main", index: 2, instance: { id: "svc", component: "marketing.services@1", props: {} } }],
+    [
+      {
+        op: "addInstance",
+        nodeId: "home",
+        parentId: null,
+        slot: "main",
+        index: 2,
+        instance: { id: "svc", component: "marketing.services@1", props: {} },
+      },
+    ],
     typeOf,
   );
   assert.deepEqual([c.rung, c.riskClass], [1, "structure"]);
@@ -244,12 +254,23 @@ test("publish without a classification is denied", () => {
 
 test("tainted run loses publish, network, and secrets, even with grants", () => {
   for (const capability of ["publish", "net.fetch", "secrets.use", "links.manage"] as Capability[]) {
-    const d = decide({ actor: agent, granted: [capability], capability, classification: content, autonomy: "L3", tainted: true, budgetRemainingUsd: 1 });
+    const d = decide({
+      actor: agent,
+      granted: [capability],
+      capability,
+      classification: content,
+      autonomy: "L3",
+      tainted: true,
+      budgetRemainingUsd: 1,
+    });
     assert.deepEqual([d.decision, d.reason], ["deny", "tainted_run"]);
   }
 });
 test("tainted run can still propose", () => {
-  assert.equal(decide({ actor: agent, granted: ["pages.write"], capability: "pages.write", tainted: true, budgetRemainingUsd: 1 }).decision, "allow");
+  assert.equal(
+    decide({ actor: agent, granted: ["pages.write"], capability: "pages.write", tainted: true, budgetRemainingUsd: 1 }).decision,
+    "allow",
+  );
 });
 
 test("external agents and linked apps never publish; their writes need approval", () => {
@@ -278,7 +299,11 @@ test("records.create (M3-2): a visitor creates one record through a published fo
   for (const capability of ["data.write", "pages.write", "publish", "leads.read", "data.read", "secrets.use"] as const) {
     assert.deepEqual(decide({ actor: visitor, granted: ["records.create"], capability }).reason, "capability_not_granted", capability);
   }
-  assert.equal(decide({ actor: visitor, granted: ["data.write"], capability: "data.write" }).decision, "require_approval", "other outside writes still wait");
+  assert.equal(
+    decide({ actor: visitor, granted: ["data.write"], capability: "data.write" }).decision,
+    "require_approval",
+    "other outside writes still wait",
+  );
   assert.ok(!(TAINT_REVOKED as ReadonlySet<string>).has("records.create"));
 });
 
@@ -296,8 +321,14 @@ test("viewer cannot write; editor is limited; admin needs step-up for sensitive 
 
 test("frozen project blocks every write except a system rollback", () => {
   const owner = { type: "user" as const, id: "u-1", role: "owner" as const };
-  assert.equal(decide({ actor: owner, granted: ["publish"], capability: "publish", classification: content, projectFrozen: true }).decision, "deny");
-  assert.equal(decide({ actor: { type: "system", id: "canary" }, granted: [], capability: "rollback", projectFrozen: true }).decision, "allow");
+  assert.equal(
+    decide({ actor: owner, granted: ["publish"], capability: "publish", classification: content, projectFrozen: true }).decision,
+    "deny",
+  );
+  assert.equal(
+    decide({ actor: { type: "system", id: "canary" }, granted: [], capability: "rollback", projectFrozen: true }).decision,
+    "allow",
+  );
   assert.equal(decide({ actor: owner, granted: ["graph.read"], capability: "graph.read", projectFrozen: true }).decision, "allow");
 });
 

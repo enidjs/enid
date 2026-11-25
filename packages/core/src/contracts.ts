@@ -18,7 +18,11 @@ import { z } from "zod";
 /* ------------------------------------------------------------------------------------------ */
 
 /** Stable id for nodes, instances, actions, agents. Never positional. */
-export const Id = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._:\-/]*$/);
+export const Id = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:\-/]*$/);
 export type Id = z.infer<typeof Id>;
 
 export const VersionId = z.string().min(1).max(64);
@@ -642,12 +646,18 @@ export function decide(i: PolicyInput): PolicyDecision {
   if (i.budgetRemainingUsd !== undefined && i.budgetRemainingUsd <= 0) return deny("budget_exhausted");
   if (i.capability !== "publish") {
     // Proposing is cheap and reviewable; publishing is the gate.
-    if (i.capability === "pages.write" || i.capability === "data.write" || i.capability === "logic.write" || i.capability === "components.write")
+    if (
+      i.capability === "pages.write" ||
+      i.capability === "data.write" ||
+      i.capability === "logic.write" ||
+      i.capability === "components.write"
+    )
       return allow("agent_propose");
     return approval("agent_privileged");
   }
   if (!c) return deny("unclassified_publish");
-  if (c.riskClass === "security" || c.riskClass === "code" || c.riskClass === "data" || c.destructive || c.rung >= 3) return approval("never_automatic");
+  if (c.riskClass === "security" || c.riskClass === "code" || c.riskClass === "data" || c.destructive || c.rung >= 3)
+    return approval("never_automatic");
   switch (i.autonomy ?? "L1") {
     case "L0":
       return deny("autonomy_observe_only");
