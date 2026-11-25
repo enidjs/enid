@@ -62,5 +62,5 @@ Every hit on the front door is a visit: its surface (`ask`, `mcp`, `catalog`, or
 
 - **Questions:** stored redacted. Email addresses, phone numbers, and runs of five or more digits are replaced, and the text is cut to 200 characters.
 - **Addresses:** never stored. There is no column for them.
-- **Storage:** the dev store keeps the last 5,000 visits. PostgreSQL keeps them in `agent_visits`, insert and select only; the maintenance role prunes them.
+- **Storage:** the dev store keeps the last 5,000 visits. PostgreSQL keeps them 90 days in `agent_visits`: each new visit removes up to 100 of the project's visits older than that. The application can insert and read visits, never delete them; the removal runs in the database.
 - **Reading them:** the [weekly report](report.md) counts the week's visits by surface and lists the questions the site did not answer. Those are the gaps to fill.

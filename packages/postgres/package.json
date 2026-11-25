@@ -21,10 +21,10 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "node test/schema.test.mjs && node test/constants-match.test.mjs && tsx test/guard.test.ts && tsx test/migrate.test.ts && tsx test/tenancy.test.ts && tsx test/audit.test.ts && tsx test/budgets.test.ts && tsx test/setup-env.test.ts",
-    "test:pg": "ENID_TEST_DB=postgres node test/schema.test.mjs && ENID_TEST_DB=postgres tsx test/migrate.test.ts && ENID_TEST_DB=postgres tsx test/tenancy.test.ts && ENID_TEST_DB=postgres tsx test/storage.test.ts && ENID_TEST_DB=postgres tsx test/audit.test.ts && ENID_TEST_DB=postgres tsx test/adapter.test.ts && ENID_TEST_DB=postgres tsx test/service.test.ts && ENID_TEST_DB=postgres tsx test/outbox.test.ts && ENID_TEST_DB=postgres tsx test/budgets.test.ts && ENID_TEST_DB=postgres tsx test/provision.test.ts",
+    "test": "node test/schema.test.mjs && node test/constants-match.test.mjs && tsx test/guard.test.ts && tsx test/migrate.test.ts && tsx test/tenancy.test.ts && tsx test/audit.test.ts && tsx test/budgets.test.ts && tsx test/setup-env.test.ts && tsx test/visits-retention.test.ts",
+    "test:pg": "ENID_TEST_DB=postgres node test/schema.test.mjs && ENID_TEST_DB=postgres tsx test/migrate.test.ts && ENID_TEST_DB=postgres tsx test/tenancy.test.ts && ENID_TEST_DB=postgres tsx test/storage.test.ts && ENID_TEST_DB=postgres tsx test/audit.test.ts && ENID_TEST_DB=postgres tsx test/adapter.test.ts && ENID_TEST_DB=postgres tsx test/service.test.ts && ENID_TEST_DB=postgres tsx test/outbox.test.ts && ENID_TEST_DB=postgres tsx test/budgets.test.ts && ENID_TEST_DB=postgres tsx test/provision.test.ts && ENID_TEST_DB=postgres tsx test/visits-retention.test.ts",
     "audit": "tsx src/audit-cli.ts",
-    "test:security": "node test/schema.test.mjs && tsx test/tenancy.test.ts && tsx test/budgets.test.ts"
+    "test:security": "node test/schema.test.mjs && tsx test/tenancy.test.ts && tsx test/budgets.test.ts && tsx test/visits-retention.test.ts"
   },
   "dependencies": {
     "@enidjs/core": "workspace:*",
