@@ -77,6 +77,25 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:pack
 
+  # A3.1 (M3-14): create-enid-app --template marketing from the packed packages, then
+  # docker compose up --wait with PostgreSQL 17, and the site, a lead, and the owner's token.
+  starter-e2e:
+    name: marketing starter with docker compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: docker compose version
+      - run: node tools/starter-e2e.mjs
+
   # A0.1: the schema invariants must hold on a real PostgreSQL server, not only the embedded one.
   postgres:
     name: database tests on PostgreSQL ${{ matrix.pg }}
@@ -116,6 +135,40 @@ jobs:
         run: pnpm --filter example-marketing test:e2e
         env:
           ENID_TEST_DB: postgres
+
+  # A3.8 (M3-14): Core Web Vitals of the live-rendered reference site against static copies of the
+  # same responses, with Lighthouse (mobile, simulated throttling) in the runner's Chrome.
+  cwv:
+    name: Core Web Vitals, live against static
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ci_admin
+          POSTGRES_PASSWORD: ci_admin
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci_admin"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://ci_admin:ci_admin@localhost:5432/postgres
+      ENID_TEST_DB: postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter example-marketing test:cwv
 
   # T-26: fail on any known vulnerability of moderate severity or higher, in any dependency.
   audit:

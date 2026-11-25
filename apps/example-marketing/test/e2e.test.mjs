@@ -5,74 +5,27 @@
  * Run: ENID_TEST_DB=postgres node test/e2e.test.mjs
  */
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
-import { adminUrl, loginUrl, openTestDb } from "../../../packages/postgres/test/harness.mjs";
+import { startProduction } from "./production.mjs";
 
-if (process.env.ENID_TEST_DB !== "postgres")
-  throw new Error("The reference site's e2e runs on real PostgreSQL: set ENID_TEST_DB=postgres (and DATABASE_URL in CI).");
-
-const { fetch, setTimeout, URLSearchParams } = globalThis;
-const cwd = fileURLToPath(new URL("..", import.meta.url));
-const port = 40000 + Math.floor(Math.random() * 10000);
-const base = `http://127.0.0.1:${port}`;
+const { fetch, URLSearchParams } = globalThis;
 let passed = 0;
 const ok = (name) => {
   passed++;
   console.log(`ok  ${name}`);
 };
 
-const db = await openTestDb();
-const appUser = `enid_web_${randomBytes(3).toString("hex")}`;
-const appPassword = randomBytes(24).toString("base64url");
-const OWNER_SECRET = randomBytes(32).toString("base64url");
-const env = {
-  ...process.env,
-  NODE_ENV: "production",
-  NEXT_TELEMETRY_DISABLED: "1",
-  ENID_DATABASE_ADMIN_URL: adminUrl(db.adminConfig),
-  ENID_DATABASE_URL: loginUrl(db.adminConfig, appUser, appPassword),
-  ENID_ORG_ID: randomUUID(),
-  ENID_PROJECT_ID: randomUUID(),
-  ENID_OWNER_SECRET: OWNER_SECRET,
-  ENID_RECORDS_KEY: randomBytes(32).toString("base64"),
-  ENID_TICK_SECRET: randomBytes(32).toString("base64url"),
-  ENID_RESOURCE: base,
-};
-let server;
+// Built with another address than it serves on, as an image is: nothing may keep the build's.
+const site = await startProduction({ buildResource: "http://build.invalid" });
+const { base, ownerSecret: OWNER_SECRET } = site;
 try {
-  const setup = spawnSync(process.execPath, ["../../packages/postgres/bin/enid-postgres.mjs", "setup"], { cwd, env, encoding: "utf8" });
-  assert.equal(setup.status, 0, setup.stderr);
-  assert.match(setup.stdout, /^Database ready: applied 0001_core\.sql/);
+  assert.match(site.setupOutput, /^Database ready: applied 0001_core\.sql/);
   ok("enid-postgres setup prepares the database: migrations, the app's login, the organization, the project");
-
-  // next build directly: enid.gen.ts is committed (enid generate writes it; CI checks it is current).
-  const build = spawnSync("node_modules/.bin/next", ["build"], { cwd, env, encoding: "utf8" });
-  assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
-  server = spawn("node_modules/.bin/next", ["start", "-p", String(port), "-H", "127.0.0.1"], {
-    cwd,
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let log = "";
-  server.stdout.on("data", (d) => (log += d));
-  server.stderr.on("data", (d) => (log += d));
   const get = (path, headers = {}) => fetch(base + path, { headers, redirect: "manual" });
-  for (let i = 0; ; i++) {
-    try {
-      if ((await get("/_enid/health")).ok) break;
-    } catch {
-      /* not up yet */
-    }
-    if (i > 150) throw new Error(`next start did not come up:\n${log}`);
-    await new Promise((r) => setTimeout(r, 200));
-  }
 
   /* The seeded site. */
   const home = await get("/");
   const homeHtml = await home.text();
-  assert.equal(home.status, 200, log);
+  assert.equal(home.status, 200, site.log());
   assert.match(homeHtml, /<title>Licensed plumbers \| Riverside Plumbing<\/title>/);
   assert.match(homeHtml, /Plumbing fixed right, the first time/);
   assert.match(homeHtml, /<iframe [^>]*src="https:\/\/www\.youtube-nocookie\.com\/embed\/aqz-KE-bpKQ"/);
@@ -112,6 +65,8 @@ try {
     /Riverside Plumbing serves 14 towns in Texas\. \(source: \[Riverside Plumbing in Texas\]\(https:\/\/example\.com\/riverside\/texas\)\)/,
     "agents read a state page with its facts and sources",
   );
+  const robots = await (await get("/robots.txt")).text();
+  assert.match(robots, new RegExp(`Sitemap: ${base}/sitemap.xml`), "robots.txt names the address the site serves on, not the build's");
   const llms = await (await get("/llms.txt")).text();
   assert.ok(llms.includes(`${base}/plumbing/texas.md`) && !llms.includes("/plumbing/kansas.md"), llms);
   ok(
@@ -227,9 +182,6 @@ try {
   assert.equal(heater.sources[0]?.url, `${base}/pricing`, JSON.stringify(heater));
   ok("ask answers from the starter's pages with a quoted source");
 } finally {
-  server?.kill("SIGTERM");
-  await db.query(`drop owned by ${appUser}`).catch(() => undefined);
-  await db.query(`drop role if exists ${appUser}`).catch(() => undefined);
-  await db.close();
+  await site.stop();
 }
 console.log(`\n${passed} checks passed`);

@@ -13,6 +13,8 @@ npm run dev
 
 Open http://localhost:3000. You see "Welcome to your Enid site": a page from the graph, not from a file in `app/`.
 
+To start from a whole site instead, with production on `docker compose up`, use `npx create-enid-app my-site --template marketing`. See [Marketing starter](starter.md).
+
 ## Enid in an existing Next.js app
 
 Your app must use the App Router (`app/` or `src/app/`). In its directory:

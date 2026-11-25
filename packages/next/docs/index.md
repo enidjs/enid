@@ -7,6 +7,7 @@ These docs ship inside the `@enidjs/next` package, so they always match the vers
 ## Start here
 
 - [Quickstart](quickstart.md): a new app, or Enid in an existing Next.js app, and your first change.
+- [Marketing starter](starter.md): a lead-generation site to start from, running in production with `docker compose up`.
 - [Concepts](concepts.md): the graph, versions, change sets, authorization, freeze, drift.
 
 ## Build

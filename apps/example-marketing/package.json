@@ -9,26 +9,29 @@
     "predev": "enid generate",
     "prebuild": "enid generate",
     "setup": "enid-postgres setup",
-    "test:e2e": "node test/e2e.test.mjs"
+    "test:e2e": "node test/e2e.test.mjs",
+    "test:cwv": "node test/cwv.test.mjs"
   },
   "dependencies": {
+    "@enidjs/core": "workspace:*",
+    "@enidjs/next": "workspace:*",
+    "@enidjs/postgres": "workspace:*",
+    "@enidjs/react": "workspace:*",
+    "@enidjs/server": "workspace:*",
+    "@enidjs/starter-marketing": "workspace:*",
     "next": "^16.4.5",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "zod": "^4.6.7",
-    "@enidjs/core": "workspace:*",
-    "@enidjs/react": "workspace:*",
-    "@enidjs/server": "workspace:*",
-    "@enidjs/next": "workspace:*",
-    "@enidjs/starter-marketing": "workspace:*",
-    "@enidjs/postgres": "workspace:*"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "typescript": "^5.9.3",
+    "@enidjs/cli": "workspace:*",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "@enidjs/cli": "workspace:*"
+    "chrome-launcher": "1.2.3",
+    "lighthouse": "13.6.0",
+    "typescript": "^5.9.3"
   },
   "description": "The reference marketing site: the marketing starter demo on Enid (M3-14)."
 }

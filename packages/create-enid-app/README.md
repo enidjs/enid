@@ -12,6 +12,12 @@ npm install
 npm run dev
 ```
 
+For a lead-generation site to start from, with a production setup for `docker compose up` and PostgreSQL:
+
+```bash
+npx create-enid-app my-site --template marketing
+```
+
 You need Node.js 24 or later. Development runs on a built-in dev store and development
 sign-in; production needs PostgreSQL and your own sign-in. The documentation ships with
 `@enidjs/next`, in `node_modules/@enidjs/next/docs/`. License: Apache-2.0.

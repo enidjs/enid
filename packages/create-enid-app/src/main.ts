@@ -6,10 +6,16 @@
  * Writes a minimal App Router app (no page of its own, so Enid serves every path), then runs
  * enid init on it with the proxy (a new app has no inline scripts for the CSP to break). The
  * development setup needs nothing else: the dev store and development sign-in.
+ *
+ *   npx create-enid-app my-site --template marketing
+ *
+ * The marketing starter instead (marketing.ts): its pages, components, and forms as the first
+ * content, and a production setup for docker compose up with PostgreSQL (M3-14).
  */
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { init, InitError } from "@enidjs/cli/init";
+import { MARKETING_README, marketingFiles } from "./marketing";
 
 export interface Io {
   cwd: string;
@@ -20,7 +26,12 @@ export interface Io {
 export interface CreateOptions {
   /** Version range for the @enidjs packages. */
   enidVersion?: string;
+  /** A starter to begin from instead of the welcome page. */
+  template?: Template;
 }
+
+export const TEMPLATES = ["marketing"] as const;
+export type Template = (typeof TEMPLATES)[number];
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,213}$/;
 
@@ -31,14 +42,22 @@ export async function createApp(dir: string, options: CreateOptions = {}): Promi
     throw new InitError(`"${basename(dir)}" is not a valid package name. Use lowercase letters, digits, dots, dashes, and underscores.`);
   const entries = await readdir(dir).catch(() => null);
   if (entries && entries.length) throw new InitError(`${dir} is not empty. Pick a new directory name.`);
+  const marketing = options.template === "marketing";
+  const version = options.enidVersion ?? "^0.1.0";
   const files: Record<string, string> = {
     "package.json": `${JSON.stringify(
       {
         name,
         version: "0.1.0",
         private: true,
-        scripts: { dev: "enid dev", build: "next build", start: "next start" },
-        dependencies: { next: "^16.4.5", react: "^19.3.1", "react-dom": "^19.3.1", zod: "^4.6.7" },
+        scripts: { dev: "enid dev", build: "next build", start: "next start", ...(marketing ? { setup: "enid-postgres setup" } : {}) },
+        dependencies: {
+          next: "^16.4.5",
+          react: "^19.3.1",
+          "react-dom": "^19.3.1",
+          zod: "^4.6.7",
+          ...(marketing ? { "@enidjs/postgres": version, "@enidjs/starter-marketing": version } : {}),
+        },
         devDependencies: { typescript: "^5.9.3", "@types/node": "^24.19.2", "@types/react": "^19.3.0", "@types/react-dom": "^19.3.0" },
       },
       null,
@@ -84,7 +103,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   );
 }
 `,
-    ".gitignore": "node_modules\n.next\nnext-env.d.ts\n*.tsbuildinfo\n",
+    ".gitignore": `node_modules\n.next\nnext-env.d.ts\n*.tsbuildinfo\n${marketing ? ".env\n" : ""}`,
     "README.md": `# ${name}
 
 An Enid site. The pages are data, changed through typed, permissioned change sets.
@@ -101,29 +120,63 @@ npx enid publish <change set id>
 
 Agents connect over MCP at http://localhost:3000/_enid/mcp with \`Authorization: Bearer $ENID_TOKEN\`.
 Add components in components/, actions in actions/, and agents in agents/<name>/agent.ts.
-`,
+${marketing ? MARKETING_README : ""}`,
+    // The template's own enid/site.ts and proxy.ts are written first, so enid init leaves them as they are.
+    ...(marketing ? marketingFiles(name) : {}),
   };
   await mkdir(dir, { recursive: true });
   for (const [file, content] of Object.entries(files)) {
     await mkdir(join(dir, file, ".."), { recursive: true });
     await writeFile(join(dir, file), content);
   }
-  const report = await init(dir, { withProxy: true, ...(options.enidVersion ? { enidVersion: options.enidVersion } : {}) });
-  return [...Object.keys(files), ...report.created].sort();
+  const report = await init(dir, { withProxy: true, enidVersion: version });
+  return [...new Set([...Object.keys(files), ...report.created])].sort();
 }
 
+const USAGE = `Usage: create-enid-app <directory> [--template ${TEMPLATES.join("|")}] [--enid-version=<range>]`;
+
 export async function main(argv: readonly string[], io: Io): Promise<number> {
-  const args = argv.filter((a) => !a.startsWith("--"));
-  const versionFlag = argv.find((a) => a.startsWith("--enid-version="));
-  if (args.length !== 1 || argv.includes("--help")) {
-    io.err("Usage: create-enid-app <directory> [--enid-version=<range>]");
-    return argv.includes("--help") ? 0 : 2;
+  const args: string[] = [];
+  let template: string | undefined;
+  let enidVersion: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    if (a === "--help") {
+      io.err(USAGE);
+      return 0;
+    } else if (a === "--template") template = argv[++i] ?? "";
+    else if (a.startsWith("--template=")) template = a.slice("--template=".length);
+    else if (a.startsWith("--enid-version=")) enidVersion = a.slice("--enid-version=".length);
+    else if (a.startsWith("--")) {
+      io.err(`Unknown option ${a}. ${USAGE}`);
+      return 2;
+    } else args.push(a);
+  }
+  if (args.length !== 1) {
+    io.err(USAGE);
+    return 2;
+  }
+  if (template === "" || template?.startsWith("--")) {
+    io.err(`--template needs a value: ${TEMPLATES.join(", ")}.`);
+    return 2;
+  }
+  if (enidVersion === "") {
+    io.err("--enid-version needs a range, e.g. --enid-version=^0.1.0.");
+    return 2;
+  }
+  if (template !== undefined && !(TEMPLATES as readonly string[]).includes(template)) {
+    io.err(`Unknown template "${template}". The templates are: ${TEMPLATES.join(", ")}.`);
+    return 2;
   }
   const dir = resolve(io.cwd, args[0] as string);
   try {
-    const written = await createApp(dir, versionFlag ? { enidVersion: versionFlag.split("=")[1] as string } : {});
+    const written = await createApp(dir, {
+      ...(enidVersion ? { enidVersion } : {}),
+      ...(template ? { template: template as Template } : {}),
+    });
     io.out(`Created ${dir} (${written.length} files).\n`);
     io.out(`Next:\n  cd ${args[0]}\n  npm install\n  npm run dev\n  export ENID_TOKEN=$(npx enid token --dev-user owner)`);
+    if (template === "marketing") io.out(`\nIn production:\n  cp .env.example .env   # fill in every value\n  docker compose up`);
     return 0;
   } catch (e) {
     if (e instanceof InitError) {

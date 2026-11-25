@@ -560,6 +560,8 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   /** robots.txt (M3-7): everything but /_enid/, and where the sitemap is. Mount as app/robots.ts: export default enid.robots. */
   async function robots() {
+    // Rendered per request, like the sitemap: otherwise next build bakes in the build machine's address.
+    await connection();
     const origin = await baseUrl();
     return { rules: [{ userAgent: "*", allow: "/", disallow: ["/_enid/"] }], sitemap: `${origin}/sitemap.xml` };
   }

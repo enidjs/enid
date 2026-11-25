@@ -1,0 +1,193 @@
+/**
+ * create-enid-app --template marketing (BUILD_PLAN M3-14): the marketing starter as a new app that
+ * runs in production with docker compose up. This checks the files it writes and the container
+ * entrypoint's refusal to start without its values (review focus 4); tools/starter-e2e.mjs runs
+ * the whole thing in Docker (A3.1).
+ * Run: tsx test/template.test.ts
+ */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createApp, main } from "../src/main";
+
+let passed = 0;
+const test = async (name: string, fn: () => Promise<void> | void) => {
+  await fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+const root = mkdtempSync(join(tmpdir(), "enid-template-"));
+const read = (dir: string, file: string) => readFileSync(join(dir, file), "utf8");
+
+/** Runs the entrypoint's check with exactly this environment (and a PATH). */
+function check(dir: string, vars: Record<string, string>, scope?: "app" | "setup") {
+  return spawnSync("sh", [join(dir, "docker/entrypoint.sh"), "check", ...(scope ? [scope] : [])], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...vars },
+  });
+}
+/** The environment without these names. */
+const without = (vars: Record<string, string>, ...names: string[]) =>
+  Object.fromEntries(Object.entries(vars).filter(([k]) => !names.includes(k)));
+const FULL = {
+  POSTGRES_PASSWORD: "a".repeat(64),
+  ENID_DB_PASSWORD: "b".repeat(64),
+  ENID_ORG_ID: "0b7e4f63-5c51-4c43-9d43-3f1e2b9d7a10",
+  ENID_PROJECT_ID: "6d2f0c1a-8e7b-4b5e-a1c2-9f3d4e5a6b70",
+  ENID_RECORDS_KEY: "c".repeat(44),
+  ENID_TICK_SECRET: "d".repeat(44),
+  ENID_OWNER_SECRET: "e".repeat(44),
+  ENID_RESOURCE: "http://localhost:3000",
+};
+
+try {
+  const plain = join(root, "plain-site");
+  const site = join(root, "my-site");
+  const plainFiles = await createApp(plain);
+  const files = await createApp(site, { template: "marketing", enidVersion: "^0.2.0" });
+
+  await test("the marketing template writes the app plus its seed, Docker files, and starter assets", () => {
+    const extra = files.filter((f) => !plainFiles.includes(f));
+    assert.deepEqual(extra.sort(), [
+      ".dockerignore",
+      ".env.example",
+      ".gitattributes",
+      "Dockerfile",
+      "compose.yaml",
+      "docker/entrypoint.sh",
+      "enid/seed.ts",
+      "public/hero.svg",
+    ]);
+    // enid/site.ts and proxy.ts are the template's own, written before enid init (which leaves them).
+    for (const f of ["enid/site.ts", "proxy.ts"]) assert.ok(files.includes(f), f);
+    assert.ok(!plainFiles.some((f) => f === "Dockerfile" || f === "enid/seed.ts"), "a plain app has no Docker files or seed");
+  });
+
+  // That starterGraph() starts the state pages noindex with draft facts is pinned in packages/starter-marketing/test.
+  await test("the seed is starterGraph(); the app uses PostgreSQL and the public address in production only", () => {
+    const seed = read(site, "enid/seed.ts");
+    assert.match(seed, /import \{ starterGraph \} from "@enidjs\/starter-marketing";/);
+    assert.match(seed, /export const initialGraph = \(\) => starterGraph\(\);/);
+    const config = read(site, "enid/site.ts");
+    assert.match(config, /initialGraph,/);
+    assert.match(config, /embeds: STARTER_EMBEDS/);
+    assert.match(config, /postgresAdapter\(await connectAsApp\(database\), orgId\)/);
+    // next dev reads .env too, so dev must not reach the production database or claim its address.
+    assert.match(config, /const database = production \? process\.env\.ENID_DATABASE_URL : undefined;/);
+    assert.match(config, /\.\.\.\(production \? \{\} : \{ resource: `http:\/\/localhost:/);
+    assert.match(read(site, "proxy.ts"), /enidProxy\(\{ imageHosts: \[\], embeds: STARTER_EMBEDS \}\)/, "the CSP allows the same players");
+    const pkg = JSON.parse(read(site, "package.json")) as { dependencies: Record<string, string>; scripts: Record<string, string> };
+    assert.equal(pkg.dependencies["@enidjs/starter-marketing"], "^0.2.0");
+    assert.equal(pkg.dependencies["@enidjs/postgres"], "^0.2.0");
+    assert.equal(pkg.dependencies["@enidjs/next"], "^0.2.0");
+    assert.equal(pkg.scripts.setup, "enid-postgres setup");
+  });
+
+  await test("the hero image is the reference site's", () => {
+    const reference = fileURLToPath(new URL("../../../apps/example-marketing/public/hero.svg", import.meta.url));
+    assert.equal(read(site, "public/hero.svg"), readFileSync(reference, "utf8"));
+  });
+
+  await test("compose: PostgreSQL 17 with a volume and a healthcheck; setup, then the app; the tick every minute", () => {
+    const compose = read(site, "compose.yaml");
+    assert.match(compose, /^ {2}db:\n {4}image: postgres:17\n/m);
+    assert.match(compose, /- db:\/var\/lib\/postgresql\/data/);
+    assert.match(compose, /^volumes:\n {2}db:/m);
+    assert.match(compose, /pg_isready -h 127\.0\.0\.1 /, "healthy only once the real server listens on TCP");
+    assert.match(compose, /^x-site: &site\n {2}image: my-site-site\n {2}pull_policy: never$/m, "one image, built by check");
+    assert.match(compose, /^ {2}setup:[\s\S]*?command: \["setup"\][\s\S]*?condition: service_healthy/m);
+    assert.match(compose, /^ {2}app:[\s\S]*?command: \["start"\][\s\S]*?setup:\n {8}condition: service_completed_successfully/m);
+    assert.match(compose, /^ {2}tick:[\s\S]*?command: \["tick"\]/m);
+    assert.match(read(site, "docker/entrypoint.sh"), /sleep 60/);
+    // The admin password reaches only the database and the one-shot setup, never the running app.
+    const app = /^ {2}app:\n([\s\S]*?)(?=^ {2}\w+:\n)/m.exec(compose)?.[1] ?? "";
+    assert.ok(app.length > 0, "the app service is in compose.yaml");
+    assert.doesNotMatch(app, /POSTGRES_PASSWORD|ENID_DATABASE_ADMIN_URL/);
+    // And setup gets only what it needs: no secret of the running app.
+    const setup = /^ {2}setup:\n([\s\S]*?)(?=^ {2}\w+:\n)/m.exec(compose)?.[1] ?? "";
+    assert.match(setup, /POSTGRES_PASSWORD/);
+    assert.doesNotMatch(setup, /ENID_OWNER_SECRET|ENID_TICK_SECRET|ENID_RECORDS_KEY/);
+  });
+
+  await test("secrets stay out of git and out of the image", () => {
+    assert.match(read(site, ".gitignore"), /^\.env$/m);
+    const ignore = read(site, ".dockerignore");
+    for (const line of ["node_modules", ".next", ".env", ".env.*", "!.env.example", ".npmrc", ".enid", ".git"])
+      assert.ok(ignore.split("\n").includes(line), `.dockerignore has ${line}`);
+    const example = read(site, ".env.example");
+    for (const name of Object.keys(FULL)) assert.match(example, new RegExp(`^${name}=$`, "m"), `.env.example lists ${name}, empty`);
+  });
+
+  await test("with nothing set, the entrypoint stops and lists every value with how to make it", () => {
+    const r = check(site, {});
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    for (const name of Object.keys(FULL)) assert.match(r.stderr, new RegExp(`^ {2}${name} `, "m"), `lists ${name}`);
+    assert.match(r.stderr, /ENID_RECORDS_KEY +openssl rand -base64 32/);
+    assert.match(r.stderr, /ENID_OWNER_SECRET +openssl rand -base64 32/);
+    assert.match(r.stderr, /ENID_TICK_SECRET +openssl rand -base64 32/);
+    assert.match(r.stderr, /POSTGRES_PASSWORD +openssl rand -hex 32/);
+    assert.match(r.stderr, /ENID_ORG_ID +uuidgen/);
+    assert.match(r.stderr, /cp \.env\.example \.env/);
+  });
+
+  await test("with one value missing, it names only that one; with all set, it passes", () => {
+    const r = check(site, without(FULL, "ENID_OWNER_SECRET"));
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /^ {2}ENID_OWNER_SECRET /m);
+    assert.doesNotMatch(r.stderr, /^ {2}ENID_RECORDS_KEY /m);
+    assert.equal(check(site, { ...FULL, ENID_TICK_SECRET: "   " }).status, 1, "blank counts as unset");
+    const all = check(site, FULL);
+    assert.equal(all.status, 0, all.stderr);
+  });
+
+  await test("the running app's check does not ask for the admin password, which it never holds", () => {
+    const app = without(FULL, "POSTGRES_PASSWORD");
+    assert.equal(check(site, app, "app").status, 0);
+    assert.equal(check(site, app).status, 1, "setup still needs it");
+  });
+
+  await test("setup's check needs only the database values and the ids", () => {
+    const r = check(site, without(FULL, "ENID_OWNER_SECRET", "ENID_TICK_SECRET", "ENID_RECORDS_KEY", "ENID_RESOURCE"), "setup");
+    assert.equal(r.status, 0, r.stderr);
+  });
+
+  await test("a value that is set but not valid is named, with what it must be", () => {
+    const bad = (vars: Record<string, string>, name: string, why: RegExp) => {
+      const r = check(site, { ...FULL, ...vars });
+      assert.equal(r.status, 1, `${name} should be refused`);
+      assert.match(r.stderr, new RegExp(`^ {2}${name} +${why.source}`, "m"));
+    };
+    // A password goes into a URL: / # ? % would break it, so only letters and digits are taken.
+    bad({ ENID_DB_PASSWORD: `${"x".repeat(30)}/#?%` }, "ENID_DB_PASSWORD", /must be 24 to 128 letters and digits\. openssl rand -hex 32/);
+    bad({ POSTGRES_PASSWORD: "short" }, "POSTGRES_PASSWORD", /must be 24 to 128 letters and digits/);
+    bad({ ENID_OWNER_SECRET: "x".repeat(31) }, "ENID_OWNER_SECRET", /is shorter than 32 characters\. openssl rand -base64 32/);
+    bad({ ENID_TICK_SECRET: "x".repeat(10) }, "ENID_TICK_SECRET", /is shorter than 32 characters/);
+    bad({ ENID_ORG_ID: "my-org" }, "ENID_ORG_ID", /is not a UUID\. uuidgen/);
+    bad(
+      { ENID_RESOURCE: "https://www.example.com/site" },
+      "ENID_RESOURCE",
+      /must be an address like https:\/\/www\.example\.com, with no path/,
+    );
+    assert.equal(check(site, { ...FULL, ENID_ORG_ID: FULL.ENID_ORG_ID.toUpperCase() }).status, 0, "uuidgen's capitals are fine");
+  });
+
+  await test("main takes --template marketing and refuses an unknown template", async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { cwd: root, out: (l: string) => out.push(l), err: (l: string) => err.push(l) };
+    assert.equal(await main(["cli-site", "--template", "marketing"], io), 0, err.join("\n"));
+    assert.match(out.join("\n"), /docker compose up/);
+    assert.equal(await main(["other-site", "--template=shop"], io), 2);
+    assert.match(err.join("\n"), /Unknown template "shop"\. The templates are: marketing\./);
+    assert.equal(await main(["third-site", "--template"], io), 2);
+    assert.match(err.join("\n"), /--template needs a value: marketing\./);
+    assert.equal(await main(["fourth-site", "--enid-version="], io), 2);
+    assert.match(err.join("\n"), /--enid-version needs a range, e\.g\. --enid-version=\^0\.1\.0\./);
+  });
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}
+console.log(`\n${passed} tests passed`);
