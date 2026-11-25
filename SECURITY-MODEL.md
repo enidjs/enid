@@ -89,7 +89,7 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 
 | ID | Threat | Control | Test | M |
 |---|---|---|---|---|
-| T-01 | One tenant reads or writes another's data | R-TENANT; `org_id` and forced RLS on every table; app role has no delete privilege (I1) | `schema.test.mjs` I1; CI job attempts cross-tenant read and write on every table | M0 |
+| T-01 | One tenant reads or writes another's data | R-TENANT; `org_id` and forced RLS on every table; app role has no delete privilege (I1); a row's `project_id` and `org_id` reference `projects (id, org_id)` together, so no row names another organization's project (0013) | `schema.test.mjs` I1; CI job attempts cross-tenant read and write on every table; `checkTenancy` reports a table whose `project_id` is not keyed with its `org_id` | M0 |
 | T-02 | An agent or user does more than allowed | R-DENY, R-RECHECK; capability grants are a subset of the manifest | Authorization matrix in `contracts.test.ts`; integration matrix over every route | M1 |
 | T-03 | A change set understates its own risk | R-CLASSIFY; strict schemas | `contracts.test.ts`: change set carrying `riskClass` is rejected | M1 |
 | T-04 | Concurrent edits silently overwrite each other | Base version, conflict keys, compare-and-swap publish (I3) | `contracts.test.ts` conflicts; `schema.test.mjs` I3; concurrent-publish integration test | M1 |

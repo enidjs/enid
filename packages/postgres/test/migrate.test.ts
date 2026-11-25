@@ -49,6 +49,7 @@ assert.deepEqual(
     "0010_weekly_reports.sql",
     "0011_agent_visits_limits.sql",
     "0012_testimonial_node_type.sql",
+    "0013_project_org_keys.sql",
   ],
 );
 const core = shipped[0];
@@ -143,6 +144,30 @@ ok("the next migration applies on top");
 
 await rejects(migrate(session, [core]), /has migration 0002_probe, which this build does not include/);
 ok("a database ahead of the build is refused");
+
+/* ---------- 0013 refuses a database with a row whose org_id is not its project's ---------- */
+{
+  const fresh = await openTestDb();
+  const s2 = asSession(fresh);
+  await migrate(
+    s2,
+    shipped.filter((m) => m.version < 13),
+  );
+  const q = async <R>(sql: string) => (await fresh.query(sql)).rows[0] as R;
+  const orgA = (await q<{ id: string }>(`insert into orgs (name) values ('A') returning id`)).id;
+  const orgB = (await q<{ id: string }>(`insert into orgs (name) values ('B') returning id`)).id;
+  const projectB = (await q<{ id: string }>(`insert into projects (org_id, slug, name) values ('${orgB}', 'b', 'B') returning id`)).id;
+  // Possible before 0013: org A's row, B's project.
+  await fresh.exec(`insert into versions (org_id, project_id, manifest) values ('${orgA}', '${projectB}', '{}')`);
+  await rejects(
+    migrate(s2, shipped),
+    /versions has 1 row\(s\) whose org_id is not their project's organization\..*correct or remove those rows/s,
+  );
+  const at = (await fresh.query("select max(version)::int as v from enid.schema_migrations")).rows[0] as { v: number };
+  assert.equal(at.v, 12, "0013 is not recorded: its transaction rolled back");
+  await fresh.close();
+  ok("0013 stops on a row whose org_id is not its project's, says what to fix, and changes nothing");
+}
 
 console.log(`\n${passed} checks passed`);
 await db.close();

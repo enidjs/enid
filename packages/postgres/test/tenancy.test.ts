@@ -32,6 +32,27 @@ assert.equal(
 );
 ok(`all ${clean.tables.length} tables have forced row-level security and an org_id policy; nothing else reaches enid_app`);
 
+/* ---------- 0013: a row's org_id is its project's ---------- */
+{
+  const orgA = (await one<{ id: string }>(`insert into orgs (name) values ('Keys A') returning id`)).id;
+  const orgB = (await one<{ id: string }>(`insert into orgs (name) values ('Keys B') returning id`)).id;
+  const projectB = (await one<{ id: string }>(`insert into projects (org_id, slug, name) values ('${orgB}', 'keys-b', 'B') returning id`))
+    .id;
+  // As the migration owner, past row-level security: only the key stands between org A and B's project.
+  await assert.rejects(
+    db.exec(`insert into versions (org_id, project_id, manifest) values ('${orgA}', '${projectB}', '{}')`),
+    /violates foreign key constraint "versions_project_org_fkey"/,
+  );
+  await assert.rejects(
+    db.exec(
+      `insert into agent_visits (org_id, project_id, tier, caller, surface) values ('${orgA}', '${projectB}', 'anonymous', 'x', 'ask')`,
+    ),
+    /violates foreign key constraint "agent_visits_project_org_fkey"/,
+  );
+  await db.exec(`insert into versions (org_id, project_id, manifest) values ('${orgB}', '${projectB}', '{}')`);
+  ok("a row naming another organization's project is refused by the database; its own project's is not");
+}
+
 /* ---------- T-01: a cross-tenant write is refused on every table ---------- */
 const A = (await one<{ id: string }>(`insert into orgs (name) values ('Org A') returning id`)).id;
 const B = (await one<{ id: string }>(`insert into orgs (name) values ('Org B') returning id`)).id;
@@ -72,6 +93,9 @@ await db.exec(`
   grant select on enid.schema_migrations to enid_app;
   ${good("public.t_good")}
   ${good("public.t_restrictive")} create policy live_only on public.t_restrictive as restrictive for select using (true);
+  ${good("public.t_project_loose")} alter table public.t_project_loose add column project_id uuid not null references projects (id);
+  ${good("public.t_project_keyed")} alter table public.t_project_keyed add column project_id uuid not null,
+    add foreign key (project_id, org_id) references projects (id, org_id);
 `);
 
 const report = await checkTenancy(session, { ...TENANCY_EXEMPT, "public.gone": "test: a stale exemption" });
@@ -92,12 +116,15 @@ const expected: [string, RegExp][] = [
   ["public.f_leak()", /SECURITY DEFINER/],
   ["enid.schema_migrations", /exempt from the tenant rules but enid_app has privileges/],
   ["public.gone", /no such table/],
+  ["public.t_project_loose", /project_id that does not reference projects \(id, org_id\) with its org_id/],
 ];
 for (const [object, pattern] of expected) {
   assert.match(problems(object), pattern, `${object} must be reported:\n${formatTenancyViolations(report.violations)}`);
 }
 assert.equal(problems("public.t_good"), "", "a correct table must not be reported");
 assert.equal(problems("public.t_restrictive"), "", "a restrictive policy narrows access and must be allowed");
+assert.equal(problems("public.t_project_keyed"), "", "a project_id keyed with its org_id must not be reported");
+assert.equal(problems("public.audit_log"), "", "audit_log is exempt: it records events about projects that may be gone");
 assert.ok(report.violations.every((v) => v.fix.length > 0));
 ok(`A0.2 all ${expected.length} kinds of leak are reported; a correct table and a restrictive policy are not`);
 
@@ -112,7 +139,7 @@ ok("applying the suggested fixes makes a leaky table pass");
 
 await db.exec(`
   drop table public.t_no_rls, public.t_not_forced, public.t_no_policy, public.t_wrong_policy, public.t_extra_policy,
-             public.t_no_org, public.t_deletable, public.t_good, public.t_restrictive;
+             public.t_no_org, public.t_deletable, public.t_good, public.t_restrictive, public.t_project_loose, public.t_project_keyed;
   drop view public.v_leak; drop function public.f_leak();
   revoke all on enid.schema_migrations from enid_app;
 `);

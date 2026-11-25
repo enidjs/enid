@@ -11,7 +11,9 @@
  *   - exactly one permissive policy reaches enid_app: FOR ALL, with USING and WITH CHECK both
  *     exactly (org_id = enid.current_org()). Permissive policies are OR-ed, so a second one
  *     would widen access. Restrictive policies may be added;
- *   - enid_app cannot DELETE or TRUNCATE it (I1).
+ *   - enid_app cannot DELETE or TRUNCATE it (I1);
+ *   - if it has a project_id, that column and org_id reference projects (id, org_id) together, so
+ *     no row can name another organization's project (migration 0013).
  * And:
  *   - no view or materialized view is readable by enid_app, unless it is security_invoker
  *     (a view otherwise runs with its owner's rights and skips row-level security);
@@ -41,6 +43,11 @@ export interface TenancyReport {
 /** Tables with no tenant data. Adding one here needs a code owner's review (.github/CODEOWNERS). */
 export const TENANCY_EXEMPT: Readonly<Record<string, string>> = {
   [`${NAMES.dbSchema}.schema_migrations`]: "migration runner state (packages/postgres/src/migrate.ts)",
+};
+
+/** Tables whose project_id need not reference projects (id, org_id). Adding one needs a code owner's review. */
+export const PROJECT_KEY_EXEMPT: Readonly<Record<string, string>> = {
+  "public.audit_log": "records events about projects that may be gone: project_id is nullable and references nothing",
 };
 
 const APP_ROLE = NAMES.dbAppRole;
@@ -111,6 +118,24 @@ export async function checkTenancy(
                      where case when r.oid = 0 then true else pg_has_role($1, r.oid, 'MEMBER') end)
       order by 1, 2`,
     [APP_ROLE],
+  );
+
+  // Tables with a project_id, and whether a foreign key takes (project_id, org_id) to projects (id, org_id).
+  const projectKeys = await session.query<{ name: string; keyed: boolean }>(
+    `select n.nspname || '.' || c.relname as name,
+            exists (
+              select 1 from pg_constraint k
+               where k.conrelid = c.oid and k.contype = 'f' and k.confrelid = 'public.projects'::regclass
+                 and array(select a.attname::text from unnest(k.conkey) with ordinality u(num, ord)
+                             join pg_attribute a on a.attrelid = k.conrelid and a.attnum = u.num order by u.ord) = array['project_id', 'org_id']
+                 and array(select a.attname::text from unnest(k.confkey) with ordinality u(num, ord)
+                             join pg_attribute a on a.attrelid = k.confrelid and a.attnum = u.num order by u.ord) = array['id', 'org_id']
+            ) as keyed
+       from pg_class c
+       join pg_namespace n on n.oid = c.relnamespace
+       join pg_attribute p on p.attrelid = c.oid and p.attname = 'project_id' and not p.attisdropped
+      where c.relkind in ('r', 'p') and ${USER_SCHEMAS}
+      order by 1`,
   );
 
   const views = await session.query<{ name: string; kind: string }>(
@@ -187,6 +212,23 @@ export async function checkTenancy(
     }
   }
 
+  for (const k of projectKeys) {
+    if (k.keyed || k.name in PROJECT_KEY_EXEMPT || k.name in exempt) continue;
+    add(
+      k.name,
+      "has a project_id that does not reference projects (id, org_id) with its org_id, so a row could name another organization's project",
+      `alter table ${k.name} add constraint ${k.name.split(".").pop()}_project_org_fkey foreign key (project_id, org_id) references projects (id, org_id);`,
+    );
+  }
+  for (const name of Object.keys(PROJECT_KEY_EXEMPT)) {
+    if (!projectKeys.some((k) => k.name === name)) {
+      add(
+        name,
+        "is listed in PROJECT_KEY_EXEMPT but has no project_id",
+        "Remove the stale exemption from packages/postgres/src/tenancy.ts.",
+      );
+    }
+  }
   for (const name of Object.keys(exempt)) {
     if (!tables.some((t) => t.name === name)) {
       add(
