@@ -58,6 +58,8 @@ import {
   combinationOf,
   CONTENT_POLICY_ID,
   DEFAULT_WEEKLY_CAP,
+  compositeDefaultRefs,
+  factComposites,
   factRefs,
   factReferenceFindings,
   isoDay,
@@ -463,6 +465,19 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       else nodes.delete(id);
     }
     const facts = buildFacts([...nodes.values()], isoDay(now()));
+    // The version's composites, with this change's: a fact key can reach fact@1 through a composite's props.
+    const components = new Map((await storage.listNodes(projectId, base, ["component"])).map((n) => [n.id, n]));
+    for (const id of named) {
+      const n = after.get(id);
+      if (n?.type === "component") components.set(id, { id, type: n.type, data: n.data });
+      else components.delete(id);
+    }
+    const composites = factComposites(components.values());
+    /** The reference pages use for a composite node, e.g. "marketing.hero@1". */
+    const refOf = (n: GraphNode | undefined) => {
+      const d = n?.type === "component" ? (n.data as { name?: unknown; version?: unknown }) : undefined;
+      return d && typeof d.name === "string" ? `${d.name}@${String(d.version)}` : undefined;
+    };
     const errors: Finding[] = facts.findings.filter(
       (f) => f.nodeId !== undefined && (touchedFacts.includes(f.nodeId) || (policyTouched && f.nodeId === CONTENT_POLICY_ID)),
     );
@@ -471,8 +486,10 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const n = after.get(id) as GraphNode;
       const data = n.data as Record<string, unknown>;
       const slots = data[TREE_FIELD] as Parameters<typeof factRefs>[0];
-      errors.push(...factReferenceFindings(id, slots, facts), ...regulatedFindings(id, data, facts.policy));
-      if (n.type === "page") errors.push(...thinFindings(id, data, facts));
+      const ref = refOf(n);
+      const own = ref ? compositeDefaultRefs(ref, composites) : [];
+      errors.push(...factReferenceFindings(id, slots, facts, composites, own), ...regulatedFindings(id, data, facts.policy));
+      if (n.type === "page") errors.push(...thinFindings(id, data, facts, composites));
     }
     // A fact that changes (retired, deleted, re-keyed, expired) re-checks the pages that show it.
     const keys = new Set<string>();
@@ -481,15 +498,32 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         const key = (n?.data as { key?: unknown } | undefined)?.key;
         if (typeof key === "string") keys.add(key);
       }
+    // A composite that changes re-checks the pages and composites that use it.
+    const changedRefs = new Set<string>();
+    for (const id of named) for (const n of [before.get(id), after.get(id)]) if (refOf(n)) changedRefs.add(refOf(n) as string);
+    // A composite that nests a changed one changes with it, so pages using the outer one are re-checked too.
+    for (let grew = changedRefs.size > 0; grew;) {
+      grew = false;
+      for (const n of components.values()) {
+        const r = refOf(n);
+        const tree = (n.data as Record<string, unknown>)[TREE_FIELD] as Parameters<typeof treeRefs>[0];
+        if (r && !changedRefs.has(r) && [...treeRefs(tree)].some((x) => changedRefs.has(x))) {
+          changedRefs.add(r);
+          grew = true;
+        }
+      }
+    }
+    const usesChanged = (slots: Parameters<typeof factRefs>[0]) =>
+      changedRefs.size > 0 && [...treeRefs(slots as Parameters<typeof treeRefs>[0])].some((r) => changedRefs.has(r));
     const warnings: Finding[] = [];
-    if (keys.size || policyTouched) {
+    if (keys.size || policyTouched || changedRefs.size) {
       for (const pg of await storage.listNodes(projectId, base, ["page", "component"])) {
         if (named.includes(pg.id)) continue;
         const data = pg.data as Record<string, unknown>;
         const slots = data[TREE_FIELD] as Parameters<typeof factRefs>[0];
-        if (keys.size && factRefs(slots).some((r) => keys.has(r.key))) {
-          errors.push(...factReferenceFindings(pg.id, slots, facts));
-          if (pg.type === "page") errors.push(...thinFindings(pg.id, data, facts));
+        if ((keys.size && factRefs(slots, composites).some((r) => keys.has(r.key))) || usesChanged(slots)) {
+          errors.push(...factReferenceFindings(pg.id, slots, facts, composites));
+          if (pg.type === "page") errors.push(...thinFindings(pg.id, data, facts, composites));
         }
         if (policyTouched && warnings.length < 20)
           for (const f of regulatedFindings(pg.id, data, facts.policy))

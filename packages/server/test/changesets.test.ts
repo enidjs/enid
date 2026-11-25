@@ -917,6 +917,125 @@ await test("trees inside composites are checked too: facts and testimonials plac
   assert.match(bound.findings[0]?.message ?? "", /names its testimonial directly/);
 });
 
+await test("a fact key passed to a composite is checked like one placed directly: on pages, in defaults, and when the fact or composite changes", async () => {
+  const w = await world();
+  const fact = (key: string, status = "approved") => ({
+    op: "createNode" as const,
+    nodeId: `fact:${key}`,
+    type: "fact" as const,
+    data: {
+      key,
+      statement: `Statement ${key}.`,
+      status,
+      ...(status === "approved"
+        ? { source: { url: "https://example.com/source", retrievedAt: "2026-11-01" }, reviewer: "Dana, compliance", reviewBy: "2099-01-01" }
+        : {}),
+    },
+  });
+  const stat = (props: Record<string, unknown>, bind = true): Operation => ({
+    op: "createNode",
+    nodeId: "component:stat",
+    type: "component",
+    data: {
+      name: "site.stat",
+      version: 1,
+      props,
+      slots: {
+        root: [
+          bind
+            ? { id: "f", component: "fact@1", props: { fact: { $prop: "key" } } }
+            : { id: "t", component: "core.box@1", props: { label: { $prop: "key" } } },
+        ],
+      },
+    } as JsonObject,
+  });
+  const place = (id: string, key?: string): Operation => ({
+    op: "addInstance",
+    nodeId: "home",
+    parentId: null,
+    slot: "main",
+    index: 0,
+    instance: { id, component: "site.stat@1", props: key === undefined ? {} : { key } },
+  });
+  const codes = (r: { findings: { code: string; nodeId?: string; instanceId?: string }[] }) =>
+    r.findings.map((x) => [x.code, x.nodeId, x.instanceId]);
+  const keyProp = { key: { type: "text", max: 100 } };
+  const base = await propose(w, w.owner, [fact("a"), fact("d", "draft"), stat(keyProp)]);
+  assert.equal(base.status, "approved", JSON.stringify(base.findings));
+  await w.svc.publish(P, base.id, "production");
+
+  // On a page: a draft or unknown key through the composite is refused; an approved one publishes.
+  const draft = await propose(w, w.owner, [place("s1", "d")]);
+  assert.deepEqual([draft.status, codes(draft)], ["invalid", [["fact.unapproved", "home", "s1"]]]);
+  const unknown = await propose(w, w.owner, [place("s1", "nope")]);
+  assert.deepEqual([unknown.status, codes(unknown)], ["invalid", [["fact.unknown", "home", "s1"]]]);
+  const shown = await propose(w, w.owner, [place("s1", "a")]);
+  assert.equal(shown.status, "approved");
+  await w.svc.publish(P, shown.id, "production");
+
+  // Retiring the fact re-checks the page that reaches it through the composite.
+  const retire = await propose(w, w.owner, [{ op: "setField", nodeId: "fact:a", path: ["status"], value: "retired" }]);
+  assert.deepEqual([retire.status, codes(retire)], ["invalid", [["fact.unapproved", "home", "s1"]]], "the page is named");
+
+  // A default bound to fact@1 is checked on the composite, and on a page that leaves the prop out.
+  const defaulted = { ...stat({ key: { type: "text", max: 100, default: "d" } }), nodeId: "component:stat2" } as Operation & {
+    data: JsonObject;
+  };
+  defaulted.data = { ...defaulted.data, name: "site.stat2" };
+  const withDefault = await propose(w, w.owner, [defaulted]);
+  assert.equal(withDefault.status, "invalid");
+  assert.deepEqual(
+    withDefault.findings.map((x) => [x.code, x.nodeId]),
+    [["fact.unapproved", "component:stat2"]],
+  );
+  assert.match(withDefault.findings[0]?.message ?? "", /^The default of prop "key" shows fact "d", which is draft\./);
+});
+
+await test("a composite that starts passing a prop to fact@1 re-checks the pages that give it a value", async () => {
+  const w = await world();
+  const stat = (): Operation => ({
+    op: "createNode",
+    nodeId: "component:stat",
+    type: "component",
+    data: {
+      name: "site.stat",
+      version: 1,
+      props: { key: { type: "text", max: 100 } },
+      slots: { root: [{ id: "t", component: "core.box@1", props: { label: { $prop: "key" } } }] },
+    } as JsonObject,
+  });
+  const first = await propose(w, w.owner, [
+    stat(),
+    {
+      op: "addInstance",
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 0,
+      instance: { id: "s1", component: "site.stat@1", props: { key: "plain text" } },
+    },
+  ]);
+  assert.equal(first.status, "approved", JSON.stringify(first.findings));
+  await w.svc.publish(P, first.id, "production");
+  // The composite's tree changes with the instance operations, as any tree does.
+  const rebound = await propose(w, w.owner, [
+    {
+      op: "addInstance",
+      nodeId: "component:stat",
+      parentId: null,
+      slot: "root",
+      index: 0,
+      instance: { id: "f", component: "fact@1", props: { fact: { $prop: "key" } } },
+    },
+    { op: "removeInstance", nodeId: "component:stat", instanceId: "t" },
+  ]);
+  assert.equal(rebound.status, "invalid");
+  assert.ok(
+    rebound.findings.some((x) => x.code === "fact.unknown" && x.nodeId === "home" && x.instanceId === "s1"),
+    `the page using the composite is named: ${JSON.stringify(rebound.findings)}`,
+  );
+});
+
 await test("embeds (M3-14): validation refuses a provider the site does not allow, on pages and through composites", async () => {
   const w = await world();
   const video = (id: string, provider: unknown): Operation => ({

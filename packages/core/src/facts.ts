@@ -25,6 +25,8 @@
  */
 import { z } from "zod";
 import { PlainText } from "./components";
+import { COMPOSITE_ROOT, isBinding, MAX_COMPOSITE_DEPTH } from "./composites";
+import { TREE_FIELD } from "./graph";
 import type { Finding, Id, NodeType } from "./contracts";
 
 /** The component that shows a fact on a page: { "fact": "<fact key>" }. */
@@ -181,26 +183,101 @@ function walk(slots: Slots, visit: (inst: RawInstance) => void) {
   for (const list of Object.values(slots ?? {})) if (Array.isArray(list)) go(list);
 }
 
-/** Every fact a tree places, with the instance that places it. */
-export function factRefs(slots: Slots): { instanceId: string; key: string }[] {
-  const out: { instanceId: string; key: string }[] = [];
-  walk(slots, (inst) => {
-    if (inst.component === FACT_COMPONENT && typeof inst.props?.fact === "string") out.push({ instanceId: inst.id, key: inst.props.fact });
+/** A composite as the fact checks read it: its tree, and its props' defaults. */
+export interface FactComposite {
+  tree: readonly unknown[];
+  defaults: Readonly<Record<string, unknown>>;
+}
+/** The version's composites, by the reference pages use ("marketing.hero@1"). */
+export type FactComposites = ReadonlyMap<string, FactComposite>;
+
+/** The composites among these nodes. A component node that is not a valid composite is left out: its own check reports it. */
+export function factComposites(nodes: Iterable<{ type: string; data: unknown }>): Map<string, FactComposite> {
+  const out = new Map<string, FactComposite>();
+  for (const n of nodes) {
+    if (n.type !== "component" || !n.data || typeof n.data !== "object") continue;
+    const d = n.data as { name?: unknown; version?: unknown; props?: unknown; [TREE_FIELD]?: { [COMPOSITE_ROOT]?: unknown } };
+    const tree = d[TREE_FIELD]?.[COMPOSITE_ROOT];
+    if (typeof d.name !== "string" || !Number.isInteger(d.version) || !Array.isArray(tree)) continue;
+    const defaults: Record<string, unknown> = {};
+    for (const [prop, spec] of Object.entries(d.props && typeof d.props === "object" ? d.props : {}))
+      if (spec && typeof spec === "object" && "default" in spec) defaults[prop] = (spec as { default: unknown }).default;
+    out.set(`${d.name}@${String(d.version)}`, { tree, defaults });
+  }
+  return out;
+}
+
+/**
+ * The props of a composite that reach fact@1's fact prop, through its tree and the composites it
+ * nests (to MAX_COMPOSITE_DEPTH; a cycle reaches nothing more).
+ */
+function factProps(ref: string, composites: FactComposites, depth = 0, seen = new Set<string>()): Set<string> {
+  const out = new Set<string>();
+  const c = composites.get(ref);
+  if (!c || depth >= MAX_COMPOSITE_DEPTH || seen.has(ref)) return out;
+  const inner = new Set(seen).add(ref);
+  walk({ [COMPOSITE_ROOT]: c.tree } as Slots, (inst) => {
+    if (inst.component === FACT_COMPONENT && isBinding(inst.props?.fact)) out.add(inst.props.fact.$prop);
+    else if (inst.component && composites.has(inst.component))
+      for (const p of factProps(inst.component, composites, depth + 1, inner)) {
+        const v = inst.props?.[p];
+        if (isBinding(v)) out.add(v.$prop);
+      }
   });
   return out;
 }
 
+/** A fact a tree places: by the instance that places it, or (in a composite) by a prop's default. */
+export interface FactRef {
+  instanceId?: string;
+  /** The composite prop whose default names the fact. */
+  prop?: string;
+  key: string;
+}
+
+/**
+ * Every fact a tree places, with the instance that places it. With the version's composites, a
+ * composite instance places the facts its props reach (its own value, or the prop's default).
+ */
+export function factRefs(slots: Slots, composites?: FactComposites): FactRef[] {
+  const out: FactRef[] = [];
+  walk(slots, (inst) => {
+    if (inst.component === FACT_COMPONENT && typeof inst.props?.fact === "string") out.push({ instanceId: inst.id, key: inst.props.fact });
+    else if (composites && inst.component && composites.has(inst.component)) {
+      const defaults = composites.get(inst.component)?.defaults ?? {};
+      for (const p of factProps(inst.component, composites)) {
+        const v = inst.props && Object.hasOwn(inst.props, p) ? inst.props[p] : defaults[p];
+        if (typeof v === "string") out.push({ instanceId: inst.id, key: v });
+      }
+    }
+  });
+  return out;
+}
+
+/** The facts a composite's own prop defaults name, through bindings in its tree. */
+export function compositeDefaultRefs(ref: string, composites: FactComposites): FactRef[] {
+  const defaults = composites.get(ref)?.defaults ?? {};
+  return [...factProps(ref, composites)].flatMap((prop) => (typeof defaults[prop] === "string" ? [{ prop, key: defaults[prop] }] : []));
+}
+
 /** fact@1 must name a fact that is approved and not past its review-by date. */
-export function factReferenceFindings(nodeId: Id, slots: Slots, facts: FactSet): Finding[] {
+export function factReferenceFindings(
+  nodeId: Id,
+  slots: Slots,
+  facts: FactSet,
+  composites?: FactComposites,
+  extra: FactRef[] = [],
+): Finding[] {
   const out: Finding[] = [];
-  for (const r of factRefs(slots)) {
+  for (const r of [...factRefs(slots, composites), ...extra]) {
+    const where = r.instanceId !== undefined ? `Instance "${r.instanceId}"` : `The default of prop "${r.prop ?? ""}"`;
     const f = facts.byKey.get(r.key);
     if (!f)
       out.push(
         finding(
           nodeId,
           "fact.unknown",
-          `Instance "${r.instanceId}" shows fact "${r.key}", which this version does not have. Add the fact, or use an existing key.`,
+          `${where} shows fact "${r.key}", which this version does not have. Add the fact, or use an existing key.`,
           r.instanceId,
         ),
       );
@@ -209,7 +286,7 @@ export function factReferenceFindings(nodeId: Id, slots: Slots, facts: FactSet):
         finding(
           nodeId,
           "fact.unapproved",
-          `Instance "${r.instanceId}" shows fact "${r.key}", which is ${f.data.status}. A person must approve it (status "approved", with source, reviewer, and reviewBy) before a page shows it.`,
+          `${where} shows fact "${r.key}", which is ${f.data.status}. A person must approve it (status "approved", with source, reviewer, and reviewBy) before a page shows it.`,
           r.instanceId,
         ),
       );
@@ -218,7 +295,7 @@ export function factReferenceFindings(nodeId: Id, slots: Slots, facts: FactSet):
         finding(
           nodeId,
           "fact.stale",
-          `Instance "${r.instanceId}" shows fact "${r.key}", whose review-by date ${f.data.reviewBy} has passed. Review it against its source and set a new reviewBy.`,
+          `${where} shows fact "${r.key}", whose review-by date ${f.data.reviewBy} has passed. Review it against its source and set a new reviewBy.`,
           r.instanceId,
         ),
       );
@@ -322,11 +399,11 @@ const sameScope = (a: Scope, b: Scope) => {
 };
 
 /** The approved, current facts a page shows that are scoped to exactly its combination. */
-export function specificFacts(data: Record<string, unknown>, facts: FactSet): string[] {
+export function specificFacts(data: Record<string, unknown>, facts: FactSet, composites?: FactComposites): string[] {
   const combo = combinationOf(data);
   if (!combo) return [];
   const keys = new Set<string>();
-  for (const r of factRefs(data.slots as Slots)) {
+  for (const r of factRefs(data.slots as Slots, composites)) {
     const f = facts.byKey.get(r.key);
     if (f?.current && f.data.scope && sameScope(f.data.scope, combo)) keys.add(r.key);
   }
@@ -337,7 +414,7 @@ export function specificFacts(data: Record<string, unknown>, facts: FactSet): st
  * A combination page is indexed only when it shows enough approved facts specific to it; a thin
  * one must be noindex. A combination that is not valid is a finding too.
  */
-export function thinFindings(nodeId: Id, data: Record<string, unknown>, facts: FactSet): Finding[] {
+export function thinFindings(nodeId: Id, data: Record<string, unknown>, facts: FactSet, composites?: FactComposites): Finding[] {
   if (data.combination === undefined) return [];
   const parsed = Scope.safeParse(data.combination);
   if (!parsed.success)
@@ -350,7 +427,7 @@ export function thinFindings(nodeId: Id, data: Record<string, unknown>, facts: F
     ];
   if (data.noindex === true) return [];
   const min = facts.policy.programmatic?.minFacts ?? DEFAULT_MIN_FACTS;
-  const n = specificFacts(data, facts).length;
+  const n = specificFacts(data, facts, composites).length;
   if (n >= min) return [];
   return [
     finding(

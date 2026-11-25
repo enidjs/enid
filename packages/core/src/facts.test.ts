@@ -7,6 +7,8 @@ import assert from "node:assert/strict";
 import {
   buildFacts,
   combinationOf,
+  compositeDefaultRefs,
+  factComposites,
   CONTENT_POLICY_ID,
   factReferenceFindings,
   factRefs,
@@ -203,6 +205,64 @@ test("the content policy is checked; an invalid one is a finding and applies not
   );
   assert.deepEqual(s.policy, {});
   assert.deepEqual(set(node("policy:other", "policy", { anything: true })).findings, [], "other policy nodes are not the content policy");
+});
+
+test("a fact key passed through a composite's props is a reference, nested composites and defaults included", () => {
+  const s = set(node("fact:a", "fact", approved("a")), node("fact:d", "fact", { key: "d", statement: "Draft.", status: "draft" }));
+  const comp = (name: string, props: Record<string, unknown>, root: unknown[]) => ({
+    type: "component",
+    data: { name, version: 1, props, slots: { root } },
+  });
+  const composites = factComposites([
+    // stat binds its key prop to fact@1, with a default; card nests stat and binds its own prop to stat's.
+    comp("x.stat", { key: { type: "text", default: "d" }, label: { type: "text" } }, [
+      { id: "f", component: "fact@1", props: { fact: { $prop: "key" } } },
+      text("l", "Label"),
+    ]),
+    comp("x.card", { factKey: { type: "text" } }, [{ id: "inner", component: "x.stat@1", props: { key: { $prop: "factKey" } } }]),
+    // A cycle reaches nothing more, and does not loop.
+    comp("x.loop", { k: { type: "text" } }, [{ id: "self", component: "x.loop@1", props: { k: { $prop: "k" } } }]),
+    { type: "page", data: { title: "not a composite" } },
+  ]);
+  assert.deepEqual([...composites.keys()], ["x.stat@1", "x.card@1", "x.loop@1"]);
+  const slots = {
+    main: [
+      { id: "s-ok", component: "x.stat@1", props: { key: "a" } },
+      { id: "s-unknown", component: "x.stat@1", props: { key: "nope" } },
+      { id: "s-default", component: "x.stat@1", props: {} },
+      { id: "c-draft", component: "x.card@1", props: { factKey: "d" } },
+      { id: "loop", component: "x.loop@1", props: { k: "a" } },
+    ],
+  };
+  assert.equal(factRefs(slots).length, 0, "without the composites, nothing is resolved (as before)");
+  assert.deepEqual(factRefs(slots, composites), [
+    { instanceId: "s-ok", key: "a" },
+    { instanceId: "s-unknown", key: "nope" },
+    { instanceId: "s-default", key: "d" },
+    { instanceId: "c-draft", key: "d" },
+  ]);
+  assert.deepEqual(
+    factReferenceFindings("home", slots, s, composites).map((f) => [f.instanceId, f.code]),
+    [
+      ["s-unknown", "fact.unknown"],
+      ["s-default", "fact.unapproved"],
+      ["c-draft", "fact.unapproved"],
+    ],
+  );
+  // The composite's own default, checked on the component node.
+  assert.deepEqual(compositeDefaultRefs("x.stat@1", composites), [{ prop: "key", key: "d" }]);
+  const own = factReferenceFindings("component:x.stat", { root: [] }, s, composites, compositeDefaultRefs("x.stat@1", composites));
+  assert.equal(own[0]?.code, "fact.unapproved");
+  assert.match(own[0]?.message ?? "", /^The default of prop "key" shows fact "d", which is draft\./);
+  // Facts placed through a composite count toward a combination page's minimum.
+  const tx = set(...["1", "2", "3"].map((n) => node(`fact:tx.${n}`, "fact", approved(`tx.${n}`, { scope: { state: "texas" } }))));
+  const page = {
+    combination: { state: "texas" },
+    slots: { main: ["1", "2", "3"].map((n) => ({ id: `s${n}`, component: "x.stat@1", props: { key: `tx.${n}` } })) },
+  };
+  assert.deepEqual(specificFacts(page, tx, composites), ["tx.1", "tx.2", "tx.3"]);
+  assert.deepEqual(thinFindings("p", page, tx, composites), []);
+  assert.equal(thinFindings("p", page, tx).length, 1, "without the composites the page looks thin, as before");
 });
 
 console.log(`\n${passed} tests passed`);

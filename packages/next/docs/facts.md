@@ -32,6 +32,8 @@ A change to a fact is classed as data. An agent can propose one but never publis
 
 `fact@1` shows the statement as text, as a paragraph or, with `"as": "span"`, within a line. A page may show only approved facts: a change that shows a draft, retired, missing, or stale fact is refused, and so is retiring or deleting a fact that a page shows. Should a page show a fact that is not approved anyway, nothing is rendered in its place.
 
+**Through a composite.** A composite component can pass one of its props to `fact@1` (`"fact": { "$prop": "key" }`). The key a page gives that prop, or the prop's default when the page leaves it out, is checked as if the page placed `fact@1` itself, nested composites included. A composite whose default names a fact that is not approved is refused. So is a change to a composite that would make a page show a missing or unapproved fact. Facts shown through a composite count toward a combination page's minimum.
+
 ## The content policy
 
 The node `policy:content` lists the site's regulated terms and the limits for combination pages:
