@@ -269,6 +269,13 @@ export interface ActionContext {
   idempotencyKey: string;
   /** True once this run has read untrusted content. */
   tainted: boolean;
+  /**
+   * Proposes a change set as this run's caller (the principal, never the action or the system).
+   * It is validated, classified, authorized by decide() for that caller, and audited, exactly as
+   * one sent to the operator API. It never publishes: publishing is a separate decision. Present
+   * when the host gives the action runner its change-set service (createEnidApp does).
+   */
+  propose?: (change: { intent: string; ops: Operation[] }) => Promise<{ id: Id; status: ChangeSetStatus; findings: Finding[] }>;
 }
 
 export interface ActionDef<I, O> {

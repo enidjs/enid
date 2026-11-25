@@ -45,4 +45,19 @@ On the operator MCP endpoint every action is a tool named `action.<id>`, e.g. `a
 
 ## Changing the site from an action
 
-Inside `run`, use `ctx.principal` (not `ctx.actor`) when calling the change-set services, so an operator token's scopes still apply to what the action does.
+An action changes the site by proposing a change set with `ctx.propose`. It never writes the graph, and it never publishes:
+
+```ts
+run: async ({ input, ctx }) => {
+  const proposed = await ctx.propose!({
+    intent: "Show the new hours",
+    ops: [{ op: "setProp", nodeId: "contact", instanceId: "hours", prop: "text", value: input.hours }],
+  });
+  return { changeSet: proposed.id, status: proposed.status }; // then: enid publish <id>
+};
+```
+
+- The change set is proposed as the action's caller (`ctx.principal`), through the same service as `POST /_enid/api/change-sets`. It is validated, classified, and authorized for that caller, with their grants, their token's scopes, and their taint, then audited under their name. Calling the action needs the action's `requires`; the change needs the write capability of what it touches, as if the caller had proposed it.
+- A caller who may not make the change gets `403` from the action. A change that is not valid gets `400` with what to fix. Otherwise `propose` returns `{id, status, findings}`: `approved`, `awaiting_approval`, or `invalid`, as for any proposal.
+- Publishing is a separate decision: `enid publish <id>`, the publish route, or MCP. A run that read untrusted content is tainted, so its caller cannot publish what it proposed.
+- `ctx.propose` is there when the host gives the action runner its change-set service. `createEnidApp` always does.

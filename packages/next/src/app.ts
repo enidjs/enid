@@ -684,6 +684,19 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const tokens = tokenService({ tokens: storage, policy, control: storage, audience: resource, audit });
   // Only when this app runs on the token-only owner sign-in: never next to a host's own sign-in.
   const owner = ownerOnly ? ownerSignIn({ secret: ownerSecret, tokens, audit }) : null;
+  // The operator API's change sets, and actions' ctx.propose: one service, after the setup.
+  const apiChangeSets = changeSetService({
+    storage: readyStorage,
+    changeSets: readyStorage,
+    control: readyStorage,
+    policy,
+    registry,
+    history: readyStorage,
+    redirectHosts,
+    embeds: sitePolicy.embeds ?? [],
+    blobs,
+    records: { getRecord: (project, id) => records.getRecord(project, id) },
+  });
   const site = createEnidSite({
     projectId,
     executor: { tick },
@@ -701,18 +714,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     freeze: freezeService({ control: storage, policy, audit }),
     tokens,
     ...(owner ? { owner } : {}),
-    changeSets: changeSetService({
-      storage: readyStorage,
-      changeSets: readyStorage,
-      control: readyStorage,
-      policy,
-      registry,
-      history: readyStorage,
-      redirectHosts,
-      embeds: sitePolicy.embeds ?? [],
-      blobs,
-      records: { getRecord: (project, id) => records.getRecord(project, id) },
-    }),
+    changeSets: apiChangeSets,
     uploads: uploadService({ blobs, policy, control: readyStorage, audit, budgets, ledger, prices }),
     blobs,
     testimonials: records,
@@ -725,7 +727,17 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     reports: reportService({ reporter, store: reportStore, policy }),
     ...(options.frontDoor === false ? {} : { frontDoor: door }),
     actions: {
-      runner: actionRunner({ projectId, actions, policy, control: storage, idempotency: memoryIdempotencyStore(), audit, metrics }),
+      // Actions propose through the API's change-set service, as their caller (ctx.propose).
+      runner: actionRunner({
+        projectId,
+        actions,
+        policy,
+        control: storage,
+        idempotency: memoryIdempotencyStore(),
+        audit,
+        metrics,
+        changeSets: apiChangeSets,
+      }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
     },
   });

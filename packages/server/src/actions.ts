@@ -28,6 +28,7 @@ import {
   type PolicyContextProvider,
   type ProjectControl,
 } from "@enidjs/core";
+import { ChangeSetError, PolicyDeniedError, type ProposeResult } from "./changesets";
 import { frozenAware } from "./policy";
 
 export class ActionError extends Error {
@@ -93,6 +94,8 @@ export interface ActionRunnerDeps {
   now?: () => Date;
   /** Per-action telemetry (M3-11). A failure to record never fails the call. */
   metrics?: ActionMetricsStore;
+  /** The change-set service, for ctx.propose. Without it, actions cannot propose changes. */
+  changeSets?: { propose(input: unknown, by: ActorRef): Promise<ProposeResult> };
 }
 
 const ACTION_ID = /^[a-z0-9][a-z0-9.-]*$/;
@@ -194,15 +197,33 @@ export function actionRunner(deps: ActionRunnerDeps) {
     const started = Date.now();
     const record = (ok: boolean) =>
       deps.metrics?.recordActionCall(deps.projectId, actionId, now(), { ms: Date.now() - started, ok }).catch(() => undefined);
+    const principal: ActorRef = actor.token ? { type: actor.type, id: actor.id, token: actor.token } : { type: actor.type, id: actor.id };
+    const changeSets = deps.changeSets;
     try {
       const output = await action.run({
         input: parsed.data,
         ctx: {
           actor: ctx?.actor ?? { type: actor.type, id: actor.id },
-          principal: actor.token ? { type: actor.type, id: actor.id, token: actor.token } : { type: actor.type, id: actor.id },
+          principal,
           projectId: deps.projectId,
           idempotencyKey,
           tainted: ctx?.tainted ?? false,
+          // As the caller, through the same service as the API: decide() rules on that caller's grants and taint.
+          ...(changeSets
+            ? {
+                propose: async (change: { intent: string; ops: unknown[] }) => {
+                  try {
+                    const r = await changeSets.propose({ projectId: deps.projectId, intent: change.intent, ops: change.ops }, principal);
+                    return { id: r.id, status: r.status, findings: r.findings };
+                  } catch (e) {
+                    // The caller's problem, said as the API says it: refused (403) or not a valid change (400).
+                    if (e instanceof PolicyDeniedError) throw new ActionError(403, e.message);
+                    if (e instanceof ChangeSetError) throw new ActionError(400, e.message);
+                    throw e;
+                  }
+                },
+              }
+            : {}),
         },
       });
       const checked = action.output ? action.output.safeParse(output) : { success: true as const, data: output };

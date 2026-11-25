@@ -88,7 +88,16 @@ The token works with the CLI, the operator API, and MCP. The secret is sent only
 
 ## Showing a testimonial
 
-A testimonial's words stay in its record. To show one, cite the record from a `testimonial` node and place `testimonial@1` on a page, in one change set. Publishing checks that the record exists and that the person who gave it consented to publication. See [Forms](forms.md).
+A testimonial's words stay in its record. To show one, cite the record from a `testimonial` node and place `testimonial@1` on a page, in one change set. The starter's action `marketing.testimonial.cite` (`actions/testimonials.ts`) proposes exactly that, as you:
+
+```bash
+curl -X POST http://localhost:3000/_enid/api/actions/marketing.testimonial.cite \
+  -H "Authorization: Bearer $ENID_TOKEN" -H "Idempotency-Key: $(uuidgen)" -H "content-type: application/json" \
+  -d '{"input": {"record": "<record id>", "page": "home", "parent": "reviews", "slot": "items"}}'
+npx enid publish <change set id>
+```
+
+Find the record's id with `GET /_enid/api/records?collection=testimonials`. The template's home page has no testimonials section: add one, or name another page and slot. Publishing checks that the record still exists and that the person who gave it consented to publication. See [Forms](forms.md) and [Actions](actions.md).
 
 ## The reference site
 

@@ -56,6 +56,7 @@ try {
       ".env.example",
       ".gitattributes",
       "Dockerfile",
+      "actions/testimonials.ts",
       "compose.yaml",
       "docker/entrypoint.sh",
       "enid/seed.ts",
@@ -86,9 +87,13 @@ try {
     assert.equal(pkg.scripts.setup, "enid-postgres setup");
   });
 
-  await test("the hero image is the reference site's", () => {
-    const reference = fileURLToPath(new URL("../../../apps/example-marketing/public/hero.svg", import.meta.url));
-    assert.equal(read(site, "public/hero.svg"), readFileSync(reference, "utf8"));
+  await test("the hero image and the cite action are the reference site's", () => {
+    for (const file of ["public/hero.svg", "actions/testimonials.ts"]) {
+      const reference = fileURLToPath(new URL(`../../../apps/example-marketing/${file}`, import.meta.url));
+      assert.equal(read(site, file), readFileSync(reference, "utf8"), file);
+    }
+    // enid init generates the conventions, so the app registers the action.
+    assert.match(read(site, "enid.gen.ts"), /file: "actions\/testimonials\.ts"/);
   });
 
   await test("compose: PostgreSQL 17 with a volume and a healthcheck; setup, then the app; the tick every minute", () => {

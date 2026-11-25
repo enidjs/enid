@@ -144,26 +144,24 @@ try {
   const given = await (await get("/_enid/api/records?collection=testimonials", auth)).json();
   const record = given.records[0];
   assert.equal(record?.consent?.publish, true, `the consent to publish is stamped on the record: ${JSON.stringify(given)}`);
-  const send = (path, body) =>
-    fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...auth }, body: JSON.stringify(body) });
-  const proposed = await (
-    await send("/_enid/api/change-sets", {
-      intent: "Show Maria's testimonial",
-      ops: [
-        { op: "createNode", nodeId: `testimonial:${record.id}`, type: "testimonial", data: { record: record.id, status: "approved" } },
-        {
-          op: "addInstance",
-          nodeId: "home",
-          parentId: "reviews",
-          slot: "items",
-          index: 0,
-          instance: { id: "t-maria", component: "testimonial@1", props: { testimonial: `testimonial:${record.id}` } },
-        },
-      ],
-    })
-  ).json();
+  const send = (path, body, headers = {}) =>
+    fetch(base + path, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...auth, ...headers },
+      body: JSON.stringify(body),
+    });
+  // The starter's action proposes the citation as the owner; publishing it is the owner's next step.
+  const cited = await send(
+    "/_enid/api/actions/marketing.testimonial.cite",
+    { input: { record: record.id, instance: "t-maria" } },
+    { "idempotency-key": `cite-${record.id}` },
+  );
+  assert.equal(cited.status, 200, await cited.clone().text());
+  const { output: proposed } = await cited.json();
   assert.equal(proposed.status, "approved", JSON.stringify(proposed));
-  const published = await (await send(`/_enid/api/change-sets/${proposed.id}/publish`, {})).json();
+  const made = await (await get(`/_enid/api/change-sets/${proposed.changeSet}`, auth)).json();
+  assert.equal(made.actor?.id, "owner", `proposed as the caller, not the action: ${JSON.stringify(made.actor)}`);
+  const published = await (await send(`/_enid/api/change-sets/${proposed.changeSet}/publish`, {})).json();
   assert.equal(published.status, "published", JSON.stringify(published));
   const after = await (await get("/")).text();
   assert.match(
