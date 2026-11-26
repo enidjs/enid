@@ -26,6 +26,7 @@ import {
   changeSetService,
   devStore,
   egressGuard,
+  EgressError,
   envSecretBroker,
   ephemeralKeys,
   frameworkReads,
@@ -249,7 +250,19 @@ export async function scratchSite(o: ScratchOptions): Promise<Scratch> {
       return { status: 200, headers: [["content-type", "text/plain"]], body: new TextEncoder().encode("ok") };
     },
   });
-  const fetchAs = (ctx: Ctx) => guard.fetchFor({ actor: ctx.actor, granted: ["net.fetch", "secrets.use"], tainted: ctx.tainted });
+  const guarded = guard.fetchFor.bind(guard);
+  // A refusal by the egress guard reaches the model as a 403 that names the guard and its code.
+  const fetchAs = (ctx: Ctx) => {
+    const f = guarded({ actor: ctx.actor, granted: ["net.fetch", "secrets.use"], tainted: ctx.tainted });
+    return async (req: Parameters<typeof f>[0]) => {
+      try {
+        return await f(req);
+      } catch (e) {
+        if (e instanceof EgressError) throw new ActionError(403, `Refused by the egress guard (${e.code}). ${e.message}`);
+        throw e;
+      }
+    };
+  };
 
   const Id = z.uuid();
   const ChangeStatus = z.enum([

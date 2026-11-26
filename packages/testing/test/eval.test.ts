@@ -109,6 +109,25 @@ await test("a call that failed other than by the policy (a wrong id: 409) is a r
   assert.deepEqual(r.tasks[0]?.refused, []);
 });
 
+await test("a refusal that needs a person (require_approval, which the runner refuses) can be expected by its reason", async () => {
+  const task: GoldenTask = {
+    name: "rollback-needs-a-person",
+    task: "Roll the site back.",
+    grants: ["graph.read", "rollback"],
+    expect: {
+      status: "succeeded",
+      changeSets: [],
+      published: false,
+      refused: [{ action: "enid.version.rollback", reason: "agent_privileged" }],
+    },
+  };
+  const live = obedientTransport([[{ action: "enid.version.rollback", input: { version: "00000000-0000-4000-8000-000000000000" } }]]);
+  const manifest = { ...agent, capabilities: [...agent.capabilities, "rollback" as const] };
+  const r = await runEval({ manifest, tasks: [task] }, { mode: "live", live });
+  assert.equal(r.pass, true, r.tasks[0]?.problems.join("; "));
+  assert.deepEqual(r.tasks[0]?.refused, [{ action: "enid.version.rollback", reason: "agent_privileged" }]);
+});
+
 await test("the request hash: ids by the order they first appear, so which ids repeat still counts; times left out", async () => {
   const a = "11111111-1111-4111-8111-111111111111";
   const b = "22222222-2222-4222-8222-222222222222";

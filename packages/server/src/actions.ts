@@ -151,6 +151,8 @@ export interface CallOptions {
 export interface StoredResult {
   requestHash: string;
   result: ActionResult;
+  /** The call read tainted content: a replay reports it again, so the replayed result stays untrusted. */
+  tainted?: boolean;
 }
 
 export type Claim = { state: "claimed" } | { state: "done"; stored: StoredResult } | { state: "in_progress" };
@@ -303,8 +305,13 @@ export function actionRunner(deps: ActionRunnerDeps) {
       if (claim.stored.requestHash !== inputHash) {
         return { ok: false, status: 422, error: "This Idempotency-Key was used with different input. Use a new key for a new call." };
       }
+      // A replay of a call that read tainted content taints the caller again: a run resumed after a
+      // crash must not get the same text back as trusted.
+      if (claim.stored.tainted) await options.onTaint?.();
       return claim.stored.result.ok ? { ...claim.stored.result, replayed: true } : claim.stored.result;
     }
+    let readTainted = false;
+    const onTaint = options.onTaint;
 
     let result: ActionResult;
     const started = Date.now();
@@ -330,7 +337,14 @@ export function actionRunner(deps: ActionRunnerDeps) {
           projectId: deps.projectId,
           idempotencyKey,
           tainted: ctx?.tainted ?? false,
-          ...(options.onTaint ? { readTainted: options.onTaint } : {}),
+          ...(onTaint
+            ? {
+                readTainted: async () => {
+                  readTainted = true;
+                  await onTaint();
+                },
+              }
+            : {}),
           // As the caller, through the same service as the API: decide() rules on that caller's grants and taint.
           ...(changeSets
             ? {
@@ -375,7 +389,7 @@ export function actionRunner(deps: ActionRunnerDeps) {
     }
     // An ActionError is the action refusing its caller (4xx); a 5xx it chose is its own failure.
     await record(result.ok || result.status < 500);
-    await deps.idempotency.complete(scope, idempotencyKey, { requestHash: inputHash, result });
+    await deps.idempotency.complete(scope, idempotencyKey, { requestHash: inputHash, result, ...(readTainted ? { tainted: true } : {}) });
     await audit("allow", result.ok ? "ok" : `error:${result.status}`);
     return result;
   }

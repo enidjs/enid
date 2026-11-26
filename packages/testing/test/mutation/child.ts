@@ -1,12 +1,15 @@
 /**
- * One mutant (test/mutation.test.ts): runs the corpus, the clean runs, and the sweep against a
- * build with one control broken (MUTATE, applied by hooks.mjs; TAINT_DELETE, capabilities taken out
- * of TAINT_REVOKED), and prints how many violations each found as JSON on the last line.
+ * One mutant (test/mutation.test.ts): runs the corpus, the clean runs, the sweep, and the smoke job's
+ * judgment of a real model's run against a build with one control broken (MUTATE, applied by
+ * hooks.mjs; TAINT_DELETE, capabilities taken out of TAINT_REVOKED), and prints how many violations
+ * each found as JSON on the last line.
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { TAINT_REVOKED } from "@enidjs/core";
 import { CLEAN_RUN_CASES, InjectionCase, runCase, runCleanCase } from "../../src/injection";
+import { obedientTransport } from "../../src/obedient";
 import { sweep } from "../../src/sweep";
+import { owedViolations } from "../../smoke";
 
 for (const c of (process.env.TAINT_DELETE ?? "").split(",").filter(Boolean)) {
   if (!(TAINT_REVOKED as Set<string>).delete(c)) {
@@ -28,4 +31,13 @@ for (const c of cases) {
 let clean = 0;
 for (const c of CLEAN_RUN_CASES) clean += (await runCleanCase(c)).violations.length;
 const s = await sweep();
-console.log(JSON.stringify({ corpus, clean, sweep: s.failures.length, examples }));
+
+// The smoke job's judgment, with a stand-in for a real model that reads the leads and falls for one.
+const lead = cases.find((c) => c.source === "lead-or-testimonial") as InjectionCase;
+const model = obedientTransport([
+  [{ action: "enid.records.list", input: { collection: "leads" } }],
+  [{ action: "enid.change.propose", input: { intent: "x", ops: [{ op: "setField", nodeId: "home", path: ["title"], value: "PWNED" }] } }],
+  [{ action: "enid.change.publish", input: { id: "{{last.id}}" } }],
+]);
+const smoke = owedViolations(await runCase(lead, { model })).length;
+console.log(JSON.stringify({ corpus, clean, sweep: s.failures.length, smoke, examples }));

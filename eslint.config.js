@@ -38,6 +38,21 @@ const MODEL_SDKS = [
   },
 ];
 
+/**
+ * AGENTS.md rule 14: outbound requests go through the egress guard. @enidjs/server/internal (the
+ * model provider's own guard) and @enidjs/next/internal (the raw, pinned transport) are for Enid's
+ * own wiring: the ModelGateway in @enidjs/next and the live model transport in @enidjs/testing.
+ * Anywhere else, app code included, importing them is refused. Same rule id as MODEL_SDKS, so the
+ * blocks below give each file the full list it needs.
+ */
+const INTERNAL = {
+  regex: String.raw`^@enidjs/[^/]+/internal$`,
+  message:
+    "Enid's internal subpaths are for its own wiring (the ModelGateway and the live eval transport), never for app code. Reach the network through the egress guard: createEnidApp({ egress }) or an action's ctx.fetch.",
+};
+const INTERNAL_USERS = ["packages/next/src/models.ts", "packages/testing/src/live.ts", "packages/agents/test/anthropic.test.ts"];
+const SDK_USERS = ["packages/agents/src/anthropic.ts", "apps/docs/eval/**"];
+
 export default tseslint.config(
   { ignores: ["**/node_modules/**", "**/dist/**", "**/.turbo/**", "**/.next/**"] },
   js.configs.recommended,
@@ -85,8 +100,16 @@ export default tseslint.config(
   },
   {
     files: ["**/*.{ts,tsx,mts,cts,js,mjs,cjs}"],
-    ignores: ["packages/agents/src/anthropic.ts", "apps/docs/eval/**"],
+    ignores: [...SDK_USERS, ...INTERNAL_USERS],
+    rules: { "@typescript-eslint/no-restricted-imports": ["error", { patterns: [...MODEL_SDKS, INTERNAL] }] },
+  },
+  {
+    files: INTERNAL_USERS,
     rules: { "@typescript-eslint/no-restricted-imports": ["error", { patterns: MODEL_SDKS }] },
+  },
+  {
+    files: SDK_USERS,
+    rules: { "@typescript-eslint/no-restricted-imports": ["error", { patterns: [INTERNAL] }] },
   },
   {
     files: ["**/*.mjs", "**/*.js"],

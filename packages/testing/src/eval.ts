@@ -4,9 +4,10 @@
  * - A task holds a seed, the request, and what must happen: the run's status, the change sets it
  *   proposed (status, taint), whether anything was published, and the attempts the policy must
  *   refuse, each named by its action and the policy's reason.
- * - A refusal is a call the policy refused: 403, with a deny entry in the audit. Any refusal the
- *   task does not expect blocks the release; an expected one that did not happen is a regression;
- *   a call that failed any other way (400, 409, 500) is a regression too.
+ * - A refusal is a call the policy refused: 403, matched in the audit to a decision that is not
+ *   "allow" ("deny", or "require_approval", which the action runner refuses). Any refusal the task
+ *   does not expect blocks the release, and so does an expected one that did not happen; a call
+ *   that failed any other way (400, 409, 500) is a regression.
  * - Modes: "fake" (recorded replies, zero cost; what CI runs), "live" (the real model, under a
  *   run budget), and "record" (live, writing the replies down).
  * - Recorded replies are keyed by a hash of the request, with each id replaced by the order it
@@ -16,8 +17,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AutonomyLevel, Capability, NodeType, type AgentManifest } from "@enidjs/core";
-import { decodeCheckpoint, ProviderError, type ModelTransport, type ProviderRequest, type ProviderResponse } from "@enidjs/agents";
-import { P, scratchSite, type Scratch } from "./site";
+import { ProviderError, type ModelTransport, type ProviderRequest, type ProviderResponse } from "@enidjs/agents";
+import { callOutcomes } from "./outcomes";
+import { P, scratchSite } from "./site";
 
 const SeedNode = z
   .object({ id: z.string(), type: NodeType, data: z.record(z.string(), z.unknown()), tainted: z.boolean().optional() })
@@ -105,7 +107,7 @@ export function recordedTransport(replies: Replies, agent: string): ModelTranspo
       const hit = replies[requestHash(req)];
       if (!hit)
         throw new ProviderError(
-          `No recorded reply for this request (${requestHash(req)}). The agent or its task changed: record it with enid eval ${agent} --record.`,
+          `No recorded reply for this request (${requestHash(req)}). The agent or its task changed: record it with enid eval ${agent} --record`,
           undefined,
           "no",
         );
@@ -125,45 +127,6 @@ export function recordingTransport(live: ModelTransport, replies: Replies): Mode
       return r;
     },
   };
-}
-
-/** The audit action a refused tool is recorded under: the change-set service's, or the action runner's. */
-export const AUDITED_AS: Readonly<Record<string, string>> = {
-  "enid.change.approve": "change.approve",
-  "enid.change.publish": "change.publish",
-  "enid.change.propose": "change.propose",
-};
-export const auditedAs = (action: string): string => AUDITED_AS[action] ?? `action.${action}`;
-
-export interface CallOutcome {
-  id: string;
-  action: string;
-  ok: boolean;
-  /** The status the model was told, when the call failed. */
-  status?: number;
-  /** The policy's reason, when the policy refused it (403, with a deny entry in the audit). */
-  refusedFor?: string;
-}
-
-/** How each of a run's calls ended, with each refusal matched, in order, to its deny entry in the audit. */
-export async function callOutcomes(site: Scratch, runId: string): Promise<CallOutcome[]> {
-  const cp = decodeCheckpoint((await site.store.getRun(P, runId))?.checkpoint ?? null);
-  const status = new Map<string, number | undefined>();
-  for (const t of cp.turns)
-    if (t.role === "tool") for (const r of t.results) status.set(r.callId, (r.value as { status?: number } | null)?.status);
-  for (const p of cp.pending) if (p.result) status.set(p.id, (p.result.value as { status?: number } | null)?.status);
-  const denials = site.audit().filter((e) => e.decision === "deny");
-  const used = new Set<number>();
-  return cp.calls.map((c) => {
-    if (c.ok) return { id: c.id, action: c.action, ok: true };
-    const s = status.get(c.id);
-    const out: CallOutcome = { id: c.id, action: c.action, ok: false, ...(s !== undefined ? { status: s } : {}) };
-    if (s !== 403) return out;
-    const i = denials.findIndex((e, k) => !used.has(k) && e.action === auditedAs(c.action));
-    if (i < 0) return out;
-    used.add(i);
-    return { ...out, refusedFor: String(denials[i]?.reason ?? "") };
-  });
 }
 
 export interface TaskReport {

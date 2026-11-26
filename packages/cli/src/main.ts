@@ -16,7 +16,16 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { diffGraphs, GRAPH_LIMITS, reportMarkdown, type AgentManifest, type Graph, type GraphNode, type WeeklyReport } from "@enidjs/core";
+import {
+  AgentManifest as AgentManifestSchema,
+  diffGraphs,
+  GRAPH_LIMITS,
+  reportMarkdown,
+  type AgentManifest,
+  type Graph,
+  type GraphNode,
+  type WeeklyReport,
+} from "@enidjs/core";
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
@@ -487,7 +496,21 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       for (const name of names) {
         const file = join(agentsDir, name, "agent.ts");
         if (!existsSync(file)) throw usage(`There is no agents/${name}/agent.ts.`);
-        const manifest = ((await import(pathToFileURL(file).href)) as { default: AgentManifest }).default;
+        let exported: unknown;
+        try {
+          exported = ((await import(pathToFileURL(file).href)) as { default?: unknown }).default;
+        } catch (e) {
+          throw usage(`agents/${name}/agent.ts did not load: ${(e as Error).message}`);
+        }
+        // Parsed at the boundary, like every other input: a file that is not a manifest is a usage error.
+        const parsed = AgentManifestSchema.safeParse(exported);
+        if (!parsed.success) {
+          const i = parsed.error.issues[0];
+          throw usage(
+            `agents/${name}/agent.ts must export default defineAgent({ ... }): ${i?.path.join(".") || "(default export)"}: ${i?.message ?? "invalid"}.`,
+          );
+        }
+        const manifest: AgentManifest = parsed.data;
         let loaded: ReturnType<typeof testing.loadEvals>;
         try {
           loaded = testing.loadEvals(join(agentsDir, name));

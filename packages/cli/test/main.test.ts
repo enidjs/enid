@@ -249,6 +249,14 @@ await test("enid eval: an agent's golden tasks on a scratch site; 0 when all pas
     assert.equal(broken.code, 2, broken.err);
     assert.match(broken.err, /zz-broken\.json: expect\.refused: .*Fix the task/);
     await rm(extra);
+    // An agent.ts whose default export is not a manifest.
+    // (A new folder: Node keeps the module it imported first for a path.)
+    await cp(join(app, "agents", "sample", "evals"), join(app, "agents", "odd", "evals"), { recursive: true });
+    await writeFile(join(app, "agents", "odd", "agent.ts"), "export const notDefault = 1;\n");
+    const notManifest = await run(["eval", "odd"], fetchFn, {}, app);
+    assert.equal(notManifest.code, 2, notManifest.err);
+    assert.match(notManifest.err, /agents\/odd\/agent\.ts must export default defineAgent/);
+    await rm(join(app, "agents", "odd"), { recursive: true });
     // A regression: a task that now expects a change set to be approved.
     const file = join(app, "agents", "sample", "evals", "edit-proposed.json");
     const task = JSON.parse(await readFile(file, "utf8")) as { expect: { changeSets: { status: string }[] } };

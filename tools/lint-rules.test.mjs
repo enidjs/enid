@@ -86,4 +86,23 @@ await refuses("packages/core/src/probe.ts", `import pg from "pg";\nexport const 
 await refuses("packages/server/src/probe.ts", `import pg from "pg";\nexport const x = pg;`, DRIVER);
 ok("M4-1 a provider SDK is imported only by the Anthropic adapter and the docs eval; the other rules still fire");
 
+/* ---------- M4 / AGENTS.md rule 14: internal subpaths stay out of app code ---------- */
+for (const mod of ["@enidjs/next/internal", "@enidjs/server/internal"]) {
+  const code = `import * as x from "${mod}";\nexport const y = x;`;
+  for (const filePath of [
+    "apps/example-marketing/app/probe.ts",
+    "packages/server/src/probe.ts",
+    "packages/agents/src/anthropic.ts",
+    "packages/cli/test/probe.test.ts",
+  ])
+    assert.match((await sdk(filePath, code)).join(" "), /internal subpaths are for its own wiring/, `${filePath}: ${mod}`);
+  for (const filePath of ["packages/next/src/models.ts", "packages/testing/src/live.ts"])
+    assert.deepEqual(await sdk(filePath, code), [], filePath);
+}
+// The exempt files still may not import a model SDK, and everyone else still may not either.
+assert.match((await sdk("packages/testing/src/live.ts", SDK)).join(" "), /ModelGateway/);
+assert.match((await sdk("apps/example-marketing/app/probe.ts", SDK)).join(" "), /ModelGateway/);
+assert.deepEqual(await sdk("packages/server/src/probe.ts", `import { x } from "@enidjs/server";\nexport const y = x;`), []);
+ok("rule 14: only Enid's own wiring imports an internal subpath; the model-SDK rule still holds everywhere");
+
 console.log(`\n${passed} checks passed`);

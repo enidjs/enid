@@ -349,4 +349,42 @@ await test("the framework's reads: records and visit questions are untrusted by 
   assert.equal((out as { node: { data: { title: string } } }).node.data.title, "From a lead");
 });
 
+await test("a replayed call that read tainted content reports the taint again; a clean one does not", async () => {
+  // A run resumed after a crash calls again under the same key: the stored result must stay untrusted.
+  let reads = 0;
+  const tainting = defineAction({
+    id: "site.faq",
+    description: "Read a page a tainted run wrote",
+    input: z.object({ clean: z.boolean() }),
+    output: z.object({ title: z.string() }).strict(),
+    requires: "graph.read",
+    trusted: true,
+    run: async ({ input, ctx }) => {
+      reads++;
+      if (!input.clean) await ctx.readTainted?.();
+      return { title: "From a lead" };
+    },
+  });
+  const dir = new Directory();
+  const agent = dir.add({ type: "agent", id: "copy" }, { granted: ["graph.read"], autonomy: "L1" });
+  const runner = actionRunner({
+    projectId: "site",
+    actions: [tainting],
+    policy: dir,
+    control: new MemoryStore(),
+    idempotency: memoryIdempotencyStore(),
+    audit: async () => undefined,
+  });
+  let taints = 0;
+  const onTaint = async () => void taints++;
+  assert.ok((await runner.call("site.faq", { clean: false }, agent, key(40), { onTaint })).ok);
+  assert.equal(taints, 1);
+  const again = await runner.call("site.faq", { clean: false }, agent, key(40), { onTaint });
+  assert.ok(again.ok && again.replayed, "replayed, not run again");
+  assert.deepEqual([reads, taints], [1, 2], "and the replay tainted the caller again");
+  assert.ok((await runner.call("site.faq", { clean: true }, agent, key(41), { onTaint })).ok);
+  assert.ok((await runner.call("site.faq", { clean: true }, agent, key(41), { onTaint })).ok);
+  assert.equal(taints, 2, "a clean read, replayed, taints nothing");
+});
+
 console.log(`\n${passed} tests passed`);
