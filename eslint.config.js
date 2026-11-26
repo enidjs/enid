@@ -47,18 +47,32 @@ const MODEL_SDKS = [
  */
 const INTERNAL_MESSAGE =
   "Enid's internal subpaths are for its own wiring (the ModelGateway and the live eval transport), never for app code. Reach the network through the egress guard: createEnidApp({ egress }) or an action's ctx.fetch.";
-/** The package subpath, or a relative path into either package's internal module. */
-const INTERNAL_SOURCE = String.raw`^@enidjs/[^/]+/internal$|^\.{1,2}/(.*/)?(next|server)/src/internal(\.[cm]?[jt]sx?)?$`;
+/** The package subpath, or any path (relative or absolute) into either package's internal module. */
+const INTERNAL_SOURCE = String.raw`^@enidjs/[^/]+/internal$|(^|/)(next|server)/src/internal(\.[cm]?[jt]sx?)?$`;
 const INTERNAL = { regex: INTERNAL_SOURCE, message: INTERNAL_MESSAGE };
-/** The same sources reached by import() or require(), which the import rules do not see. */
+const asSelector = (re) => re.replace(/\//g, "\\/");
+/**
+ * The same paths where the import rules do not look: given to import() or to any call (require,
+ * an alias of it, createRequire's, module.require, require.call), or written in a template. A
+ * guard rail, not a boundary: a path built from pieces at run time gets past it.
+ */
 const INTERNAL_SYNTAX = [
-  { selector: `ImportExpression[source.value=/${INTERNAL_SOURCE.replace(/\//g, "\\/")}/]`, message: INTERNAL_MESSAGE },
+  { selector: `ImportExpression[source.value=/${asSelector(INTERNAL_SOURCE)}/]`, message: INTERNAL_MESSAGE },
+  { selector: `CallExpression > Literal[value=/${asSelector(INTERNAL_SOURCE)}/]`, message: INTERNAL_MESSAGE },
   {
-    selector: `CallExpression[callee.name="require"][arguments.0.value=/${INTERNAL_SOURCE.replace(/\//g, "\\/")}/]`,
+    selector: `TemplateElement[value.raw=/${asSelector(String.raw`@enidjs/(next|server)/internal|(next|server)/src/internal`)}/]`,
     message: INTERNAL_MESSAGE,
   },
 ];
-const INTERNAL_USERS = ["packages/next/src/models.ts", "packages/testing/src/live.ts", "packages/agents/test/anthropic.test.ts"];
+/** Inside the two packages, their own internal module by a relative path. */
+const INTERNAL_LOCAL = { regex: String.raw`^\.{1,2}/(.*/)?internal(\.[cm]?[jt]sx?)?$`, message: INTERNAL_MESSAGE };
+const INTERNAL_USERS = [
+  "packages/next/src/models.ts",
+  "packages/testing/src/live.ts",
+  "packages/agents/test/anthropic.test.ts",
+  // It writes the paths as probe code, to show the rule refuses them.
+  "tools/lint-rules.test.mjs",
+];
 const SDK_USERS = ["packages/agents/src/anthropic.ts", "apps/docs/eval/**"];
 
 export default tseslint.config(
@@ -113,6 +127,11 @@ export default tseslint.config(
       "@typescript-eslint/no-restricted-imports": ["error", { patterns: [...MODEL_SDKS, INTERNAL] }],
       "no-restricted-syntax": ["error", ...INTERNAL_SYNTAX],
     },
+  },
+  {
+    files: ["packages/next/src/**/*.{ts,tsx}", "packages/server/src/**/*.{ts,tsx}"],
+    ignores: [...INTERNAL_USERS, "packages/next/src/internal.ts", "packages/server/src/internal.ts"],
+    rules: { "@typescript-eslint/no-restricted-imports": ["error", { patterns: [...MODEL_SDKS, INTERNAL, INTERNAL_LOCAL] }] },
   },
   {
     files: INTERNAL_USERS,

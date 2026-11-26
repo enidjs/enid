@@ -17,6 +17,7 @@
  *   2  0002_audit_chain.sql: also covers chain_pos and at; each field is "<byte length>:<text>"
  *      or "-" for null, so text cannot move between fields unnoticed.
  *   3  0017_audit_call_key.sql: also covers call_key, the idempotency key of the call recorded.
+ *      Only a version 3 entry may hold one (a constraint, and the verifier reports any other).
  */
 import { createHash } from "node:crypto";
 import { AuditEvent } from "@enidjs/core";
@@ -279,6 +280,9 @@ export async function verifyAudit(tx: AuditTx, anchors: readonly AuditAnchor[] =
         );
       }
       const recomputed = auditHash(r.prev_hash, r);
+      // Versions 1 and 2 do not hash call_key: one on such an entry was attached afterwards, unseen.
+      if (r.call_key !== null && r.hash_version < 3)
+        report(`has a call_key, but hash version ${r.hash_version} does not cover it: it was attached after the entry was written`);
       if (recomputed === null) report(`has unknown hash_version ${r.hash_version}: update packages/postgres/src/audit.ts`);
       else if (r.hash !== recomputed) report("hash does not match its fields: the entry was changed after it was written");
 

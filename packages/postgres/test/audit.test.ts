@@ -103,7 +103,18 @@ for (const org of [A, B])
       [org, project[org]],
     ),
   );
-assert.deepEqual((await migrate(session, all)).applied.at(-1), "0017_audit_call_key.sql", "and the rest, through 0017");
+assert.deepEqual((await migrate(session, all)).applied.slice(-2), ["0017_audit_call_key.sql", "0018_audit_call_key_validate.sql"]);
+assert.deepEqual(
+  await rowsOf(
+    `select conname, convalidated from pg_constraint where conrelid = 'audit_log'::regclass and conname in ('audit_log_call_key_shape', 'audit_log_call_key_versioned', 'audit_log_hash_version_known') order by conname`,
+  ),
+  [
+    { conname: "audit_log_call_key_shape", convalidated: true },
+    { conname: "audit_log_call_key_versioned", convalidated: true },
+    { conname: "audit_log_hash_version_known", convalidated: true },
+  ],
+  "0018 validated what 0017 added NOT VALID",
+);
 assert.deepEqual(await rowsOf(`select org_id::text as org, chain_pos::int as pos, hash_version::int as v from audit_log order by seq`), [
   { org: A, pos: 1, v: 1 },
   { org: B, pos: 1, v: 1 },
@@ -199,6 +210,23 @@ for (const change of [
 flagged(await tampered(`update audit_log set reason = 'edited' where org_id = '${A}' and chain_pos = 1`), "1", /hash does not match/);
 flagged(await tampered(`update audit_log set reason = 'edited' where org_id = '${A}' and chain_pos = 3`), "3", /hash does not match/);
 ok("A0.5 changing any hashed field is detected, including the time and the call key, in version 1, 2, and 3 entries");
+
+// A key on a version 2 entry, which does not hash it: the database refuses it, and with that
+// constraint dropped (as the table owner could), the verifier still reports it.
+const v2 = await first<{ seq: string; pos: string }>(
+  `select seq::text as seq, chain_pos::text as pos from audit_log where org_id = '${A}' and hash_version = 2`,
+);
+await assert.rejects(
+  tampered(`update audit_log set call_key = 'run:attached-afterwards:call_9' where seq = ${v2.seq}`),
+  /audit_log_call_key_versioned/,
+);
+flagged(
+  await tampered(`alter table audit_log drop constraint audit_log_call_key_versioned;
+    update audit_log set call_key = 'run:attached-afterwards:call_9' where seq = ${v2.seq};`),
+  v2.pos,
+  /has a call_key, but hash version 2 does not cover it/,
+);
+ok("a call key attached to a version 1 or 2 entry is refused by the database, and reported by the verifier");
 
 // Version 1 joined fields with "|", so text could move between neighbouring fields unnoticed.
 const before = await first<AuditRow>(`select ${AUDIT_COLUMNS} from audit_log where seq = ${a3.seq}`);

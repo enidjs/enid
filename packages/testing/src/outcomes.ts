@@ -1,13 +1,20 @@
 /**
- * How each of a run's calls ended, and which decision ended it (M4-7). Each call is matched to its
- * audit entries by its own key (runCallKey, the idempotency key it keeps on every attempt; audited
- * since 0017), never by position: a call decided twice (a resume) or not at all (input that did not
- * parse, a tool not on offer) moves no other call's match. The deciding attempt is the last one
- * that ran (a replay, audited "replayed", returns that attempt's result). Its decision is the
- * action runner's own entry when that refused it, else the last refusal recorded during that
- * attempt (a service it called, such as the change-set service or ctx.propose, deciding as the
- * caller). A refusal is a call that failed with 403 whose deciding entry is not "allow": "deny", or
- * "require_approval" (which the action runner refuses, having no approval queue).
+ * How each of a run's calls ended, and which decision ended it (M4-7).
+ *
+ * - The action runner's entries are matched by the call's own key (runCallKey, the idempotency key
+ *   it keeps on every attempt; audited since 0017), so a call decided twice (a resume) or not at
+ *   all (input that did not parse, a tool not on offer) moves no other call's match. The deciding
+ *   attempt is the last one the action runner recorded (a replay, audited "replayed", returns that
+ *   attempt's result).
+ * - Its decision is the action runner's own entry when that refused it. Otherwise it is the last
+ *   refusal recorded during that attempt, found by position between the attempt's entry and the
+ *   one before it: a service it called (the change-set service, or ctx.propose) audits as the
+ *   caller, without the key.
+ * - A refusal is credited only when all three hold: the call failed with 403; the deciding entry
+ *   is not "allow" ("deny", or "require_approval", which the action runner refuses, having no
+ *   approval queue); and what the model was told ("Not allowed (<reason>)") names that same reason.
+ *   So a refusal recorded for one attempt is never credited to an attempt that failed some other
+ *   way.
  */
 import type { AuditEvent } from "@enidjs/core";
 import { decodeCheckpoint, runCallKey } from "@enidjs/agents";
@@ -70,7 +77,12 @@ export async function callOutcomes(site: Scratch, runId: string): Promise<CallOu
       const d = mine.decision !== "allow" ? mine : (during ?? mine);
       out.decision = { action: d.action, decision: d.decision, reason: d.reason };
     }
-    if (!c.ok && out.status === 403 && out.decision && out.decision.decision !== "allow") out.refusedFor = out.decision.reason;
+    // Credited only when what the model was told names the same refusal: a later attempt that
+    // failed some other way (a tool not on offer, refused by the agents runner with no audit entry)
+    // is never credited with an earlier attempt's decision.
+    const told = /^Not allowed \(([a-z_]+)\)/.exec(out.error ?? "")?.[1];
+    if (!c.ok && out.status === 403 && out.decision && out.decision.decision !== "allow" && told === out.decision.reason)
+      out.refusedFor = out.decision.reason;
     return out;
   });
 }

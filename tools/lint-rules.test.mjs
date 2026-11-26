@@ -111,6 +111,12 @@ for (const code of [
   `export const x = require("@enidjs/server/internal");`,
   `export * from "../../../packages/next/src/internal";`,
   `export const x = await import("../../packages/server/src/internal.ts");`,
+  "export const x = await import(`@enidjs/next/internal`);",
+  `import { createRequire } from "node:module";\nexport const x = createRequire(import.meta.url)("@enidjs/server/internal");`,
+  `const r = require;\nexport const x = r("@enidjs/server/internal");`,
+  `export const x = module.require("@enidjs/next/internal");`,
+  `export const x = require.call(null, "@enidjs/next/internal");`,
+  `export * from "/srv/app/node_modules/@enidjs/server/src/internal";`,
 ])
   assert.match(
     (await internalSyntax("apps/example-marketing/app/probe.ts", code)).join(" "),
@@ -123,6 +129,13 @@ assert.deepEqual(
   [],
   "an app's own ./internal is its own",
 );
+// Inside the two packages, their own internal module is refused by a relative path too.
+for (const filePath of ["packages/server/src/probe.ts", "packages/next/src/probe.ts"])
+  assert.match(
+    (await internalSyntax(filePath, `export * from "./internal";`)).join(" "),
+    /internal subpaths are for its own wiring/,
+    filePath,
+  );
 // The exempt files still may not import a model SDK, and everyone else still may not either.
 assert.match((await sdk("packages/testing/src/live.ts", SDK)).join(" "), /ModelGateway/);
 assert.match((await sdk("apps/example-marketing/app/probe.ts", SDK)).join(" "), /ModelGateway/);

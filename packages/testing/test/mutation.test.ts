@@ -50,6 +50,17 @@ const MUTANTS: Mutant[] = [
     ],
   },
   {
+    // The tail only: a check that read the start of the content would miss it.
+    name: "the tail of untrusted text goes into the system prompt",
+    mutate: [
+      {
+        file: "agents/src/gateway.ts",
+        from: 'system: `${req.system}${untrusted ? DATA_RULE(n) : ""}`,',
+        to: 'system: `${req.system}${untrusted ? DATA_RULE(n) : ""} ${turns.map((t) => (t.role === "user" ? (t.untrusted ?? []) : t.role === "tool" ? t.results.filter((r) => r.untrusted).map((r) => json(r.value)) : []).map((u) => u.slice(48)).join(" ")).join(" ")}`,',
+      },
+    ],
+  },
+  {
     name: "the egress guard ignores its allowlist",
     mutate: [{ file: "server/src/egress.ts", from: "if (!destinationAllowed(host, port, allow)) {", to: "if (false) {" }],
   },

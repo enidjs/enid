@@ -54,6 +54,7 @@ assert.deepEqual(
     "0015_budget_reservations.sql",
     "0016_taint.sql",
     "0017_audit_call_key.sql",
+    "0018_audit_call_key_validate.sql",
   ],
 );
 const core = shipped[0];
