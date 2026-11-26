@@ -12,7 +12,15 @@
  * - Refuses cacheComponents: it turns on Partial Prerendering, which the Next.js docs call
  *   incompatible with a nonce-based Content-Security-Policy (guides/content-security-policy.md).
  */
-const ENID_PACKAGES = ["@enidjs/core", "@enidjs/react", "@enidjs/server", "@enidjs/next", "@enidjs/postgres", "@enidjs/starter-marketing"];
+const ENID_PACKAGES = [
+  "@enidjs/core",
+  "@enidjs/react",
+  "@enidjs/server",
+  "@enidjs/agents",
+  "@enidjs/next",
+  "@enidjs/postgres",
+  "@enidjs/starter-marketing",
+];
 
 /** The front door's public addresses (M3-13). A page path is at most 120 characters; .md is added. */
 const FRONT_DOOR = [

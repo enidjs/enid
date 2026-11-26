@@ -495,6 +495,42 @@ export class DevStore
     return { ok: true };
   }
 
+  /** Open reservations: what each took, from which budget rows (as migration 0015 keeps them). */
+  readonly reservations = new Map<
+    string,
+    { projectId: Id; rows: (BudgetPeriodState & { projectId: Id })[]; reservedUsd: number; settledUsd: number | null }
+  >();
+
+  async reserve(project: Id, scopes: readonly string[], amountUsd: number): Promise<SpendResult & { reservation?: string }> {
+    if (!(Number.isFinite(amountUsd) && amountUsd >= 0))
+      throw new Error(`reserve: amount must be a non-negative number, got ${amountUsd}.`);
+    const charged: (BudgetPeriodState & { projectId: Id })[] = [];
+    for (const scope of new Set(scopes)) {
+      const rows = this.openPeriods(project, scope);
+      if (rows.length === 0 && scope === "project") return { ok: false, scope, reason: "no_budget" };
+      const full = rows.find((r) => r.spentUsd + amountUsd > r.limitUsd + 1e-9);
+      if (full) return { ok: false, scope, reason: "exhausted" };
+      charged.push(...rows);
+    }
+    for (const r of charged) r.spentUsd = Math.round((r.spentUsd + amountUsd) * 1e6) / 1e6;
+    const reservation = uuid();
+    this.reservations.set(reservation, { projectId: project, rows: charged, reservedUsd: amountUsd, settledUsd: null });
+    this.changed();
+    return { ok: true, reservation };
+  }
+
+  async settle(project: Id, reservation: string, actualUsd: number): Promise<number> {
+    if (!(Number.isFinite(actualUsd) && actualUsd >= 0)) throw new Error(`settle: amount must be a non-negative number, got ${actualUsd}.`);
+    const r = this.reservations.get(reservation);
+    if (!r || r.projectId !== project || r.settledUsd !== null || actualUsd > r.reservedUsd + 1e-9)
+      throw new Error(`settle: reservation ${reservation} does not exist, is settled already, or reserved less than ${actualUsd}.`);
+    const refund = Math.round((r.reservedUsd - actualUsd) * 1e6) / 1e6;
+    for (const row of r.rows) row.spentUsd = Math.max(0, Math.round((row.spentUsd - refund) * 1e6) / 1e6);
+    r.settledUsd = actualUsd;
+    this.changed();
+    return refund;
+  }
+
   async budgetLimits(project: Id): Promise<BudgetLimit[]> {
     return [...this.limits.values()]
       .filter((l) => l.projectId === project)

@@ -416,16 +416,88 @@ export interface SecretBroker {
   use<T>(ref: string, fn: (value: string) => Promise<T>): Promise<T>;
 }
 
+/* The ModelGateway (M4-1; SPEC §10): the only path to a model. ------------------------------- */
+
+/** The most output tokens one call may ask for (thinking included). */
+export const MAX_OUTPUT_TOKENS = 16_000;
+
+/**
+ * One turn of a model conversation. The developer's request is a user turn; the provider's reply
+ * comes back as an assistant turn, kept verbatim (thinking blocks included); tool results are a
+ * tool turn. Untrusted text (lead messages, imported pages, peer messages, model output read back)
+ * never goes in system or text: it goes in untrusted, or is a tool result marked untrusted, and the
+ * gateway puts it in a delimited data slot.
+ */
+export const ModelTurn = z.discriminatedUnion("role", [
+  z
+    .object({
+      role: z.literal("user"),
+      text: z.string().min(1).max(200_000),
+      untrusted: z.array(z.string().max(200_000)).max(50).optional(),
+    })
+    .strict(),
+  z.object({ role: z.literal("assistant"), raw: z.unknown() }).strict(),
+  z
+    .object({
+      role: z.literal("tool"),
+      results: z
+        .array(z.object({ callId: z.string().min(1).max(128), value: z.unknown(), untrusted: z.boolean() }).strict())
+        .min(1)
+        .max(50),
+    })
+    .strict(),
+]);
+export type ModelTurn = z.infer<typeof ModelTurn>;
+
+/** A tool the model may ask for: an action, by id, with its input as JSON Schema. */
+export const ToolSpec = z
+  .object({ action: Id, description: z.string().min(1).max(2000), inputSchema: z.record(z.string(), z.unknown()) })
+  .strict();
+export type ToolSpec = z.infer<typeof ToolSpec>;
+
+/** A tool call the model asked for, by action id. Its input is parsed with the action's own schema before it runs. */
+export interface ModelToolCall {
+  id: string;
+  action: Id;
+  input: unknown;
+}
+
+export interface ModelResult {
+  model: string;
+  text: string;
+  toolCalls: ModelToolCall[];
+  stop: "end" | "tool_use" | "max_tokens" | "refusal";
+  usage: { tokensIn: number; tokensOut: number; costUsd: number };
+  /** The provider's content blocks, to send back unchanged as the next assistant turn. */
+  raw: unknown;
+}
+
+/** What a model call is charged to: the run's meter. It reserves the worst case, then settles. */
+export interface ModelBudget {
+  reserve(usd: number): Promise<{ readonly id: string; readonly usd: number }>;
+  settle(reservation: { readonly id: string; readonly usd: number }, actualUsd: number): Promise<void>;
+  chargeModel(call: { model: string; tokensIn: number; tokensOut: number; usd: number }): Promise<void>;
+}
+
+/** The run a call belongs to. A call with untrusted content taints it, for the rest of the run. */
+export interface ModelRun {
+  readonly runId: string;
+  readonly budget: ModelBudget;
+  taint(): void;
+}
+
+export interface ModelRequest {
+  tier: 3 | 4;
+  /** The developer's instructions. Never graph text, records, peers' or agents' messages, or model output. */
+  system: string;
+  turns: readonly ModelTurn[];
+  tools?: readonly ToolSpec[];
+  maxOutputTokens: number;
+  run: ModelRun;
+}
+
 export interface ModelGateway {
-  complete(req: {
-    tier: 3 | 4;
-    system: string;
-    /** Untrusted content goes here, delimited, never in system. */
-    untrusted?: string[];
-    input: string;
-    maxOutputTokens: number;
-    budgetScope: string;
-  }): Promise<{ text: string; tokensIn: number; tokensOut: number; costUsd: number }>;
+  complete(req: ModelRequest): Promise<ModelResult>;
 }
 
 export interface Executor {

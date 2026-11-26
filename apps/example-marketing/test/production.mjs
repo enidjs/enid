@@ -38,6 +38,8 @@ export async function startProduction({ buildResource } = {}) {
     // A key a site still reads older records with: a secret too, so the T-10 scan has it set.
     ENID_RECORDS_OLD_KEYS: randomBytes(32).toString("base64"),
     ENID_TICK_SECRET: randomBytes(32).toString("base64url"),
+    // The model provider key (M4-1): set, so the gateway is built and the T-10 scan looks for it.
+    ENID_ANTHROPIC_API_KEY: `sk-ant-e2e-${randomBytes(24).toString("base64url")}`,
     ENID_RESOURCE: base,
   };
   let server;

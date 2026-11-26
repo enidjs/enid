@@ -8,6 +8,7 @@
  * Run: tsx test/idle-day.test.ts
  */
 import assert from "node:assert/strict";
+import { fakeTransport, textReply } from "@enidjs/agents";
 import { devStore } from "@enidjs/server";
 import { STARTER_EMBEDS, starterGraph } from "@enidjs/starter-marketing";
 import { createEnidApp } from "../src/app";
@@ -16,6 +17,8 @@ const MONDAY = Date.parse("2026-11-23T00:00:00Z"); // a Monday, so the weekly re
 let now = MONDAY;
 const store = await devStore();
 let hostRuns = 0;
+// A spy in place of the provider (M4-1): any model call during the day would be recorded here.
+const models = fakeTransport(() => textReply("unexpected"));
 const delivered: string[] = [];
 const app = createEnidApp({
   projectId: "idle",
@@ -26,6 +29,7 @@ const app = createEnidApp({
   embeds: STARTER_EMBEDS,
   schedules: { "site.hourly": { cron: "0 * * * *", run: async () => void hostRuns++ } },
   deliveries: { notify: { collections: ["leads"], deliver: async (d) => void delivered.push(d.jobId) } },
+  modelTransport: models,
 });
 await app.ready;
 
@@ -70,6 +74,7 @@ assert.deepEqual(
   [],
   "no model tokens, routine or idle",
 );
+assert.equal(models.requests.length, 0, "the model gateway was never called");
 assert.ok(costs.length > 0, "the routine runs are metered (compute time), so the ledger is not empty by accident");
 console.log(
   `ok  A3.3: a simulated day of routine and idle runs (${runs.length} task runs, ${costs.length} ledger entries) spends zero model tokens`,

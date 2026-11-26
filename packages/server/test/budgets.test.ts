@@ -124,6 +124,46 @@ await test("budgets are hard: day and month together, all or nothing, and a run'
   assert.deepEqual(await spent(), { "project day": 0.03, "project month": 0.08, "task:report day": 0 });
 });
 
+await test("M4-1: a model call's worst case is reserved first, then settled; concurrent runs cannot overshoot; refunds go to the rows taken", async () => {
+  const w = world();
+  await w.setLimit("project", "day", 1);
+  await w.setLimit("project", "month", 5);
+  const spent = async () => Object.fromEntries((await w.store.budgetPeriods("site")).map((p) => [`${p.scope} ${p.period}`, p.spentUsd]));
+  const a = meter({ projectId: "site", scope: "agent:core.copy", budgets: w.store, ledger: w.store });
+  const b = meter({ projectId: "site", scope: "agent:core.seo", budgets: w.store, ledger: w.store });
+  const ra = await a.reserve(0.6);
+  assert.deepEqual(await spent(), { "project day": 0.6, "project month": 0.6 }, "the worst case is taken before the call");
+  // A second run's call cannot start while the first one's worst case is held: no overshoot.
+  await assert.rejects(b.reserve(0.6), stoppedWith(/cannot cover this call's worst case \(\$0\.6\)/));
+  assert.equal(b.signal.aborted, true, "the refused run is stopped");
+  await a.settle(ra, 0.15);
+  assert.deepEqual(await spent(), { "project day": 0.15, "project month": 0.15 }, "only the actual cost stays");
+  assert.equal(a.costUsd(), 0.15);
+  await a.chargeModel({ model: "claude-haiku-5-5", tokensIn: 1200, tokensOut: 300, usd: 0.15 });
+  const ledger = w.store.costs.filter((c) => c.scope === "agent:core.copy");
+  assert.deepEqual(
+    ledger.map((c) => [c.kind, c.quantity, c.costUsd]),
+    [
+      ["tokens_in", 1200, 0],
+      ["tokens_out", 300, 0.15],
+    ],
+  );
+  // A reservation made before midnight refunds yesterday's row, not today's.
+  const c = meter({ projectId: "site", scope: "agent:core.copy", budgets: w.store, ledger: w.store });
+  const rc = await c.reserve(0.5);
+  w.clock.t += 86_400_000;
+  await c.settle(rc, 0);
+  const today = await spent();
+  assert.equal(today["project day"], 0, "today's new period was never charged, and is not refunded below zero");
+  assert.equal(today["project month"], 0.15, "the month gets its 0.5 back");
+  // The run limit counts the worst case too.
+  const capped = meter({ projectId: "site", scope: "agent:core.copy", budgets: w.store, ledger: w.store, runLimitUsd: 0.1 });
+  await assert.rejects(capped.reserve(0.2), stoppedWith(/past its run limit of \$0\.1/));
+  // Without a store that reserves, no model call runs.
+  const none = meter({ projectId: "site", scope: "agent:x", ledger: w.store });
+  await assert.rejects(none.reserve(0.01), stoppedWith(/cannot reserve, so no model call runs/));
+});
+
 await test("a run limit caps one run; used units are recorded even when they push past a budget, and stop the run", async () => {
   const w = world();
   await w.setLimit("project", "month", 1);

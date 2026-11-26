@@ -47,4 +47,41 @@ await allows("packages/postgres/test/probe.test.ts", `import pg from "pg";\nexpo
 await allows("packages/server/src/probe.ts", `import { connectAsApp } from "@enidjs/postgres";\nexport const x = connectAsApp;`);
 ok("M0-5 the storage module, tests, and @enidjs/postgres users are allowed");
 
+/* ---------- M4-1 / AGENTS.md rule 11: no model call outside the ModelGateway ---------- */
+const sdk = async (filePath, code) => {
+  const [result] = await eslint.lintText(code, { filePath });
+  return result.messages.filter((m) => m.ruleId === "@typescript-eslint/no-restricted-imports").map((m) => m.message);
+};
+const SDK = `import Anthropic from "@anthropic-ai/sdk";\nexport const x = Anthropic;`;
+for (const filePath of [
+  "packages/agents/src/probe.ts",
+  "packages/server/src/probe.ts",
+  "packages/next/src/probe.ts",
+  "packages/core/src/probe.ts",
+  "packages/agents/test/probe.test.ts",
+  "apps/example-marketing/app/probe.ts",
+  "apps/docs/app/probe.ts",
+])
+  assert.match((await sdk(filePath, SDK)).join(" "), /ModelGateway/, filePath);
+assert.match(
+  (await sdk("packages/server/src/probe.ts", `import OpenAI from "openai";\nexport const x = OpenAI;`)).join(" "),
+  /ModelGateway/,
+);
+assert.match((await sdk("packages/server/src/probe.ts", `export { anthropic } from "@ai-sdk/anthropic";`)).join(" "), /ModelGateway/);
+assert.match(
+  (await sdk("packages/server/src/probe.ts", `import { generateText } from "ai";\nexport const x = generateText;`)).join(" "),
+  /ModelGateway/,
+);
+assert.deepEqual(
+  await sdk("packages/server/src/probe.ts", `import { x } from "./ai";\nimport { y } from "../openai/z";\nexport const z = [x, y];`),
+  [],
+);
+assert.deepEqual(await sdk("packages/server/src/probe.ts", `import { x } from "@enidjs/agents";\nexport const z = x;`), []);
+assert.deepEqual(await sdk("packages/agents/src/anthropic.ts", SDK), []);
+assert.deepEqual(await sdk("apps/docs/eval/probe.ts", SDK), []);
+// The model rule adds to the others: a core file still may not import a driver or node:*.
+await refuses("packages/core/src/probe.ts", `import pg from "pg";\nexport const x = pg;`, /no storage driver/);
+await refuses("packages/server/src/probe.ts", `import pg from "pg";\nexport const x = pg;`, DRIVER);
+ok("M4-1 a provider SDK is imported only by the Anthropic adapter and the docs eval; the other rules still fire");
+
 console.log(`\n${passed} checks passed`);

@@ -23,6 +23,21 @@ const NODE_BUILTINS = ["fs", "path", "os", "crypto", "http", "https", "net", "ch
 // Anchored regex: a gitignore-style "postgres" pattern would also match "@enidjs/postgres".
 const DB_DRIVERS = String.raw`^(pg|pg-[^/]+|postgres|kysely|drizzle-orm|mysql2?|better-sqlite3|@vercel/postgres)(/.*)?$|^@(electric-sql|neondatabase|prisma)/`;
 
+/**
+ * AGENTS.md rule 11: no model call outside the ModelGateway. The provider SDK is imported only by
+ * the Anthropic adapter, whose fetch goes through the gateway's own egress guard, and by the docs
+ * eval harness. A separate rule id from no-restricted-imports, so it adds to the lists above
+ * instead of replacing them, and it covers tests too.
+ */
+const MODEL_SDKS = [
+  {
+    // Anchored, like DB_DRIVERS: a gitignore-style "ai" would also refuse "./ai".
+    regex: String.raw`^(@anthropic-ai|@ai-sdk|@mistralai)/|^(openai|ai|ollama|cohere-ai|@google/genai|@google/generative-ai)(/.*)?$`,
+    message:
+      "Model calls go through the ModelGateway (@enidjs/agents), which reserves the budget and keeps untrusted text out of instructions. Only packages/agents/src/anthropic.ts imports a provider SDK.",
+  },
+];
+
 export default tseslint.config(
   { ignores: ["**/node_modules/**", "**/dist/**", "**/.turbo/**", "**/.next/**"] },
   js.configs.recommended,
@@ -67,6 +82,11 @@ export default tseslint.config(
     // Its two `\-` escapes in character classes are harmless; remove them in a reviewed PR.
     files: ["packages/core/src/contracts.ts"],
     rules: { "no-useless-escape": "off" },
+  },
+  {
+    files: ["**/*.{ts,tsx,mts,cts,js,mjs,cjs}"],
+    ignores: ["packages/agents/src/anthropic.ts", "apps/docs/eval/**"],
+    rules: { "@typescript-eslint/no-restricted-imports": ["error", { patterns: MODEL_SDKS }] },
   },
   {
     files: ["**/*.mjs", "**/*.js"],

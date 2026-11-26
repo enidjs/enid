@@ -34,6 +34,7 @@ try {
       "ENID_RECORDS_KEY",
       "ENID_RECORDS_OLD_KEYS",
       "ENID_TICK_SECRET",
+      "ENID_ANTHROPIC_API_KEY",
       "ENID_DATABASE_URL",
       "ENID_DATABASE_ADMIN_URL",
     ];

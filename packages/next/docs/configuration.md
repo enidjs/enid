@@ -67,6 +67,7 @@ export const enid = createEnidApp({
 - Set `ENID_RESOURCE` (or `resource`) to the site's public URL.
 - Set `ENID_RECORDS_KEY` if any form collects personal data (`openssl rand -base64 32`). It is read on the server only. See [Forms](forms.md#encryption).
 - Set `ENID_TICK_SECRET` and run due work on a schedule (see below).
+- To let agents use models, set `ENID_ANTHROPIC_API_KEY`; without it there are none, and nothing else changes. See [Models](models.md).
 - Without a sign-in of your own, set `ENID_OWNER_SECRET` instead of passing `auth`: the site runs with the token-only owner sign-in, and you operate it with `enid owner token`. See [Security](security.md#the-token-only-owner-sign-in).
 
 ## Scheduled work
@@ -135,6 +136,7 @@ export const enid = createEnidApp({
 - **Signatures.** `sign` adds `X-Enid-Signature: t=<unix seconds>,v1=<hex>`, the HMAC-SHA256 of `<t>.<body>` under the secret. The receiver recomputes it with the shared secret, compares in constant time, and rejects old timestamps.
 - **`webhook(url, options)`** is a delivery handler that POSTs `{ id, kind, record }` as JSON, with the job id as `Idempotency-Key`, optionally signed. A 2xx answer delivers the job; anything else is retried.
 - **Circuit breaker.** After 5 failures in a row to one host (a network error, a time out, or a 5xx answer), calls to it are refused for 30 seconds with an error that says until when; then one call is let through, and its result closes the circuit or opens it again. A 4xx answer is not a failure of the host. `enid.circuits()` lists hosts with failures.
+- **Model providers.** `api.anthropic.com` is refused, even when it is allowed: models are called only through the ModelGateway, with its own key and budget. See [Models](models.md).
 - Errors are `EgressError`s with a `code` (`destination_not_allowed`, `address_blocked`, `timeout`, `too_large`, `circuit_open`, `secret`, …) and a message that says what to change.
 
 ## next.config

@@ -5,7 +5,8 @@
  * POST /_enid/api/outbox/<job id>/retry. Every call is decided through decide():
  * - Records: leads.read opens the personal fields; data.read alone shows only the non-personal
  *   ones; neither is refused. Every read that opens personal fields is audited (who, which
- *   collection, how many), never with the values.
+ *   collection, how many), never with the values. An agent (ours or an outside one) never gets
+ *   them, whatever it is granted (M4-1): personal data never reaches a model.
  * - The outbox: leads.read lists jobs (their errors can mention a lead). Retrying a dead job
  *   sends a lead out again, so it needs data.write; it is audited.
  *
@@ -61,6 +62,8 @@ export class RecordsError extends Error {
 }
 
 const STATUSES: readonly JobStatus[] = ["pending", "sent", "failed", "dead"];
+/** Actors whose reads can reach a model: they see records without their personal fields. */
+const MODEL_FACING: ReadonlySet<string> = new Set(["agent", "external-agent"]);
 
 export function recordsService(deps: RecordsServiceDeps) {
   const now = deps.now ?? (() => new Date());
@@ -84,8 +87,8 @@ export function recordsService(deps: RecordsServiceDeps) {
         throw new RecordsError("Pass ?collection=<collection name>: lowercase letters, digits, and _.");
       const limit = limitOf(query.limit, 200);
       const full = await allowed(projectId, by, "leads.read");
-      const open_ = full.decision.decision === "allow";
-      if (!open_) {
+      const open_ = full.decision.decision === "allow" && !MODEL_FACING.has(full.ctx?.actor.type ?? "");
+      if (full.decision.decision !== "allow") {
         const partial = await allowed(projectId, by, "data.read");
         if (partial.decision.decision !== "allow") throw new PolicyDeniedError(full.decision.reason);
       }
@@ -139,8 +142,10 @@ export function recordsService(deps: RecordsServiceDeps) {
       if (query.status !== undefined && !STATUSES.includes(query.status as JobStatus))
         throw new RecordsError(`status must be one of ${STATUSES.join(", ")}.`);
       const limit = limitOf(query.limit, 200);
-      const { decision } = await allowed(projectId, by, "leads.read");
+      const { ctx, decision } = await allowed(projectId, by, "leads.read");
       if (decision.decision !== "allow") throw new PolicyDeniedError(decision.reason);
+      // A job's error can quote a lead, so an agent does not list them (M4-1).
+      if (MODEL_FACING.has(ctx?.actor.type ?? "")) throw new PolicyDeniedError("personal_data_never_reaches_a_model");
       const status = query.status as JobStatus | undefined;
       return { jobs: await deps.outbox.listJobs(projectId, { limit, ...(status ? { status } : {}) }) };
     },

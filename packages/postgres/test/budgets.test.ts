@@ -184,6 +184,71 @@ await db.query(
 );
 ok("task runs move only forward: waiting, approved, running, then one end; the cost only grows; the estimate is fixed");
 
+/* ---------- 0015: reserve, then settle ---------- */
+await asApp(A);
+// A scope of its own, so what earlier cases spent does not matter here.
+await setLimit("agent:reserver", "day", 5);
+await setLimit("agent:reserver", "month", 10);
+for (const [period, start] of [
+  ["day", TODAY],
+  ["month", MONTH],
+] as const)
+  await db.query(
+    `insert into budgets (org_id, project_id, scope, period, period_start, limit_usd) values ($1, $2, 'agent:reserver', $3, ${start}, 0)`,
+    [A, pA, period],
+  );
+const periods = (
+  await db.query(`select id::text as id, period from budgets where project_id = $1 and scope = 'agent:reserver' order by period`, [pA])
+).rows as { id: string; period: string }[];
+assert.equal(periods.length, 2, "the scope's day and month periods are open");
+const spentOf = async () =>
+  Object.fromEntries(
+    (
+      (await db.query(`select period, spent_usd::text as s from budgets where project_id = $1 and scope = 'agent:reserver'`, [pA]))
+        .rows as {
+        period: string;
+        s: string;
+      }[]
+    ).map((r) => [r.period, Number(r.s)]),
+  );
+const reserve = async (usd: number) => {
+  for (const p of periods) assert.equal(await spend(p.id, usd), true);
+  return (
+    await one<{ id: string }>(
+      `insert into budget_reservations (org_id, project_id, budget_ids, reserved_usd) values ($1, $2, $3::uuid[], $4) returning id::text as id`,
+      [A, pA, periods.map((p) => p.id), usd],
+    )
+  ).id;
+};
+const close = (a: Record<string, number>, b: Record<string, number>) =>
+  assert.ok(
+    Object.keys(b).every((k) => Math.abs((a[k] ?? NaN) - (b[k] ?? NaN)) < 1e-6),
+    `${JSON.stringify(a)} vs ${JSON.stringify(b)}`,
+  );
+const before = await spentOf();
+const r1 = await reserve(0.3);
+close(await spentOf(), { day: (before.day ?? 0) + 0.3, month: (before.month ?? 0) + 0.3 });
+assert.equal(Number((await one<{ r: string }>(`select enid.settle($1, 0.1)::text as r`, [r1])).r), 0.2, "the refund is what was not spent");
+close(await spentOf(), { day: (before.day ?? 0) + 0.1, month: (before.month ?? 0) + 0.1 });
+await fails(`select enid.settle($1, 0.1)`, [r1], /is settled already/);
+const r2 = await reserve(0.3);
+await fails(`select enid.settle($1, 0.5)`, [r2], /reserved less than 0.5/);
+await fails(`select enid.settle($1, -1)`, [r2], /non-negative/);
+await fails(`update budget_reservations set reserved_usd = 5 where id = $1`, [r2], /permission denied/);
+await fails(
+  `update budget_reservations set settled_usd = 0.1, settled_at = now(), budget_ids = '{}' where id = $1`,
+  [r2],
+  /permission denied/,
+);
+await fails(`delete from budget_reservations where id = $1`, [r2], /permission denied/);
+await asApp(B);
+await fails(`select enid.settle($1, 0)`, [r2], /does not exist/);
+await asApp(A);
+assert.equal(Number((await one<{ r: string }>(`select enid.settle($1, 0.3)::text as r`, [r2])).r), 0, "spending all of it refunds nothing");
+ok(
+  "0015: a reservation is settled once, for at most what it reserved; the rest goes back to the same periods; another tenant cannot touch it",
+);
+
 await asAdmin();
 console.log(`\n${passed} checks passed`);
 await db.close();

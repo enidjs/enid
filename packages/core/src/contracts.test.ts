@@ -7,7 +7,10 @@ import {
   Actor,
   AgentManifest,
   ChangeSet,
+  MAX_OUTPUT_TOKENS,
+  ModelTurn,
   Operation,
+  ToolSpec,
   classify,
   conflicts,
   decide,
@@ -330,6 +333,24 @@ test("frozen project blocks every write except a system rollback", () => {
     "allow",
   );
   assert.equal(decide({ actor: owner, granted: ["graph.read"], capability: "graph.read", projectFrozen: true }).decision, "allow");
+});
+
+test("ModelGateway (M4-1): turns are strict, and every tool result says whether it is untrusted", () => {
+  assert.equal(ModelTurn.safeParse({ role: "user", text: "Fix the typo on the pricing page." }).success, true);
+  assert.equal(ModelTurn.safeParse({ role: "user", text: "Classify this.", untrusted: ["a lead's message"] }).success, true);
+  assert.equal(ModelTurn.safeParse({ role: "user", text: "x", system: "smuggled" }).success, false, "unknown keys are refused");
+  assert.equal(ModelTurn.safeParse({ role: "system", text: "x" }).success, false, "no system turn: system is the developer's, apart");
+  assert.equal(ModelTurn.safeParse({ role: "tool", results: [{ callId: "c1", value: { ok: true }, untrusted: false }] }).success, true);
+  assert.equal(
+    ModelTurn.safeParse({ role: "tool", results: [{ callId: "c1", value: "text from a record" }] }).success,
+    false,
+    "a tool result must say whether it is untrusted",
+  );
+  assert.equal(ModelTurn.safeParse({ role: "tool", results: [] }).success, false);
+  assert.equal(ModelTurn.safeParse({ role: "assistant", raw: [{ type: "text", text: "ok" }] }).success, true);
+  assert.equal(ToolSpec.safeParse({ action: "leads.refer", description: "Refer a lead", inputSchema: { type: "object" } }).success, true);
+  assert.equal(ToolSpec.safeParse({ action: "leads.refer", description: "x", inputSchema: {}, strict: true }).success, false);
+  assert.equal(MAX_OUTPUT_TOKENS, 16_000);
 });
 
 console.log(`\n${passed} tests passed`);

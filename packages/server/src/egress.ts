@@ -219,6 +219,10 @@ export function secretProblems(declared: Readonly<Record<string, SecretDeclarati
     for (const h of d.hosts) {
       const p = allowlistEntryProblem(h);
       if (p) out.push(`${at}: ${p}`);
+      else if (MODEL_PROVIDER_HOSTS.some((m) => hostListed(m, [h])))
+        out.push(
+          `${at}: "${h}" covers a model provider. Model calls go through the ModelGateway, which has its own key (${own}ANTHROPIC_API_KEY); remove this secret.`,
+        );
       else if (!entryCovered(h, allow)) out.push(`${at}: "${h}" is not on the egress allowlist. Add it to egress.allow as well.`);
     }
   }
@@ -308,6 +312,27 @@ export interface EgressGuardDeps {
   now?: () => Date;
 }
 
+/**
+ * The model provider's hosts (M4-1). Only the ModelGateway reaches them, through its own guard
+ * (providerEgress) with its own key and budget. The app's guard refuses them, so a delivery
+ * handler or a scheduled task cannot call a model around the gateway (AGENTS.md rule 11).
+ */
+export const MODEL_PROVIDER_HOSTS: readonly string[] = Object.freeze(["api.anthropic.com"]);
+
+/** What a guard allows per request, and which hosts it refuses whatever its allowlist says. */
+interface Profile {
+  maxTimeoutMs: number;
+  maxRedirects: number;
+  refuseHosts: readonly string[];
+}
+const APP_PROFILE: Profile = {
+  maxTimeoutMs: EGRESS_LIMITS.timeoutMs.max,
+  maxRedirects: EGRESS_LIMITS.redirects,
+  refuseHosts: MODEL_PROVIDER_HOSTS,
+};
+// A tier-4 call can take minutes; the response is buffered up to the usual 10 MiB; no redirects.
+const MODEL_PROFILE: Profile = { maxTimeoutMs: 600_000, maxRedirects: 0, refuseHosts: [] };
+
 const REQUEST_KEYS = new Set(["url", "method", "headers", "body", "sign", "timeoutMs", "maxBytes", "redirects", "signal"]);
 const METHODS = new Set<string>(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]);
 const TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$/;
@@ -352,7 +377,7 @@ const invalid = (message: string) => new EgressError("invalid_request", message)
 const isInt = (n: unknown, min: number, max: number): n is number => typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;
 const encoder = new TextEncoder();
 
-function parseRequest(req: EgressRequest): Parsed {
+function parseRequest(req: EgressRequest, profile: Profile = APP_PROFILE): Parsed {
   if (!req || typeof req !== "object") throw invalid('Pass a request such as { url: "https://api.example.com/x" }.');
   for (const [k, v] of Object.entries(req))
     if (v !== undefined && !REQUEST_KEYS.has(k))
@@ -413,11 +438,12 @@ function parseRequest(req: EgressRequest): Parsed {
 
   const t = EGRESS_LIMITS.timeoutMs;
   const timeoutMs = req.timeoutMs ?? t.default;
-  if (!isInt(timeoutMs, t.min, t.max)) throw invalid(`timeoutMs is a whole number from ${t.min} to ${t.max}.`);
+  if (!isInt(timeoutMs, t.min, profile.maxTimeoutMs))
+    throw invalid(`timeoutMs is a whole number from ${t.min} to ${profile.maxTimeoutMs}.`);
   const maxBytes = req.maxBytes ?? EGRESS_LIMITS.maxBytes.default;
   if (!isInt(maxBytes, 0, EGRESS_LIMITS.maxBytes.max)) throw invalid(`maxBytes is a whole number up to ${EGRESS_LIMITS.maxBytes.max}.`);
-  const redirects = req.redirects ?? EGRESS_LIMITS.redirects;
-  if (!isInt(redirects, 0, EGRESS_LIMITS.redirects)) throw invalid(`redirects is a whole number from 0 to ${EGRESS_LIMITS.redirects}.`);
+  const redirects = req.redirects ?? Math.min(EGRESS_LIMITS.redirects, profile.maxRedirects);
+  if (!isInt(redirects, 0, profile.maxRedirects)) throw invalid(`redirects is a whole number from 0 to ${profile.maxRedirects}.`);
   return { url: req.url, method, plain, secretHeaders, body, sign, timeoutMs, maxBytes, redirects, signal: req.signal };
 }
 
@@ -459,7 +485,22 @@ async function hmacHex(key: string, message: Uint8Array<ArrayBuffer>): Promise<s
   return Array.from(mac, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** The app's guard: its allowlist, the usual limits, and never a model provider. */
 export function egressGuard(deps: EgressGuardDeps) {
+  return makeGuard(deps, APP_PROFILE);
+}
+
+/**
+ * The ModelGateway's own guard (M4-1): only the model provider's hosts, a timeout of up to 10
+ * minutes, no redirects, and every other check of the app's guard (private ranges, pinned
+ * resolution, secrets only to their declared hosts). Its secrets are the gateway's own, never the
+ * app's. Not for app code: the gateway is the only caller.
+ */
+export function providerEgress(deps: Omit<EgressGuardDeps, "allow">) {
+  return makeGuard({ ...deps, allow: [...MODEL_PROVIDER_HOSTS] }, MODEL_PROFILE);
+}
+
+function makeGuard(deps: EgressGuardDeps, profile: Profile) {
   const problems = egressProblems(deps.allow);
   if (problems.length) throw new Error(problems.join(" "));
   const allow = [...deps.allow];
@@ -507,6 +548,11 @@ export function egressGuard(deps: EgressGuardDeps) {
       throw invalid("The URL has a user name or password. Send credentials in a header with secretHeader(), not in the URL.");
     const host = normalHost(url.hostname);
     const port = url.port === "" ? 443 : Number(url.port);
+    if (profile.refuseHosts.includes(host))
+      throw new EgressError(
+        "destination_not_allowed",
+        `${host} is a model provider. Model calls go through the ModelGateway, which has its own key and budget; app code cannot reach it.`,
+      );
     if (!destinationAllowed(host, port, allow)) {
       if (/^[\d.]+$/.test(host) || host.startsWith("["))
         throw new EgressError(
@@ -625,7 +671,7 @@ export function egressGuard(deps: EgressGuardDeps) {
   }
 
   async function run(caller: EgressCaller, req: EgressRequest, meter: Meter | undefined): Promise<EgressResponse> {
-    const p = parseRequest(req);
+    const p = parseRequest(req, profile);
     const first = target(p.url);
     await authorize(caller, "net.fetch", "net.fetch", first.origin, false);
 

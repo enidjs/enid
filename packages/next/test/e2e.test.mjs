@@ -19,7 +19,13 @@ const base = `http://127.0.0.1:${port}`;
 // Through the package manager's bin shim, the way an app runs `next`.
 const server = spawn("node_modules/.bin/next", ["start", "test/app", "-p", String(port), "-H", "127.0.0.1"], {
   cwd,
-  env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1", ENID_RESOURCE: base },
+  // A provider key is set (M4-1), so every page, form, and ask below runs with the gateway built; nothing here may call it.
+  env: {
+    ...process.env,
+    NEXT_TELEMETRY_DISABLED: "1",
+    ENID_RESOURCE: base,
+    ENID_ANTHROPIC_API_KEY: "sk-ant-e2e-not-a-real-key-0123456789",
+  },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let log = "";

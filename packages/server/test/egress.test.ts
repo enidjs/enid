@@ -11,7 +11,9 @@ import type { AuditEvent } from "@enidjs/core";
 import {
   APP_CALLER,
   EgressError,
+  MODEL_PROVIDER_HOSTS,
   egressGuard,
+  providerEgress,
   envSecretBroker,
   executor,
   outboxWorker,
@@ -628,6 +630,81 @@ await test("scheduled tasks get the same guarded fetch", async () => {
   assert.equal(r.tasks[1]?.error, "Error: token [secret:crm]");
   assert.match(r.tasks[2]?.error ?? "", /EgressError: 169\.254\.169\.254 is an IP address/);
   assert.equal(w.sent.length, 1);
+});
+
+await test("model providers: the app's guard never reaches one; the gateway's guard reaches only them (M4-1)", async () => {
+  assert.deepEqual(MODEL_PROVIDER_HOSTS, ["api.anthropic.com"]);
+  // Even when the owner lists it, exactly or by a wildcard, app code cannot call a model around the gateway.
+  for (const allow of [["api.anthropic.com"], ["*.anthropic.com"]]) {
+    const w = world({ allow });
+    for (const url of ["https://api.anthropic.com/v1/messages", "https://API.Anthropic.COM./v1/messages"])
+      await rejects(w.fetch({ url, method: "POST", body: new Uint8Array(2) }), "destination_not_allowed", /ModelGateway/);
+    assert.equal(w.sent.length, 0);
+    assert.equal(w.lookups.length, 0, "refused before any lookup");
+  }
+  // A secret declared for a provider host is refused, and so is the framework's own key variable.
+  const problems = secretProblems(
+    {
+      sneaky: { env: "MY_KEY", hosts: ["api.anthropic.com"] },
+      wide: { env: "MY_OTHER", hosts: ["*.anthropic.com"] },
+      own: { env: "ENID_ANTHROPIC_API_KEY", hosts: ["api.crm.example"] },
+    },
+    ["api.anthropic.com", "*.anthropic.com", "api.crm.example"],
+  ).join(" ");
+  assert.match(problems, /Secret "sneaky": .*model provider/);
+  assert.match(problems, /Secret "wide": .*model provider/);
+  assert.match(problems, /Secret "own": ENID_ variables are the framework's own/);
+
+  const sent: PinnedRequest[] = [];
+  const audit: AuditEvent[] = [];
+  const dns: Record<string, string[]> = { "api.anthropic.com": [PUBLIC] };
+  const key = "test-provider-value-0123456789";
+  const secrets = envSecretBroker({ anthropic: { env: "ENID_ANTHROPIC_API_KEY", hosts: ["api.anthropic.com"] } }, (n) =>
+    n === "ENID_ANTHROPIC_API_KEY" ? key : undefined,
+  );
+  const provider = providerEgress({
+    projectId: P,
+    secrets,
+    audit: async (e) => void audit.push(e),
+    resolve: async (host) =>
+      (dns[host] ?? [PUBLIC]).map((address) => ({ address, family: address.includes(":") ? 6 : 4 }) as ResolvedAddress),
+    transport: async (req) => {
+      sent.push(req);
+      return req.path === "/redirect"
+        ? reply(307, "", [["location", "https://api.anthropic.com/v1/messages"]])
+        : reply(200, `{"echo":"${key}"}`);
+    },
+  });
+  const call = provider.fetchFor({ actor: { type: "system", id: "system:model-gateway" } as never, granted: [] });
+  const r = await call({
+    url: "https://api.anthropic.com/v1/messages",
+    method: "POST",
+    headers: { "x-api-key": secretHeader("anthropic") },
+    body: new TextEncoder().encode("{}"),
+    timeoutMs: 600_000,
+    maxBytes: 10 * 1024 * 1024,
+  });
+  assert.equal(r.status, 200);
+  assert.equal(new TextDecoder().decode(r.body), '{"echo":"[secret:anthropic]"}', "the key never comes back");
+  assert.equal(sent[0]?.address, PUBLIC, "pinned to the checked address");
+  assert.ok(audit.some((e) => e.action === "secret.use" && e.decision === "allow"));
+  // Every other host is refused, the timeout stops at 10 minutes, there are no redirects, and private answers are refused.
+  await rejects(call({ url: "https://api.crm.example/" }), "destination_not_allowed");
+  await rejects(call({ url: "https://evil.anthropic.com/" }), "destination_not_allowed");
+  await rejects(
+    call({ url: "https://api.anthropic.com/", timeoutMs: 600_001 }),
+    "invalid_request",
+    /timeoutMs is a whole number from \d+ to 600000/,
+  );
+  await rejects(call({ url: "https://api.anthropic.com/", redirects: 1 }), "invalid_request", /redirects is a whole number from 0 to 0/);
+  await rejects(call({ url: "https://api.anthropic.com/", maxBytes: 11 * 1024 * 1024 }), "invalid_request", /maxBytes/);
+  await assert.rejects(call({ url: "https://api.anthropic.com/redirect" }), EgressError, "a redirect is not followed");
+  dns["api.anthropic.com"] = ["10.0.0.7"];
+  await rejects(call({ url: "https://api.anthropic.com/v1/messages" }), "address_blocked", /private range/);
+  assert.equal(sent.filter((q) => q.address === "10.0.0.7").length, 0);
+  // The app's own limits are unchanged by the provider profile.
+  const w = world();
+  await rejects(w.fetch({ url: "https://api.crm.example/", timeoutMs: 120_000 }), "invalid_request", /from \d+ to 60000/);
 });
 
 console.log(`\n${passed} tests passed`);

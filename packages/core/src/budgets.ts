@@ -72,6 +72,17 @@ export interface BudgetStore {
    * or nothing. "project", when listed, must have one: without it nothing is charged.
    */
   spend(projectId: string, scopes: readonly string[], amountUsd: number): Promise<SpendResult>;
+  /**
+   * Reserves amountUsd as spend does (all or nothing, every listed scope's open periods), and
+   * records which budget rows it took from, so settle can return the difference to the same rows
+   * even after midnight (M4-1: a model call's worst case, before the call).
+   */
+  reserve?(projectId: string, scopes: readonly string[], amountUsd: number): Promise<SpendResult & { reservation?: string }>;
+  /**
+   * Settles a reservation with what was actually spent (at most what was reserved), and refunds
+   * the difference. A reservation is settled once. Returns the refund in USD.
+   */
+  settle?(projectId: string, reservation: string, actualUsd: number): Promise<number>;
   budgetLimits(projectId: string): Promise<BudgetLimit[]>;
   /** The open periods (today's and this month's) of every scope that has one. */
   budgetPeriods(projectId: string): Promise<BudgetPeriodState[]>;

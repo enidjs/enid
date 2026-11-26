@@ -21,6 +21,7 @@ These docs ship inside the `@enidjs/next` package, so they always match the vers
 - [SEO](seo.md): metadata, canonical URLs, structured data, the sitemap.
 - [Actions](actions.md): typed, permissioned functions in `actions/`.
 - [Agents](agents.md): declaring agents in `agents/<name>/agent.ts`.
+- [Models](models.md): the ModelGateway, its key, tiers, and budgets.
 - [Configuration](configuration.md): `createEnidApp`, production storage and sign-in.
 
 ## Operate

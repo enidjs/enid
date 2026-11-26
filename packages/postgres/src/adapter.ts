@@ -803,6 +803,63 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       return { ok: true };
     },
 
+    async reserve(projectId, scopes, amountUsd): Promise<SpendResult & { reservation?: string }> {
+      const project = uuid("projectId", projectId);
+      if (!Number.isFinite(amountUsd) || amountUsd < 0)
+        throw new StorageError(`reserve: amount must be a non-negative number, got ${amountUsd}.`);
+      const unique = [...new Set(scopes)];
+      for (const scope of unique) if (!SCOPE.test(scope)) throw new StorageError(`reserve: "${scope.slice(0, 80)}" is not a budget scope.`);
+      let refusal: SpendResult | null = null;
+      const refused = new Error("budget refused");
+      try {
+        const reservation = await run(async (tx) => {
+          const taken: string[] = [];
+          for (const scope of unique) {
+            await openPeriods(tx, project, scope);
+            const rows = (
+              await tx.query<{ id: string }>(
+                `select id::text as id from budgets where project_id = $1 and scope = $2 and ${OPEN} order by period desc`,
+                [project, scope],
+              )
+            ).rows;
+            if (rows.length === 0 && scope === "project") {
+              refusal = { ok: false, scope, reason: "no_budget" };
+              throw refused;
+            }
+            for (const b of rows) {
+              const r = (await tx.query<{ ok: boolean }>(`select enid.try_spend($1, $2) as ok`, [b.id, amountUsd])).rows[0];
+              if (r?.ok !== true) {
+                refusal = { ok: false, scope, reason: "exhausted" };
+                throw refused; // rolls back what this reservation already took
+              }
+              taken.push(b.id);
+            }
+          }
+          const row = (
+            await tx.query<{ id: string }>(
+              `insert into budget_reservations (org_id, project_id, budget_ids, reserved_usd) values (enid.current_org(), $1, $2::uuid[], $3) returning id::text as id`,
+              [project, taken, amountUsd],
+            )
+          ).rows[0];
+          return row?.id as string;
+        });
+        return { ok: true, reservation };
+      } catch (e) {
+        if (e === refused && refusal) return refusal;
+        throw e;
+      }
+    },
+
+    async settle(projectId, reservation, actualUsd): Promise<number> {
+      uuid("projectId", projectId);
+      const id = uuid("reservation", reservation);
+      if (!Number.isFinite(actualUsd) || actualUsd < 0)
+        throw new StorageError(`settle: amount must be a non-negative number, got ${actualUsd}.`);
+      return run(async (tx) =>
+        Number((await tx.query<{ r: string }>(`select enid.settle($1, $2)::text as r`, [id, actualUsd])).rows[0]?.r ?? 0),
+      );
+    },
+
     async budgetLimits(projectId): Promise<BudgetLimit[]> {
       const project = uuid("projectId", projectId);
       const rows = await run(

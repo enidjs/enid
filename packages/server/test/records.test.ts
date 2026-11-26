@@ -83,6 +83,46 @@ await test("leads.read opens personal fields, and the read is audited; data.read
   await assert.rejects(w.svc.list(P, w.editor, { collection: "leads", limit: 1000 }), RecordsError);
 });
 
+await test("an agent never gets personal fields, whatever it is granted; nothing personal is opened or audited (M4-1)", async () => {
+  const w = await world();
+  const people = new Directory();
+  const all: Capability[] = ["graph.read", "data.read", "data.write", "leads.read"];
+  const ours = people.add({ type: "agent", id: "core.copy" }, { granted: all });
+  const outside = people.add({ type: "external-agent", id: "peer.example" }, { granted: all });
+  const leadsOnly = people.add({ type: "agent", id: "core.leads" }, { granted: ["leads.read"] });
+  const human = people.add({ type: "user", id: "ed2" }, { role: "editor", granted: all });
+  const svc = recordsService({ records: w.store, outbox: w.store, keys, policy: people, audit: (e) => w.store.appendAudit(e) });
+  for (const by of [ours, outside, leadsOnly]) {
+    const r = await svc.list(P, by, { collection: "leads" });
+    assert.deepEqual(
+      r.records.map((x) => [x.fields, x.personal]),
+      [
+        [{ service: "roofing" }, "withheld"],
+        [{ service: "plumbing" }, "withheld"],
+      ],
+      `${by.type} ${by.id}`,
+    );
+    assert.ok(!JSON.stringify(r).includes("example.com"));
+  }
+  assert.equal(w.store.audit.filter((e) => e.action === "records.read").length, 0, "no personal field was opened");
+  const opened = await svc.list(P, human, { collection: "leads" });
+  assert.ok(
+    opened.records.every((x) => x.personal === "opened"),
+    "a person with the same grants still opens them",
+  );
+  await assert.rejects(
+    svc.list(P, people.add({ type: "agent", id: "core.none" }, { granted: ["graph.read"] }), { collection: "leads" }),
+    PolicyDeniedError,
+  );
+  // Outbox errors can quote a lead: an agent does not list jobs, a person with the grant does.
+  for (const by of [ours, outside, leadsOnly])
+    await assert.rejects(
+      svc.jobs(P, by, {}),
+      (e: unknown) => e instanceof PolicyDeniedError && e.reason === "personal_data_never_reaches_a_model",
+    );
+  assert.ok((await svc.jobs(P, human, {})).jobs.length > 0);
+});
+
 await test("a record whose key is gone is listed without its personal fields, marked unreadable", async () => {
   const w = await world();
   const people = new Directory();

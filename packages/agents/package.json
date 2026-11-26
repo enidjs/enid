@@ -1,0 +1,31 @@
+{
+  "name": "@enidjs/agents",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "The ModelGateway (the only path to a model, with budgets reserved before every call) and its Anthropic adapter.",
+  "files": [
+    "src",
+    "!src/**/*.test.*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "test": "tsx test/gateway.test.ts && tsx test/anthropic.test.ts && tsx test/outage.test.ts",
+    "test:security": "tsx test/gateway.test.ts && tsx test/anthropic.test.ts && tsx test/outage.test.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.7.0",
+    "@enidjs/core": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@enidjs/server": "workspace:*"
+  }
+}

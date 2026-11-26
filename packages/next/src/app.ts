@@ -96,7 +96,9 @@ import {
   versionService,
   type Environment,
 } from "@enidjs/server";
+import type { ModelTransport } from "@enidjs/agents";
 import { nodeResolve, nodeTransport } from "./egress";
+import { buildModelGateway, registerModelGateway } from "./models";
 import { snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
 import { createEnidSite } from "./site";
@@ -170,6 +172,12 @@ export interface EnidAppOptions {
    * production. Default: the system clock.
    */
   clock?: () => Date;
+  /**
+   * @internal For tests: a model transport in place of the provider, so a test can see every call
+   * the gateway would make. Refused in production. Default: the Anthropic API when
+   * ENID_ANTHROPIC_API_KEY is set, else no models.
+   */
+  modelTransport?: ModelTransport;
   /**
    * Outbound requests (M3-9): the hosts delivery handlers and scheduled tasks may call, through
    * the fetch they are given: "api.example.com", "*.example.com" (subdomains), or
@@ -340,6 +348,10 @@ const WELCOME: Record<Id, { type: "page" | "route"; data: JsonObject }> = {
 export function createEnidApp(options: EnidAppOptions = {}) {
   const projectId = options.projectId ?? "site";
   const production = env().NODE_ENV === "production";
+  if (production && options.modelTransport)
+    throw new Error(
+      "createEnidApp modelTransport is for tests: in production the gateway calls the provider. Remove the modelTransport option.",
+    );
   if (production && options.clock)
     throw new Error("createEnidApp clock is for tests: scheduled work runs by the system clock in production. Remove the clock option.");
   const schedules = options.schedules ?? {};
@@ -584,6 +596,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const secrets = envSecretBroker(secretDeclarations, (name) => env()[name]);
   const guard = options.egress ? egressGuard({ projectId, allow, resolve: nodeResolve, transport: nodeTransport(), secrets, audit }) : null;
   const appFetch = (meter: Meter) => (guard ? guard.fetchFor(APP_CALLER, { meter }) : noEgress);
+  // Models (M4-1): the gateway has its own guard and key; app code is never given it.
+  const gateway = buildModelGateway({
+    projectId,
+    env,
+    resolve: nodeResolve,
+    transport: nodeTransport(),
+    audit,
+    ...(options.modelTransport ? { modelTransport: options.modelTransport } : {}),
+  });
   // Budgets (M3-10): limits are the owner's, read from storage on every run.
   const budgetsOf = async (): Promise<BudgetStore> => {
     const s = (await raw()) as Partial<BudgetStore>;
@@ -595,6 +616,18 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     budgetLimits: async (project) => (await budgetsOf()).budgetLimits(project),
     budgetPeriods: async (project) => (await budgetsOf()).budgetPeriods(project),
     setBudgetLimit: async (project, limit, userId) => (await budgetsOf()).setBudgetLimit(project, limit, userId),
+    // Reserve, then refund (M4-1): a store without them refuses model calls (the meter says so).
+    reserve: async (project, scopes, usd) => {
+      const s = await budgetsOf();
+      if (!s.reserve)
+        throw new Error("This storage cannot reserve budgets, so no model call runs. Use the Postgres adapter or the dev store.");
+      return s.reserve(project, scopes, usd);
+    },
+    settle: async (project, reservation, usd) => {
+      const s = await budgetsOf();
+      if (!s.settle) throw new Error("This storage cannot settle budget reservations. Use the Postgres adapter or the dev store.");
+      return s.settle(project, reservation, usd);
+    },
   };
   const ledger: CostLedger = {
     recordCost: async (entry) => {
@@ -804,7 +837,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
     },
   });
-  return { ...site, ready, resource, projectId, outbox: worker, tick, circuits: () => guard?.circuits() ?? [] };
+  const app = { ...site, ready, resource, projectId, outbox: worker, tick, circuits: () => guard?.circuits() ?? [] };
+  registerModelGateway(app, gateway);
+  return app;
 }
 
 export type EnidApp = ReturnType<typeof createEnidApp>;

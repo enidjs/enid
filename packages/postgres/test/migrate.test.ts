@@ -51,6 +51,7 @@ assert.deepEqual(
     "0012_testimonial_node_type.sql",
     "0013_project_org_keys.sql",
     "0014_agent_visits_retention.sql",
+    "0015_budget_reservations.sql",
   ],
 );
 const core = shipped[0];

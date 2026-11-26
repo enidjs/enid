@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 const { fetch, setTimeout, URLSearchParams } = globalThis;
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const keep = process.argv.includes("--keep");
-const PACKAGES = ["core", "react", "server", "next", "cli", "postgres", "starter-marketing", "create-enid-app"];
+const PACKAGES = ["core", "react", "server", "agents", "next", "cli", "postgres", "starter-marketing", "create-enid-app"];
 const port = 40000 + Math.floor(Math.random() * 10000);
 const base = `http://localhost:${port}`;
 const project = `enid-starter-e2e-${randomBytes(3).toString("hex")}`;

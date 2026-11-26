@@ -52,6 +52,10 @@ Frames are refused (`frame-src 'none'`) unless the site allows video players wit
 
 App code calls out only through the egress guard (the `fetch` given to delivery handlers and scheduled tasks): `https` only, to allowlisted host names, never to a private, loopback, link-local, or metadata address, checked again on each redirect, with time and size limits and a circuit breaker per host. Secrets are declared by id with the hosts they may go to; code never sees a value, and every use is audited. A run that has read untrusted content may not call out or use a secret. See [Outbound requests](configuration.md#outbound-requests).
 
+## Models
+
+The ModelGateway is the only path to a model, and your code is never given it. It has its own egress guard: only `api.anthropic.com`, pinned, with no redirects. Its key, `ENID_ANTHROPIC_API_KEY`, goes in its own secret broker and is never your app's secret. Your app's guard refuses the provider even when it is allowed. Every call reserves its worst case from the run's budgets first. Text from outside goes only in data slots, and personal data never reaches a model: requests that carry an email address or a phone number are refused, and agents read records without personal fields. See [Models](models.md).
+
 ## Budgets
 
 Anything that costs money is charged to a budget first, and a budget that is spent stops the run. Nothing costs money until the project has a limit. Limits come from an owner or admin with step-up, never from an agent, and every change is audited. The app cannot raise its own limit. See [Budgets](budgets.md).
@@ -61,5 +65,6 @@ Anything that costs money is charged to a budget first, and a budget that is spe
 - Do not put HTML or scripts in the graph, or render graph data with `dangerouslySetInnerHTML`.
 - Do not change the published site except through change sets.
 - Do not read a token from a URL, or log one.
+- Do not call a model provider from app code, or import its SDK: agents use models through the ModelGateway.
 - Do not call out with the global `fetch` from app code, or read a secret from `process.env` in it: use the `fetch` you are given and `secretHeader`.
 - Do not use the dev store or development sign-in in production; both refuse to run there.

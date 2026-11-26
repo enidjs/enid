@@ -35,10 +35,25 @@ export interface Meter {
   charge(usd: number): Promise<void>;
   /** Records what was used. Returns false when a budget refused it (the run is then stopped). */
   record(kind: MeteredKind, quantity: number): Promise<boolean>;
+  /**
+   * Reserves a model call's worst case before the call (M4-1): against the run limit and, all or
+   * nothing, every budget the run is charged to. Throws BudgetStoppedError if refused.
+   */
+  reserve(usd: number): Promise<Reservation>;
+  /** Settles a reservation with what the call cost (at most what was reserved); the rest is refunded. */
+  settle(reservation: Reservation, actualUsd: number): Promise<void>;
+  /** Writes a settled model call to the cost ledger: its tokens, and its cost under its reservation. */
+  chargeModel(call: { model: string; tokensIn: number; tokensOut: number; usd: number }): Promise<void>;
   /** What the run has cost so far, in USD. */
   costUsd(): number;
   /** Why the run was stopped, or null. */
   stopped(): BudgetStoppedError | null;
+}
+
+/** A reservation the meter holds, settled once. */
+export interface Reservation {
+  readonly id: string;
+  readonly usd: number;
 }
 
 export interface MeterDeps {
@@ -119,6 +134,44 @@ export function meter(deps: MeterDeps): Meter {
       await ledger(kind, quantity, usd);
       if (refused) stop(refused);
       return stoppedBy === null;
+    },
+    async reserve(usd: number) {
+      if (!(typeof usd === "number" && Number.isFinite(usd) && usd >= 0))
+        throw new TypeError("reserve(usd): usd is a non-negative number of dollars.");
+      if (stoppedBy) throw stoppedBy;
+      const amount = round(usd);
+      const runLimit = deps.runLimitUsd ?? null;
+      if (runLimit !== null && cost + amount > runLimit + 1e-9)
+        throw stop(
+          new BudgetStoppedError(
+            `budget_stopped: this call's worst case would take the run past its run limit of $${runLimit}. An owner can raise it with enid budget set ${deps.scope} run <usd>.`,
+            deps.scope,
+          ),
+        );
+      const store = deps.budgets;
+      if (!store?.reserve || !store.settle)
+        throw stop(new BudgetStoppedError("budget_stopped: this app's budget storage cannot reserve, so no model call runs.", "project"));
+      const r = await store.reserve(deps.projectId, scopes, amount);
+      if (!r.ok)
+        throw stop(
+          new BudgetStoppedError(
+            r.reason === "no_budget"
+              ? `budget_stopped: the project has no budget, so no model call runs. ${fix("project")}`
+              : `budget_stopped: the budget for ${r.scope} cannot cover this call's worst case ($${amount}). ${fix(r.scope)}`,
+            r.scope,
+          ),
+        );
+      cost = round(cost + amount);
+      return { id: r.reservation as string, usd: amount };
+    },
+    async settle(reservation: Reservation, actualUsd: number) {
+      const actual = round(Math.min(Math.max(0, actualUsd), reservation.usd));
+      await deps.budgets?.settle?.(deps.projectId, reservation.id, actual);
+      cost = round(cost - (reservation.usd - actual));
+    },
+    async chargeModel(call) {
+      await ledger("tokens_in", call.tokensIn, 0);
+      await ledger("tokens_out", call.tokensOut, round(call.usd));
     },
     costUsd: () => cost,
     stopped: () => stoppedBy,

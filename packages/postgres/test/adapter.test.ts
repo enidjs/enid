@@ -617,13 +617,42 @@ try {
   await storeB.setBudgetLimit(pB, { scope: "project", period: "day", limitUsd: 0.5 }, "owner-b");
   assert.deepEqual(await storeB.spend(pB, ["project"], 0.2), { ok: true }, "a raised limit applies at once");
   assert.deepEqual(await store.budgetLimits(pB), [], "another tenant sees no limits");
+
+  // M4-1 (0015): racing reservations hold the worst case atomically; settling refunds the rest.
+  await storeB.setBudgetLimit(pB, { scope: "project", period: "day", limitUsd: 5 }, "owner-b");
+  await storeB.setBudgetLimit(pB, { scope: "project", period: "month", limitUsd: 5 }, "owner-b");
+  await storeB.setBudgetLimit(pB, { scope: "agent:copy", period: "day", limitUsd: 1 }, "owner-b");
+  const copyDay = async () => (await storeB.budgetPeriods(pB)).find((p) => p.scope === "agent:copy" && p.period === "day")?.spentUsd;
+  const reserveB = storeB.reserve?.bind(storeB);
+  const settleB = storeB.settle?.bind(storeB);
+  const settleA = store.settle?.bind(store);
+  assert.ok(reserveB && settleB && settleA, "the Postgres adapter reserves and settles");
+  const reserving = await Promise.all(Array.from({ length: 10 }, () => reserveB(pB, ["project", "agent:copy"], 0.3)));
+  const held = reserving.filter((r) => r.ok);
+  assert.equal(held.length, 3, "ten racing worst cases of $0.30 against $1: three are held, so none can overshoot");
+  assert.ok(held.every((r) => typeof r.reservation === "string"));
+  assert.equal(await copyDay(), 0.9);
+  for (const r of held) assert.equal(await settleB(pB, r.reservation as string, 0.1), 0.2);
+  assert.equal(await copyDay(), 0.3, "each call keeps only its actual $0.10");
+  await assert.rejects(settleB(pB, held[0]?.reservation as string, 0), /settled already/);
+  await assert.rejects(settleA(pB, held[1]?.reservation as string, 0), /does not exist/, "another tenant cannot settle it");
   await assert.rejects(storeB.setBudgetLimit(pB, { scope: "project", period: "day", limitUsd: -1 }, "owner-b"), /limitUsd is a number/);
   const budgetAudit = (
     await db.query(`select actor_id, target from audit_log where org_id = $1 and action = 'budget.set' order by seq`, [B])
   ).rows as { actor_id: string; target: string }[];
   assert.deepEqual(
     budgetAudit.map((r) => r.target),
-    ["project day 0.300000", "project month 1.000000", "task:report day 0.100000", "task:report run 2.000000", "project day 0.500000"],
+    [
+      "project day 0.300000",
+      "project month 1.000000",
+      "task:report day 0.100000",
+      "task:report run 2.000000",
+      "project day 0.500000",
+      // the limits the M4-1 reservation case sets
+      "project day 5.000000",
+      "project month 5.000000",
+      "agent:copy day 1.000000",
+    ],
   );
   assert.ok(budgetAudit.every((r) => r.actor_id === "owner-b"));
   ok("budgets: nothing is charged without a project budget, limits are the owner's and audited, charges are all or nothing under races");
