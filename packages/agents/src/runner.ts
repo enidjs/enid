@@ -1,0 +1,299 @@
+/**
+ * The agent runner (M4-2): one run at a time, turn by turn, under its lease.
+ *
+ * - The gateway answers. Each tool call is an action called through the action runner as
+ *   { type: "agent", id, runId }, so decide() rules on every call with the run's grants and its
+ *   taint as stored now. Idempotency keys include the run id, so a replay never crosses runs, and
+ *   a run resumed after a crash replays its pending calls instead of repeating them.
+ * - Taint: a batch of tool calls that holds any untrusted action taints the run before any of
+ *   them runs, so every call in it is decided as tainted. A read that reports tainted content
+ *   (ctx.readTainted) taints it before its result returns. A trigger with a visitor's words taints
+ *   it from the start. Untrusted results go back to the model in data slots (the gateway).
+ * - Limits end a run with their status: max_turns, max_tool_calls, max_seconds (counted across
+ *   ticks), budget_stopped. The stop-agents switch is read before every turn and every call; a
+ *   stopped run ends "stopped", and the switch changes nothing else.
+ * - A tick runs a run for at most its slice, then checkpoints it and lets its lease go, so the
+ *   next tick resumes it, reloading the checkpoint and the run's taint from the store.
+ */
+import { z } from "zod";
+import {
+  entryCovered,
+  type ActorRef,
+  type AgentManifest,
+  type AgentSwitch,
+  type Capability,
+  type DataClass,
+  type Id,
+  type ModelBudget,
+  type ModelGateway,
+  type ModelRun,
+  type ModelTurn,
+  type RunRecord,
+  type RunStatus,
+  type RunStore,
+  type ToolSpec,
+} from "@enidjs/core";
+import { ModelError, offeredAsTool } from "./gateway";
+import { decodeCheckpoint, encodeCheckpoint, type AgentInstall, type Checkpoint, type InstallSource } from "./runs";
+import { HandoffRecord } from "./handoff";
+
+/** What the runner needs of the action runner (packages/server actionRunner). */
+export interface RunnerActions {
+  call(
+    actionId: string,
+    input: unknown,
+    actor: ActorRef,
+    idempotencyKey: string,
+    options?: { onTaint?: () => Promise<void> },
+  ): Promise<{ ok: true; output: unknown } | { ok: false; status: number; error: string }>;
+  describe(): readonly {
+    id: string;
+    description: string;
+    input: z.ZodType;
+    requires: Capability;
+    untrusted: boolean;
+    dataClasses?: readonly DataClass[];
+  }[];
+}
+
+/** What started a run. A visitor's words (data) taint it from the start. */
+export const RunTrigger = z
+  .object({
+    type: z.enum(["manual", "schedule", "event", "threshold"]),
+    /** What the person or schedule asks for: the operator's words, trusted. */
+    task: z.string().min(1).max(4000),
+    /** Text that came from outside (an event payload a visitor wrote): untrusted. */
+    data: z.array(z.string().max(20_000)).max(20).optional(),
+    /** A clean run started from a tainted run's handoff: its value (which holds no words) and its grants. */
+    handoff: HandoffRecord.optional(),
+  })
+  .strict()
+  .refine((t) => !(t.handoff && t.data?.length), "A handoff run is clean: it takes no outside text.");
+export type RunTrigger = z.infer<typeof RunTrigger>;
+
+export interface RunnerDeps {
+  projectId: Id;
+  runs: RunStore;
+  agentSwitch: Pick<AgentSwitch, "agentsStopped">;
+  installs: InstallSource;
+  actions: RunnerActions;
+  gateway: ModelGateway | null;
+  /** The budget a run's model calls are paid from: a meter for agent:<id> with the run's id. */
+  budgetFor: (run: RunRecord, manifest: AgentManifest) => ModelBudget;
+  /** Default 3. */
+  tier?: 3 | 4;
+  /** Most output tokens per turn. Default 4,000. */
+  maxOutputTokens?: number;
+  /** The longest a tick runs one run. Default 10 minutes. */
+  sliceMs?: number;
+  holder?: Id;
+  now?: () => number;
+}
+
+export type RunOutcome = { runId: Id; status: RunStatus | "yielded" | "busy"; error?: string };
+
+const FRAMEWORK_SYSTEM = (m: AgentManifest) =>
+  [
+    `You are the "${m.id}" agent of this website. ${m.description}`,
+    "You act only through the tools you are given. Every change you propose is checked, and a person approves what you may not publish yourself.",
+    "When the task is done, answer with a short summary and no tool call.",
+  ].join("\n\n");
+
+/** A run's outbound hosts: its manifest's egress list, kept only where the app's allowlist covers it. Empty means none. */
+export function runEgress(manifestEgress: readonly string[], appAllow: readonly string[]): string[] {
+  return manifestEgress.filter((e) => entryCovered(e, appAllow));
+}
+
+/** The tools a run is offered: exactly the actions its grants allow, minus any that may carry personal data. */
+export function toolsFor(actions: ReturnType<RunnerActions["describe"]>, granted: readonly Capability[]): ToolSpec[] {
+  const has = new Set(granted);
+  return actions
+    .filter((a) => has.has(a.requires) && offeredAsTool(a))
+    .map((a) => ({
+      action: a.id,
+      description: a.description.slice(0, 2000) || a.id,
+      inputSchema: z.toJSONSchema(a.input, { unrepresentable: "any", io: "input" }) as Record<string, unknown>,
+    }));
+}
+
+const keyFor = (runId: Id, callId: string) => `run:${runId}:${callId}`.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 128);
+const isBudgetStop = (e: unknown) =>
+  e instanceof Error && (e.name === "BudgetStoppedError" || (e as { code?: unknown }).code === "budget_stopped");
+
+export function agentRunner(deps: RunnerDeps) {
+  const now = deps.now ?? (() => Date.now());
+  const holder = deps.holder ?? globalThis.crypto.randomUUID();
+  const sliceMs = deps.sliceMs ?? 10 * 60_000;
+  const P = deps.projectId;
+
+  async function installOf(run: RunRecord): Promise<{ install: AgentInstall; manifest: AgentManifest } | null> {
+    return deps.installs.install(P, run.agentNode);
+  }
+
+  /** Starts a run for an installed agent, or finds the one this key started. */
+  async function start(agentNode: string, trigger: RunTrigger, idempotencyKey: string): Promise<{ id: Id; created: boolean }> {
+    const t = RunTrigger.parse(trigger);
+    if (await deps.agentSwitch.agentsStopped(P))
+      throw new Error("Agents are stopped for this project. An owner resumes them; no run starts until then.");
+    if (!(await deps.installs.install(P, agentNode)))
+      throw new Error(`There is no installed agent "${agentNode}" in the published site. Install it first.`);
+    return deps.runs.createRun(P, { agentNode, trigger: t, idempotencyKey });
+  }
+
+  /** Runs one run for at most a slice. */
+  async function runOnce(runId: Id): Promise<RunOutcome> {
+    const run = await deps.runs.getRun(P, runId);
+    if (!run) return { runId, status: "failed", error: "There is no such run." };
+    const found = await installOf(run);
+    const leaseFor = (ms: number) => new Date(now() + ms);
+    if (!found) {
+      if (await deps.runs.acquireLease(P, runId, { holder, until: leaseFor(60_000), maxConcurrency: 1_000 }))
+        await deps.runs.finishRun(P, runId, holder, { status: "failed", error: "Its agent is no longer installed.", costUsd: run.costUsd });
+      return { runId, status: "failed", error: "Its agent is no longer installed." };
+    }
+    const { install, manifest } = found;
+    const limits = manifest.limits;
+    if (!(await deps.runs.acquireLease(P, runId, { holder, until: leaseFor(sliceMs + 60_000), maxConcurrency: limits.maxConcurrency })))
+      return { runId, status: "busy" };
+
+    const cp: Checkpoint = decodeCheckpoint(run.checkpoint);
+    // The store's taint wins: it is one-way and may have been set by another process.
+    let tainted = run.tainted || cp.tainted;
+    cp.tainted = tainted;
+    const actor: ActorRef = { type: "agent", id: manifest.id, runId };
+    const budget = deps.budgetFor(run, manifest);
+    const taint = async () => {
+      if (!tainted) await deps.runs.taintRun(P, runId);
+      tainted = true;
+      cp.tainted = true;
+    };
+    const modelRun: ModelRun = { runId, budget, taint };
+    const described = deps.actions.describe();
+    const untrusted = new Map(described.map((a) => [a.id, a.untrusted]));
+    // As runPolicy decides: the install's grants, within the manifest, and within a handoff's grants.
+    const handoffGrants = RunTrigger.safeParse(run.trigger).data?.handoff?.grants;
+    const granted = install.grants.filter((c) => manifest.capabilities.includes(c) && (!handoffGrants || handoffGrants.includes(c)));
+    const tools = toolsFor(described, granted);
+    const offered = new Set(tools.map((t) => t.action));
+    const sliceStart = now();
+    const elapsed = () => cp.counters.ms + (now() - sliceStart);
+
+    const save = async (leaseMs: number) => {
+      cp.counters.ms = elapsed();
+      const ok = await deps.runs.checkpointRun(P, runId, holder, {
+        checkpoint: encodeCheckpoint(cp),
+        costUsd: cp.counters.costUsd,
+        until: leaseFor(leaseMs),
+      });
+      if (!ok) throw new Error("The run's lease was lost.");
+    };
+    const finish = async (status: RunStatus, error?: string): Promise<RunOutcome> => {
+      cp.counters.ms = elapsed();
+      await deps.runs.checkpointRun(P, runId, holder, {
+        checkpoint: encodeCheckpoint(cp),
+        costUsd: cp.counters.costUsd,
+        until: leaseFor(60_000),
+      });
+      await deps.runs.finishRun(P, runId, holder, { status, costUsd: cp.counters.costUsd, ...(error ? { error } : {}) });
+      return { runId, status, ...(error ? { error } : {}) };
+    };
+    const stopped = () => deps.agentSwitch.agentsStopped(P);
+
+    try {
+      // A new run: its first turn is the trigger. A visitor's words taint it before anything runs.
+      if (cp.turns.length === 0) {
+        const t = RunTrigger.safeParse(run.trigger);
+        if (!t.success) return await finish("failed", "The run's trigger is not valid.");
+        if (t.data.data?.length) await taint();
+        // A handoff's value can carry no words (cleanSchemaProblems), so it goes in as the task's own text.
+        const text = t.data.handoff
+          ? `${t.data.task}\n\nHandoff "${t.data.handoff.handoff}": ${JSON.stringify(t.data.handoff.value)}`
+          : t.data.task;
+        cp.turns.push({ role: "user", text, ...(t.data.data?.length ? { untrusted: t.data.data } : {}) });
+        await save(sliceMs + 60_000);
+      }
+
+      for (;;) {
+        if (await stopped()) return await finish("stopped");
+        if (elapsed() >= limits.maxSeconds * 1000) return await finish("max_seconds");
+
+        // Pending calls (a resumed run's, or the last turn's) run first; then the model takes a turn.
+        if (cp.pending.length === 0) {
+          if (cp.done) return await finish("succeeded");
+          if (cp.counters.turns >= limits.maxTurns) return await finish("max_turns");
+          if (now() - sliceStart >= sliceMs) {
+            await save(0); // let the lease go: the next tick resumes it
+            return { runId, status: "yielded" };
+          }
+          if (!deps.gateway) return await finish("failed", "No model is configured (set ENID_ANTHROPIC_API_KEY).");
+          let result;
+          try {
+            result = await deps.gateway.complete({
+              tier: deps.tier ?? 3,
+              system: FRAMEWORK_SYSTEM(manifest),
+              turns: cp.turns as ModelTurn[],
+              tools,
+              maxOutputTokens: deps.maxOutputTokens ?? 4_000,
+              run: modelRun,
+            });
+          } catch (e) {
+            if (isBudgetStop(e)) return await finish("budget_stopped", (e as Error).message);
+            if (e instanceof ModelError && e.call) {
+              cp.counters.costUsd += e.call.usage.costUsd;
+              cp.turns.push({ role: "assistant", raw: e.call.raw });
+            }
+            return await finish("failed", e instanceof Error ? e.message.slice(0, 500) : String(e));
+          }
+          cp.counters.turns++;
+          cp.counters.costUsd = Math.round((cp.counters.costUsd + result.usage.costUsd) * 1e6) / 1e6;
+          cp.turns.push({ role: "assistant", raw: result.raw });
+          if (result.toolCalls.length === 0) {
+            cp.done = true;
+            await save(sliceMs + 60_000);
+            continue;
+          }
+          cp.pending = result.toolCalls.map((c) => ({ id: c.id, action: c.action, input: c.input }));
+          await save(sliceMs + 60_000);
+        }
+
+        // The batch. Any untrusted action in it taints the run before any call runs.
+        if (cp.pending.some((c) => untrusted.get(c.action) !== false)) await taint();
+        const results: { callId: string; value: unknown; untrusted: boolean }[] = [];
+        for (const call of cp.pending) {
+          if (await stopped()) return await finish("stopped");
+          if (cp.counters.toolCalls >= limits.maxToolCalls) return await finish("max_tool_calls");
+          cp.counters.toolCalls++;
+          let readTainted = false;
+          const r = offered.has(call.action)
+            ? await deps.actions.call(call.action, call.input, actor, keyFor(runId, call.id), {
+                onTaint: async () => {
+                  readTainted = true;
+                  await taint();
+                },
+              })
+            : { ok: false as const, status: 403, error: `"${call.action}" is not one of this agent's tools.` };
+          const isUntrusted = untrusted.get(call.action) !== false || readTainted;
+          cp.calls.push({ id: call.id, action: call.action, untrusted: isUntrusted, ok: r.ok });
+          results.push({ callId: call.id, value: r.ok ? r.output : { error: r.error, status: r.status }, untrusted: isUntrusted });
+        }
+        cp.turns.push({ role: "tool", results });
+        cp.pending = [];
+        await save(sliceMs + 60_000);
+      }
+    } catch (e) {
+      if (isBudgetStop(e)) return finish("budget_stopped", (e as Error).message);
+      throw e;
+    }
+  }
+
+  /** Runs what is due: queued runs, and runs whose lease expired (yielded or crashed). */
+  async function tick(limit = 10): Promise<RunOutcome[]> {
+    const out: RunOutcome[] = [];
+    for (const r of await deps.runs.dueRuns(P, limit)) out.push(await runOnce(r.id));
+    return out;
+  }
+
+  return { start, runOnce, tick, holder };
+}
+
+export type AgentRunner = ReturnType<typeof agentRunner>;

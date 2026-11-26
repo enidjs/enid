@@ -28,6 +28,8 @@ export interface ActorRef {
    * use the token's scopes as well as the user's grants, and stop when the token is revoked.
    */
   token?: Id;
+  /** Agents only (M4-2): the run this action belongs to. Passed through to the policy context, which reads the run's taint. */
+  runId?: Id;
 }
 
 /** The classification columns a change set row stores. Computed by the platform, never by the author. */
@@ -52,6 +54,8 @@ export interface ChangeSetRecord {
   /** The approver or rejecter, as "type:id". */
   decidedBy: string | null;
   createdAt: string;
+  /** Proposed by a tainted run (M4-2): only a person may approve or publish it. One-way. */
+  tainted: boolean;
 }
 
 export interface NewChangeSet {
@@ -63,6 +67,8 @@ export interface NewChangeSet {
   status: ChangeSetStatus;
   classification: StoredClassification;
   findings: Finding[];
+  /** Set by the change-set service from the proposer's run, never from input (rule 5). */
+  tainted: boolean;
 }
 
 export interface ChangeSetUpdate {

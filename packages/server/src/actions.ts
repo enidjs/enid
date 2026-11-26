@@ -44,6 +44,83 @@ export class ActionError extends Error {
 
 export type ActionResult = { ok: true; output: unknown; replayed: boolean } | { ok: false; status: number; error: string; reason?: string };
 
+/* Untrusted by schema (M4-2) ----------------------------------------------------------------- */
+
+/** String formats that cannot carry words: an id, a time, an address. Not email, URI, or base64. */
+const SAFE_FORMATS: ReadonlySet<string> = new Set([
+  "uuid",
+  "date-time",
+  "date",
+  "time",
+  "duration",
+  "ipv4",
+  "ipv6",
+  "cuid",
+  "cuid2",
+  "ulid",
+]);
+
+/**
+ * A pattern that cannot match free text: anchored at both ends, with no wildcard, whitespace, or
+ * negated class, so it admits only the characters it names (a slug, a code, digits).
+ */
+function safePattern(p: unknown): boolean {
+  if (typeof p !== "string" || !p.startsWith("^") || !p.endsWith("$")) return false;
+  return !/(^|[^\\])\.|\\[sSWDB]|\[\^| |\\u0020|\\x20/.test(p);
+}
+
+/** Whether a JSON Schema admits free text anywhere: a string without a safe format or pattern, or anything unconstrained. */
+function admitsFreeText(s: unknown, depth = 0): boolean {
+  if (depth > 64) return true;
+  if (s === false) return false;
+  if (s === true || s === undefined || s === null || typeof s !== "object") return true;
+  const o = s as Record<string, unknown>;
+  if ("const" in o) return false;
+  if (Array.isArray(o.enum)) return false;
+  for (const k of ["anyOf", "oneOf", "allOf"])
+    if (Array.isArray(o[k])) return (o[k] as unknown[]).some((x) => admitsFreeText(x, depth + 1));
+  if ("$ref" in o || "not" in o || "if" in o) return true;
+  const types = Array.isArray(o.type) ? (o.type as unknown[]) : o.type === undefined ? [] : [o.type];
+  if (types.length === 0) return true; // unconstrained: z.any(), z.unknown(), a date
+  for (const t of types) {
+    if (t === "string") {
+      const format = typeof o.format === "string" ? o.format : null;
+      if (format ? !SAFE_FORMATS.has(format) : !safePattern(o.pattern)) return true;
+    } else if (t === "object") {
+      const props = (o.properties ?? {}) as Record<string, unknown>;
+      if (Object.values(props).some((p) => admitsFreeText(p, depth + 1))) return true;
+      if (o.additionalProperties !== false && admitsFreeText(o.additionalProperties ?? true, depth + 1)) return true;
+      if (o.additionalProperties !== false && o.propertyNames !== undefined && admitsFreeText(o.propertyNames, depth + 1)) return true;
+      if (o.patternProperties !== undefined) return true;
+    } else if (t === "array") {
+      if (Array.isArray(o.prefixItems) && (o.prefixItems as unknown[]).some((p) => admitsFreeText(p, depth + 1))) return true;
+      if (admitsFreeText(o.items ?? (Array.isArray(o.prefixItems) ? false : true), depth + 1)) return true;
+    } else if (t !== "number" && t !== "integer" && t !== "boolean" && t !== "null") return true;
+  }
+  return false;
+}
+
+/**
+ * Whether calling this action taints the run (M4-2). Untrusted unless its output schema holds no
+ * free text (only enums, booleans, numbers, and strings with a safe format or pattern), or it is
+ * declared trusted: true. No output schema means untrusted. Decided by the schema, never by the
+ * author's word (rules 4 and 5).
+ */
+export function isUntrusted(action: { readonly output?: z.ZodType; readonly trusted?: true }): boolean {
+  if (action.trusted === true) return false;
+  if (!action.output) return true;
+  try {
+    return admitsFreeText(z.toJSONSchema(action.output, { unrepresentable: "any", io: "output" }));
+  } catch {
+    return true;
+  }
+}
+
+/** For one call from an agent run (M4-2): how the action reports that what it read was tainted. */
+export interface CallOptions {
+  onTaint?: () => Promise<void>;
+}
+
 /** A stored outcome, replayed for a repeated idempotency key. */
 export interface StoredResult {
   requestHash: string;
@@ -137,7 +214,13 @@ export function actionRunner(deps: ActionRunnerDeps) {
   const now = deps.now ?? (() => new Date());
   const policy = frozenAware(deps.policy, deps.control);
 
-  async function call(actionId: string, input: unknown, actor: ActorRef, idempotencyKey: string): Promise<ActionResult> {
+  async function call(
+    actionId: string,
+    input: unknown,
+    actor: ActorRef,
+    idempotencyKey: string,
+    options: CallOptions = {},
+  ): Promise<ActionResult> {
     const action = byId.get(actionId);
     if (!action) return { ok: false, status: 404, error: `There is no action "${actionId}". Check the id.` };
     if (!IDEMPOTENCY_KEY.test(idempotencyKey)) {
@@ -197,7 +280,13 @@ export function actionRunner(deps: ActionRunnerDeps) {
     const started = Date.now();
     const record = (ok: boolean) =>
       deps.metrics?.recordActionCall(deps.projectId, actionId, now(), { ms: Date.now() - started, ok }).catch(() => undefined);
-    const principal: ActorRef = actor.token ? { type: actor.type, id: actor.id, token: actor.token } : { type: actor.type, id: actor.id };
+    // The run id goes through with the principal, so every service decides with the run's taint.
+    const principal: ActorRef = {
+      type: actor.type,
+      id: actor.id,
+      ...(actor.token ? { token: actor.token } : {}),
+      ...(actor.runId ? { runId: actor.runId } : {}),
+    };
     const changeSets = deps.changeSets;
     // Change sets this run proposed: a run that fails after one keeps its key, so a retry cannot propose twice.
     const proposed: string[] = [];
@@ -211,6 +300,7 @@ export function actionRunner(deps: ActionRunnerDeps) {
           projectId: deps.projectId,
           idempotencyKey,
           tainted: ctx?.tainted ?? false,
+          ...(options.onTaint ? { readTainted: options.onTaint } : {}),
           // As the caller, through the same service as the API: decide() rules on that caller's grants and taint.
           ...(changeSets
             ? {
@@ -264,7 +354,15 @@ export function actionRunner(deps: ActionRunnerDeps) {
   const describe = () =>
     [...byId.values()]
       .sort((a, b) => (a.id < b.id ? -1 : 1))
-      .map((a) => ({ id: a.id, description: a.description, expose: a.expose ?? "private", input: a.input }));
+      .map((a) => ({
+        id: a.id,
+        description: a.description,
+        expose: a.expose ?? "private",
+        input: a.input,
+        requires: a.requires,
+        untrusted: isUntrusted(a),
+        ...(a.dataClasses ? { dataClasses: a.dataClasses } : {}),
+      }));
 
   return { call, ids: () => [...byId.keys()].sort(), describe };
 }

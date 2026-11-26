@@ -66,6 +66,7 @@ import {
   regulatedFindings,
   thinFindings,
   redirectFindings,
+  AgentInstall,
   AssetData,
   assetFindings,
   ASSET_PATH,
@@ -397,6 +398,23 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     // stored; pages and composites link only to the version's assets.
     const assetProblems = await checkAssets(projectId, base, named, graph, result.graph);
     if (assetProblems.length) return { ok: false, findings: assetProblems.slice(0, 50), types };
+    // Agent installs (M4-2): an agent node is an install, checked strictly (a security-class change).
+    const installProblems: Finding[] = [];
+    for (const id of named) {
+      const n = result.graph.get(id);
+      if (n?.type !== "agent") continue;
+      const parsed = AgentInstall.safeParse(n.data);
+      if (parsed.success) continue;
+      const i = parsed.error.issues[0];
+      installProblems.push({
+        level: "error",
+        step: "structural",
+        code: "agent.invalid",
+        nodeId: id,
+        message: `Agent node "${id}" ${i?.path.join(".") || "(data)"}: ${i?.message ?? "not valid"}. An install is { "agent": "<id>@<version>", "grants": [capabilities], "autonomy": "L0" to "L3" }, nothing else.`,
+      });
+    }
+    if (installProblems.length) return { ok: false, findings: installProblems.slice(0, 50), types };
     // SEO (M3-7): seo settings are valid, and a canonical names a page of the version.
     const seoPages = named.filter((id) => {
       const n = result.graph.get(id);
@@ -794,10 +812,13 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     return n;
   }
 
-  /** decide() for one capability, with the actor's current context. */
-  function decideFor(ctx: PolicyContext | null, capability: Capability, c: Classification): PolicyDecision {
+  /**
+   * decide() for one capability, with the actor's current context. changeSetTainted is the stored
+   * change set's mark (M4-2), passed at every approval and publish decision, never from input.
+   */
+  function decideFor(ctx: PolicyContext | null, capability: Capability, c: Classification, changeSetTainted = false): PolicyDecision {
     if (!ctx) return { decision: "deny", reason: "unknown_actor" };
-    return decide({ ...ctx, capability, classification: c });
+    return decide({ ...ctx, capability, classification: c, ...(changeSetTainted ? { changeSetTainted: true } : {}) });
   }
 
   async function audit(
@@ -843,6 +864,8 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const v = await validate(projectId, base, ops);
       const c = v.ok ? v.classification : NO_CLASSIFICATION;
       const ctx = await policy.policyContext(projectId, by, c);
+      // A change set proposed by a tainted run is marked, from the run's own context (rule 5).
+      const tainted = ctx?.tainted === true;
 
       // Proposing needs the write capability of every node type the change touches.
       const caps = [...new Set([...v.types].map((t) => CAPABILITY_BY_TYPE[t]))];
@@ -862,6 +885,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           status: "invalid",
           classification: stored(c),
           findings: v.findings,
+          tainted,
         });
         await audit(
           projectId,
@@ -875,7 +899,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       }
 
       // Can the author publish it themselves? If not, it waits for someone who can.
-      const pub = decideFor(ctx, "publish", c);
+      const pub = decideFor(ctx, "publish", c, tainted);
       const status: ChangeSetStatus = write.decision === "allow" && pub.decision === "allow" ? "approved" : "awaiting_approval";
       const reason = write.decision !== "allow" ? write.reason : pub.reason;
       const id = await changeSets.createChangeSet({
@@ -887,6 +911,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         status,
         classification: stored(c),
         findings: v.warnings,
+        tainted,
       });
       await audit(projectId, ctx, by, "change.propose", status === "approved" ? pub : { decision: "require_approval", reason }, {
         changeSetId: id,
@@ -943,7 +968,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const v = await validate(projectId, cs.baseVersion, cs.ops);
       const c: Classification = v.ok ? v.classification : { ...cs.classification, routing: true };
       const ctx = await policy.policyContext(projectId, by, c);
-      const d = decideFor(ctx, "publish", c);
+      const d = decideFor(ctx, "publish", c, cs.tainted);
       if (d.decision !== "allow") {
         await audit(projectId, ctx, by, "change.publish", d, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);
@@ -965,7 +990,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         return { status: "invalid" };
       }
       const ctx = await policy.policyContext(projectId, by, v.classification);
-      const d = decideFor(ctx, "publish", v.classification);
+      const d = decideFor(ctx, "publish", v.classification, cs.tainted);
       if (d.decision !== "allow") {
         await audit(projectId, ctx, by, "change.approve", { decision: "deny", reason: d.reason }, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);
@@ -1055,7 +1080,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
 
           // Authorization is checked again with the principal's current grants (SPEC §5.4 step 2).
           const ctx = await policy.policyContext(projectId, principal, v.classification);
-          const d = decideFor(ctx, "publish", v.classification);
+          const d = decideFor(ctx, "publish", v.classification, cs.tainted);
           if (d.decision !== "allow") {
             const frozen = d.reason === "project_frozen";
             await release(frozen ? "approved" : "awaiting_approval", { classification: stored(v.classification) });

@@ -31,4 +31,57 @@ An agent's tools are actions: exactly the ones its granted capabilities allow, e
 
 ## What the deployment provides
 
-`enid check` (and `GET /_enid/api/check`) reports the deployment's components, actions, and agents (as `id@version`). An installed agent that names an agent this deployment does not provide fails validation, so code and graph cannot drift apart silently. Running and installing agents arrives with the agent runtime; for now, agents are declared.
+`enid check` (and `GET /_enid/api/check`) reports the deployment's components, actions, and agents (as `id@version`). An installed agent that names an agent this deployment does not provide fails validation, so code and graph cannot drift apart silently.
+
+## Installing an agent
+
+An install is an `agent` node in the graph, made by a change set like any other:
+
+```json
+{ "op": "createNode", "nodeId": "agent:seo", "type": "agent", "data": { "agent": "seo@1.0.0", "grants": ["graph.read", "pages.write"], "autonomy": "L1" } }
+```
+
+- **It is a security change:** only an owner or admin who signed in recently (step-up) may make one; editors and agents are refused.
+- **`grants`** are the capabilities the owner gives it. A run holds only those its manifest also asks for. An install without grants grants nothing; without autonomy, it is L1.
+- **Nothing else** is accepted in the node, and `agent` must name an agent this deployment provides.
+- Its grants are read from the published version on every decision, so a change to the install applies to the next tool call.
+
+## Running
+
+Agents run when [models](models.md) are configured (`ENID_ANTHROPIC_API_KEY`). A `schedule` trigger starts a run of every install of that agent at its slot; every tick (the inline executor, cron, or `enid worker`) runs what is due.
+
+- **A run** acts as `{ type: "agent", id, runId }`. Each tool call is an action, called through the action runner as the run, with `decide()` on every call. Idempotency keys include the run id.
+- **Tools** are exactly the actions the install's grants allow, and the framework's reads (`enid.graph.node`, `enid.records.list`, `enid.visits.stats`). An action whose `dataClasses` include `personal` is never offered.
+- **Limits** end a run with their status: `max_turns`, `max_tool_calls`, `max_seconds` (counted across ticks), and `budget_stopped` (see [Budgets](budgets.md)). At most `maxConcurrency` runs of one agent hold a lease at a time.
+- **Across ticks.** A tick runs a run for at most 10 minutes, then saves its checkpoint (at most 1 MiB: every turn, each tool call, the counters, and its taint) and lets it go; the next tick resumes it.
+- **Stop agents.** A switch stored with the project stops every agent run at once: each ends with status `stopped` at its next turn or tool call, and no new run starts. It changes nothing else. Flipping it is decided like freeze: stopping needs no step-up (owners, admins), resuming does. The operator route and `enid` command for it come with the Site Manager (M4-3).
+- **Egress.** A run's outbound hosts are its manifest's `egress` list, kept only where the app's `egress.allow` covers them.
+
+## Taint
+
+A run that reads untrusted content is tainted, from that moment to its end:
+
+- **What taints:** calling an untrusted action (before its result exists); reading a node whose revision came from a tainted change set; a trigger with a visitor's words; a turn with outside text. In a batch of tool calls, one untrusted call taints the whole batch before any of it runs.
+- **Which actions are untrusted:** decided by the action's output schema, never by its author's word. An action is trusted only if its output holds no free text: enums, booleans, numbers, and strings with a safe format (`uuid`, dates and times, IP addresses) or an anchored pattern that cannot match spaces or arbitrary text. No output schema means untrusted. `trusted: true` declares otherwise and needs review. The framework's reads of records and visits (the ask's unanswered questions) are untrusted.
+- **What it revokes:** a tainted run may still read and propose, but `decide()` refuses it `publish`, `rollback`, `net.fetch`, `secrets.use`, `policy.manage`, `links.manage`, `agents.manage`, and `modules.write`.
+- **It outlasts the run.** A change set a tainted run proposes is marked tainted. Only a signed-in person may approve or publish it, with their usual rules; no agent, outside agent, link, or the system, at any autonomy level. When it is published, the node revisions it writes are marked, so a later run that reads them is tainted in turn. The marks never clear.
+
+## Handing off to a clean run
+
+A tainted run may pass what it learned to a clean run only as a typed handoff whose schema cannot carry words:
+
+```ts
+import { defineHandoff, nodeRef } from "@enidjs/next";
+import { z } from "zod";
+
+export const faqGap = defineHandoff({
+  id: "faq.gap",
+  schema: z.object({ service: nodeRef(["page"]), intent: z.enum(["price", "how", "where"]) }).strict(),
+  grants: ["graph.read", "pages.write"],
+});
+```
+
+- **The schema** may hold only enums and booleans, numbers with both bounds, slugs (at most 64 characters of `[a-z0-9-]`), and node references, which must resolve to existing nodes of the named types at handoff. Free text, URLs, and unbounded numbers are refused when the handoff is defined.
+- **The record** keeps its provenance: the tainted run, and what it read.
+- **The clean run** is untainted and holds only the handoff's grants, whatever its install grants.
+- When the original words matter, a person reads them.

@@ -1178,4 +1178,62 @@ await test("embeds (M3-14): validation refuses a provider the site does not allo
   assert.deepEqual([denied.status, denied.findings[0]?.code], ["invalid", "embed.provider"], "without embeds, no provider is allowed");
 });
 
+await test("M4-2: a tainted run's change set is marked; only a person approves or publishes it; its revisions are marked", async () => {
+  const w = await world();
+  const tainted = w.dir.add(
+    { type: "agent", id: "core.reader", runId: "run-t" },
+    { granted: ["pages.write", "publish"], autonomy: "L3", tainted: true },
+  );
+  const edit = (label: string): Operation[] => [{ op: "setProp", nodeId: "home", instanceId: "hero", prop: "label", value: label }];
+
+  // Input cannot set the mark.
+  await assert.rejects(
+    w.svc.propose({ projectId: P, intent: "t", ops: edit("x"), tainted: false }, tainted),
+    (e: unknown) => e instanceof ChangeSetError && e.code === "input.invalid",
+  );
+  // An L3 agent proposing while tainted is marked and never auto-published.
+  const r = await w.svc.propose({ projectId: P, intent: "from a lead", ops: edit("From a lead") }, tainted);
+  assert.equal(r.status, "awaiting_approval");
+  assert.equal((await w.store.getChangeSet(P, r.id))?.tainted, true);
+  const clean = await w.svc.propose({ projectId: P, intent: "clean", ops: edit("Clean") }, w.agentL3);
+  assert.equal((await w.store.getChangeSet(P, clean.id))?.tainted, false, "an untainted run's change set is not marked");
+
+  // approve: no agent, even an untainted L3 one with publish, approves it; a person does.
+  await assert.rejects(
+    w.svc.approve(P, r.id, w.agentL3),
+    (e: unknown) => e instanceof PolicyDeniedError && e.reason === "tainted_change_set",
+  );
+  // publishAs: the same for publishing on request.
+  await assert.rejects(
+    w.svc.publishAs(P, r.id, "production", w.agentL3),
+    (e: unknown) => e instanceof PolicyDeniedError && e.reason === "tainted_change_set",
+  );
+  assert.equal((await w.svc.approve(P, r.id, w.editor)).status, "approved", "a signed-in person approves it with their usual rules");
+  const pub = await w.svc.publish(P, r.id, "production");
+  assert.equal(pub.status, "published");
+  const live = await w.store.getPublishedVersion(P, "production");
+  assert.equal((await w.store.readNode(P, live as string, "home"))?.tainted, true, "its revision of home is marked");
+  assert.equal((await w.store.readNode(P, live as string, "theme"))?.tainted, false, "nodes it did not change are not");
+
+  // publish's own decision: a tainted change set approved without a person is never published,
+  // even when its principal is the system.
+  const sys: ActorRef = { type: "system", id: "watch" };
+  w.dir.add(sys, { granted: [] });
+  const base = live as string;
+  const sneaked = await w.store.createChangeSet({
+    projectId: P,
+    baseVersion: base,
+    actor: sys,
+    intent: "sneaked",
+    ops: edit("Sneaked"),
+    status: "approved",
+    classification: { rung: 0, riskClass: "content", destructive: false, touched: ["home"] },
+    findings: [],
+    tainted: true,
+  });
+  const out = await w.svc.publish(P, sneaked, "production");
+  assert.deepEqual(out, { status: "awaiting_approval", reason: "tainted_change_set" });
+  assert.equal(await w.store.getPublishedVersion(P, "production"), base, "nothing was published");
+});
+
 console.log(`\n${passed} tests passed`);

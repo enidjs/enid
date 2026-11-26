@@ -12,6 +12,7 @@
  */
 import {
   applyOperations,
+  jsonEqual,
   AuditEvent,
   type ChangeSetRecord,
   type ChangeSetStatus,
@@ -29,6 +30,13 @@ import {
   type TaskRunOutcome,
   type TaskRunStatus,
   type TaskRunStore,
+  FINAL_RUN_STATUSES,
+  MAX_CHECKPOINT_BYTES,
+  type NewRun,
+  type RunRecord,
+  type RunStatus,
+  type RunStore,
+  type AgentSwitch,
   type BudgetLimit,
   bucketOf,
   BUCKET_COUNT,
@@ -80,6 +88,8 @@ interface Version {
   changeSetId: Id | null;
   seq: number;
   createdAt: string;
+  /** Nodes whose revision in this version came from a tainted change set (M4-2, as node_revs.tainted). */
+  tainted?: Id[];
 }
 
 const uuid = () => globalThis.crypto.randomUUID();
@@ -118,7 +128,9 @@ export class DevStore
     MonitorStore,
     ReportSources,
     ReportStore,
-    VisitStore
+    VisitStore,
+    RunStore,
+    AgentSwitch
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
@@ -154,6 +166,8 @@ export class DevStore
   readonly monitorRuns: (MonitorRun & { projectId: Id })[] = [];
   /** Open budget periods, by project, scope, period, and start; saved in the snapshot. */
   readonly budgetRows = new Map<string, BudgetPeriodState & { projectId: Id }>();
+  /** Agent runs (M4-2), as 0016 keeps them: a lease, a checkpoint, one-way taint. */
+  readonly agentRuns = new Map<Id, RunRecord & { leaseHolder: Id | null }>();
   commits = 0;
   private seq = 0;
   /** Runs just before each compare-and-swap; tests use it to publish something else first. */
@@ -188,8 +202,9 @@ export class DevStore
   }
 
   async readNode(project: Id, version: VersionId, nodeId: Id) {
-    const n = this.version(project, version).graph.get(nodeId);
-    return n ? { type: n.type, data: n.data } : null;
+    const v = this.version(project, version);
+    const n = v.graph.get(nodeId);
+    return n ? { type: n.type, data: n.data, tainted: (v.tainted ?? []).includes(nodeId) } : null;
   }
 
   async now() {
@@ -255,6 +270,19 @@ export class DevStore
     this.changed();
   }
 
+  /** Projects whose agents are stopped (M4-2). Not saved in the snapshot: a restart of next dev clears it. */
+  readonly agentsStoppedIn = new Set<Id>();
+
+  async agentsStopped(project: Id) {
+    return this.agentsStoppedIn.has(project);
+  }
+
+  async setAgentsStopped(project: Id, stopped: boolean) {
+    if (stopped) this.agentsStoppedIn.add(project);
+    else this.agentsStoppedIn.delete(project);
+    this.changed();
+  }
+
   async listNodes(project: Id, version: VersionId, types: readonly NodeType[]) {
     return [...this.version(project, version).graph.entries()]
       .filter(([, n]) => types.includes(n.type))
@@ -262,11 +290,32 @@ export class DevStore
   }
 
   async commit(project: Id, base: VersionId, changeSetId: Id, ops: Operation[]) {
-    if (!this.sets.has(changeSetId)) throw new Error(`Change set ${changeSetId} is not recorded.`);
-    const r = applyOperations(this.version(project, base).graph, ops);
+    const cs = this.sets.get(changeSetId);
+    if (!cs) throw new Error(`Change set ${changeSetId} is not recorded.`);
+    const from = this.version(project, base);
+    const r = applyOperations(from.graph, ops);
     if (!r.ok) throw new Error(r.finding.message);
+    // As 0016: a node's new revision takes the change set's mark; an unchanged node keeps its own.
+    const marked = new Set(from.tainted ?? []);
+    for (const nodeId of new Set(ops.map((op) => (op as { nodeId?: unknown }).nodeId).filter((x): x is string => typeof x === "string"))) {
+      const was = from.graph.get(nodeId);
+      const now = r.graph.get(nodeId);
+      if (!now) marked.delete(nodeId);
+      else if (!was || was.type !== now.type || !jsonEqual(was.data, now.data)) {
+        if (cs.tainted) marked.add(nodeId);
+        else marked.delete(nodeId);
+      }
+    }
     const id = uuid();
-    this.versions.set(id, { project, parent: base, graph: r.graph, changeSetId, seq: this.seq++, createdAt: this.clock().toISOString() });
+    this.versions.set(id, {
+      project,
+      parent: base,
+      graph: r.graph,
+      changeSetId,
+      seq: this.seq++,
+      createdAt: this.clock().toISOString(),
+      tainted: [...marked].sort(),
+    });
     this.commits++;
     this.changed();
     return id;
@@ -386,6 +435,113 @@ export class DevStore
     this.visits.push({ ...visit, question: visit.question?.slice(0, 200) ?? null, projectId: project, at: this.clock().toISOString() });
     if (this.visits.length > 5_000) this.visits.splice(0, this.visits.length - 5_000);
     this.changed();
+  }
+
+  /* ---------- RunStore (M4-2) ---------- */
+
+  async createRun(project: Id, r: NewRun) {
+    const existing = [...this.agentRuns.values()].find((x) => x.projectId === project && x.idempotencyKey === r.idempotencyKey);
+    if (existing) return { id: existing.id, created: false };
+    const id = uuid();
+    this.agentRuns.set(id, {
+      id,
+      projectId: project,
+      agentNode: r.agentNode,
+      trigger: structuredClone(r.trigger),
+      idempotencyKey: r.idempotencyKey,
+      status: "queued",
+      tainted: false,
+      checkpoint: null,
+      costUsd: 0,
+      error: null,
+      leaseUntil: null,
+      createdAt: this.clock().toISOString(),
+      finishedAt: null,
+      leaseHolder: null,
+    });
+    this.changed();
+    return { id, created: true };
+  }
+
+  private runOf(project: Id, runId: Id) {
+    const r = this.agentRuns.get(runId);
+    return r && r.projectId === project ? r : null;
+  }
+
+  private leaseLive(r: { leaseUntil: string | null }) {
+    return r.leaseUntil !== null && Date.parse(r.leaseUntil) > this.clock().getTime();
+  }
+
+  async getRun(project: Id, runId: Id): Promise<RunRecord | null> {
+    const r = this.runOf(project, runId);
+    if (!r) return null;
+    const rest: RunRecord & { leaseHolder?: Id | null } = structuredClone(r);
+    delete rest.leaseHolder;
+    return rest;
+  }
+
+  async dueRuns(project: Id, limit: number): Promise<RunRecord[]> {
+    const out: RunRecord[] = [];
+    for (const r of [...this.agentRuns.values()].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))) {
+      if (r.projectId !== project || !(r.status === "queued" || r.status === "running") || this.leaseLive(r)) continue;
+      const rest: RunRecord & { leaseHolder?: Id | null } = structuredClone(r);
+      delete rest.leaseHolder;
+      out.push(rest);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  async acquireLease(project: Id, runId: Id, lease: { holder: Id; until: Date; maxConcurrency: number }) {
+    const r = this.runOf(project, runId);
+    if (!r || !(r.status === "queued" || r.status === "running")) return false;
+    if (this.leaseLive(r) && r.leaseHolder !== lease.holder) return false;
+    const others = [...this.agentRuns.values()].filter(
+      (x) => x.projectId === project && x.agentNode === r.agentNode && x.id !== runId && this.leaseLive(x),
+    ).length;
+    if (others >= lease.maxConcurrency) return false;
+    Object.assign(r, { leaseHolder: lease.holder, leaseUntil: lease.until.toISOString(), status: "running" });
+    this.changed();
+    return true;
+  }
+
+  async checkpointRun(project: Id, runId: Id, holder: Id, state: { checkpoint: unknown; costUsd: number; until: Date }) {
+    const json = JSON.stringify(state.checkpoint ?? null);
+    if (new TextEncoder().encode(json).length > MAX_CHECKPOINT_BYTES)
+      throw new Error(`checkpointRun: a checkpoint is at most ${MAX_CHECKPOINT_BYTES} bytes of JSON. Keep less of the transcript.`);
+    const r = this.runOf(project, runId);
+    if (!r || r.leaseHolder !== holder || r.status !== "running") return false;
+    Object.assign(r, { checkpoint: JSON.parse(json), costUsd: state.costUsd, leaseUntil: state.until.toISOString() });
+    this.changed();
+    return true;
+  }
+
+  async taintRun(project: Id, runId: Id) {
+    const r = this.runOf(project, runId);
+    if (r && !r.tainted) {
+      r.tainted = true; // one-way, as 0016's trigger
+      this.changed();
+    }
+  }
+
+  async runTainted(project: Id, runId: Id) {
+    return this.runOf(project, runId)?.tainted ?? null;
+  }
+
+  async finishRun(project: Id, runId: Id, holder: Id, end: { status: RunStatus; error?: string; costUsd: number }) {
+    if (!FINAL_RUN_STATUSES.includes(end.status)) throw new Error(`finishRun: "${end.status}" is not a final status.`);
+    const r = this.runOf(project, runId);
+    if (!r || r.leaseHolder !== holder || r.status !== "running") return false;
+    Object.assign(r, {
+      status: end.status,
+      error: end.error?.slice(0, 2000) ?? null,
+      costUsd: end.costUsd,
+      finishedAt: this.clock().toISOString(),
+      leaseHolder: null,
+      leaseUntil: null,
+    });
+    this.changed();
+    return true;
   }
 
   async visitStats(project: Id, from: Date, to: Date): Promise<VisitStats> {
@@ -833,6 +989,7 @@ export class DevStore
       reports: [...this.reports],
       visits: this.visits,
       budgetRows: [...this.budgetRows],
+      agentRuns: [...this.agentRuns],
     });
   }
 
@@ -856,6 +1013,7 @@ export class DevStore
       reports?: [string, WeeklyReport & { projectId: Id }][];
       visits?: (AgentVisit & { projectId: Id; at: string })[];
       budgetRows?: [string, BudgetPeriodState & { projectId: Id }][];
+      agentRuns?: [Id, RunRecord & { leaseHolder: Id | null }][];
     };
     if (s.format !== 1)
       throw new Error(`The dev store snapshot has format ${String(s.format)}; this version reads format 1. Delete it to start over.`);
@@ -885,6 +1043,8 @@ export class DevStore
     for (const [k, l] of s.limits ?? []) this.limits.set(k, l);
     this.budgetRows.clear();
     for (const [k, r] of s.budgetRows ?? []) this.budgetRows.set(k, r);
+    this.agentRuns.clear();
+    for (const [k, r] of s.agentRuns ?? []) this.agentRuns.set(k, r);
     this.seq = s.seq;
   }
 }

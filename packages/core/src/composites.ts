@@ -30,6 +30,7 @@ import { buildForms, missingForms } from "./forms";
 import { buildTools, missingTools } from "./tools";
 import { TREE_FIELD, TREE_TYPES } from "./graph";
 import { RichText } from "./richtext";
+import { AgentInstall } from "./runs";
 
 /** The one slot of a composite's own tree. */
 export const COMPOSITE_ROOT = "root";
@@ -480,13 +481,15 @@ export function checkAgainstHost(registry: Registry, nodes: readonly ScannedNode
     if (node.type === "agent") {
       // An installed agent names the agent it runs; this deployment must provide that exact one.
       const ref = node.data.agent;
-      if (typeof ref !== "string") {
+      const install = AgentInstall.safeParse(node.data);
+      if (typeof ref !== "string" || !install.success) {
+        const issue = install.success ? undefined : install.error.issues[0];
         findings.push({
           level: "error",
           step: "structural",
           code: "agent.invalid",
           nodeId: node.id,
-          message: `Agent node "${node.id}" must name its agent as "agent": "<id>@<version>".`,
+          message: `Agent node "${node.id}" is an install: { "agent": "<id>@<version>", "grants": [capabilities], "autonomy": "L0" to "L3" }, nothing else${issue ? ` (${issue.path.join(".") || "data"}: ${issue.message})` : ""}.`,
         });
       } else if (!agents.has(ref)) {
         const id = ref.split("@")[0] ?? "";

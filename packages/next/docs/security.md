@@ -56,6 +56,10 @@ App code calls out only through the egress guard (the `fetch` given to delivery 
 
 The ModelGateway is the only path to a model, and your code is never given it. It has its own egress guard: only `api.anthropic.com`, pinned, with no redirects. Its key, `ENID_ANTHROPIC_API_KEY`, goes in its own secret broker and is never your app's secret. Your app's guard refuses Anthropic's API even when it is allowed. Every call reserves its worst case from the run's budgets first. Text from outside goes only in data slots, and personal data never reaches a model: requests that carry an email address or a phone number are refused, and agents read records without personal fields. See [Models](models.md).
 
+## Tainted change sets
+
+A run that has read untrusted content (a visitor's form, a question to the ask, another agent's message) is tainted, and so is every change set it proposes. Only a signed-in person approves or publishes a tainted change set, with their usual rules: agents, outside agents, links, and the system are refused at every autonomy level. Its published node revisions stay marked, so a run that later reads them is tainted too. See [Agents](agents.md#taint).
+
 ## Budgets
 
 Anything that costs money is charged to a budget first, and a budget that is spent stops the run. Nothing costs money until the project has a limit. Limits come from an owner or admin with step-up, never from an agent, and every change is audited. The app cannot raise its own limit. See [Budgets](budgets.md).

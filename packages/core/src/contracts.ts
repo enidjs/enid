@@ -270,6 +270,12 @@ export interface ActionContext {
   /** True once this run has read untrusted content. */
   tainted: boolean;
   /**
+   * Call before returning content that is marked tainted (a node revision from a tainted change
+   * set, M4-2): the calling run is tainted before the result reaches it. Present when an agent run
+   * calls the action.
+   */
+  readTainted?: () => Promise<void>;
+  /**
    * Proposes a change set as this run's caller (the principal, never the action or the system).
    * It is validated, classified, authorized by decide() for that caller, and audited, exactly as
    * one sent to the operator API. It never publishes: publishing is a separate decision. Present
@@ -295,6 +301,13 @@ export interface ActionDef<I, O> {
   objectives?: { p95Ms: number; errorRate: number };
   /** The API Monitor calls the action with this input on every run (M3-11). Only for actions safe to repeat. */
   monitor?: { input: I };
+  /**
+   * Declares the output trusted although its schema holds free text (M4-2). Without it an action
+   * is untrusted unless its output schema holds no free text, and calling it taints the run. Needs
+   * review: it must return only text people of this site wrote, with tainted text reported through
+   * ctx.readTainted.
+   */
+  trusted?: true;
   run: (args: { input: I; ctx: ActionContext }) => Promise<O> | O;
 }
 export const defineAction = <I, O>(def: ActionDef<I, O>): ActionDef<I, O> => def;
@@ -395,8 +408,12 @@ export type CostTier = z.infer<typeof CostTier>;
 
 export interface StorageAdapter {
   getPublishedVersion(projectId: Id, env: string): Promise<VersionId | null>;
-  readNode(projectId: Id, version: VersionId, nodeId: Id): Promise<{ type: NodeType; data: unknown } | null>;
-  /** Writes node revisions and a new immutable version. Does not publish. */
+  /** tainted: the node's revision came from a tainted change set (M4-2), so reading it taints a run. */
+  readNode(projectId: Id, version: VersionId, nodeId: Id): Promise<{ type: NodeType; data: unknown; tainted: boolean } | null>;
+  /**
+   * Writes node revisions and a new immutable version. Does not publish. The revisions carry the
+   * change set's taint mark (read from the stored change set, never passed in).
+   */
   commit(projectId: Id, base: VersionId, changeSetId: Id, ops: Operation[]): Promise<VersionId>;
   /** Compare-and-swap. Returns false if the pointer moved or the project is frozen. */
   publish(projectId: Id, env: string, next: VersionId, expectedCurrent: VersionId | null): Promise<boolean>;
@@ -663,7 +680,14 @@ export interface PolicyInput {
   classification?: Classification; // present for publish decisions
   autonomy?: AutonomyLevel; // agents: level for this change class
   lowRisk?: boolean; // metadata, alt text, broken-link and internal-link fixes
+  /** The run deciding has read untrusted content (TAINT_REVOKED applies). */
   tainted?: boolean;
+  /**
+   * The change set being approved or published was proposed by a tainted run (M4-2). Computed
+   * by the change-set service from the stored mark, never accepted from a caller. Only a person
+   * may approve or publish it; independent of `tainted`, which is about the deciding run.
+   */
+  changeSetTainted?: boolean;
   budgetRemainingUsd?: number;
   stepUp?: boolean; // user re-authenticated recently
   projectFrozen?: boolean;
@@ -700,6 +724,8 @@ export function decide(i: PolicyInput): PolicyDecision {
 
   if (i.projectFrozen && isWrite && !(i.actor.type === "system" && i.capability === "rollback")) return deny("project_frozen");
   if (i.tainted && TAINT_REVOKED.has(i.capability)) return deny("tainted_run");
+  // Before the system's early return: publish() cannot use the system principal to ship it.
+  if (i.changeSetTainted && i.capability === "publish" && i.actor.type !== "user") return deny("tainted_change_set");
   if (i.actor.type === "system") return allow("system");
   if (!i.granted.includes(i.capability)) return deny("capability_not_granted");
 

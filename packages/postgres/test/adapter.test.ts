@@ -92,7 +92,7 @@ try {
     { op: "createNode", nodeId: "theme", type: "theme", data: { accent: "#0a7" } },
   ]);
   const v1 = await commit(v0, cs1);
-  assert.deepEqual(await store.readNode(pA, v1, "theme"), { type: "theme", data: { accent: "#0a7" } });
+  assert.deepEqual(await store.readNode(pA, v1, "theme"), { type: "theme", data: { accent: "#0a7" }, tainted: false });
   assert.equal(((await store.readNode(pA, v1, "home"))?.data as { title: string }).title, "Home");
   assert.equal(await store.readNode(pA, v0, "home"), null, "the base version is unchanged");
   assert.equal(await store.readNode(pA, v1, "nope"), null);
@@ -115,7 +115,11 @@ try {
     { op: "createNode", nodeId: "testimonial:one", type: "testimonial", data: { record: NO_SUCH, status: "draft" } },
   ]);
   const vT = await commit(v1, csT);
-  assert.deepEqual(await store.readNode(pA, vT, "testimonial:one"), { type: "testimonial", data: { record: NO_SUCH, status: "draft" } });
+  assert.deepEqual(await store.readNode(pA, vT, "testimonial:one"), {
+    type: "testimonial",
+    data: { record: NO_SUCH, status: "draft" },
+    tainted: false,
+  });
   await assert.rejects(
     storage.withTenant(A, (tx) =>
       tx.query(`insert into node_revs (org_id, project_id, node_id, type, data) values ($1, $2, 'x', 'bogus', '{}')`, [A, pA]),
@@ -153,6 +157,32 @@ try {
   const vUndo = await commit(v2, undo);
   assert.deepEqual(await store.readNode(pA, vUndo, "home"), await store.readNode(pA, v1, "home"));
   ok("an unchanged write adds no revision, and committing the recorded inverse restores the earlier node");
+
+  /* ---------- M4-2 (0016): a tainted change set's revisions are marked ---------- */
+  {
+    const ops: Operation[] = [{ op: "setField", nodeId: "home", path: ["title"], value: "From a visitor's words" }];
+    const taintedCs = await store.createChangeSet({
+      projectId: pA,
+      baseVersion: vUndo,
+      actor: { type: "agent", id: "core.copy" },
+      intent: "tainted",
+      ops,
+      status: "approved",
+      classification: { rung: 0, riskClass: "content", destructive: false, touched: ["home"] },
+      findings: [],
+      tainted: true,
+    });
+    assert.equal((await store.getChangeSet(pA, taintedCs))?.tainted, true, "the mark is stored and read back");
+    const vT = await store.commit(pA, vUndo, taintedCs, ops);
+    assert.equal((await store.readNode(pA, vT, "home"))?.tainted, true, "the changed node's revision is marked");
+    assert.equal((await store.readNode(pA, vT, "theme"))?.tainted, false, "an unchanged node keeps its clean revision");
+    assert.equal((await store.readNode(pA, vUndo, "home"))?.tainted, false, "earlier versions are untouched");
+    const cleanOps: Operation[] = [{ op: "setField", nodeId: "home", path: ["title"], value: "Rewritten by a person" }];
+    const cleanCs = await propose(vT, cleanOps);
+    const vC = await commit(vT, cleanCs);
+    assert.equal((await store.readNode(pA, vC, "home"))?.tainted, false, "a clean change writes a clean revision");
+    ok("0016: a tainted change set is stored marked, and its revisions are marked; clean revisions are not");
+  }
 
   /* ---------- refused commits write nothing ---------- */
   const versionsBefore = await count(`versions where project_id = $1`, [pA]);
@@ -295,6 +325,7 @@ try {
     status: "proposed",
     classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
     findings: [],
+    tainted: false,
   });
   assert.deepEqual((await store.getChangeSet(pA, csTok))?.actor, { type: "user", id: "owner.a", token: tok.id });
 

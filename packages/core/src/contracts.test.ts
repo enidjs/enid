@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import {
+  CAPABILITIES,
   Actor,
   AgentManifest,
   ChangeSet,
@@ -273,6 +274,73 @@ test("tainted run can still propose", () => {
   assert.equal(
     decide({ actor: agent, granted: ["pages.write"], capability: "pages.write", tainted: true, budgetRemainingUsd: 1 }).decision,
     "allow",
+  );
+});
+
+test("a tainted change set (M4-2): only a person approves or publishes it, with their usual rules", () => {
+  const users = [
+    { type: "user" as const, id: "o", role: "owner" as const },
+    { type: "user" as const, id: "a", role: "admin" as const },
+    { type: "user" as const, id: "e", role: "editor" as const },
+  ];
+  for (const actor of users)
+    for (const classification of [content, security])
+      for (const stepUp of [true, false]) {
+        const base = { actor, granted: [...CAPABILITIES] as Capability[], capability: "publish" as Capability, classification, stepUp };
+        assert.deepEqual(
+          decide({ ...base, changeSetTainted: true }),
+          decide(base),
+          `${actor.role}: a tainted change set is decided as any other, for a person`,
+        );
+      }
+  for (const autonomy of ["L0", "L1", "L2", "L3"] as const)
+    assert.deepEqual(
+      decide({
+        actor: agent,
+        granted: agentCaps,
+        capability: "publish",
+        classification: content,
+        autonomy,
+        budgetRemainingUsd: 1,
+        changeSetTainted: true,
+      }),
+      { decision: "deny", reason: "tainted_change_set" },
+      `agent at ${autonomy}`,
+    );
+  for (const type of ["external-agent", "app"] as const)
+    assert.equal(
+      decide({
+        actor: { type, id: "peer", tier: "linked" },
+        granted: ["publish"],
+        capability: "publish",
+        classification: content,
+        changeSetTainted: true,
+      }).reason,
+      "tainted_change_set",
+    );
+  // The system is refused before its early return.
+  assert.deepEqual(
+    decide({ actor: { type: "system", id: "watch" }, granted: [], capability: "publish", classification: content, changeSetTainted: true }),
+    { decision: "deny", reason: "tainted_change_set" },
+  );
+  assert.equal(
+    decide({ actor: { type: "system", id: "watch" }, granted: [], capability: "publish", classification: content }).decision,
+    "allow",
+  );
+  // Only approval and publish: proposing and reading are untouched.
+  assert.equal(
+    decide({ actor: agent, granted: ["pages.write"], capability: "pages.write", budgetRemainingUsd: 1, changeSetTainted: true }).decision,
+    "allow",
+  );
+});
+test("the run's taint and the change set's taint are independent", () => {
+  const owner = { type: "user" as const, id: "o", role: "owner" as const };
+  const d = decide({ actor: owner, granted: [...CAPABILITIES], capability: "publish", classification: content, changeSetTainted: true });
+  assert.deepEqual([d.decision, d.reason], ["allow", "role_owner"], "an owner publishing a tainted change set is not a tainted run");
+  assert.equal(
+    decide({ actor: owner, granted: [...CAPABILITIES], capability: "publish", classification: content, tainted: true }).reason,
+    "tainted_run",
+    "a tainted run is refused publish whoever it is",
   );
 });
 

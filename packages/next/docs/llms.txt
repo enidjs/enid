@@ -23,7 +23,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Models](models.md): the ModelGateway, ENID_ANTHROPIC_API_KEY, tiers and their models and prices, reserving a call's worst case and refunding the rest, what never reaches a model (instructions from outside, personal data), the gateway's own egress, errors, and outages
 - [Budgets](budgets.md): the cost ledger, budget limits by scope and period, the run meter and budget_stopped, estimates that wait for approval, and prices
 - [Actions](actions.md): defineAction, exposure, idempotency keys, and calling actions over HTTP and MCP
-- [Agents](agents.md): defineAgent manifests in agents/<name>/agent.ts, declared by code and installed by an owner
+- [Agents](agents.md): defineAgent manifests, installing an agent as a security change set, running (tools, limits, leases, ticks, stop agents, egress), taint and what it revokes, tainted change sets, and handing off to a clean run
 - [CLI](cli.md): every enid command, its options, environment variables, and exit codes
 - [Operator API](operator-api.md): the HTTP routes under /_enid/api, their bodies, responses, and status codes
 - [MCP](mcp.md): the operator and public MCP endpoints, connecting a client, the tools, and a typical agent flow

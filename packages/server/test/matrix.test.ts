@@ -334,5 +334,60 @@ for (const frozen of [false, true]) {
     }
   }
 }
+// M4-2: tainted change sets. Every actor kind, approving one and publishing one on request.
+{
+  dir.frozen = false; // the service reads the freeze from the store, which is not frozen
+  // Earlier cells may have rolled the site back past the fact; put it back so the edits apply.
+  const current = (await store.getPublishedVersion(P, "production")) as string;
+  if (!(await store.readNode(P, current, "f"))) {
+    const again = await changes.propose(
+      {
+        projectId: P,
+        intent: "fact again",
+        ops: [{ op: "createNode", nodeId: "f", type: "fact", data: { key: "f", statement: "v0", status: "draft" } }],
+      },
+      systemRef,
+    );
+    assert.equal((await changes.publish(P, again.id, "production")).status, "published");
+  }
+  // Each cell starts from what is live now, so an earlier cell's publish is not a conflict.
+  const taintedSet = async (status: "awaiting_approval") =>
+    store.createChangeSet({
+      projectId: P,
+      baseVersion: (await store.getPublishedVersion(P, "production")) as string,
+      actor: { type: "agent", id: "agent.l3" },
+      intent: "tainted cell",
+      ops: editOps(++n),
+      status,
+      classification: {
+        rung: editClass.rung,
+        riskClass: editClass.riskClass,
+        destructive: editClass.destructive,
+        touched: editClass.touched,
+      },
+      findings: [],
+      tainted: true,
+    });
+  for (const ref of [...actors.map((a) => a.ref), unknown]) {
+    const ctx = await dir.policyContext(P, ref);
+    const allowed = ctx
+      ? decide({ ...ctx, capability: "publish", classification: editClass, changeSetTainted: true }).decision === "allow"
+      : false;
+    if (ref.type !== "user") assert.equal(allowed, false, `${ref.type}:${ref.id} may never approve or publish a tainted change set`);
+    const approved = await refused(changes.approve(P, await taintedSet("awaiting_approval"), ref));
+    assert.equal(approved, allowed, `approve a tainted change set as ${ref.type}:${ref.id}`);
+    // As in use: a person (the owner) approved it, so publish decides for them; publishAs decides for ref.
+    const id = await taintedSet("awaiting_approval");
+    const ownerApproval = await changes.approve(P, id, { type: "user", id: "owner" });
+    assert.equal(ownerApproval.status, "approved");
+    const published = await changes.publishAs(P, id, "production", ref).then(
+      (r) => r.status === "published",
+      (e) => (e instanceof PolicyDeniedError ? false : Promise.reject(e)),
+    );
+    // A person allowed to publish it publishes it; the run that made it is not who publishes.
+    assert.equal(published, allowed, `publish a tainted change set as ${ref.type}:${ref.id}`);
+    cells += 2;
+  }
+}
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);
 console.log(`\n1 tests passed`);

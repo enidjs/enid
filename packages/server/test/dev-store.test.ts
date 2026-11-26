@@ -134,7 +134,11 @@ await test("processes sharing a snapshot: one seeds, another started early still
   const published = await changes.publish(P, r.id, "production");
   assert.equal(published.status, "published");
   const version = (await b.getPublishedVersion(P, "production")) as string;
-  assert.deepEqual(await b.readNode(P, version, "home"), { type: "page", data: { title: "Hi" } }, "b serves the welcome page");
+  assert.deepEqual(
+    await b.readNode(P, version, "home"),
+    { type: "page", data: { title: "Hi" }, tainted: false },
+    "b serves the welcome page",
+  );
 });
 
 await test("processes sharing a snapshot: concurrent changes from each are all kept", async () => {

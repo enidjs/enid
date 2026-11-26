@@ -52,6 +52,7 @@ assert.deepEqual(
     "0013_project_org_keys.sql",
     "0014_agent_visits_retention.sql",
     "0015_budget_reservations.sql",
+    "0016_taint.sql",
   ],
 );
 const core = shipped[0];

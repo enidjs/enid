@@ -20,6 +20,7 @@ import {
   type Id,
   type PolicyContextProvider,
   type ProjectControl,
+  type AgentSwitch,
 } from "@enidjs/core";
 import { PolicyDeniedError } from "./changesets";
 import { tokenGuard } from "./policy";
@@ -71,3 +72,46 @@ export function freezeService(deps: FreezeServiceDeps) {
 }
 
 export type FreezeService = ReturnType<typeof freezeService>;
+
+/**
+ * The stop-agents switch (M4-2; SECURITY-MODEL section 8): every agent run of the project stops at
+ * its next turn or tool call, with status "stopped", and no new run starts. It makes no other
+ * change. Decided like freeze, through decide() for "policy.manage": stopping is a kill switch
+ * (no step-up; owners, admins, the system), resuming is a security change (step-up; never an
+ * agent). Every attempt is audited.
+ */
+export function agentSwitchService(deps: {
+  control: AgentSwitch;
+  policy: PolicyContextProvider;
+  audit: (event: AuditEvent) => Promise<void>;
+  now?: () => Date;
+}) {
+  const now = deps.now ?? (() => new Date());
+  const policy = tokenGuard(deps.policy);
+  return {
+    async status(projectId: Id, by: ActorRef): Promise<{ stopped: boolean }> {
+      const ctx = await policy.policyContext(projectId, by, FREEZE);
+      const d = ctx ? decide({ ...ctx, capability: "graph.read" }) : { decision: "deny" as const, reason: "unknown_actor" };
+      if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
+      return { stopped: await deps.control.agentsStopped(projectId) };
+    },
+    async set(projectId: Id, stopped: boolean, by: ActorRef): Promise<{ stopped: boolean; changed: boolean }> {
+      const classification = stopped ? FREEZE : UNFREEZE;
+      const ctx = await policy.policyContext(projectId, by, classification);
+      const d = ctx
+        ? decide({ ...ctx, projectFrozen: false, capability: "policy.manage", classification })
+        : { decision: "deny" as const, reason: "unknown_actor" };
+      const action = stopped ? "agents.stop" : "agents.resume";
+      const audit = (decision: "allow" | "deny", reason: string) =>
+        deps.audit({ at: now().toISOString(), projectId, actor: ctx?.actor ?? { type: by.type, id: by.id }, action, decision, reason });
+      if (d.decision !== "allow") {
+        await audit("deny", d.reason);
+        throw new PolicyDeniedError(d.reason);
+      }
+      const was = await deps.control.agentsStopped(projectId);
+      if (was !== stopped) await deps.control.setAgentsStopped(projectId, stopped);
+      await audit("allow", was === stopped ? "unchanged" : d.reason);
+      return { stopped, changed: was !== stopped };
+    },
+  };
+}

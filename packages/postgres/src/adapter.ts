@@ -31,6 +31,13 @@ import {
   type ChangeSetStatus,
   type ChangeSetStore,
   type ChangeSetUpdate,
+  FINAL_RUN_STATUSES,
+  MAX_CHECKPOINT_BYTES,
+  type NewRun,
+  type RunRecord,
+  type RunStatus,
+  type RunStore,
+  type AgentSwitch,
   type GraphScanner,
   type ProjectControl,
   type NewOperatorToken,
@@ -155,10 +162,11 @@ interface ChangeSetRow {
   result_version_id: string | null;
   decided_by: string | null;
   created_at: string;
+  tainted: boolean;
 }
 
 const CHANGE_SET_COLUMNS = `id::text, project_id::text, base_version_id::text, actor_type, actor_id, actor_token_id::text, intent, ops, status, rung,
-  risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text`;
+  risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text, tainted`;
 
 const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   id: r.id,
@@ -173,6 +181,42 @@ const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   resultVersion: r.result_version_id,
   decidedBy: r.decided_by,
   createdAt: r.created_at,
+  tainted: r.tainted,
+});
+
+type RunRow = {
+  id: string;
+  project_id: string;
+  agent_node: string;
+  trigger: Record<string, unknown>;
+  idempotency_key: string;
+  status: RunStatus;
+  tainted: boolean;
+  checkpoint: unknown;
+  cost_usd: string;
+  error: string | null;
+  lease_until: string | null;
+  created_at: string;
+  finished_at: string | null;
+};
+
+const RUN_COLUMNS = `id::text, project_id::text, agent_node, trigger, idempotency_key, status, tainted, checkpoint, cost_usd::text, error,
+  lease_until::text, created_at::text, finished_at::text`;
+
+const toRun = (r: RunRow): RunRecord => ({
+  id: r.id,
+  projectId: r.project_id,
+  agentNode: r.agent_node,
+  trigger: r.trigger,
+  idempotencyKey: r.idempotency_key,
+  status: r.status,
+  tainted: r.tainted,
+  checkpoint: r.checkpoint,
+  costUsd: Number(r.cost_usd),
+  error: r.error,
+  leaseUntil: r.lease_until,
+  createdAt: r.created_at,
+  finishedAt: r.finished_at,
 });
 
 const SCOPE = /^(project|ask-endpoint|(agent|task|delivery|link):[a-z0-9][a-z0-9._:-]{0,127})$/;
@@ -214,7 +258,9 @@ export interface PostgresStorageAdapter
     MonitorStore,
     ReportSources,
     ReportStore,
-    VisitStore {
+    VisitStore,
+    RunStore,
+    AgentSwitch {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -271,12 +317,16 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       return run(async (tx) => {
         const revId = (await manifestOf(tx, project, v))[nodeId];
         if (!revId) return null;
-        const row = (await tx.query<{ type: NodeType; data: unknown }>(`select type, data from node_revs where id = $1`, [revId])).rows[0];
+        const row = (
+          await tx.query<{ type: NodeType; data: unknown; tainted: boolean }>(`select type, data, tainted from node_revs where id = $1`, [
+            revId,
+          ])
+        ).rows[0];
         if (!row)
           throw new StorageError(
             `Version ${v} lists node "${nodeId}" as revision ${revId}, which is missing. Restore the version from backup.`,
           );
-        return { type: row.type, data: row.data };
+        return { type: row.type, data: row.data, tainted: row.tainted };
       });
     },
 
@@ -286,8 +336,12 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       const changeSet = uuid("changeSetId", changeSetId);
       return run(async (tx) => {
         const manifest = await manifestOf(tx, project, baseId);
-        const recorded = (await tx.query(`select 1 from change_sets where id = $1 and project_id = $2`, [changeSet, project])).rows.length;
-        if (!recorded)
+        const recorded = (
+          await tx.query<{ tainted: boolean }>(`select tainted from change_sets where id = $1 and project_id = $2`, [changeSet, project])
+        ).rows;
+        // The revisions take the change set's mark (M4-2): read here, never passed in.
+        const tainted = recorded[0]?.tainted === true;
+        if (!recorded.length)
           throw new StorageError(`Change set ${changeSet} is not in project ${project}. Record the change set before committing it.`);
 
         // Load only the nodes the operations name; the engine needs nothing else.
@@ -327,11 +381,11 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
 
         if (changed.length) {
           const revs = await tx.query<{ node_id: string; id: string }>(
-            `insert into node_revs (org_id, project_id, node_id, type, data, change_set_id)
-             select $1, $2, x.node_id, x.type, x.data, $3
+            `insert into node_revs (org_id, project_id, node_id, type, data, change_set_id, tainted)
+             select $1, $2, x.node_id, x.type, x.data, $3, $5
                from jsonb_to_recordset($4::jsonb) as x(node_id text, type text, data jsonb)
              returning node_id, id::text as id`,
-            [tx.orgId, project, changeSet, JSON.stringify(changed)],
+            [tx.orgId, project, changeSet, JSON.stringify(changed), tainted],
           );
           for (const r of revs.rows) next[r.node_id] = r.id;
         }
@@ -860,6 +914,142 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       );
     },
 
+    /* ---------- RunStore (M4-2; 0016) ---------- */
+
+    async createRun(projectId, r: NewRun) {
+      const project = uuid("projectId", projectId);
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(r.agentNode))
+        throw new StorageError(`createRun: "${r.agentNode.slice(0, 80)}" is not an agent node id.`);
+      if (!/^[A-Za-z0-9_.:-]{16,128}$/.test(r.idempotencyKey))
+        throw new StorageError("createRun: the idempotency key is 16 to 128 letters, digits, and _.:-.");
+      return run(async (tx) => {
+        const made = (
+          await tx.query<{ id: string }>(
+            `insert into runs (org_id, project_id, agent_node, trigger, idempotency_key) values ($1, $2, $3, $4, $5)
+             on conflict (project_id, idempotency_key) do nothing returning id::text as id`,
+            [tx.orgId, project, r.agentNode, JSON.stringify(r.trigger), r.idempotencyKey],
+          )
+        ).rows[0];
+        if (made) return { id: made.id, created: true };
+        const found = (
+          await tx.query<{ id: string }>(`select id::text as id from runs where project_id = $1 and idempotency_key = $2`, [
+            project,
+            r.idempotencyKey,
+          ])
+        ).rows[0];
+        if (!found) throw new StorageError("createRun: the run was neither written nor found.");
+        return { id: found.id, created: false };
+      });
+    },
+
+    async getRun(projectId, runId) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(runId)) return null;
+      const row = (
+        await run((tx) => tx.query<RunRow>(`select ${RUN_COLUMNS} from runs where id = $1 and project_id = $2`, [runId, project]))
+      ).rows[0];
+      return row ? toRun(row) : null;
+    },
+
+    async dueRuns(projectId, limit) {
+      const project = uuid("projectId", projectId);
+      const n = Math.max(1, Math.min(100, Math.floor(limit)));
+      const rows = await run((tx) =>
+        tx.query<RunRow>(
+          `select ${RUN_COLUMNS} from runs
+            where project_id = $1 and status in ('queued', 'running') and (lease_until is null or lease_until < now())
+            order by created_at limit $2`,
+          [project, n],
+        ),
+      );
+      return rows.rows.map(toRun);
+    },
+
+    async acquireLease(projectId, runId, lease) {
+      const project = uuid("projectId", projectId);
+      const id = uuid("runId", runId);
+      const holder = uuid("holder", lease.holder);
+      if (!Number.isInteger(lease.maxConcurrency) || lease.maxConcurrency < 1)
+        throw new StorageError("acquireLease: maxConcurrency is a whole number of at least 1.");
+      return run(async (tx) => {
+        const row = (
+          await tx.query<{ agent_node: string; status: string; lease_holder: string | null; live: boolean }>(
+            `select agent_node, status, lease_holder::text, coalesce(lease_until > now(), false) as live
+               from runs where id = $1 and project_id = $2 for update`,
+            [id, project],
+          )
+        ).rows[0];
+        if (!row || !["queued", "running"].includes(row.status)) return false;
+        if (row.live && row.lease_holder !== holder) return false;
+        // One agent's leases are counted and taken one at a time, so two runners cannot both pass the count.
+        await tx.query(`select pg_advisory_xact_lock(hashtextextended($1, 0))`, [`enid.runs:${project}:${row.agent_node}`]);
+        const others = Number(
+          (
+            await tx.query<{ n: string }>(
+              `select count(*)::text as n from runs where project_id = $1 and agent_node = $2 and id <> $3 and lease_until > now()`,
+              [project, row.agent_node, id],
+            )
+          ).rows[0]?.n ?? 0,
+        );
+        if (others >= lease.maxConcurrency) return false;
+        const r = await tx.query(
+          `update runs set lease_holder = $3, lease_until = $4, status = 'running', started_at = coalesce(started_at, now())
+            where id = $1 and project_id = $2`,
+          [id, project, holder, lease.until.toISOString()],
+        );
+        return (r.rowCount ?? 0) === 1;
+      });
+    },
+
+    async checkpointRun(projectId, runId, holder, state) {
+      const project = uuid("projectId", projectId);
+      const id = uuid("runId", runId);
+      const json = JSON.stringify(state.checkpoint ?? null);
+      if (new TextEncoder().encode(json).length > MAX_CHECKPOINT_BYTES)
+        throw new StorageError(
+          `checkpointRun: a checkpoint is at most ${MAX_CHECKPOINT_BYTES} bytes of JSON. Keep less of the transcript.`,
+        );
+      if (!(Number.isFinite(state.costUsd) && state.costUsd >= 0))
+        throw new StorageError("checkpointRun: costUsd is a non-negative number.");
+      const r = await run((tx) =>
+        tx.query(
+          `update runs set checkpoint = $4::jsonb, cost_usd = $5, lease_until = $6
+            where id = $1 and project_id = $2 and lease_holder = $3 and status = 'running'`,
+          [id, project, uuid("holder", holder), json, state.costUsd, state.until.toISOString()],
+        ),
+      );
+      return (r.rowCount ?? 0) === 1;
+    },
+
+    async taintRun(projectId, runId) {
+      const project = uuid("projectId", projectId);
+      const id = uuid("runId", runId);
+      await run((tx) => tx.query(`update runs set tainted = true where id = $1 and project_id = $2 and not tainted`, [id, project]));
+    },
+
+    async runTainted(projectId, runId) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(runId)) return null;
+      const row = (
+        await run((tx) => tx.query<{ tainted: boolean }>(`select tainted from runs where id = $1 and project_id = $2`, [runId, project]))
+      ).rows[0];
+      return row ? row.tainted : null;
+    },
+
+    async finishRun(projectId, runId, holder, end) {
+      const project = uuid("projectId", projectId);
+      const id = uuid("runId", runId);
+      if (!FINAL_RUN_STATUSES.includes(end.status)) throw new StorageError(`finishRun: "${end.status}" is not a final status.`);
+      const r = await run((tx) =>
+        tx.query(
+          `update runs set status = $4, error = $5, cost_usd = $6, finished_at = now(), lease_holder = null, lease_until = null
+            where id = $1 and project_id = $2 and lease_holder = $3 and status = 'running'`,
+          [id, project, uuid("holder", holder), end.status, end.error?.slice(0, 2000) ?? null, end.costUsd],
+        ),
+      );
+      return (r.rowCount ?? 0) === 1;
+    },
+
     async budgetLimits(projectId): Promise<BudgetLimit[]> {
       const project = uuid("projectId", projectId);
       const rows = await run(
@@ -1036,6 +1226,25 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       if (!updated) throw new StorageError(`Project ${project} was not found. Check the project id.`);
     },
 
+    async agentsStopped(projectId) {
+      const project = uuid("projectId", projectId);
+      const row = await run(
+        async (tx) => (await tx.query<{ s: boolean }>(`select agents_stopped as s from projects where id = $1`, [project])).rows[0],
+      );
+      if (!row) throw new StorageError(`Project ${project} was not found. Check the project id.`);
+      return row.s;
+    },
+
+    async setAgentsStopped(projectId, stopped) {
+      const project = uuid("projectId", projectId);
+      if (typeof stopped !== "boolean") throw new StorageError("stopped must be true or false.");
+      const updated = await run(
+        async (tx) =>
+          (await tx.query(`update projects set agents_stopped = $2 where id = $1 returning id`, [project, stopped])).rows.length,
+      );
+      if (!updated) throw new StorageError(`Project ${project} was not found. Check the project id.`);
+    },
+
     /* ---------- GraphScanner ---------- */
 
     async listNodes(projectId, version, types) {
@@ -1094,8 +1303,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         const row = (
           await tx.query<{ id: string }>(
             `insert into change_sets (org_id, project_id, base_version_id, actor_type, actor_id, intent, ops, rung, risk_class,
-                                      destructive, touched, status, findings, actor_token_id)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning id::text as id`,
+                                      destructive, touched, status, findings, actor_token_id, tainted)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) returning id::text as id`,
             [
               tx.orgId,
               project,
@@ -1111,6 +1320,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
               cs.status,
               JSON.stringify(cs.findings),
               cs.actor.token ? uuid("actor.token", cs.actor.token) : null,
+              cs.tainted === true,
             ],
           )
         ).rows[0];

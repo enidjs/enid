@@ -5,6 +5,7 @@
  * wired inside createEnidApp; tests reach it through modelGatewayOf.
  */
 import type { Actor, AuditEvent, ModelGateway } from "@enidjs/core";
+import type { AgentRunner } from "@enidjs/agents";
 import { modelGateway, type ModelTransport } from "@enidjs/agents";
 import { ANTHROPIC_SECRET, anthropicTransport, type ProviderFetch } from "@enidjs/agents/anthropic";
 import {
@@ -52,3 +53,10 @@ export const registerModelGateway = (app: object, gateway: ModelGateway | null) 
 };
 /** @internal The gateway an app built, for the runner's wiring and for tests. */
 export const modelGatewayOf = (app: object): ModelGateway | null => GATEWAYS.get(app) ?? null;
+
+const RUNNERS = new WeakMap<object, AgentRunner>();
+export const registerAgentRunner = (app: object, runner: AgentRunner | null) => {
+  if (runner) RUNNERS.set(app, runner);
+};
+/** @internal The agent runner an app built (when a model is configured), for tests and the operator routes to come. */
+export const agentRunnerOf = (app: object): AgentRunner | null => RUNNERS.get(app) ?? null;

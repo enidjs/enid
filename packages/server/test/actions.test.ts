@@ -5,7 +5,15 @@
 import assert from "node:assert/strict";
 import { z } from "zod";
 import { defineAction, type AuditEvent } from "@enidjs/core";
-import { ActionError, actionRouter, actionRunner, memoryIdempotencyStore, MAX_ACTION_BODY } from "../src/index";
+import {
+  ActionError,
+  actionRouter,
+  actionRunner,
+  frameworkReads,
+  isUntrusted,
+  memoryIdempotencyStore,
+  MAX_ACTION_BODY,
+} from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
 let passed = 0;
@@ -222,6 +230,86 @@ await test("HTTP: method, content type, size, JSON shape, and sign-in are checke
   const anon = await post("{}", { authorization: "", "idempotency-key": key(21) }, "site.hours");
   assert.equal(anon.status, 200, "an action exposed to anonymous callers runs without sign-in");
   assert.deepEqual(await anon.json(), { output: { open: "9-5" } });
+});
+
+await test("untrusted by schema (M4-2): only outputs that cannot carry words are trusted", () => {
+  const trusted = [
+    z.object({ ok: z.boolean(), n: z.number(), tone: z.enum(["warm", "cool"]), kind: z.literal("x") }),
+    z.object({ id: z.uuid(), at: z.iso.datetime(), slug: z.string().regex(/^[a-z0-9-]{1,64}$/), code: z.string().regex(/^[A-Z]{3}$/) }),
+    z.object({ items: z.array(z.object({ id: z.uuid(), count: z.number().int() })), maybe: z.number().nullable().optional() }),
+    z.union([z.number(), z.boolean()]),
+  ];
+  for (const output of trusted) assert.equal(isUntrusted({ output }), false, JSON.stringify(z.toJSONSchema(output)));
+  const untrusted = [
+    z.object({ note: z.string() }),
+    z.object({ ok: z.boolean(), nested: z.object({ text: z.string().max(10) }) }),
+    z.object({ anything: z.unknown() }),
+    z.object({ rows: z.record(z.string(), z.unknown()) }),
+    z.object({ byName: z.record(z.string(), z.number()) }), // the keys are text
+    z.object({ link: z.url() }),
+    z.object({ email: z.email() }),
+    z.object({ loose: z.string().regex(/^.*$/) }),
+    z.object({ spaced: z.string().regex(/^[a-z ]+$/) }),
+    z.object({ notDigits: z.string().regex(/^\D+$/) }),
+    z.object({ negated: z.string().regex(/^[^<>]+$/) }),
+    z.object({ unanchored: z.string().regex(/[a-z]+/) }),
+    z.union([z.number(), z.string()]),
+    z.array(z.string()),
+    z.any(),
+  ];
+  for (const output of untrusted)
+    assert.equal(isUntrusted({ output }), true, JSON.stringify(z.toJSONSchema(output, { unrepresentable: "any" })));
+  assert.equal(isUntrusted({}), true, "no output schema means untrusted");
+  assert.equal(isUntrusted({ output: z.object({ note: z.string() }), trusted: true }), false, "unless declared trusted");
+  assert.equal(isUntrusted(refer), true, "an id as a plain z.string() is free text: give it a format or a pattern");
+});
+
+await test("the framework's reads: records and visit questions are untrusted by their schemas; a graph read taints only by the mark", async () => {
+  const store = new MemoryStore();
+  const reads = frameworkReads({
+    records: { list: async () => ({ records: [] }) },
+    visits: { visitStats: async () => ({ total: 0, answered: 0, usedModel: 0, bySurface: {}, unanswered: [] }) },
+    storage: store,
+  });
+  const byId = new Map(reads.map((a) => [a.id, a]));
+  assert.equal(isUntrusted(byId.get("enid.records.list") as never), true, "records: what visitors wrote");
+  assert.equal(isUntrusted(byId.get("enid.visits.stats") as never), true, "visits and the ask's questions");
+  assert.equal(isUntrusted({ ...(byId.get("enid.records.list") as object), trusted: undefined } as never), true);
+  const graph = byId.get("enid.graph.node");
+  assert.equal(graph?.trusted, true, "the site's own content is declared trusted");
+  // A tainted revision taints the reader before the result reaches it; a clean one does not.
+  const v0 = store.bootstrap("site");
+  const record = async (tainted: boolean, title: string) =>
+    store.createChangeSet({
+      projectId: "site",
+      baseVersion: (await store.getPublishedVersion("site", "production")) ?? v0,
+      actor: { type: "agent", id: "core.copy" },
+      intent: "t",
+      ops: [{ op: tainted ? "createNode" : "createNode", nodeId: tainted ? "faq" : "about", type: "page", data: { title } }],
+      status: "approved",
+      classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
+      findings: [],
+      tainted,
+    });
+  const t = await record(true, "From a lead");
+  const v1 = await store.commit("site", v0, t, [{ op: "createNode", nodeId: "faq", type: "page", data: { title: "From a lead" } }]);
+  const c = await record(false, "About");
+  const v2 = await store.commit("site", v1, c, [{ op: "createNode", nodeId: "about", type: "page", data: { title: "About" } }]);
+  assert.ok(await store.publish("site", "production", v2, v0));
+  const calls: string[] = [];
+  const ctx = (label: string) => ({
+    actor: { type: "agent" as const, id: "core.reader" },
+    principal: { type: "agent" as const, id: "core.reader" },
+    projectId: "site",
+    idempotencyKey: "k-0000000000000000",
+    tainted: false,
+    readTainted: async () => void calls.push(label),
+  });
+  await graph?.run({ input: { id: "about" }, ctx: ctx("about") });
+  assert.deepEqual(calls, [], "a clean revision does not taint");
+  const out = await graph?.run({ input: { id: "faq" }, ctx: ctx("faq") });
+  assert.deepEqual(calls, ["faq"], "a tainted revision taints the reader");
+  assert.equal((out as { node: { data: { title: string } } }).node.data.title, "From a lead");
 });
 
 console.log(`\n${passed} tests passed`);

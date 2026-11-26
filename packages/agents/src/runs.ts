@@ -1,0 +1,128 @@
+/**
+ * Runs (M4-2): what an agent install grants, a run's checkpoint, and the policy provider that
+ * decides for a run.
+ *
+ * - An install is an `agent` node of the published version: the agent it runs ("id@version"),
+ *   the capabilities the owner granted, and its autonomy. Creating or changing one is a
+ *   security-class change set (owner, with step-up). A run's grants are that node's grants,
+ *   intersected with what the agent's manifest asks for, read from the published version on
+ *   every decision.
+ * - The checkpoint is versioned JSON of at most 1 MiB: every turn (the provider's blocks
+ *   verbatim), each tool call with its untrusted mark, the counters, and the taint.
+ * - runPolicy reads the run's taint from the run store on every decision for an actor with that
+ *   run id. Nothing is cached (AGENTS.md rule 3).
+ */
+import { z } from "zod";
+import {
+  MAX_CHECKPOINT_BYTES,
+  ModelTurn,
+  type AgentInstall,
+  type AgentManifest,
+  type Id,
+  type PolicyContext,
+  type PolicyContextProvider,
+  type RunStore,
+} from "@enidjs/core";
+
+/** An agent node's data: the install (defined in core, where change sets are validated). */
+export { AgentInstall } from "@enidjs/core";
+
+/** A run's checkpoint, version 1. */
+export const Checkpoint = z
+  .object({
+    v: z.literal(1),
+    turns: z.array(ModelTurn).max(500),
+    calls: z
+      .array(
+        z.object({ id: z.string().min(1).max(128), action: z.string().min(1).max(128), untrusted: z.boolean(), ok: z.boolean() }).strict(),
+      )
+      .max(1000),
+    counters: z
+      .object({
+        turns: z.number().int().min(0),
+        toolCalls: z.number().int().min(0),
+        ms: z.number().int().min(0),
+        costUsd: z.number().min(0),
+      })
+      .strict(),
+    tainted: z.boolean(),
+    /** The run's final answer, once it has one. */
+    done: z.boolean().default(false),
+    /** The last turn's tool calls not yet run: a resumed run replays them under the same idempotency keys. */
+    pending: z
+      .array(z.object({ id: z.string().min(1).max(128), action: z.string().min(1).max(128), input: z.unknown() }).strict())
+      .max(50)
+      .default([]),
+  })
+  .strict();
+export type Checkpoint = z.infer<typeof Checkpoint>;
+
+export const emptyCheckpoint = (): Checkpoint => ({
+  v: 1,
+  turns: [],
+  calls: [],
+  counters: { turns: 0, toolCalls: 0, ms: 0, costUsd: 0 },
+  tainted: false,
+  done: false,
+  pending: [],
+});
+
+export class CheckpointError extends Error {
+  override name = "CheckpointError";
+}
+
+/** The checkpoint as stored: checked, and refused over 1 MiB with what to change. */
+export function encodeCheckpoint(c: Checkpoint): Checkpoint {
+  const parsed = Checkpoint.safeParse(c);
+  if (!parsed.success) throw new CheckpointError(`The checkpoint is not valid: ${parsed.error.issues[0]?.message ?? "invalid"}.`);
+  const bytes = new TextEncoder().encode(JSON.stringify(parsed.data)).length;
+  if (bytes > MAX_CHECKPOINT_BYTES)
+    throw new CheckpointError(
+      `The checkpoint is ${bytes} bytes; at most ${MAX_CHECKPOINT_BYTES} are kept. Lower the agent's maxTurns or the size of its tool results.`,
+    );
+  return parsed.data;
+}
+
+/** A stored checkpoint, read back. Anything that does not parse is refused, never guessed at. */
+export function decodeCheckpoint(stored: unknown): Checkpoint {
+  if (stored === null || stored === undefined) return emptyCheckpoint();
+  const parsed = Checkpoint.safeParse(stored);
+  if (!parsed.success) throw new CheckpointError(`The stored checkpoint is not valid: ${parsed.error.issues[0]?.message ?? "invalid"}.`);
+  return parsed.data;
+}
+
+export interface InstallSource {
+  /** The install node of the published version, with the manifest of the agent it runs; null when there is none. */
+  install(projectId: Id, agentNode: string): Promise<{ install: AgentInstall; manifest: AgentManifest } | null>;
+}
+
+/**
+ * The policy provider for agent runs. An agent actor with a run id is decided from its run (which
+ * must exist in this project), its install (grants intersected with its manifest), and the run's
+ * taint, read now. Any other actor goes to `base`. An agent actor whose run, install, or agent id
+ * does not match is unknown (null), so decide() refuses it.
+ */
+export function runPolicy(
+  base: PolicyContextProvider,
+  deps: { runs: Pick<RunStore, "getRun">; installs: InstallSource },
+): PolicyContextProvider {
+  return {
+    async policyContext(projectId, actor, classification): Promise<PolicyContext | null> {
+      if (actor.type !== "agent" || !actor.runId) return base.policyContext(projectId, actor, classification);
+      const run = await deps.runs.getRun(projectId, actor.runId);
+      if (!run) return null;
+      const found = await deps.installs.install(projectId, run.agentNode);
+      if (!found || found.manifest.id !== actor.id || `${found.manifest.id}@${found.manifest.version}` !== found.install.agent) return null;
+      const asked = new Set(found.manifest.capabilities);
+      // A clean run from a handoff holds at most the grants the handoff names.
+      const handoff = (run.trigger as { handoff?: { grants?: unknown } }).handoff;
+      const capped = handoff ? new Set(Array.isArray(handoff.grants) ? (handoff.grants as string[]) : []) : null;
+      return {
+        actor: { type: "agent", id: actor.id, runId: run.id },
+        granted: found.install.grants.filter((c) => asked.has(c) && (!capped || capped.has(c))),
+        autonomy: found.install.autonomy,
+        tainted: run.tainted,
+      };
+    },
+  };
+}

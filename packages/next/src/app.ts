@@ -49,6 +49,9 @@ import {
   type TokenStore,
   type VersionHistory,
   type VersionId,
+  type AgentManifest,
+  type AgentSwitch,
+  type RunStore,
 } from "@enidjs/core";
 import { PRIMITIVES, type EmbedProvider, type SitePolicy } from "@enidjs/react";
 import {
@@ -92,14 +95,16 @@ import {
   freezeService,
   graphService,
   memoryIdempotencyStore,
+  frameworkReads,
+  meter,
   tokenScoped,
   tokenService,
   versionService,
   type Environment,
 } from "@enidjs/server";
-import type { ModelTransport } from "@enidjs/agents";
+import { AgentInstall, agentRunner, runPolicy, type AgentRunner, type InstallSource, type ModelTransport } from "@enidjs/agents";
 import { nodeResolve, nodeTransport } from "./egress";
-import { buildModelGateway, registerModelGateway } from "./models";
+import { buildModelGateway, registerAgentRunner, registerModelGateway } from "./models";
 import { snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
 import { createEnidSite } from "./site";
@@ -424,7 +429,22 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         ? Promise.resolve({ actor: { type: SYSTEM.type, id: SYSTEM.id }, granted: [] })
         : auth.policyContext(project, actor, classification),
   };
-  const policy = tokenScoped(people, storage);
+  // Agent runs (M4-2): an install is an agent node of the published version, naming an agent this
+  // deployment provides. An agent actor with a run id is decided from its run, its install, and the
+  // run's taint, read on every decision (runPolicy); everyone else as before.
+  const manifests = new Map((conventions?.agents ?? []).map((a) => [`${a.id}@${a.version}`, a as AgentManifest]));
+  const runStore = storage as unknown as RunStore & AgentSwitch;
+  const installs: InstallSource = {
+    install: async (project, node) => {
+      const live = await storage.getPublishedVersion(project, "production");
+      const n = live ? await storage.readNode(project, live, node) : null;
+      if (!n || n.type !== "agent") return null;
+      const parsed = AgentInstall.safeParse(n.data);
+      const manifest = parsed.success ? manifests.get(parsed.data.agent) : undefined;
+      return parsed.success && manifest ? { install: parsed.data, manifest } : null;
+    },
+  };
+  const policy = tokenScoped(runPolicy(people, { runs: runStore, installs }), storage);
   const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
   const redirectHosts = options.policy?.redirectHosts ?? [];
   // One rendering policy for pages and the monitor: image hosts, redirect hosts, and the embeds allowed.
@@ -750,6 +770,31 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     actions,
     visits: { visitStats: async (p, from, to) => ((await visitsOf()) ? visits.visitStats(p, from, to) : null) },
   });
+  const recordsSvc = recordsService({ records, outbox, keys, policy, audit });
+  // An agent's schedule triggers start runs of its installs (M4-2); every tick resumes due runs.
+  // Built after the change-set service (below), which its tools propose through.
+  let agentRuns: AgentRunner | null = null;
+  const agentTasks: Record<string, ScheduledTask> = {};
+  for (const m of manifests.values())
+    m.triggers.forEach((t, i) => {
+      if (t.type !== "schedule") return;
+      agentTasks[`agent.${m.id}${i ? `.${i}` : ""}`] = {
+        cron: t.cron,
+        run: async ({ slot }) => {
+          if (!agentRuns) return; // no model configured: nothing to run
+          const live = await readyStorage.getPublishedVersion(projectId, "production");
+          for (const n of live ? await readyStorage.listNodes(projectId, live, ["agent"]) : []) {
+            const parsed = AgentInstall.safeParse(n.data);
+            if (!parsed.success || parsed.data.agent !== `${m.id}@${m.version}`) continue;
+            await agentRuns.start(
+              n.id,
+              { type: "schedule", task: `Your scheduled run (${t.cron}).` },
+              `schedule:${n.id}:${slot.toISOString()}`,
+            );
+          }
+        },
+      };
+    });
   const work = makeExecutor({
     projectId,
     ...(options.clock ? { now: options.clock } : {}),
@@ -757,6 +802,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     outbox: worker,
     tasks: {
       ...schedules,
+      ...agentTasks,
       "enid.monitor": { cron: "*/15 * * * *", timeoutMs: 120_000, run: async () => void (await monitor.run()) },
       "enid.seo": { cron: "0 6 * * *", timeoutMs: 120_000, run: async () => void (await seoScan.run()) },
       "enid.report": { cron: "0 7 * * 1", timeoutMs: 120_000, run: async () => void (await reporter.buildAndStore()) },
@@ -769,7 +815,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   });
   const tick = async () => {
     await ensureReady();
-    return work.tick();
+    const done = await work.tick();
+    await agentRuns?.tick();
+    return done;
   };
   // The inline executor: in development, this process ticks every 30 seconds (once per project,
   // across hot reloads). In production, use cron or enid worker against /_enid/tick.
@@ -825,7 +873,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     graph: graphService({ storage: readyStorage, policy, control: readyStorage }),
     forms,
     deliver: () => worker.runDue(projectId),
-    records: recordsService({ records, outbox, keys, policy, audit }),
+    records: recordsSvc,
     budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
     monitor: monitorService({ monitor, seo: seoScan, runs: monitorRuns, metrics, policy, audit }),
     reports: reportService({ reporter, store: reportStore, policy }),
@@ -845,8 +893,40 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
     },
   });
+  // The agent runner (M4-2), when a model is configured. Its tools are the app's actions and the
+  // framework's reads, decided by the same policy; it proposes through the operator API's service.
+  if (gateway) {
+    const agentActions = actionRunner({
+      projectId,
+      actions: [
+        ...actions,
+        ...frameworkReads({
+          records: recordsSvc,
+          visits: { visitStats: (p, from, to) => visits.visitStats(p, from, to) },
+          storage: readyStorage,
+        }),
+      ],
+      policy,
+      control: storage,
+      idempotency: memoryIdempotencyStore(),
+      audit,
+      metrics,
+      changeSets: apiChangeSets,
+    });
+    agentRuns = agentRunner({
+      projectId,
+      runs: runStore,
+      agentSwitch: runStore,
+      installs,
+      actions: agentActions,
+      gateway,
+      budgetFor: (run, m) => meter({ projectId, scope: `agent:${m.id}`, runId: run.id, budgets, ledger, prices }),
+      ...(options.clock ? { now: () => (options.clock as () => Date)().getTime() } : {}),
+    });
+  }
   const app = { ...site, ready, resource, projectId, outbox: worker, tick, circuits: () => guard?.circuits() ?? [] };
   registerModelGateway(app, gateway);
+  registerAgentRunner(app, agentRuns);
   return app;
 }
 
