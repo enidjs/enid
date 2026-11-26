@@ -66,6 +66,7 @@ import {
   staticKeys,
   type DeliveryHandler,
   APP_CALLER,
+  BudgetStoppedError,
   egressGuard,
   egressProblems,
   envSecretBroker,
@@ -620,12 +621,19 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     reserve: async (project, scopes, usd) => {
       const s = await budgetsOf();
       if (!s.reserve)
-        throw new Error("This storage cannot reserve budgets, so no model call runs. Use the Postgres adapter or the dev store.");
+        throw new BudgetStoppedError(
+          "budget_stopped: this storage cannot reserve budgets, so no model call runs. Use the Postgres adapter or the dev store.",
+          "project",
+        );
       return s.reserve(project, scopes, usd);
     },
     settle: async (project, reservation, usd) => {
       const s = await budgetsOf();
-      if (!s.settle) throw new Error("This storage cannot settle budget reservations. Use the Postgres adapter or the dev store.");
+      if (!s.settle)
+        throw new BudgetStoppedError(
+          "budget_stopped: this storage cannot settle budget reservations. Use the Postgres adapter or the dev store.",
+          "project",
+        );
       return s.settle(project, reservation, usd);
     },
   };

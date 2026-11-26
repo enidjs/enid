@@ -476,14 +476,23 @@ export interface ModelResult {
 export interface ModelBudget {
   reserve(usd: number): Promise<{ readonly id: string; readonly usd: number }>;
   settle(reservation: { readonly id: string; readonly usd: number }, actualUsd: number): Promise<void>;
-  chargeModel(call: { model: string; tokensIn: number; tokensOut: number; usd: number }): Promise<void>;
+  /**
+   * Records what a call used. usd is its whole cost. overReservedUsd is the part beyond its
+   * reservation (the worst case was wrong): charged now, as usage that already happened, and a
+   * budget that refuses it stops the run.
+   */
+  chargeModel(call: { model: string; tokensIn: number; tokensOut: number; usd: number; overReservedUsd?: number }): Promise<void>;
 }
 
-/** The run a call belongs to. A call with untrusted content taints it, for the rest of the run. */
+/**
+ * The run a call belongs to. A call with untrusted content taints it, for the rest of the run.
+ * taint() resolves once the taint is recorded where decide() reads it; the gateway sends nothing
+ * before then.
+ */
 export interface ModelRun {
   readonly runId: string;
   readonly budget: ModelBudget;
-  taint(): void;
+  taint(): Promise<void>;
 }
 
 export interface ModelRequest {

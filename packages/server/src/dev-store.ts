@@ -525,8 +525,13 @@ export class DevStore
     if (!r || r.projectId !== project || r.settledUsd !== null || actualUsd > r.reservedUsd + 1e-9)
       throw new Error(`settle: reservation ${reservation} does not exist, is settled already, or reserved less than ${actualUsd}.`);
     const refund = Math.round((r.reservedUsd - actualUsd) * 1e6) / 1e6;
+    // As 0015: every row must hold the refund, or nothing is refunded.
+    if (r.rows.some((row) => row.spentUsd + 1e-9 < refund))
+      throw new Error(`settle: reservation ${reservation} names a budget that holds less than its refund.`);
     for (const row of r.rows) row.spentUsd = Math.max(0, Math.round((row.spentUsd - refund) * 1e6) / 1e6);
-    r.settledUsd = actualUsd;
+    // A settled reservation is done with: forgetting it keeps the map bounded, and a second
+    // settle is still refused (it no longer exists).
+    this.reservations.delete(reservation);
     this.changed();
     return refund;
   }

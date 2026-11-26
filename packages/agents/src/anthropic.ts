@@ -97,7 +97,7 @@ function block(b: ProviderBlock): Anthropic.ContentBlockParam[] {
   // An assistant turn goes back exactly as the model wrote it (thinking blocks included), so the
   // transcript stays append-only.
   if (!Array.isArray(b.blocks))
-    throw new ProviderError("An assistant turn's raw blocks are not a list; pass back the raw value of a ModelResult.");
+    throw new ProviderError("An assistant turn's raw blocks are not a list; pass back the raw value of a ModelResult.", undefined, "no");
   return b.blocks as Anthropic.ContentBlockParam[];
 }
 
@@ -122,15 +122,42 @@ const STOPS: Record<string, ProviderResponse["stop"]> = {
   refusal: "refusal",
 };
 
+/**
+ * Egress refusals that happen before a byte is sent (or on a redirect answer), so the provider
+ * cannot have billed the call. "network" is not one: a connection can break after the request went.
+ */
+const NOT_SENT = new Set([
+  "denied",
+  "invalid_request",
+  "destination_not_allowed",
+  "address_blocked",
+  "dns_failed",
+  "circuit_open",
+  "too_many_redirects",
+  "secret",
+  "budget_stopped",
+]);
+
 function providerError(e: unknown): ProviderError {
   if (e instanceof ProviderError) return e;
+  if (e instanceof Anthropic.APIConnectionTimeoutError)
+    return new ProviderError(`The model provider did not answer in time: ${e.message.slice(0, 300)}`, undefined, "maybe");
   if (e instanceof Anthropic.APIConnectionError) {
-    const cause = e.cause instanceof Error ? e.cause.message : e.message;
-    return new ProviderError(`The model provider could not be reached: ${cause.slice(0, 300)}`);
+    const cause = e.cause;
+    if (cause instanceof ProviderError) return cause; // the shim's own refusal: nothing was sent
+    const code = cause && typeof cause === "object" && "code" in cause ? String((cause as { code: unknown }).code) : "";
+    const message = cause instanceof Error ? cause.message : e.message;
+    return new ProviderError(
+      `The model provider could not be reached: ${message.slice(0, 300)}`,
+      undefined,
+      NOT_SENT.has(code) ? "no" : "maybe",
+    );
   }
-  if (e instanceof Anthropic.APIError)
-    return new ProviderError(`The model provider answered ${String(e.status)}: ${e.message.slice(0, 300)}`);
-  return new ProviderError(`The model call failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`);
+  // An error status: the API refused the request (429, 5xx, 529, 4xx), and does not bill it.
+  if (e instanceof Anthropic.APIError && typeof e.status === "number")
+    return new ProviderError(`The model provider answered ${String(e.status)}: ${e.message.slice(0, 300)}`, undefined, "no");
+  // Anything else (an answer that could not be read, say) came after the request was sent.
+  return new ProviderError(`The model call failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 300)}`, undefined, "maybe");
 }
 
 /** The SDK's fetch: one fixed endpoint, through the provider guard, with the key from the broker. */
@@ -140,8 +167,10 @@ function shim(options: AnthropicTransportOptions): (input: string | URL | Reques
     if (url !== MESSAGES_URL || init?.method !== "POST")
       throw new ProviderError(
         `The gateway sends only POST ${MESSAGES_URL}; the SDK asked for ${String(init?.method)} ${url.slice(0, 200)}.`,
+        undefined,
+        "no",
       );
-    if (typeof init.body !== "string") throw new ProviderError("The SDK's request body is not JSON text.");
+    if (typeof init.body !== "string") throw new ProviderError("The SDK's request body is not JSON text.", undefined, "no");
     const headers: Record<string, string | ProviderSecretHeader> = {};
     new Headers(init.headers).forEach((value, name) => {
       if (FORWARDED.has(name)) headers[name] = value;

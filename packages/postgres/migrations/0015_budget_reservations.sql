@@ -56,7 +56,10 @@ create trigger budget_reservations_settle_once before update on budget_reservati
   for each row execute function enid.reservation_settle_once();
 
 -- 2. Settle: mark what the call cost, and refund the rest to the budgets it was reserved from.
-create or replace function enid.settle(p_reservation uuid, p_actual numeric) returns numeric
+-- The project is checked too, so one project cannot settle another's reservation. Budget rows
+-- are refunded one at a time in the order the reservation took them (the order enid.try_spend
+-- locked them in), so a settle and a concurrent reserve lock in the same order and cannot deadlock.
+create or replace function enid.settle(p_project uuid, p_reservation uuid, p_actual numeric) returns numeric
 language plpgsql as $$
 declare
   ids uuid[];
@@ -69,18 +72,20 @@ begin
   end if;
   update public.budget_reservations
      set settled_usd = p_actual, settled_at = now()
-   where id = p_reservation and settled_usd is null and p_actual <= reserved_usd
+   where id = p_reservation and project_id = p_project and settled_usd is null and p_actual <= reserved_usd
   returning budget_ids, reserved_usd into ids, reserved;
   if not found then
-    raise exception 'enid: reservation % does not exist, is settled already, or reserved less than %', p_reservation, p_actual;
+    raise exception 'enid: reservation % does not exist in this project, is settled already, or reserved less than %', p_reservation, p_actual;
   end if;
   refund := reserved - p_actual;
   if refund > 0 then
-    update public.budgets set spent_usd = spent_usd - refund where id = any(ids) and spent_usd >= refund;
-    get diagnostics n = row_count;
-    if n <> cardinality(ids) then
-      raise exception 'enid: reservation % names a budget that holds less than its refund', p_reservation;
-    end if;
+    for i in 1 .. cardinality(ids) loop
+      update public.budgets set spent_usd = spent_usd - refund where id = ids[i] and spent_usd >= refund;
+      get diagnostics n = row_count;
+      if n <> 1 then
+        raise exception 'enid: reservation % names a budget that holds less than its refund', p_reservation;
+      end if;
+    end loop;
   end if;
   return refund;
 end $$;

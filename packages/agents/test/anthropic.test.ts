@@ -8,8 +8,11 @@
  */
 import assert from "node:assert/strict";
 import type { AuditEvent } from "@enidjs/core";
-import { envSecretBroker, providerEgress, secretHeader, type PinnedRequest, type TransportResponse } from "@enidjs/server";
-import { ANTHROPIC_SECRET, anthropicTransport, ProviderError, type ProviderFetch, type ProviderRequest } from "../src/index";
+import { envSecretBroker, secretHeader, type PinnedRequest, type TransportResponse } from "@enidjs/server";
+import { providerEgress } from "@enidjs/server/internal";
+import { ANTHROPIC_SECRET, anthropicTransport, type ProviderFetch } from "../src/anthropic";
+import { ProviderError, type ProviderRequest } from "../src/index";
+import * as agentsApi from "../src/index";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void>) => {
@@ -64,6 +67,7 @@ const request = (over: Partial<ProviderRequest> = {}): ProviderRequest => ({
 const bodyOf = (s: Sent) => JSON.parse(s.body) as Record<string, unknown>;
 
 await test("one POST to the messages endpoint, only the API's headers, the key from the broker, nothing from the environment", async () => {
+  assert.ok(!("anthropicTransport" in agentsApi), "the adapter (and the SDK) load only from @enidjs/agents/anthropic");
   const r = recorder();
   const out = await r.transport.send(request());
   assert.equal(r.sent.length, 1);
@@ -176,7 +180,7 @@ await test("failures are one call, never retried, and become ProviderErrors", as
     const r = recorder(() => json(status, { type: "error", error: { type: "overloaded_error", message: "Overloaded" } }));
     await assert.rejects(
       r.transport.send(request()),
-      (e: unknown) => e instanceof ProviderError && new RegExp(`answered ${status}`).test(e.message),
+      (e: unknown) => e instanceof ProviderError && new RegExp(`answered ${status}`).test(e.message) && e.billed === "no",
     );
     assert.equal(r.sent.length, 1, `a ${status} is not retried`);
   }
@@ -216,6 +220,58 @@ await test("through the real provider guard: pinned, the key only in x-api-key, 
   assert.ok(!new TextDecoder().decode(wire[0]?.body ?? new Uint8Array()).includes(key), "the key is not in the body");
   assert.equal(out.text, "you sent [secret:anthropic]");
   assert.ok(audit.some((e) => e.action === "secret.use" && (e.target ?? "").includes("anthropic")));
+});
+
+await test("a failure says whether the call may have been billed: never sent or refused, no; cut off or unreadable, maybe", async () => {
+  const coded = (code: string) => Object.assign(new Error(`${code}: refused`), { code });
+  const cases: [string, () => ReturnType<typeof json> | Promise<never>, "no" | "maybe"][] = [
+    ["address_blocked", () => Promise.reject(coded("address_blocked")), "no"],
+    ["circuit_open", () => Promise.reject(coded("circuit_open")), "no"],
+    ["dns_failed", () => Promise.reject(coded("dns_failed")), "no"],
+    ["network (a reset)", () => Promise.reject(coded("network")), "maybe"],
+    ["timeout", () => Promise.reject(coded("timeout")), "maybe"],
+    ["too_large", () => Promise.reject(coded("too_large")), "maybe"],
+    [
+      "an unreadable answer",
+      () => ({ status: 200, headers: { "content-type": "application/json" }, body: new TextEncoder().encode("{not json") }),
+      "maybe",
+    ],
+    ["400", () => json(400, { type: "error", error: { type: "invalid_request_error", message: "bad" } }), "no"],
+  ];
+  for (const [name, answer, billed] of cases) {
+    const r = recorder(answer);
+    await assert.rejects(r.transport.send(request()), (e: unknown) => {
+      assert.ok(e instanceof ProviderError, name);
+      assert.equal(e.billed, billed, name);
+      return true;
+    });
+  }
+});
+
+await test("a key the provider echoes in an error answer comes back redacted", async () => {
+  const key = "test-provider-value-0123456789";
+  const guard = providerEgress({
+    projectId: "site",
+    secrets: envSecretBroker({ anthropic: { env: "ENID_ANTHROPIC_API_KEY", hosts: ["api.anthropic.com"] } }, (n) =>
+      n === "ENID_ANTHROPIC_API_KEY" ? key : undefined,
+    ),
+    resolve: async () => [{ address: "93.184.216.34", family: 4 }],
+    transport: async (): Promise<TransportResponse> => ({
+      status: 401,
+      headers: [["content-type", "application/json"]],
+      body: new TextEncoder().encode(
+        JSON.stringify({ type: "error", error: { type: "authentication_error", message: `invalid x-api-key ${key}` } }),
+      ),
+    }),
+  });
+  const fetch = guard.fetchFor({ actor: { type: "system", id: "system:model-gateway" } as never, granted: [] }) as unknown as ProviderFetch;
+  await assert.rejects(anthropicTransport({ fetch, keyHeader: secretHeader(ANTHROPIC_SECRET) }).send(request()), (e: unknown) => {
+    assert.ok(e instanceof ProviderError);
+    assert.match(e.message, /answered 401/);
+    assert.ok(!e.message.includes(key), "the key is not in the error");
+    assert.match(e.message, /\[secret:anthropic\]/);
+    return true;
+  });
 });
 
 console.log(`\n${passed} tests passed`);

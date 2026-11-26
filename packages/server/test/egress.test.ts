@@ -13,7 +13,6 @@ import {
   EgressError,
   MODEL_PROVIDER_HOSTS,
   egressGuard,
-  providerEgress,
   envSecretBroker,
   executor,
   outboxWorker,
@@ -27,6 +26,8 @@ import {
   type ResolvedAddress,
   type TransportResponse,
 } from "../src/index";
+import * as serverApi from "../src/index";
+import { providerEgress } from "../src/internal";
 import { MemoryStore } from "./memory";
 
 let passed = 0;
@@ -634,6 +635,7 @@ await test("scheduled tasks get the same guarded fetch", async () => {
 
 await test("model providers: the app's guard never reaches one; the gateway's guard reaches only them (M4-1)", async () => {
   assert.deepEqual(MODEL_PROVIDER_HOSTS, ["api.anthropic.com"]);
+  assert.ok(!("providerEgress" in serverApi), "the provider guard is not in @enidjs/server's public API");
   // Even when the owner lists it, exactly or by a wildcard, app code cannot call a model around the gateway.
   for (const allow of [["api.anthropic.com"], ["*.anthropic.com"]]) {
     const w = world({ allow });

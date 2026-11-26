@@ -68,6 +68,8 @@ assert.match(
   /ModelGateway/,
 );
 assert.match((await sdk("packages/server/src/probe.ts", `export { anthropic } from "@ai-sdk/anthropic";`)).join(" "), /ModelGateway/);
+for (const mod of ["@aws-sdk/client-bedrock-runtime", "@langchain/anthropic", "groq-sdk", "replicate", "@google-cloud/vertexai"])
+  assert.match((await sdk("packages/server/src/probe.ts", `import x from "${mod}";\nexport const y = x;`)).join(" "), /ModelGateway/, mod);
 assert.match(
   (await sdk("packages/server/src/probe.ts", `import { generateText } from "ai";\nexport const x = generateText;`)).join(" "),
   /ModelGateway/,

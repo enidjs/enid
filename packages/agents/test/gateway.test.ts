@@ -43,7 +43,7 @@ async function world(limits: { day?: number; agent?: number } = {}) {
     await store.setBudgetLimit("site", { scope: "agent:copy", period: "day", limitUsd: limits.agent }, "owner");
   const m = meter({ projectId: "site", scope: "agent:copy", budgets: store, ledger: store });
   let tainted = false;
-  const run: ModelRun = { runId: m.runId, budget: m, taint: () => void (tainted = true) };
+  const run: ModelRun = { runId: m.runId, budget: m, taint: async () => void (tainted = true) };
   const spent = async () => (await store.budgetPeriods("site")).find((p) => p.scope === "project" && p.period === "day")?.spentUsd ?? 0;
   return { store, meter: m, run, isTainted: () => tainted, spent };
 }
@@ -90,7 +90,7 @@ await test("a budget that cannot cover the worst case refuses the call before an
 
 await test("a provider error refunds the whole reservation, or keeps what the provider says it cost; nothing is retried", async () => {
   const w = await world();
-  const down = fakeTransport(() => Promise.reject(new ProviderError("503 Service Unavailable")));
+  const down = fakeTransport(() => Promise.reject(new ProviderError("503 Service Unavailable", undefined, "no")));
   await assert.rejects(
     modelGateway({ transport: down }).complete({ tier: 3, system: "x", turns: ask("x"), maxOutputTokens: 100, run: w.run }),
     (e: unknown) => e instanceof ModelError && e.code === "provider" && /Nothing was retried/.test(e.message),
@@ -270,6 +270,132 @@ await test("an action that may carry personal data is never offered as a tool", 
   assert.equal(offeredAsTool({ dataClasses: ["public", "business"] }), true);
   assert.equal(offeredAsTool({ dataClasses: ["personal"] }), false);
   assert.equal(offeredAsTool({ dataClasses: ["business", "personal"] }), false);
+});
+
+await test("a failure after the request may have run keeps its worst case, recorded as a bound; one never sent refunds it", async () => {
+  const w = await world();
+  const gw = (e: unknown) => modelGateway({ transport: fakeTransport(() => Promise.reject(e)), nonce: () => "n0" });
+  const call = (e: unknown) => gw(e).complete({ tier: 3, system: "x", turns: ask("x"), maxOutputTokens: 1_000, run: w.run });
+  for (const e of [
+    new ProviderError("the connection was reset", undefined, "maybe"),
+    new ProviderError("timed out"),
+    new Error("socket hang up"),
+  ]) {
+    const before = await w.spent();
+    await assert.rejects(
+      call(e),
+      (x: unknown) => x instanceof ModelError && x.code === "provider" && /worst case \(\$[0-9.]+\) stays charged/.test(x.message),
+    );
+    const kept = (await w.spent()) - before;
+    assert.ok(kept > 0, `${String(e)}: the worst case stays charged`);
+    const last = w.store.costs.filter((c) => c.kind === "tokens_out").at(-1);
+    assert.equal(last?.quantity, 1_000, "the ledger records the bound: the call's maximum output");
+    assert.ok(Math.abs((last?.costUsd ?? 0) - kept) < 1e-6);
+  }
+  const before = await w.spent();
+  await assert.rejects(call(new ProviderError("refused before sending", undefined, "no")), ModelError);
+  assert.equal(await w.spent(), before, "a call that was never sent costs nothing");
+});
+
+await test("usage beyond the worst case is charged on top and recorded, and stops the run when no budget covers it", async () => {
+  const w = await world();
+  const over = fakeTransport(() => textReply("x", 2_000_000, 10)); // far more input than the bytes sent
+  const r = await modelGateway({ transport: over }).complete({ tier: 3, system: "x", turns: ask("x"), maxOutputTokens: 100, run: w.run });
+  const cost = costOfCall(HAIKU, 2_000_000, 10);
+  assert.equal(r.usage.costUsd, cost, "the result reports what it cost");
+  assert.ok(Math.abs((await w.spent()) - cost) < 1e-6, "the budget holds the whole cost, not the reservation");
+  assert.ok(Math.abs((w.store.costs.filter((c) => c.kind === "tokens_out").at(-1)?.costUsd ?? 0) - cost) < 1e-6, "and so does the ledger");
+  const tight = await world({ agent: 0.01 });
+  await modelGateway({ transport: fakeTransport(() => textReply("x", 2_000_000, 10)) }).complete({
+    tier: 3,
+    system: "x",
+    turns: ask("x"),
+    maxOutputTokens: 100,
+    run: tight.run,
+  });
+  assert.ok(tight.meter.stopped() instanceof BudgetStoppedError, "an overage no budget covers stops the run");
+  await assert.rejects(
+    modelGateway({ transport: fakeTransport(() => textReply("y")) }).complete({
+      tier: 3,
+      system: "x",
+      turns: ask("x"),
+      maxOutputTokens: 100,
+      run: tight.run,
+    }),
+    BudgetStoppedError,
+  );
+});
+
+await test("nothing is sent until the taint is recorded", async () => {
+  const w = await world();
+  const order: string[] = [];
+  let release: () => void = () => undefined;
+  const recorded = new Promise<void>((r) => (release = r));
+  const run: ModelRun = {
+    ...w.run,
+    taint: async () => {
+      order.push("taint started");
+      await recorded;
+      order.push("taint recorded");
+    },
+  };
+  const transport = fakeTransport(() => {
+    order.push("sent");
+    return textReply("ok");
+  });
+  const pending = modelGateway({ transport }).complete({
+    tier: 3,
+    system: "x",
+    turns: [{ role: "user", text: "Summarize.", untrusted: ["a page"] }],
+    maxOutputTokens: 100,
+    run,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(order, ["taint started"], "the call waits for the taint");
+  release();
+  await pending;
+  assert.deepEqual(order, ["taint started", "taint recorded", "sent"]);
+});
+
+await test("the request is parsed strictly: unknown fields, a bad tier, and a tool offered twice are refused before anything is reserved", async () => {
+  const w = await world();
+  const transport = fakeTransport(() => textReply("ok"));
+  const gw = modelGateway({ transport });
+  const base = { tier: 3 as const, system: "x", turns: ask("x"), maxOutputTokens: 100, run: w.run };
+  const tool = { action: "site.hours", description: "Hours.", inputSchema: { type: "object" } };
+  for (const [req, pattern] of [
+    [{ ...base, temperature: 1 }, /"temperature" is not a request field/],
+    [{ ...base, tier: 2 }, /tier must be 3 or 4/],
+    [{ ...base, tools: [tool, tool] }, /offered twice/],
+    [{ ...base, system: "x".repeat(200_001) }, /at most 200,000 characters/],
+  ] as const)
+    await assert.rejects(
+      gw.complete(req as never),
+      (e: unknown) => e instanceof ModelError && e.code === "invalid_request" && pattern.test(e.message),
+    );
+  assert.equal(transport.requests.length, 0);
+  assert.equal(await w.spent(), 0);
+});
+
+await test("a refusal or an unknown tool keeps what the model wrote and what it cost, for the runner's transcript", async () => {
+  const w = await world();
+  const raw = [{ type: "tool_use", id: "t1", name: "nope__x", input: {} }];
+  const unknown = fakeTransport((): ProviderResponse => ({
+    text: "",
+    toolUses: [{ id: "t1", name: "nope__x", input: {} }],
+    stop: "tool_use",
+    usage: { inputTokens: 100, outputTokens: 5 },
+    raw,
+  }));
+  await assert.rejects(
+    modelGateway({ transport: unknown }).complete({ tier: 3, system: "x", turns: ask("x"), maxOutputTokens: 100, run: w.run }),
+    (e: unknown) => {
+      assert.ok(e instanceof ModelError && e.code === "unknown_tool");
+      assert.deepEqual(e.call?.raw, raw);
+      assert.deepEqual(e.call?.usage, { tokensIn: 100, tokensOut: 5, costUsd: costOfCall(HAIKU, 100, 5) });
+      return true;
+    },
+  );
 });
 
 console.log(`\n${passed} tests passed`);

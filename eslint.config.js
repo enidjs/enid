@@ -32,7 +32,7 @@ const DB_DRIVERS = String.raw`^(pg|pg-[^/]+|postgres|kysely|drizzle-orm|mysql2?|
 const MODEL_SDKS = [
   {
     // Anchored, like DB_DRIVERS: a gitignore-style "ai" would also refuse "./ai".
-    regex: String.raw`^(@anthropic-ai|@ai-sdk|@mistralai)/|^(openai|ai|ollama|cohere-ai|@google/genai|@google/generative-ai)(/.*)?$`,
+    regex: String.raw`^(@anthropic-ai|@ai-sdk|@mistralai|@langchain)/|^(openai|ai|ollama|cohere-ai|groq-sdk|replicate|@google/genai|@google/generative-ai|@google-cloud/vertexai|@aws-sdk/client-bedrock-runtime|@azure/openai)(/.*)?$`,
     message:
       "Model calls go through the ModelGateway (@enidjs/agents), which reserves the budget and keeps untrusted text out of instructions. Only packages/agents/src/anthropic.ts imports a provider SDK.",
   },

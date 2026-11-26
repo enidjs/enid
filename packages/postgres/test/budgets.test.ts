@@ -228,12 +228,24 @@ const close = (a: Record<string, number>, b: Record<string, number>) =>
 const before = await spentOf();
 const r1 = await reserve(0.3);
 close(await spentOf(), { day: (before.day ?? 0) + 0.3, month: (before.month ?? 0) + 0.3 });
-assert.equal(Number((await one<{ r: string }>(`select enid.settle($1, 0.1)::text as r`, [r1])).r), 0.2, "the refund is what was not spent");
+assert.equal(
+  Number((await one<{ r: string }>(`select enid.settle($1, $2, 0.1)::text as r`, [pA, r1])).r),
+  0.2,
+  "the refund is what was not spent",
+);
 close(await spentOf(), { day: (before.day ?? 0) + 0.1, month: (before.month ?? 0) + 0.1 });
-await fails(`select enid.settle($1, 0.1)`, [r1], /is settled already/);
+await fails(`select enid.settle($1, $2, 0.1)`, [pA, r1], /is settled already/);
+// The trigger itself, not only settle(): the app may update settled_usd and settled_at, so it is
+// what stops a settled reservation from being reopened and refunded again.
+await fails(
+  `update budget_reservations set settled_usd = null, settled_at = null where id = $1`,
+  [r1],
+  /reservation \S+ is settled already$/,
+);
+await fails(`update budget_reservations set settled_usd = 0.05 where id = $1`, [r1], /reservation \S+ is settled already$/);
 const r2 = await reserve(0.3);
-await fails(`select enid.settle($1, 0.5)`, [r2], /reserved less than 0.5/);
-await fails(`select enid.settle($1, -1)`, [r2], /non-negative/);
+await fails(`select enid.settle($1, $2, 0.5)`, [pA, r2], /reserved less than 0.5/);
+await fails(`select enid.settle($1, $2, -1)`, [pA, r2], /non-negative/);
 await fails(`update budget_reservations set reserved_usd = 5 where id = $1`, [r2], /permission denied/);
 await fails(
   `update budget_reservations set settled_usd = 0.1, settled_at = now(), budget_ids = '{}' where id = $1`,
@@ -241,10 +253,22 @@ await fails(
   /permission denied/,
 );
 await fails(`delete from budget_reservations where id = $1`, [r2], /permission denied/);
+// Even the tables' owner, past the column grants, cannot change what a reservation holds.
+await asAdmin();
+await fails(`update budget_reservations set budget_ids = budget_ids[1:1] where id = $1`, [r2], /changes only by being settled/);
+await fails(`update budget_reservations set reserved_usd = 5 where id = $1`, [r2], /changes only by being settled/);
+const pA2 = (
+  await one<{ id: string }>(`insert into projects (org_id, slug, name) values ($1, 'site-a2', 'Site A2') returning id::text as id`, [A])
+).id;
 await asApp(B);
-await fails(`select enid.settle($1, 0)`, [r2], /does not exist/);
+await fails(`select enid.settle($1, $2, 0)`, [pA, r2], /does not exist/);
 await asApp(A);
-assert.equal(Number((await one<{ r: string }>(`select enid.settle($1, 0.3)::text as r`, [r2])).r), 0, "spending all of it refunds nothing");
+await fails(`select enid.settle($1, $2, 0)`, [pA2, r2], /does not exist in this project/); // another project of the same organization
+assert.equal(
+  Number((await one<{ r: string }>(`select enid.settle($1, $2, 0.3)::text as r`, [pA, r2])).r),
+  0,
+  "spending all of it refunds nothing",
+);
 ok(
   "0015: a reservation is settled once, for at most what it reserved; the rest goes back to the same periods; another tenant cannot touch it",
 );

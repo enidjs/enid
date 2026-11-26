@@ -1,3 +1,3 @@
 export * from "./gateway";
 export * from "./fake";
-export * from "./anthropic";
+// The Anthropic adapter is "@enidjs/agents/anthropic", so only the gateway's wiring loads the SDK.

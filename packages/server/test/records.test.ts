@@ -89,10 +89,11 @@ await test("an agent never gets personal fields, whatever it is granted; nothing
   const all: Capability[] = ["graph.read", "data.read", "data.write", "leads.read"];
   const ours = people.add({ type: "agent", id: "core.copy" }, { granted: all });
   const outside = people.add({ type: "external-agent", id: "peer.example" }, { granted: all });
+  const linked = people.add({ type: "app", id: "partner.example" }, { granted: all });
   const leadsOnly = people.add({ type: "agent", id: "core.leads" }, { granted: ["leads.read"] });
   const human = people.add({ type: "user", id: "ed2" }, { role: "editor", granted: all });
   const svc = recordsService({ records: w.store, outbox: w.store, keys, policy: people, audit: (e) => w.store.appendAudit(e) });
-  for (const by of [ours, outside, leadsOnly]) {
+  for (const by of [ours, outside, linked, leadsOnly]) {
     const r = await svc.list(P, by, { collection: "leads" });
     assert.deepEqual(
       r.records.map((x) => [x.fields, x.personal]),
@@ -115,7 +116,7 @@ await test("an agent never gets personal fields, whatever it is granted; nothing
     PolicyDeniedError,
   );
   // Outbox errors can quote a lead: an agent does not list jobs, a person with the grant does.
-  for (const by of [ours, outside, leadsOnly])
+  for (const by of [ours, outside, linked, leadsOnly])
     await assert.rejects(
       svc.jobs(P, by, {}),
       (e: unknown) => e instanceof PolicyDeniedError && e.reason === "personal_data_never_reaches_a_model",

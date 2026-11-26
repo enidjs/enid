@@ -851,12 +851,12 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
     },
 
     async settle(projectId, reservation, actualUsd): Promise<number> {
-      uuid("projectId", projectId);
+      const project = uuid("projectId", projectId);
       const id = uuid("reservation", reservation);
       if (!Number.isFinite(actualUsd) || actualUsd < 0)
         throw new StorageError(`settle: amount must be a non-negative number, got ${actualUsd}.`);
       return run(async (tx) =>
-        Number((await tx.query<{ r: string }>(`select enid.settle($1, $2)::text as r`, [id, actualUsd])).rows[0]?.r ?? 0),
+        Number((await tx.query<{ r: string }>(`select enid.settle($1, $2, $3)::text as r`, [project, id, actualUsd])).rows[0]?.r ?? 0),
       );
     },
 

@@ -165,7 +165,7 @@
 
 - Create: `packages/postgres/migrations/0015_budget_refund.sql`.
 - Modify:
-  - the budget store (`packages/postgres/src/adapter.ts`, `packages/server/src/dev-store.ts`, `packages/server/test/memory.ts`);
+  - the budget store (`packages/postgres/src/adapter.ts`, `packages/server/src/dev-store.ts`; `packages/server/test/memory.ts` keeps no budgets, so it has nothing to reserve);
   - `packages/server/src/meter.ts`;
   - `packages/core/src/budgets.ts` (the `BudgetStore` interface).
 - Test: `packages/postgres/test/budgets.test.ts`, `packages/server/test/budgets.test.ts`.
@@ -206,7 +206,7 @@
     - each tool result and `untrusted[]` item is inside `<data-NONCE>` with a fresh nonce;
     - a forged closing tag in the content is escaped;
     - `system` never contains any of them.
-  - **Tool names:** `leads.refer` maps to `leads__refer` and back. Colliding or over-long names are refused when the tools are built. A tool call whose input fails the action's zod schema is reported as invalid, not run.
+  - **Tool names:** `leads.refer` maps to `leads__refer` and back. Colliding or over-long names are refused when the tools are built. A tool call whose input fails the action's zod schema is reported as invalid, not run. (Done in Task 2.6: the runner holds the action schemas; the gateway returns the model's input as it came, and an unknown tool fails with the call's raw blocks and usage kept.)
   - **Personal data:** a request containing an email address or a phone number is refused, and nothing is sent.
 - [ ] **Implement** to pass.
 

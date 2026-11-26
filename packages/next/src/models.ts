@@ -5,16 +5,17 @@
  * wired inside createEnidApp; tests reach it through modelGatewayOf.
  */
 import type { Actor, AuditEvent, ModelGateway } from "@enidjs/core";
-import { ANTHROPIC_SECRET, anthropicTransport, modelGateway, type ModelTransport, type ProviderFetch } from "@enidjs/agents";
+import { modelGateway, type ModelTransport } from "@enidjs/agents";
+import { ANTHROPIC_SECRET, anthropicTransport, type ProviderFetch } from "@enidjs/agents/anthropic";
 import {
   EGRESS_LIMITS,
   envSecretBroker,
-  providerEgress,
   secretHeader,
   type PinnedRequest,
   type ResolvedAddress,
   type TransportResponse,
 } from "@enidjs/server";
+import { providerEgress } from "@enidjs/server/internal";
 
 /** The environment variable that holds the provider key. Never a declared secret of the app. */
 export const MODEL_KEY_ENV = "ENID_ANTHROPIC_API_KEY";

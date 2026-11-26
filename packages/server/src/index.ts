@@ -17,7 +17,38 @@ export * from "./outbox";
 export * from "./records";
 export * from "./uploads";
 export * from "./executor";
-export * from "./egress";
+// Not providerEgress: the ModelGateway's own guard is internal (@enidjs/server/internal).
+export {
+  APP_CALLER,
+  EGRESS_LIMITS,
+  EgressError,
+  MODEL_PROVIDER_HOSTS,
+  egressGuard,
+  egressProblems,
+  envSecretBroker,
+  noEgress,
+  secretHeader,
+  secretProblems,
+  webhook,
+  type CircuitState,
+  type EgressCaller,
+  type EgressErrorCode,
+  type EgressFetch,
+  type EgressGuard,
+  type EgressGuardDeps,
+  type EgressMethod,
+  type EgressRequest,
+  type EgressResponse,
+  type EnvSecretBroker,
+  type PinnedRequest,
+  type Resolve,
+  type ResolvedAddress,
+  type SecretDeclaration,
+  type SecretHeader,
+  type Transport,
+  type TransportResponse,
+  type WebhookOptions,
+} from "./egress";
 export * from "./meter";
 export * from "./budgets";
 export * from "./monitor";

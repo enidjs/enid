@@ -78,12 +78,18 @@ export interface ProviderResponse {
   /** The provider's content blocks, verbatim. */
   raw: unknown;
 }
-/** An error the provider reported; usage when it says what the failed call cost. */
+/**
+ * An error from the provider or the way to it. usage: what the failed call cost, when the provider
+ * says. billed: "no" when the call cannot have been billed (it was never sent, or the provider
+ * answered with an error status); "maybe" when it may have run (a time out, a cut connection, an
+ * answer that could not be read), so the gateway keeps its worst case.
+ */
 export class ProviderError extends Error {
   override name = "ProviderError";
   constructor(
     message: string,
     readonly usage?: { inputTokens: number; outputTokens: number },
+    readonly billed: "no" | "maybe" = "maybe",
   ) {
     super(message);
   }
@@ -98,6 +104,8 @@ export class ModelError extends Error {
   constructor(
     readonly code: "invalid_request" | "unknown_model" | "personal_data" | "tool_names" | "unknown_tool" | "refusal" | "provider",
     message: string,
+    /** For a call that ran (a refusal, an unknown tool): what the model wrote and what it cost, so a runner keeps its transcript. */
+    readonly call?: { raw: unknown; usage: ModelResult["usage"] },
   ) {
     super(message);
   }
@@ -180,6 +188,8 @@ export interface GatewayDeps {
   nonce?: () => string;
 }
 
+const REQUEST_KEYS = new Set(["tier", "system", "turns", "tools", "maxOutputTokens", "run"]);
+
 export function modelGateway(deps: GatewayDeps): ModelGateway {
   const prices = deps.prices ?? MODEL_PRICES;
   const nonce = deps.nonce ?? randomNonce;
@@ -203,7 +213,16 @@ export function modelGateway(deps: GatewayDeps): ModelGateway {
       if (!Number.isInteger(req.maxOutputTokens) || req.maxOutputTokens < 1 || req.maxOutputTokens > MAX_OUTPUT_TOKENS)
         throw new ModelError("invalid_request", `maxOutputTokens must be 1 to ${MAX_OUTPUT_TOKENS}.`);
       if (typeof req.system !== "string" || req.system.length > 200_000)
-        throw new ModelError("invalid_request", "system must be a string.");
+        throw new ModelError("invalid_request", "system must be a string of at most 200,000 characters.");
+      if (req.tier !== 3 && req.tier !== 4) throw new ModelError("invalid_request", "tier must be 3 or 4.");
+      const extra = Object.keys(req).filter((k) => !REQUEST_KEYS.has(k));
+      if (extra.length)
+        throw new ModelError("invalid_request", `"${extra[0]}" is not a request field. Use ${[...REQUEST_KEYS].join(", ")}.`);
+      const seen = new Set<string>();
+      for (const t of tools) {
+        if (seen.has(t.action)) throw new ModelError("invalid_request", `Action "${t.action}" is offered twice. Offer each tool once.`);
+        seen.add(t.action);
+      }
       const model = deps.models?.[req.tier] ?? DEFAULT_MODELS[req.tier];
       const price = prices[model];
       if (!price)
@@ -216,7 +235,7 @@ export function modelGateway(deps: GatewayDeps): ModelGateway {
       const untrusted = turns.some(
         (t) => (t.role === "user" && (t.untrusted?.length ?? 0) > 0) || (t.role === "tool" && t.results.some((r) => r.untrusted)),
       );
-      if (untrusted) req.run.taint();
+      if (untrusted) await req.run.taint();
 
       /* 4. Build what goes out: untrusted text in data slots. */
       const n = nonce();
@@ -262,33 +281,48 @@ export function modelGateway(deps: GatewayDeps): ModelGateway {
       const reservation = await req.run.budget.reserve(worst); // throws BudgetStoppedError when refused
 
       /* The call, then 6. settle on every outcome. */
+      /** Settle to what the call cost; anything beyond the worst case is charged on top, never dropped. */
+      const charge = async (tokensIn: number, tokensOut: number) => {
+        const usd = costOfCall(price, tokensIn, tokensOut);
+        await req.run.budget.settle(reservation, Math.min(usd, worst));
+        await req.run.budget.chargeModel({
+          model,
+          tokensIn,
+          tokensOut,
+          usd,
+          ...(usd > worst ? { overReservedUsd: Math.round((usd - worst) * 1e6) / 1e6 } : {}),
+        });
+        return usd;
+      };
       let response: ProviderResponse;
       try {
         response = await deps.transport.send(request);
       } catch (e) {
-        const usage = e instanceof ProviderError ? e.usage : undefined;
-        const spent = usage ? Math.min(costOfCall(price, usage.inputTokens, usage.outputTokens), worst) : 0;
-        await req.run.budget.settle(reservation, spent);
-        if (usage) await req.run.budget.chargeModel({ model, tokensIn: usage.inputTokens, tokensOut: usage.outputTokens, usd: spent });
-        throw new ModelError("provider", `The model provider failed: ${e instanceof Error ? e.message : String(e)}. Nothing was retried.`);
+        const why = e instanceof Error ? e.message : String(e);
+        if (e instanceof ProviderError && e.usage) await charge(e.usage.inputTokens, e.usage.outputTokens);
+        else if (e instanceof ProviderError && e.billed === "no") await req.run.budget.settle(reservation, 0);
+        else {
+          // It may have run and been billed: keep the worst case, recorded as the bound it is.
+          await req.run.budget.settle(reservation, worst);
+          await req.run.budget.chargeModel({ model, tokensIn: boundIn, tokensOut: req.maxOutputTokens, usd: worst });
+          throw new ModelError(
+            "provider",
+            `The model provider failed after the request may have run: ${why}. Its worst case ($` +
+              `${worst}) stays charged, since the provider may have billed it. Nothing was retried.`,
+          );
+        }
+        throw new ModelError("provider", `The model provider failed: ${why}. Nothing was retried.`);
       }
-      const usd = Math.min(costOfCall(price, response.usage.inputTokens, response.usage.outputTokens), worst);
-      await req.run.budget.settle(reservation, usd);
-      await req.run.budget.chargeModel({ model, tokensIn: response.usage.inputTokens, tokensOut: response.usage.outputTokens, usd });
-      if (response.stop === "refusal") throw new ModelError("refusal", "The model refused this request.");
+      const usd = await charge(response.usage.inputTokens, response.usage.outputTokens);
+      const usage = { tokensIn: response.usage.inputTokens, tokensOut: response.usage.outputTokens, costUsd: usd };
+      if (response.stop === "refusal") throw new ModelError("refusal", "The model refused this request.", { raw: response.raw, usage });
       const toolCalls = response.toolUses.map((u) => {
         const action = names.action(u.name);
-        if (!action) throw new ModelError("unknown_tool", `The model asked for "${u.name}", which it was not offered.`);
+        if (!action)
+          throw new ModelError("unknown_tool", `The model asked for "${u.name}", which it was not offered.`, { raw: response.raw, usage });
         return { id: u.id, action, input: u.input };
       });
-      return {
-        model,
-        text: response.text,
-        toolCalls,
-        stop: response.stop,
-        usage: { tokensIn: response.usage.inputTokens, tokensOut: response.usage.outputTokens, costUsd: usd },
-        raw: response.raw,
-      };
+      return { model, text: response.text, toolCalls, stop: response.stop, usage, raw: response.raw };
     },
   };
 }

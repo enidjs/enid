@@ -32,5 +32,6 @@ export const textReply = (text: string, inputTokens = 100, outputTokens = 20): P
   raw: [{ type: "text", text }],
 });
 
-/** A provider that is down: every call fails, reporting no usage. */
-export const downTransport = (): FakeTransport => fakeTransport(() => Promise.reject(new ProviderError("503 Service Unavailable")));
+/** A provider that is down: every call is answered 503, which is never billed. */
+export const downTransport = (): FakeTransport =>
+  fakeTransport(() => Promise.reject(new ProviderError("503 Service Unavailable", undefined, "no")));

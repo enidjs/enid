@@ -14,7 +14,7 @@ const store = await devStore();
 await store.setBudgetLimit("site", { scope: "project", period: "day", limitUsd: 1 }, "owner");
 await store.setBudgetLimit("site", { scope: "project", period: "month", limitUsd: 10 }, "owner");
 const m = meter({ projectId: "site", scope: "agent:copy", budgets: store, ledger: store });
-const run: ModelRun = { runId: m.runId, budget: m, taint: () => undefined };
+const run: ModelRun = { runId: m.runId, budget: m, taint: async () => undefined };
 const spent = async () => (await store.budgetPeriods("site")).find((p) => p.scope === "project" && p.period === "day")?.spentUsd ?? 0;
 const ask = (gw: ReturnType<typeof modelGateway>) =>
   gw.complete({ tier: 4, system: "You write headlines.", turns: [{ role: "user", text: "One headline." }], maxOutputTokens: 4_000, run });

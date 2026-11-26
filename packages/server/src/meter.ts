@@ -43,7 +43,7 @@ export interface Meter {
   /** Settles a reservation with what the call cost (at most what was reserved); the rest is refunded. */
   settle(reservation: Reservation, actualUsd: number): Promise<void>;
   /** Writes a settled model call to the cost ledger: its tokens, and its cost under its reservation. */
-  chargeModel(call: { model: string; tokensIn: number; tokensOut: number; usd: number }): Promise<void>;
+  chargeModel(call: { model: string; tokensIn: number; tokensOut: number; usd: number; overReservedUsd?: number }): Promise<void>;
   /** What the run has cost so far, in USD. */
   costUsd(): number;
   /** Why the run was stopped, or null. */
@@ -172,6 +172,13 @@ export function meter(deps: MeterDeps): Meter {
     async chargeModel(call) {
       await ledger("tokens_in", call.tokensIn, 0);
       await ledger("tokens_out", call.tokensOut, round(call.usd));
+      // Beyond the reservation: it happened, so it is charged and recorded; a refusal stops the run.
+      const over = round(Math.max(0, call.overReservedUsd ?? 0));
+      if (over > 0) {
+        const refused = stoppedBy ? null : await spend(over);
+        cost = round(cost + over);
+        if (refused) stop(refused);
+      }
     },
     costUsd: () => cost,
     stopped: () => stoppedBy,
