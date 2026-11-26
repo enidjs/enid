@@ -466,7 +466,14 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
               .sort()
           : [];
       if (!names.length) throw usage("No agent has golden tasks. Add agents/<name>/evals/*.json, or name the agent.");
-      const testing = await import("@enidjs/testing");
+      // Evals run the agent stack in process: @enidjs/testing is an optional peer, installed only by
+      // the apps that run them.
+      let testing: typeof import("@enidjs/testing");
+      try {
+        testing = await import("@enidjs/testing");
+      } catch {
+        throw usage("enid eval needs @enidjs/testing. Add it to the app's dev dependencies: pnpm add -D @enidjs/testing.");
+      }
       let live;
       if (mode !== "fake") {
         const { liveTransport } = await import("@enidjs/testing/live");
@@ -481,18 +488,28 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         const file = join(agentsDir, name, "agent.ts");
         if (!existsSync(file)) throw usage(`There is no agents/${name}/agent.ts.`);
         const manifest = ((await import(pathToFileURL(file).href)) as { default: AgentManifest }).default;
-        const { tasks, replies } = testing.loadEvals(join(agentsDir, name));
-        const report = await testing.runEval({ manifest, tasks, replies }, { mode, ...(live ? { live } : {}), budgetUsd: budget });
-        if (mode === "record") testing.saveReplies(join(agentsDir, name), report.replies);
+        let loaded: ReturnType<typeof testing.loadEvals>;
+        try {
+          loaded = testing.loadEvals(join(agentsDir, name));
+        } catch (e) {
+          // A missing evals/ or a task that does not parse is the developer's to fix: a usage error.
+          throw usage((e as Error).message);
+        }
+        const report = await testing.runEval({ manifest, ...loaded }, { mode, ...(live ? { live } : {}), budgetUsd: budget });
+        // Only a passing recording is saved: a failing one would make the failure the new normal.
+        if (mode === "record" && report.pass) testing.saveReplies(join(agentsDir, name), report.replies);
         ok &&= report.pass;
+        const refusals = (t: (typeof report.tasks)[number]) =>
+          t.refused.length ? `  refused: ${t.refused.map((r) => `${r.action} (${r.reason})`).join(", ")}` : "";
         const lines = report.tasks.map(
           (t) =>
-            `${t.pass ? "pass" : "FAIL"}  ${name}/${t.name}  ${t.status}  $${t.costUsd.toFixed(4)}${t.refused ? `  ${t.refused} refused` : ""}${t.pass ? "" : `\n      ${t.problems.join("\n      ")}`}`,
+            `${t.pass ? "pass" : "FAIL"}  ${name}/${t.name}  ${t.status}  $${t.costUsd.toFixed(4)}${refusals(t)}${t.pass ? "" : `\n      ${t.problems.join("\n      ")}`}`,
         );
         print(
           [
             ...lines,
             `${name}: ${report.tasks.filter((t) => t.pass).length}/${report.tasks.length} pass (${mode}, $${report.costUsd.toFixed(4)})`,
+            ...(mode === "record" && !report.pass ? [`${name}: the recording was not saved, because a task failed.`] : []),
           ].join("\n"),
           report,
         );

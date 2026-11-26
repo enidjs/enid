@@ -6,7 +6,7 @@
 import { ANTHROPIC_SECRET, anthropicTransport, type ProviderFetch } from "@enidjs/agents/anthropic";
 import type { ModelTransport } from "@enidjs/agents";
 import type { Actor } from "@enidjs/core";
-import { nodeResolve, nodeTransport } from "@enidjs/next/egress";
+import { nodeResolve, nodeTransport } from "@enidjs/next/internal";
 import { envSecretBroker, secretHeader } from "@enidjs/server";
 import { providerEgress } from "@enidjs/server/internal";
 

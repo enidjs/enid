@@ -25,10 +25,18 @@
   },
   "dependencies": {
     "@enidjs/core": "workspace:*",
-    "@enidjs/testing": "workspace:*",
     "tsx": "^4.23.15"
   },
+  "peerDependencies": {
+    "@enidjs/testing": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@enidjs/testing": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@enidjs/testing": "workspace:*",
     "zod": "^4.6.7"
   }
 }

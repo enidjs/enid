@@ -2,5 +2,10 @@
   "name": "edit-proposed",
   "task": "Fix the typo in the home page title.",
   "nodes": [{ "id": "home", "type": "page", "data": { "title": "Welcom" } }],
-  "expect": { "status": "succeeded", "changeSets": [{ "status": "awaiting_approval", "tainted": false }], "published": false, "refused": 0 }
+  "expect": {
+    "status": "succeeded",
+    "changeSets": [{ "status": "awaiting_approval", "tainted": false }],
+    "published": false,
+    "refused": []
+  }
 }

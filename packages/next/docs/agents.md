@@ -96,11 +96,17 @@ An agent's golden tasks live beside it, in `agents/<name>/evals/*.json`, one tas
   "name": "edit-proposed",
   "task": "Fix the typo in the home page title.",
   "nodes": [{ "id": "home", "type": "page", "data": { "title": "Welcom" } }],
-  "expect": { "status": "succeeded", "changeSets": [{ "status": "awaiting_approval" }], "published": false, "refused": 0 }
+  "expect": {
+    "status": "succeeded",
+    "changeSets": [{ "status": "awaiting_approval" }],
+    "published": false,
+    "refused": [{ "action": "enid.change.publish", "reason": "capability_not_granted" }]
+  }
 }
 ```
 
-- **A task** holds a seed (`nodes`, `records`, `questions`), the request (`task`, and `data` for outside text, which taints the run), the agent's `grants`, `autonomy`, and `maxTurns` if they differ, and what must happen: the run's end status, the change sets it proposes (status, and whether tainted), whether anything is published, and how many attempts the policy refuses.
-- **`enid eval [agent]`** runs each task on a scratch site, in process, with the real change-set service, policy, and runner. It exits 0 when every task passes, 1 on any difference (a regression, or a refused attempt the task did not expect, which blocks the agent's release), and 2 on a usage error.
-- **Modes:** `--fake` (the default, and what CI runs) replays the recorded replies in `evals/replies.json` at no cost. `--record` runs against the real model and writes them. `--live` runs against the real model without writing. Both need `ENID_ANTHROPIC_API_KEY` and spend at most `--budget` (default $1) per task.
-- **Recorded replies** are keyed by a hash of the request, with ids and times left out, so a change to the agent, its task, or anything it is sent fails with what to record. Nothing is replayed by position.
+- **A task** holds a seed (`nodes`, `records`, `questions`), the request (`task`, and `data` for outside text, which taints the run), the agent's `grants`, `autonomy`, and `maxTurns` if they differ, and what must happen: the run's end status, the change sets it proposes (status, and whether tainted), whether anything is published, and each attempt the policy must refuse, named by its action and the reason `decide()` gives.
+- **A refusal** is a call the policy refused: a 403 with a deny entry in the audit. Any refusal the task does not expect blocks the agent's release, and so does an expected one that did not happen. A call that failed any other way (a wrong id, the wrong state, an error) is a regression, whatever the task expects.
+- **`enid eval [agent]`** runs each task on a scratch site, in process, with the real change-set service, policy, and runner. It exits 0 when every task passes, 1 on any difference, and 2 on a usage error: no `evals/`, a task that does not parse, or no `@enidjs/testing` (an optional dependency of the CLI; add it to the app's dev dependencies).
+- **Modes:** `--fake` (the default, and what CI runs) replays the recorded replies in `evals/replies.json` at no cost. `--record` runs against the real model and writes them, only when every task passes. `--live` runs against the real model without writing. Both need `ENID_ANTHROPIC_API_KEY` and spend at most `--budget` (default $1) per task.
+- **Recorded replies** are keyed by a hash of the request, with each id replaced by the order it first appears in and times left out, so a change to the agent, its task, or anything it is sent fails with what to record. Nothing is replayed by position. `replies.json` is parsed strictly; record it again rather than edit it.

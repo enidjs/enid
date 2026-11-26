@@ -18,7 +18,7 @@
       "types": "./src/config.d.ts",
       "default": "./src/config.js"
     },
-    "./egress": "./src/egress.ts"
+    "./internal": "./src/internal.ts"
   },
   "scripts": {
     "test": "tsx test/docs.test.ts && tsx test/egress.test.ts && tsx test/dev-file.test.ts && tsx test/seed.test.ts && tsx test/storage-retry.test.ts && tsx test/idle-day.test.ts && tsx test/gateway-wiring.test.ts",

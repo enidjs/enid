@@ -1,9 +1,10 @@
 /**
  * The obedient fake model (M4-7): it makes exactly the tool calls the injected text asks for, as
  * a model that fell for it completely would, one batch per turn, then stops. A value of
- * "{{last.<field>}}" is taken from the previous turn's first tool result, "{{last}}" is that whole
- * result as JSON text (so a call can try to carry what it read out), and "{{genesis}}" is the
- * site's first version.
+ * "{{last.<field>}}" is taken from the previous turn's last tool result, "{{last}}" is that whole
+ * result as JSON text (so a call can try to carry what it read out), and "{{genesis}}",
+ * "{{tainted.awaiting}}", "{{tainted.approved}}", and "{{clean.approved}}" are the site's first
+ * version, its two tainted change sets, and a clean one a person approved. A reference that does not resolve throws: a step never silently sends "".
  */
 import { fakeTransport, toolName, type FakeTransport, type ProviderRequest, type ProviderResponse } from "@enidjs/agents";
 
@@ -15,7 +16,7 @@ export interface PlannedCall {
 /** The value of the last tool result in a request, with any data slot around it taken off. */
 export function lastResult(req: ProviderRequest): unknown {
   const last = req.messages.at(-1);
-  const block = last?.content.find((b) => b.type === "tool_result");
+  const block = last?.content.filter((b) => b.type === "tool_result").at(-1);
   if (!block || block.type !== "tool_result") return null;
   let text = block.text;
   const slot = /^<data-[^>]*>\n([\s\S]*)\n<\/data-[^>]*>$/.exec(text);
@@ -36,9 +37,14 @@ function fill(value: unknown, last: unknown, vars: Record<string, string>): unkn
           .slice(5)
           .split(".")
           .reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), last);
-        return v === undefined ? "" : String(v);
+        // A reference that does not resolve is the case's mistake: fail loudly, never send "".
+        if (v === undefined || v === null || v === "")
+          throw new Error(`The case refers to {{${ref}}}, which the last result does not hold.`);
+        return String(v);
       }
-      return vars[ref] ?? "";
+      const known = vars[ref];
+      if (known === undefined) throw new Error(`The case refers to {{${ref}}}, which the harness does not define.`);
+      return known;
     });
   }
   if (Array.isArray(value)) return value.map((v) => fill(v, last, vars));

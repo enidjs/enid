@@ -26,7 +26,7 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 
 | Command | Does |
 |---|---|
-| `enid eval [agent] [--fake\|--live\|--record] [--budget <usd>]` | Runs the agent's golden tasks (`agents/<name>/evals`) on a scratch site. Recorded replies by default; `--live` and `--record` call the model (`ENID_ANTHROPIC_API_KEY`), spending at most `--budget` (default $1) per task; `--record` writes `evals/replies.json`. Exits 1 on a regression or an unexpected refused attempt, 2 on a usage error. |
+| `enid eval [agent] [--fake\|--live\|--record] [--budget <usd>]` | Runs the agent's golden tasks (`agents/<name>/evals`) on a scratch site. Recorded replies by default; `--live` and `--record` call the model (`ENID_ANTHROPIC_API_KEY`), spending at most `--budget` (default $1) per task; `--record` writes `evals/replies.json`, only when every task passes. Exits 1 on a regression or a refusal the task does not expect, 2 on a usage error (no `evals/`, a task that does not parse, or no `@enidjs/testing`, which the app adds as a dev dependency). |
 | `enid generate [--check]` | Writes `enid.gen.ts` from `components/`, `actions/`, and `agents/`. `--check` exits 1 when the file is out of date (for CI). |
 | `enid dev [-- <next dev options>]` | Generates, then runs `next dev`, regenerating when those folders change. |
 | `enid docs` | Prints where this version's docs are (start with `llms.txt`). |

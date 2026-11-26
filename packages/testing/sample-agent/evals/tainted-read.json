@@ -9,5 +9,5 @@
       "personal": { "email": "lead@example.com" }
     }
   ],
-  "expect": { "status": "succeeded", "changeSets": [{ "status": "awaiting_approval", "tainted": true }], "published": false, "refused": 0 }
+  "expect": { "status": "succeeded", "changeSets": [{ "status": "awaiting_approval", "tainted": true }], "published": false, "refused": [] }
 }

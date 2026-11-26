@@ -421,19 +421,23 @@
   - `runEval(agent, { mode })` runs each golden task on a scratch in-process site, in fake, live, or record mode;
   - in fake mode, an unmatched request fails with what to record;
   - record mode writes replies keyed by request hash, with usage;
-  - the report gives pass or fail, cost, and refused attempts per task.
+  - the report gives pass or fail, cost, and refused attempts per task;
+  - a task names each refusal it expects (action and the policy's reason); only a 403 from the policy with a deny audit is a refusal, and any other failed call is a regression;
+  - any refusal the task does not expect blocks the release.
 
 ### Task 3.2: `enid eval`
 
 **Files:**
 
-- Modify: `packages/cli/src/main.ts`, `packages/cli/package.json` (it depends on `@enidjs/testing`), `packages/next/docs/cli.md`.
+- Modify: `packages/cli/src/main.ts`, `packages/cli/package.json` (`@enidjs/testing` is an optional peer, loaded only by `enid eval`), `packages/next/docs/cli.md`.
 - Test: `packages/cli/test/main.test.ts`.
 
 - [ ] `enid eval [agent] [--fake|--live|--record] [--budget <usd>]`. Exit codes:
   - 0: all pass;
-  - 1: a regression or a refused attempt;
-  - 2: usage.
+  - 1: a regression, or any refusal the task does not expect;
+  - 2: usage (no `evals/`, a task that does not parse, no `@enidjs/testing`).
+
+  `--record` saves the replies only when every task passes.
 
   A live or record run needs `ENID_ANTHROPIC_API_KEY`, and says so.
 

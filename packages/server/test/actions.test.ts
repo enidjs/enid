@@ -122,6 +122,28 @@ await test("decide() refuses callers without the capability; the refusal is audi
     error: 'Not allowed (capability_not_granted). Ask an owner or admin for the "data.write" capability.',
     reason: "capability_not_granted",
   });
+  // An action that requires "publish": the error says what to change, not whom to ask.
+  const publishes = defineAction({
+    id: "site.go-live",
+    description: "Publish",
+    input: z.object({}),
+    output: z.object({}).strict(),
+    requires: "publish",
+    run: () => ({}),
+  });
+  const dir = new Directory();
+  const agent = dir.add({ type: "agent", id: "copy" }, { granted: ["publish"], autonomy: "L3" });
+  const pub = actionRunner({
+    projectId: "site",
+    actions: [publishes],
+    policy: dir,
+    control: new MemoryStore(),
+    idempotency: memoryIdempotencyStore(),
+    audit: async () => undefined,
+  });
+  const unclassified = await pub.call("site.go-live", {}, agent, key(7));
+  assert.ok(!unclassified.ok && unclassified.status === 403 && unclassified.reason === "unclassified_publish");
+  assert.match(unclassified.error, /Have the action propose a change set \(ctx\.propose\)/);
   const stranger = await runner.call("leads.refer", lead, { type: "user", id: "stranger" }, key(6));
   assert.ok(!stranger.ok && stranger.reason === "unknown_actor");
   assert.equal(runs, 0);

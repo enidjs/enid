@@ -236,7 +236,19 @@ await test("enid eval: an agent's golden tasks on a scratch site; 0 when all pas
     assert.equal(ok.code, 0, ok.err || ok.out);
     assert.match(ok.out, /pass {2}sample\/edit-proposed {2}succeeded/);
     assert.match(ok.out, /sample: 5\/5 pass \(fake, \$/);
+    assert.match(ok.out, /sample\/refused-publish {2}succeeded .* refused: enid\.change\.publish \(capability_not_granted\)/);
     assert.equal((await run(["eval"], fetchFn, {}, app)).code, 0, "every agent with evals, by default");
+    // Usage: an agent with no evals/, and a task that does not parse.
+    await cp(join(app, "agents", "sample", "agent.ts"), join(app, "agents", "bare", "agent.ts"));
+    const bare = await run(["eval", "bare"], fetchFn, {}, app);
+    assert.equal(bare.code, 2, bare.err);
+    assert.match(bare.err, /evals does not exist\. Add golden tasks there/);
+    const extra = join(app, "agents", "sample", "evals", "zz-broken.json");
+    await writeFile(extra, JSON.stringify({ name: "broken", task: "x", expect: { status: "succeeded", refused: 1 } }));
+    const broken = await run(["eval", "sample"], fetchFn, {}, app);
+    assert.equal(broken.code, 2, broken.err);
+    assert.match(broken.err, /zz-broken\.json: expect\.refused: .*Fix the task/);
+    await rm(extra);
     // A regression: a task that now expects a change set to be approved.
     const file = join(app, "agents", "sample", "evals", "edit-proposed.json");
     const task = JSON.parse(await readFile(file, "utf8")) as { expect: { changeSets: { status: string }[] } };

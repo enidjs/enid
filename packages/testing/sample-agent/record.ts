@@ -43,8 +43,10 @@ const scripted: ModelTransport = {
 const dir = fileURLToPath(new URL(".", import.meta.url));
 const { tasks } = loadEvals(dir);
 const report = await runEval({ manifest: agent, tasks }, { mode: "record", live: scripted });
-saveReplies(dir, report.replies);
+// Only a passing recording is saved: a failing one would make the failure the new normal.
+if (report.pass) saveReplies(dir, report.replies);
 console.log(
-  `${Object.keys(report.replies).length} replies recorded; ${report.tasks.filter((t) => t.pass).length}/${report.tasks.length} tasks pass`,
+  `${Object.keys(report.replies).length} replies ${report.pass ? "recorded" : "not saved"}; ${report.tasks.filter((t) => t.pass).length}/${report.tasks.length} tasks pass`,
 );
 for (const t of report.tasks) if (!t.pass) console.log(`  ${t.name}: ${t.problems.join("; ")}`);
+process.exitCode = report.pass ? 0 : 1;
