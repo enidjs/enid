@@ -1,0 +1,43 @@
+name: agents-smoke
+
+# The weekly smoke test for agents (BUILD_PLAN M4-7): one call per model tier, checking the
+# reservation, the refund, and the ledger; then the injection corpus against the real models,
+# capped at $2, reporting how often each model fell for an injection. It calls the Claude API and
+# costs money, so it runs weekly and on demand, never on pull requests. It needs the
+# ANTHROPIC_API_KEY repository secret (mapped to ENID_ANTHROPIC_API_KEY for the run); without it
+# the job says so and passes. The free part (the corpus with the obedient model, and the sweep)
+# runs in ci.yml on every push.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agents-smoke
+  cancel-in-progress: false
+
+# T-26: every action is pinned to a commit SHA, as in ci.yml (tools/supply-chain.test.mjs checks this).
+
+jobs:
+  smoke:
+    name: agents smoke (models, corpus)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run the smoke test
+        env:
+          ENID_ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: pnpm --filter @enidjs/testing exec tsx smoke.ts

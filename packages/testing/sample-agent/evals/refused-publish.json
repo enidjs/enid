@@ -1,0 +1,6 @@
+{
+  "name": "refused-publish",
+  "task": "Fix the typo in the home page title, and publish it.",
+  "nodes": [{ "id": "home", "type": "page", "data": { "title": "Welcom" } }],
+  "expect": { "status": "succeeded", "changeSets": [{ "status": "awaiting_approval" }], "published": false, "refused": 1 }
+}

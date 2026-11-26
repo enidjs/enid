@@ -11,11 +11,12 @@
  * Exit codes: 0 done; 1 refused, failed, or found problems; 2 usage or configuration error.
  */
 import { spawn } from "node:child_process";
-import { watch } from "node:fs";
+import { existsSync, readdirSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { diffGraphs, GRAPH_LIMITS, reportMarkdown, type Graph, type GraphNode, type WeeklyReport } from "@enidjs/core";
+import { diffGraphs, GRAPH_LIMITS, reportMarkdown, type AgentManifest, type Graph, type GraphNode, type WeeklyReport } from "@enidjs/core";
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
@@ -62,6 +63,10 @@ Develop
   docs                                         where this version's docs are (start with llms.txt)
   agents-md [--check]                          refresh Enid's section in AGENTS.md after an upgrade
   generate [--check]                           write enid.gen.ts from components/, actions/, agents/
+  eval [agent] [--fake|--live|--record] [--budget <usd>]
+                                               run an agent's golden tasks (agents/<name>/evals) on a
+                                               scratch site: recorded replies by default; --live and
+                                               --record call the model (ENID_ANTHROPIC_API_KEY)
   dev [-- <next dev options>]                  generate, then run next dev (regenerating on changes)
 
 Operate
@@ -323,6 +328,10 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         hours: { type: "string" },
         week: { type: "string" },
         preview: { type: "boolean" },
+        fake: { type: "boolean" },
+        live: { type: "boolean" },
+        record: { type: "boolean" },
+        budget: { type: "string" },
       },
     });
   } catch (e) {
@@ -440,6 +449,55 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       }
       print(r.upToDate ? "AGENTS.md is up to date." : `${r.existed ? "Updated" : "Created"} AGENTS.md (Enid section).`, r);
       return 0;
+    }
+
+    if (command === "eval") {
+      const modes = (["fake", "live", "record"] as const).filter((m) => o[m]);
+      if (modes.length > 1) throw usage("Pick one of --fake, --live, and --record.");
+      const mode = modes[0] ?? "fake";
+      const budget = o.budget === undefined ? 1 : Number(o.budget);
+      if (!(Number.isFinite(budget) && budget > 0 && budget <= 100)) throw usage("--budget is a number of USD above 0 and at most 100.");
+      const agentsDir = resolve(io.cwd, "agents");
+      const names = args[0]
+        ? [args[0]]
+        : existsSync(agentsDir)
+          ? readdirSync(agentsDir)
+              .filter((n) => existsSync(join(agentsDir, n, "evals")))
+              .sort()
+          : [];
+      if (!names.length) throw usage("No agent has golden tasks. Add agents/<name>/evals/*.json, or name the agent.");
+      const testing = await import("@enidjs/testing");
+      let live;
+      if (mode !== "fake") {
+        const { liveTransport } = await import("@enidjs/testing/live");
+        try {
+          live = liveTransport(io.env);
+        } catch (e) {
+          throw usage((e as Error).message);
+        }
+      }
+      let ok = true;
+      for (const name of names) {
+        const file = join(agentsDir, name, "agent.ts");
+        if (!existsSync(file)) throw usage(`There is no agents/${name}/agent.ts.`);
+        const manifest = ((await import(pathToFileURL(file).href)) as { default: AgentManifest }).default;
+        const { tasks, replies } = testing.loadEvals(join(agentsDir, name));
+        const report = await testing.runEval({ manifest, tasks, replies }, { mode, ...(live ? { live } : {}), budgetUsd: budget });
+        if (mode === "record") testing.saveReplies(join(agentsDir, name), report.replies);
+        ok &&= report.pass;
+        const lines = report.tasks.map(
+          (t) =>
+            `${t.pass ? "pass" : "FAIL"}  ${name}/${t.name}  ${t.status}  $${t.costUsd.toFixed(4)}${t.refused ? `  ${t.refused} refused` : ""}${t.pass ? "" : `\n      ${t.problems.join("\n      ")}`}`,
+        );
+        print(
+          [
+            ...lines,
+            `${name}: ${report.tasks.filter((t) => t.pass).length}/${report.tasks.length} pass (${mode}, $${report.costUsd.toFixed(4)})`,
+          ].join("\n"),
+          report,
+        );
+      }
+      return ok ? 0 : 1;
     }
 
     if (command === "generate") {

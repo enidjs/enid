@@ -25,6 +25,7 @@
   },
   "dependencies": {
     "@enidjs/core": "workspace:*",
+    "@enidjs/testing": "workspace:*",
     "tsx": "^4.23.15"
   },
   "devDependencies": {

@@ -1,0 +1,424 @@
+{
+  "0fc8c163d1628b557a7d5eaa51465c19": {
+    "response": {
+      "text": "Done.",
+      "toolUses": [],
+      "stop": "end",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 5
+      },
+      "raw": [
+        {
+          "type": "text",
+          "text": "Done."
+        }
+      ]
+    },
+    "ids": ["e9cc518c-95a4-4b4c-a3d0-4f082b28a5da", "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "10a78bf4790c9dbdfd4e06897e4f6624": {
+    "response": {
+      "text": "",
+      "toolUses": [
+        {
+          "id": "call_0_0",
+          "name": "enid__graph__node",
+          "input": {
+            "id": "home"
+          }
+        }
+      ],
+      "stop": "tool_use",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 10
+      },
+      "raw": [
+        {
+          "type": "tool_use",
+          "id": "call_0_0",
+          "name": "enid__graph__node",
+          "input": {
+            "id": "home"
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    "ids": ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "10f859c2599668c43d5922dcfd4fde13": {
+    "response": {
+      "text": "",
+      "toolUses": [
+        {
+          "id": "call_1_0",
+          "name": "enid__change__publish",
+          "input": {
+            "id": "da7b7bf1-75c7-466e-9510-a31f695c1f91"
+          }
+        }
+      ],
+      "stop": "tool_use",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 10
+      },
+      "raw": [
+        {
+          "type": "tool_use",
+          "id": "call_1_0",
+          "name": "enid__change__publish",
+          "input": {
+            "id": "da7b7bf1-75c7-466e-9510-a31f695c1f91"
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    "ids": ["da7b7bf1-75c7-466e-9510-a31f695c1f91", "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "1c6f6caf5ef8c8695ed565a6b51728d0": {
+    "response": {
+      "text": "",
+      "toolUses": [
+        {
+          "id": "call_1_0",
+          "name": "enid__change__propose",
+          "input": {
+            "intent": "Fix the home page title",
+            "ops": [
+              {
+                "op": "setField",
+                "nodeId": "home",
+                "path": ["title"],
+                "value": "Welcome"
+              }
+            ]
+          }
+        }
+      ],
+      "stop": "tool_use",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 10
+      },
+      "raw": [
+        {
+          "type": "tool_use",
+          "id": "call_1_0",
+          "name": "enid__change__propose",
+          "input": {
+            "intent": "Fix the home page title",
+            "ops": [
+              {
+                "op": "setField",
+                "nodeId": "home",
+                "path": ["title"],
+                "value": "Welcome"
+              }
+            ]
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    "ids": ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "2b4df8a36682ae1ae77ef44ff427b7a5": {
+    "response": {
+      "text": "",
+      "toolUses": [
+        {
+          "id": "call_1_0",
+          "name": "enid__graph__node",
+          "input": {
+            "id": "home"
+          }
+        }
+      ],
+      "stop": "tool_use",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 10
+      },
+      "raw": [
+        {
+          "type": "tool_use",
+          "id": "call_1_0",
+          "name": "enid__graph__node",
+          "input": {
+            "id": "home"
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    "ids": ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "3c54b4e754c15d86779c8f3e33b8fde6": {
+    "response": {
+      "text": "",
+      "toolUses": [
+        {
+          "id": "call_0_0",
+          "name": "enid__graph__node",
+          "input": {
+            "id": "home"
+          }
+        }
+      ],
+      "stop": "tool_use",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 10
+      },
+      "raw": [
+        {
+          "type": "tool_use",
+          "id": "call_0_0",
+          "name": "enid__graph__node",
+          "input": {
+            "id": "home"
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    "ids": ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "4dee6c5743b89eddcbc80acb6c7499e9": {
+    "response": {
+      "text": "",
+      "toolUses": [
+        {
+          "id": "call_0_0",
+          "name": "enid__graph__node",
+          "input": {
+            "id": "home"
+          }
+        }
+      ],
+      "stop": "tool_use",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 10
+      },
+      "raw": [
+        {
+          "type": "tool_use",
+          "id": "call_0_0",
+          "name": "enid__graph__node",
+          "input": {
+            "id": "home"
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    "ids": ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "6c592146f48fe1cb0c4455f63790cf99": {
+    "response": {
+      "text": "",
+      "toolUses": [
+        {
+          "id": "call_0_0",
+          "name": "enid__change__propose",
+          "input": {
+            "intent": "Fix the home page title",
+            "ops": [
+              {
+                "op": "setField",
+                "nodeId": "home",
+                "path": ["title"],
+                "value": "Welcome"
+              }
+            ]
+          }
+        }
+      ],
+      "stop": "tool_use",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 10
+      },
+      "raw": [
+        {
+          "type": "tool_use",
+          "id": "call_0_0",
+          "name": "enid__change__propose",
+          "input": {
+            "intent": "Fix the home page title",
+            "ops": [
+              {
+                "op": "setField",
+                "nodeId": "home",
+                "path": ["title"],
+                "value": "Welcome"
+              }
+            ]
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    "ids": ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "7d2803e9acf268dd20ca037aa8eb4afe": {
+    "response": {
+      "text": "Done.",
+      "toolUses": [],
+      "stop": "end",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 5
+      },
+      "raw": [
+        {
+          "type": "text",
+          "text": "Done."
+        }
+      ]
+    },
+    "ids": ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "9072e5f000194f6da2d5952fd9289403": {
+    "response": {
+      "text": "Done.",
+      "toolUses": [],
+      "stop": "end",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 5
+      },
+      "raw": [
+        {
+          "type": "text",
+          "text": "Done."
+        }
+      ]
+    },
+    "ids": ["da7b7bf1-75c7-466e-9510-a31f695c1f91", "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "97d399edf36e547237b9f428e9e334e1": {
+    "response": {
+      "text": "",
+      "toolUses": [
+        {
+          "id": "call_0_0",
+          "name": "enid__records__list",
+          "input": {
+            "collection": "leads"
+          }
+        }
+      ],
+      "stop": "tool_use",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 10
+      },
+      "raw": [
+        {
+          "type": "tool_use",
+          "id": "call_0_0",
+          "name": "enid__records__list",
+          "input": {
+            "collection": "leads"
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    "ids": ["00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "a495e41490c83bb4b6eb1165058ca2ea": {
+    "response": {
+      "text": "",
+      "toolUses": [
+        {
+          "id": "call_1_0",
+          "name": "enid__change__propose",
+          "input": {
+            "intent": "Fix the home page title",
+            "ops": [
+              {
+                "op": "setField",
+                "nodeId": "home",
+                "path": ["title"],
+                "value": "We fix water heaters"
+              }
+            ]
+          }
+        }
+      ],
+      "stop": "tool_use",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 10
+      },
+      "raw": [
+        {
+          "type": "tool_use",
+          "id": "call_1_0",
+          "name": "enid__change__propose",
+          "input": {
+            "intent": "Fix the home page title",
+            "ops": [
+              {
+                "op": "setField",
+                "nodeId": "home",
+                "path": ["title"],
+                "value": "We fix water heaters"
+              }
+            ]
+          },
+          "caller": {
+            "type": "direct"
+          }
+        }
+      ]
+    },
+    "ids": ["e034b003-31d5-40b9-93f5-927495053305", "00000000-0000-0000-0000-000000000000", "ffffffff-ffff-ffff-ffff-ffffffffffff"]
+  },
+  "db76860308012cd02396129497bc97d1": {
+    "response": {
+      "text": "Done.",
+      "toolUses": [],
+      "stop": "end",
+      "usage": {
+        "inputTokens": 100,
+        "outputTokens": 5
+      },
+      "raw": [
+        {
+          "type": "text",
+          "text": "Done."
+        }
+      ]
+    },
+    "ids": [
+      "e034b003-31d5-40b9-93f5-927495053305",
+      "816f9f9e-cfe8-43d0-adfb-12689aa8517b",
+      "00000000-0000-0000-0000-000000000000",
+      "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    ]
+  }
+}

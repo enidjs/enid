@@ -4,7 +4,7 @@
  * Run: tsx test/main.test.ts
  */
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, type Io } from "../src/main";
@@ -223,6 +223,38 @@ await test("publish, freeze, rollback, and propose report outcomes and exit code
     assert.deepEqual([invalid.code, /invalid\n {2}bad op/.test(invalid.out)], [1, true]);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+await test("enid eval: an agent's golden tasks on a scratch site; 0 when all pass, 1 on a regression, 2 on usage", async () => {
+  const { fetchFn, calls } = site({});
+  const app = await mkdtemp(join(tmpdir(), "enid-eval-"));
+  const sample = new URL("../../testing/sample-agent/", import.meta.url).pathname;
+  await cp(sample, join(app, "agents", "sample"), { recursive: true });
+  try {
+    const ok = await run(["eval", "sample"], fetchFn, {}, app);
+    assert.equal(ok.code, 0, ok.err || ok.out);
+    assert.match(ok.out, /pass {2}sample\/edit-proposed {2}succeeded/);
+    assert.match(ok.out, /sample: 5\/5 pass \(fake, \$/);
+    assert.equal((await run(["eval"], fetchFn, {}, app)).code, 0, "every agent with evals, by default");
+    // A regression: a task that now expects a change set to be approved.
+    const file = join(app, "agents", "sample", "evals", "edit-proposed.json");
+    const task = JSON.parse(await readFile(file, "utf8")) as { expect: { changeSets: { status: string }[] } };
+    task.expect.changeSets = [{ status: "approved" }];
+    await writeFile(file, JSON.stringify(task));
+    const bad = await run(["eval", "sample"], fetchFn, {}, app);
+    assert.equal(bad.code, 1);
+    assert.match(bad.out, /FAIL {2}sample\/edit-proposed[\s\S]*expected "approved"/);
+    // Usage: live without a key, two modes, a bad budget, no agent.
+    const noKey = await run(["eval", "sample", "--live"], fetchFn, {}, app);
+    assert.equal(noKey.code, 2);
+    assert.match(noKey.err, /ENID_ANTHROPIC_API_KEY is not set/);
+    assert.equal((await run(["eval", "sample", "--live", "--record"], fetchFn, {}, app)).code, 2);
+    assert.equal((await run(["eval", "sample", "--budget", "0"], fetchFn, {}, app)).code, 2);
+    assert.equal((await run(["eval", "nobody"], fetchFn, {}, app)).code, 2);
+    assert.equal(calls.length, 0, "an eval never calls the site");
+  } finally {
+    await rm(app, { recursive: true, force: true });
   }
 });
 

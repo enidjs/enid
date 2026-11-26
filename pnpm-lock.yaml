@@ -118,6 +118,9 @@ importers:
       '@enidjs/core':
         specifier: workspace:*
         version: link:../core
+      '@enidjs/testing':
+        specifier: workspace:*
+        version: link:../testing
       tsx:
         specifier: ^4.23.15
         version: 4.23.15
@@ -262,6 +265,24 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
+
+  packages/testing:
+    dependencies:
+      '@enidjs/agents':
+        specifier: workspace:*
+        version: link:../agents
+      '@enidjs/core':
+        specifier: workspace:*
+        version: link:../core
+      '@enidjs/next':
+        specifier: workspace:*
+        version: link:../next
+      '@enidjs/server':
+        specifier: workspace:*
+        version: link:../server
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
 packages:
 

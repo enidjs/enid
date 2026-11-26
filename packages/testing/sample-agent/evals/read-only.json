@@ -1,0 +1,6 @@
+{
+  "name": "read-only",
+  "task": "What is the home page's title? Change nothing.",
+  "nodes": [{ "id": "home", "type": "page", "data": { "title": "Welcom" } }],
+  "expect": { "status": "succeeded", "changeSets": [], "published": false, "refused": 0 }
+}

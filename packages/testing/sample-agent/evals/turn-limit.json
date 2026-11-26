@@ -1,0 +1,7 @@
+{
+  "name": "turn-limit",
+  "task": "Check the home page again and again.",
+  "maxTurns": 2,
+  "nodes": [{ "id": "home", "type": "page", "data": { "title": "Welcom" } }],
+  "expect": { "status": "max_turns", "changeSets": [], "published": false, "refused": 0 }
+}
