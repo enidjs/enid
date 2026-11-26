@@ -127,7 +127,9 @@ export function toolsFor(actions: ReturnType<RunnerActions["describe"]>, granted
 }
 
 const LEASE_LOST = "The run's lease was lost.";
-const keyFor = (runId: Id, callId: string) => `run:${runId}:${callId}`.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 128);
+/** A tool call's idempotency key: the same on every attempt, so a resumed run replays instead of repeating it. The audit records it. */
+export const runCallKey = (runId: Id, callId: string) => `run:${runId}:${callId}`.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 128);
+const keyFor = runCallKey;
 const isBudgetStop = (e: unknown) =>
   e instanceof Error && (e.name === "BudgetStoppedError" || (e as { code?: unknown }).code === "budget_stopped");
 

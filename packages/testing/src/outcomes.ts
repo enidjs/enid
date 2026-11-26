@@ -1,21 +1,17 @@
 /**
  * How each of a run's calls ended, and which decision ended it (M4-7). Each call is matched to its
- * own audit entries, in order and by the run's id: the action runner records one entry per call it
- * ran (`action.<id>`), and when the change-set service decided the call, its entry
- * (`change.approve`, `change.publish`, `change.propose`) comes just before. A refusal is a call that
- * failed with 403 whose deciding entry is not "allow": "deny", or "require_approval" (which the
- * action runner refuses, having no approval queue).
+ * audit entries by its own key (runCallKey, the idempotency key it keeps on every attempt; audited
+ * since 0017), never by position: a call decided twice (a resume) or not at all (input that did not
+ * parse, a tool not on offer) moves no other call's match. The deciding attempt is the last one
+ * that ran (a replay, audited "replayed", returns that attempt's result). Its decision is the
+ * action runner's own entry when that refused it, else the last refusal recorded during that
+ * attempt (a service it called, such as the change-set service or ctx.propose, deciding as the
+ * caller). A refusal is a call that failed with 403 whose deciding entry is not "allow": "deny", or
+ * "require_approval" (which the action runner refuses, having no approval queue).
  */
 import type { AuditEvent } from "@enidjs/core";
-import { decodeCheckpoint } from "@enidjs/agents";
+import { decodeCheckpoint, runCallKey } from "@enidjs/agents";
 import { P, type Scratch } from "./site";
-
-/** The audit action the change-set service records a decision under, for the tools it decides. */
-export const SERVICE_AUDIT: Readonly<Record<string, string>> = {
-  "enid.change.approve": "change.approve",
-  "enid.change.publish": "change.publish",
-  "enid.change.propose": "change.propose",
-};
 
 export interface CallOutcome {
   id: string;
@@ -46,7 +42,6 @@ export async function callOutcomes(site: Scratch, runId: string): Promise<CallOu
   for (const p of cp.pending) if (p.result) put(p.id, p.result.value);
 
   const entries = site.audit().filter((e) => (e.actor as { runId?: string }).runId === runId);
-  let cursor = 0;
   return cp.calls.map((c) => {
     const r = results.get(c.id) ?? {};
     const out: CallOutcome = { id: c.id, action: c.action, input: inputs.get(c.id), ok: c.ok };
@@ -54,13 +49,26 @@ export async function callOutcomes(site: Scratch, runId: string): Promise<CallOu
       if (typeof r.status === "number") out.status = r.status;
       if (typeof r.error === "string") out.error = r.error;
     }
-    const own = entries.findIndex((e, k) => k >= cursor && e.action === `action.${c.action}`);
+    const key = runCallKey(runId, c.id);
+    let own = -1;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i] as AuditEvent;
+      if (e.callKey === key && e.action === `action.${c.action}` && e.reason !== "replayed") {
+        own = i;
+        break;
+      }
+    }
     if (own >= 0) {
-      const service = SERVICE_AUDIT[c.action];
-      const segment = entries.slice(cursor, own + 1);
-      const d = (service ? [...segment].reverse().find((e) => e.action === service) : undefined) ?? entries[own];
-      if (d) out.decision = { action: d.action, decision: d.decision, reason: d.reason };
-      cursor = own + 1;
+      const mine = entries[own] as AuditEvent;
+      // The attempt's other entries: back to the action runner's entry before it (another call's).
+      let during: AuditEvent | undefined;
+      for (let k = own - 1; k >= 0 && !(entries[k] as AuditEvent).action.startsWith("action."); k--)
+        if ((entries[k] as AuditEvent).decision !== "allow") {
+          during = entries[k];
+          break;
+        }
+      const d = mine.decision !== "allow" ? mine : (during ?? mine);
+      out.decision = { action: d.action, decision: d.decision, reason: d.reason };
     }
     if (!c.ok && out.status === 403 && out.decision && out.decision.decision !== "allow") out.refusedFor = out.decision.reason;
     return out;

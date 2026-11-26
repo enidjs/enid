@@ -16,6 +16,7 @@
  *   1  0001_core.sql: fields joined with "|". Entries written before 0002.
  *   2  0002_audit_chain.sql: also covers chain_pos and at; each field is "<byte length>:<text>"
  *      or "-" for null, so text cannot move between fields unnoticed.
+ *   3  0017_audit_call_key.sql: also covers call_key, the idempotency key of the call recorded.
  */
 import { createHash } from "node:crypto";
 import { AuditEvent } from "@enidjs/core";
@@ -67,8 +68,8 @@ export async function appendAudit(
   const rows = (
     await tx.query<{ seq: string; position: string; hash: string }>(
       `insert into audit_log (org_id, project_id, actor_type, actor_id, action, target, decision, reason,
-                              change_set_id, version_id, run_id, input_hash, cost_usd)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                              change_set_id, version_id, run_id, input_hash, cost_usd, call_key)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        returning seq::text as seq, chain_pos::text as position, hash`,
       [
         tx.orgId,
@@ -84,6 +85,7 @@ export async function appendAudit(
         uuidOrNull("runId", runId),
         e.inputHash ?? null,
         e.costUsd ?? null,
+        e.callKey ?? null,
       ],
     )
   ).rows;
@@ -112,6 +114,8 @@ export interface AuditRow {
   run_id: string | null;
   input_hash: string | null;
   cost_usd: string | null;
+  /** Hash version 3 on. */
+  call_key: string | null;
   prev_hash: string | null;
   hash: string | null;
 }
@@ -123,7 +127,7 @@ export const AUDIT_COLUMNS = `audit_log.seq::text as seq, audit_log.org_id::text
   audit_log.project_id::text as project_id, audit_log.actor_type, audit_log.actor_id, audit_log.action, audit_log.target,
   audit_log.decision, audit_log.reason, audit_log.change_set_id::text as change_set_id,
   audit_log.version_id::text as version_id, audit_log.run_id::text as run_id, audit_log.input_hash,
-  audit_log.cost_usd::text as cost_usd, audit_log.prev_hash, audit_log.hash`;
+  audit_log.cost_usd::text as cost_usd, audit_log.call_key, audit_log.prev_hash, audit_log.hash`;
 
 const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 const utf8Length = (s: string) => new TextEncoder().encode(s).length;
@@ -150,6 +154,31 @@ export function auditHashV1(prev: string | null, r: AuditRow): string {
       r.cost_usd ?? "",
     ].join("|"),
   );
+}
+
+/** The fields versions 2 and 3 share, in order. */
+const v2Fields = (prev: string | null, r: AuditRow) => [
+  field(prev),
+  field(r.org_id),
+  field(r.chain_pos),
+  field(r.at),
+  field(r.project_id),
+  field(r.actor_type),
+  field(r.actor_id),
+  field(r.action),
+  field(r.target),
+  field(r.decision),
+  field(r.reason),
+  field(r.change_set_id),
+  field(r.version_id),
+  field(r.run_id),
+  field(r.input_hash),
+  field(r.cost_usd),
+];
+
+/** Version 3, enid.audit_chain() in 0017_audit_call_key.sql. */
+export function auditHashV3(prev: string | null, r: AuditRow): string {
+  return sha256(["enid.audit.v3", ...v2Fields(prev, r), field(r.call_key)].join("|"));
 }
 
 /** Version 2, enid.audit_chain() in 0002_audit_chain.sql. */
@@ -181,6 +210,7 @@ export function auditHashV2(prev: string | null, r: AuditRow): string {
 export function auditHash(prev: string | null, r: AuditRow): string | null {
   if (r.hash_version === 1) return auditHashV1(prev, r);
   if (r.hash_version === 2) return auditHashV2(prev, r);
+  if (r.hash_version === 3) return auditHashV3(prev, r);
   return null;
 }
 

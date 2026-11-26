@@ -289,6 +289,8 @@ export function actionRunner(deps: ActionRunnerDeps) {
         decision,
         reason,
         inputHash,
+        // The call's own key: its decision is found for it exactly, even when it is decided twice.
+        callKey: idempotencyKey,
       });
     if (d.decision !== "allow") {
       await audit(d.decision, d.reason);
@@ -308,6 +310,7 @@ export function actionRunner(deps: ActionRunnerDeps) {
       // A replay of a call that read tainted content taints the caller again: a run resumed after a
       // crash must not get the same text back as trusted.
       if (claim.stored.tainted) await options.onTaint?.();
+      await audit("allow", "replayed");
       return claim.stored.result.ok ? { ...claim.stored.result, replayed: true } : claim.stored.result;
     }
     let readTainted = false;

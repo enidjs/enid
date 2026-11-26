@@ -24,6 +24,7 @@ export {
   auditHash,
   auditHashV1,
   auditHashV2,
+  auditHashV3,
   verifyAudit,
   AUDIT_COLUMNS,
   AuditEventError,

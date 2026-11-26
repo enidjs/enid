@@ -99,6 +99,30 @@ for (const mod of ["@enidjs/next/internal", "@enidjs/server/internal"]) {
   for (const filePath of ["packages/next/src/models.ts", "packages/testing/src/live.ts"])
     assert.deepEqual(await sdk(filePath, code), [], filePath);
 }
+// import(), require(), and a relative path into the internal module are refused too.
+const internalSyntax = async (filePath, code) => {
+  const [result] = await eslint.lintText(code, { filePath });
+  return result.messages
+    .filter((m) => m.ruleId === "no-restricted-syntax" || m.ruleId === "@typescript-eslint/no-restricted-imports")
+    .map((m) => m.message);
+};
+for (const code of [
+  `export const x = await import("@enidjs/next/internal");`,
+  `export const x = require("@enidjs/server/internal");`,
+  `export * from "../../../packages/next/src/internal";`,
+  `export const x = await import("../../packages/server/src/internal.ts");`,
+])
+  assert.match(
+    (await internalSyntax("apps/example-marketing/app/probe.ts", code)).join(" "),
+    /internal subpaths are for its own wiring/,
+    code,
+  );
+assert.deepEqual(await internalSyntax("packages/testing/src/live.ts", `export const x = await import("@enidjs/next/internal");`), []);
+assert.deepEqual(
+  await internalSyntax("apps/example-marketing/app/probe.ts", `export const x = await import("./internal");`),
+  [],
+  "an app's own ./internal is its own",
+);
 // The exempt files still may not import a model SDK, and everyone else still may not either.
 assert.match((await sdk("packages/testing/src/live.ts", SDK)).join(" "), /ModelGateway/);
 assert.match((await sdk("apps/example-marketing/app/probe.ts", SDK)).join(" "), /ModelGateway/);

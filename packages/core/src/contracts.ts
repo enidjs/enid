@@ -394,6 +394,11 @@ export const AuditEvent = z
     runId: Id.optional(),
     inputHash: z.string().optional(), // hash only; never raw input
     costUsd: z.number().nonnegative().optional(),
+    /** The idempotency key of the action call this entry records: it finds a call's decision exactly. */
+    callKey: z
+      .string()
+      .regex(/^[A-Za-z0-9_.:-]{16,128}$/)
+      .optional(),
   })
   .strict();
 export type AuditEvent = z.infer<typeof AuditEvent>;

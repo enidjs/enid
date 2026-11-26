@@ -45,11 +45,19 @@ const MODEL_SDKS = [
  * Anywhere else, app code included, importing them is refused. Same rule id as MODEL_SDKS, so the
  * blocks below give each file the full list it needs.
  */
-const INTERNAL = {
-  regex: String.raw`^@enidjs/[^/]+/internal$`,
-  message:
-    "Enid's internal subpaths are for its own wiring (the ModelGateway and the live eval transport), never for app code. Reach the network through the egress guard: createEnidApp({ egress }) or an action's ctx.fetch.",
-};
+const INTERNAL_MESSAGE =
+  "Enid's internal subpaths are for its own wiring (the ModelGateway and the live eval transport), never for app code. Reach the network through the egress guard: createEnidApp({ egress }) or an action's ctx.fetch.";
+/** The package subpath, or a relative path into either package's internal module. */
+const INTERNAL_SOURCE = String.raw`^@enidjs/[^/]+/internal$|^\.{1,2}/(.*/)?(next|server)/src/internal(\.[cm]?[jt]sx?)?$`;
+const INTERNAL = { regex: INTERNAL_SOURCE, message: INTERNAL_MESSAGE };
+/** The same sources reached by import() or require(), which the import rules do not see. */
+const INTERNAL_SYNTAX = [
+  { selector: `ImportExpression[source.value=/${INTERNAL_SOURCE.replace(/\//g, "\\/")}/]`, message: INTERNAL_MESSAGE },
+  {
+    selector: `CallExpression[callee.name="require"][arguments.0.value=/${INTERNAL_SOURCE.replace(/\//g, "\\/")}/]`,
+    message: INTERNAL_MESSAGE,
+  },
+];
 const INTERNAL_USERS = ["packages/next/src/models.ts", "packages/testing/src/live.ts", "packages/agents/test/anthropic.test.ts"];
 const SDK_USERS = ["packages/agents/src/anthropic.ts", "apps/docs/eval/**"];
 
@@ -101,7 +109,10 @@ export default tseslint.config(
   {
     files: ["**/*.{ts,tsx,mts,cts,js,mjs,cjs}"],
     ignores: [...SDK_USERS, ...INTERNAL_USERS],
-    rules: { "@typescript-eslint/no-restricted-imports": ["error", { patterns: [...MODEL_SDKS, INTERNAL] }] },
+    rules: {
+      "@typescript-eslint/no-restricted-imports": ["error", { patterns: [...MODEL_SDKS, INTERNAL] }],
+      "no-restricted-syntax": ["error", ...INTERNAL_SYNTAX],
+    },
   },
   {
     files: INTERNAL_USERS,
@@ -109,7 +120,10 @@ export default tseslint.config(
   },
   {
     files: SDK_USERS,
-    rules: { "@typescript-eslint/no-restricted-imports": ["error", { patterns: [INTERNAL] }] },
+    rules: {
+      "@typescript-eslint/no-restricted-imports": ["error", { patterns: [INTERNAL] }],
+      "no-restricted-syntax": ["error", ...INTERNAL_SYNTAX],
+    },
   },
   {
     files: ["**/*.mjs", "**/*.js"],

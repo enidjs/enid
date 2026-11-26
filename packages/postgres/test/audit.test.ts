@@ -1,5 +1,5 @@
 /**
- * Audit writer and `audit verify` (BUILD_PLAN M0-9, T-19, A0.5), and migration 0002.
+ * Audit writer and `audit verify` (BUILD_PLAN M0-9, T-19, A0.5), and migrations 0002 and 0017.
  * Run: tsx test/audit.test.ts                        embedded engine (PGlite)
  *      ENID_TEST_DB=postgres tsx test/audit.test.ts  real PostgreSQL: adds withTenant, concurrency, forks, and the command
  */
@@ -64,8 +64,10 @@ const flagged = (r: AuditReport, position: string, pattern: RegExp) =>
   );
 
 /* ---------- upgrade: a database written by 0001 moves to 0002 ---------- */
-const [core, chainFix] = loadMigrations();
-assert.ok(core && chainFix && chainFix.file === "0002_audit_chain.sql");
+const all = loadMigrations();
+const [core, chainFix] = all;
+const callKeys = all.find((m) => m.file === "0017_audit_call_key.sql");
+assert.ok(core && chainFix && chainFix.file === "0002_audit_chain.sql" && callKeys);
 await migrate(session, [core]);
 
 const A = (await first<{ id: string }>(`insert into orgs (name) values ('Org A') returning id`)).id;
@@ -93,8 +95,24 @@ assert.deepEqual(await rowsOf(`select org_id::text as org, chain_pos::int as pos
   { org: B, pos: 1, v: 1 },
   { org: A, pos: 2, v: 1 },
 ]);
+// Entries written by the 0002 trigger, before call keys existed.
+for (const org of [A, B])
+  await asTenant(org, (tx) =>
+    tx.query(
+      `insert into audit_log (org_id, project_id, actor_type, actor_id, action, decision) values ($1, $2, 'system', 'v2', 'v2.one', 'allow')`,
+      [org, project[org]],
+    ),
+  );
+assert.deepEqual((await migrate(session, all)).applied.at(-1), "0017_audit_call_key.sql", "and the rest, through 0017");
+assert.deepEqual(await rowsOf(`select org_id::text as org, chain_pos::int as pos, hash_version::int as v from audit_log order by seq`), [
+  { org: A, pos: 1, v: 1 },
+  { org: B, pos: 1, v: 1 },
+  { org: A, pos: 2, v: 1 },
+  { org: A, pos: 3, v: 2 },
+  { org: B, pos: 2, v: 2 },
+]);
 assert.equal((await verifyAudit(admin)).ok, true);
-ok("0002 numbers existing entries per organization, keeps them at hash version 1, and they still verify");
+ok("0002 numbers existing entries per organization at hash version 1; 0017 keeps version 1 and 2 entries, and they still verify");
 
 /* ---------- writing ---------- */
 const event = (org: string, action: string, extra: Record<string, unknown> = {}) => ({
@@ -108,7 +126,7 @@ const event = (org: string, action: string, extra: Record<string, unknown> = {})
 const writes: [string, string, Record<string, unknown>][] = [
   [A, "change.propose", { target: "page:home|" }],
   [B, "change.publish", { decision: "require_approval", inputHash: "a".repeat(64) }],
-  [A, "change.validate", { reason: "Zoë ✓ 東京 🚀", costUsd: 0.1 }],
+  [A, "change.validate", { reason: "Zoë ✓ 東京 🚀", costUsd: 0.1, callKey: "run:00000000-0000-4000-8000-000000000001:call_1" }],
   [A, "change.publish", { decision: "deny", reason: "outside working hours" }],
 ];
 const written: { org: string; seq: string; position: string; hash: string }[] = [];
@@ -119,14 +137,22 @@ const [a3, , a4, a5] = written;
 assert.ok(a3 && a4 && a5);
 assert.deepEqual(
   written.map((w) => w.position),
-  ["3", "2", "4", "5"],
+  ["4", "3", "5", "6"],
 );
 const clean = await verifyAudit(admin);
 assert.deepEqual(clean.problems, []);
-assert.deepEqual(clean.chains[A], { entries: 5, headPosition: "5", headSeq: a5.seq, headHash: a5.hash });
-assert.equal(clean.chains[B]?.entries, 2);
+assert.deepEqual(clean.chains[A], { entries: 6, headPosition: "6", headSeq: a5.seq, headHash: a5.hash });
+assert.equal(clean.chains[B]?.entries, 3);
+assert.equal(
+  (await first<{ v: number; k: string }>(`select hash_version::int as v, call_key as k from audit_log where seq = ${a4.seq}`)).v,
+  3,
+);
+assert.equal(
+  (await first<{ k: string }>(`select call_key as k from audit_log where seq = ${a4.seq}`)).k,
+  "run:00000000-0000-4000-8000-000000000001:call_1",
+);
 assert.equal((await first<{ y: number }>(`select extract(year from at)::int as y from audit_log where seq = ${a3.seq}`)).y > 2000, true);
-ok("new entries continue each chain at hash version 2, with the database's time; verify recomputes both versions");
+ok("new entries continue each chain at hash version 3, with the database's time and the call's key; verify recomputes every version");
 
 /* ---------- the writer refuses bad events and writes nothing ---------- */
 const refuses = async (input: unknown, pattern: RegExp) =>
@@ -138,8 +164,9 @@ await refuses(event(A, "x", { orgId: B }), /unrecognized key/i);
 await refuses(event(A, "x", { decision: "maybe" }), /decision/);
 await refuses(event(A, "x", { projectId: "site-a" }), /projectId must be a UUID/);
 await refuses(event(A, "x", { inputHash: "the customer's raw message" }), /raw input never goes in the audit log/);
-assert.equal((await verifyAudit(admin)).entries, 7);
-ok("an unknown key (such as orgId), a bad decision, a non-UUID id, or raw input is refused, and nothing is written");
+await refuses(event(A, "x", { callKey: "the lead's message, not a key" }), /callKey/);
+assert.equal((await verifyAudit(admin)).entries, 9);
+ok("an unknown key (such as orgId), a bad decision, a non-UUID id, raw input, or a malformed call key is refused, and nothing is written");
 
 /* ---------- A0.5: tampering is detected ---------- */
 /** Runs `sql` as the table owner with the append-only guard off, verifies, then rolls everything back. */
@@ -164,11 +191,14 @@ for (const change of [
   "project_id = null",
   `input_hash = '${"b".repeat(64)}'`,
   "at = at - interval '1 hour'",
+  "call_key = 'run:00000000-0000-4000-8000-000000000001:call_2'",
+  "call_key = null",
 ]) {
   flagged(await tampered(`update audit_log set ${change} where seq = ${a4.seq}`), a4.position, /hash does not match its fields/);
 }
 flagged(await tampered(`update audit_log set reason = 'edited' where org_id = '${A}' and chain_pos = 1`), "1", /hash does not match/);
-ok("A0.5 changing any hashed field is detected, including the time, in version 1 and version 2 entries");
+flagged(await tampered(`update audit_log set reason = 'edited' where org_id = '${A}' and chain_pos = 3`), "3", /hash does not match/);
+ok("A0.5 changing any hashed field is detected, including the time and the call key, in version 1, 2, and 3 entries");
 
 // Version 1 joined fields with "|", so text could move between neighbouring fields unnoticed.
 const before = await first<AuditRow>(`select ${AUDIT_COLUMNS} from audit_log where seq = ${a3.seq}`);
@@ -180,18 +210,27 @@ flagged(
   a3.position,
   /hash does not match/,
 );
-ok("moving text between fields changes the version 2 hash (version 1 could not see it)");
+ok("moving text between fields changes the version 3 hash, as it did version 2's (version 1 could not see it)");
 
 const replaced = await tampered(`update audit_log set hash = '${"0".repeat(64)}' where seq = ${a4.seq}`);
 flagged(replaced, a4.position, /hash does not match/);
-flagged(replaced, a5.position, /prev_hash does not match the hash of position 4/);
-flagged(await tampered(`delete from audit_log where seq = ${a4.seq}`), a5.position, /follows position 3: 1 entry before it were removed/);
+flagged(replaced, a5.position, new RegExp(`prev_hash does not match the hash of position ${a4.position}`));
+flagged(
+  await tampered(`delete from audit_log where seq = ${a4.seq}`),
+  a5.position,
+  new RegExp(`follows position ${Number(a4.position) - 1}: 1 entry before it were removed`),
+);
 flagged(await tampered(`delete from audit_log where org_id = '${A}' and chain_pos = 1`), "2", /follows position 0/);
-flagged(await tampered(`update audit_log set chain_pos = 9 where seq = ${a5.seq}`), "9", /follows position 4|hash does not match/);
+flagged(
+  await tampered(`update audit_log set chain_pos = 9 where seq = ${a5.seq}`),
+  "9",
+  new RegExp(`follows position ${a4.position}|hash does not match`),
+);
+const next = String(Number(a5.position) + 1);
 const forged = await tampered(`alter table audit_log disable trigger audit_chain;
   insert into audit_log (org_id, chain_pos, hash_version, actor_type, actor_id, action, decision, prev_hash, hash)
-  values ('${A}', 6, 2, 'user', 'mallory', 'change.publish', 'allow', '${a5.hash}', '${"f".repeat(64)}');`);
-flagged(forged, "6", /hash does not match/);
+  values ('${A}', ${next}, 3, 'user', 'mallory', 'change.publish', 'allow', '${a5.hash}', '${"f".repeat(64)}');`);
+flagged(forged, next, /hash does not match/);
 ok("a replaced hash, a deleted or renumbered entry, and a forged entry are detected");
 
 const headA: AuditAnchor = { orgId: A, position: a5.position, hash: a5.hash };
@@ -230,8 +269,8 @@ if (db.engine === "postgres") {
     await Promise.all(Array.from({ length: 25 }, (_, i) => storage.withTenant(A, (tx) => appendAudit(tx, event(A, `load.${i}`)))));
     const afterLoad = await storage.withTenant(A, (tx) => verifyAudit(tx));
     assert.equal(afterLoad.ok, true, JSON.stringify(afterLoad.problems));
-    assert.equal(afterLoad.chains[A]?.headPosition, "30");
-    ok("25 concurrent appends on five connections extend one chain to position 30, with no fork");
+    assert.equal(afterLoad.chains[A]?.headPosition, "31");
+    ok("25 concurrent appends on five connections extend one chain to position 31, with no fork");
 
     // A transaction that cannot see the newest entry computes a taken position and is refused.
     const stale = new pg.Client(login);
@@ -268,7 +307,7 @@ if (db.engine === "postgres") {
     });
   const good = cli();
   assert.equal(good.status, 0, good.stdout + good.stderr);
-  assert.match(good.stdout, new RegExp(`ok    ${A}: 31 entries, head position 31`));
+  assert.match(good.stdout, new RegExp(`ok    ${A}: 32 entries, head position 32`));
   ok("`audit verify` exits 0 on intact chains");
 
   await db.exec(`alter table audit_log disable trigger audit_log_immutable;
@@ -277,7 +316,7 @@ if (db.engine === "postgres") {
   const bad = cli();
   assert.equal(bad.status, 1, bad.stdout + bad.stderr);
   assert.match(bad.stdout, new RegExp(`FAIL  ${A}`));
-  assert.match(bad.stdout, new RegExp(`position 4 \\(seq ${a4.seq}\\): hash does not match its fields`));
+  assert.match(bad.stdout, new RegExp(`position ${a4.position} \\(seq ${a4.seq}\\): hash does not match its fields`));
   assert.match(bad.stdout, new RegExp(`ok    ${B}`));
   assert.match(bad.stdout, /Treat this as an incident/);
   ok("A0.5 `audit verify` exits 1 and names the altered entry after a manual edit in the database");

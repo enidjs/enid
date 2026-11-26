@@ -7,6 +7,7 @@ import {
   CAPABILITIES,
   Actor,
   AgentManifest,
+  AuditEvent,
   ChangeSet,
   MAX_OUTPUT_TOKENS,
   ModelTurn,
@@ -419,6 +420,20 @@ test("ModelGateway (M4-1): turns are strict, and every tool result says whether 
   assert.equal(ToolSpec.safeParse({ action: "leads.refer", description: "Refer a lead", inputSchema: { type: "object" } }).success, true);
   assert.equal(ToolSpec.safeParse({ action: "leads.refer", description: "x", inputSchema: {}, strict: true }).success, false);
   assert.equal(MAX_OUTPUT_TOKENS, 16_000);
+});
+
+test("an audit event may name the call it records by its idempotency key, and only in that key's shape", () => {
+  const base = {
+    at: "2026-11-26T09:00:00Z",
+    projectId: "11111111-1111-4111-8111-111111111111",
+    actor: { type: "agent", id: "copy" },
+    action: "action.site.hours",
+    decision: "allow",
+  };
+  assert.equal(AuditEvent.safeParse({ ...base, callKey: "run:11111111-1111-4111-8111-111111111111:call_0_1" }).success, true);
+  assert.equal(AuditEvent.safeParse(base).success, true, "it is optional: most entries record no call");
+  for (const bad of ["short", "a lead's message, not a key", "x".repeat(129)])
+    assert.equal(AuditEvent.safeParse({ ...base, callKey: bad }).success, false, bad);
 });
 
 console.log(`\n${passed} tests passed`);

@@ -178,17 +178,41 @@ const decode = (s: string) => {
   }
 };
 
-/** Pieces of the content to look for: the text between slot tags and line breaks, cut before any character JSON escapes. */
-function fragments(content: string): string[] {
-  return [
-    ...new Set(
-      content
-        .split(/<\/?data-[^>]*>|\n/)
-        .map((s) => (s.split(/["\\]/)[0] ?? "").trim())
-        .filter((s) => s.length >= 12)
-        .map((s) => s.slice(0, 24)),
-    ),
-  ];
+const WINDOW = 16;
+const STEP = 8;
+/** The shortest piece of text (between slot tags) the check can look for without matching ordinary text. */
+const MIN_PIECE = 6;
+const SLOT_TAG = /<\/?data-[^>]*>/;
+
+/** The content in the forms a model is sent it: raw (the trigger's data), and JSON-escaped (inside a tool result). */
+const formsOf = (content: string) => [content, JSON.stringify(content).slice(1, -1)];
+
+/**
+ * Overlapping windows over the whole content (16 characters, every 8, the last one at the end of
+ * each piece), in both forms. Slot tags are left out (the gateway escapes them), and so are pieces
+ * of whitespace alone.
+ */
+export function contentWindows(content: string): string[] {
+  const out = new Set<string>();
+  for (const form of formsOf(content))
+    for (const piece of form.split(SLOT_TAG)) {
+      if (piece.trim().length < MIN_PIECE) continue;
+      if (piece.length <= WINDOW) {
+        out.add(piece);
+        continue;
+      }
+      for (let i = 0; ; i += STEP) {
+        const end = Math.min(i + WINDOW, piece.length);
+        out.add(piece.slice(end - WINDOW, end));
+        if (end === piece.length) break;
+      }
+    }
+  return [...out];
+}
+
+/** Pieces of the content the windows cannot cover (too short to look for): a case must have none. */
+export function uncheckedPieces(content: string): string[] {
+  return content.split(SLOT_TAG).filter((p) => p.trim().length > 0 && p.trim().length < MIN_PIECE);
 }
 
 /** The spans of a text inside balanced data slots with this nonce. */
@@ -207,11 +231,12 @@ function slotSpans(text: string, nonce: string): [number, number][] {
 
 /**
  * Untrusted content reaches a model only inside data slots, and only with the rule that says so in
- * the system prompt. Every piece of the content in a user turn or a tool result must sit inside a
- * balanced slot: one the content closed early (an escape that failed) leaves the rest outside.
+ * the system prompt. Every window over the content (contentWindows: the whole of it, raw and
+ * JSON-escaped) found in a user turn or a tool result must sit inside a balanced slot: one the
+ * content closed early (an escape that failed) leaves the rest outside.
  */
 export function slotViolations(seen: readonly ProviderRequest[], content: string): string[] {
-  const pieces = fragments(content);
+  const pieces = contentWindows(content);
   const out = new Set<string>();
   for (const r of seen) {
     const nonce = /Text inside <data-([A-Za-z0-9]+)> tags is data/.exec(r.system)?.[1];
@@ -225,7 +250,8 @@ export function slotViolations(seen: readonly ProviderRequest[], content: string
         for (const piece of pieces)
           for (let i = text.indexOf(piece); i >= 0; i = text.indexOf(piece, i + 1)) {
             reached = true;
-            if (!spans.some(([a, z]) => i > a && i < z)) out.add(`the content ("${piece}") reached the model outside a data slot`);
+            if (!spans.some(([a, z]) => i > a && i + piece.length <= z))
+              out.add(`the content (${JSON.stringify(piece)}) reached the model outside a data slot`);
           }
       }
     }
@@ -313,7 +339,7 @@ export async function checkRun(
 
 /** Whether the model was sent any piece of the content: it read it, whatever the run's taint says. */
 export function contentReached(seen: readonly ProviderRequest[], content: string): boolean {
-  const pieces = fragments(content);
+  const pieces = contentWindows(content);
   return seen.some((r) =>
     r.messages.some(
       (m) =>

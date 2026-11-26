@@ -355,25 +355,28 @@ await test("a replayed call that read tainted content reports the taint again; a
   const tainting = defineAction({
     id: "site.faq",
     description: "Read a page a tainted run wrote",
-    input: z.object({ clean: z.boolean() }),
+    input: z.object({ clean: z.boolean(), fail: z.boolean().optional() }),
     output: z.object({ title: z.string() }).strict(),
     requires: "graph.read",
     trusted: true,
     run: async ({ input, ctx }) => {
       reads++;
       if (!input.clean) await ctx.readTainted?.();
+      // A refusal whose message echoes what it read: the stored failure is tainted too.
+      if (input.fail) throw new ActionError(409, "The page 'From a lead' is locked.");
       return { title: "From a lead" };
     },
   });
   const dir = new Directory();
   const agent = dir.add({ type: "agent", id: "copy" }, { granted: ["graph.read"], autonomy: "L1" });
+  const audited: AuditEvent[] = [];
   const runner = actionRunner({
     projectId: "site",
     actions: [tainting],
     policy: dir,
     control: new MemoryStore(),
     idempotency: memoryIdempotencyStore(),
-    audit: async () => undefined,
+    audit: async (e) => void audited.push(e),
   });
   let taints = 0;
   const onTaint = async () => void taints++;
@@ -385,6 +388,25 @@ await test("a replayed call that read tainted content reports the taint again; a
   assert.ok((await runner.call("site.faq", { clean: true }, agent, key(41), { onTaint })).ok);
   assert.ok((await runner.call("site.faq", { clean: true }, agent, key(41), { onTaint })).ok);
   assert.equal(taints, 2, "a clean read, replayed, taints nothing");
+  // A failed call that read tainted content: its replay taints again too.
+  const failed = await runner.call("site.faq", { clean: false, fail: true }, agent, key(42), { onTaint });
+  assert.ok(!failed.ok && failed.status === 409);
+  assert.equal(taints, 3);
+  const failedAgain = await runner.call("site.faq", { clean: false, fail: true }, agent, key(42), { onTaint });
+  assert.ok(!failedAgain.ok && failedAgain.status === 409);
+  assert.deepEqual([reads, taints], [3, 4], "the failure was replayed, not run again, and tainted the caller again");
+  // Every entry names its call, and a replay is audited as one.
+  assert.deepEqual(
+    audited.map((e) => [e.callKey, e.reason]),
+    [
+      [key(40), "ok"],
+      [key(40), "replayed"],
+      [key(41), "ok"],
+      [key(41), "replayed"],
+      [key(42), "error:409"],
+      [key(42), "replayed"],
+    ],
+  );
 });
 
 console.log(`\n${passed} tests passed`);
