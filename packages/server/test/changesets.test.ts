@@ -1195,6 +1195,12 @@ await test("M4-2: a tainted run's change set is marked; only a person approves o
   const r = await w.svc.propose({ projectId: P, intent: "from a lead", ops: edit("From a lead") }, tainted);
   assert.equal(r.status, "awaiting_approval");
   assert.equal((await w.store.getChangeSet(P, r.id))?.tainted, true);
+  // From outside: an external agent's or a linked app's proposal is untrusted content, so it is marked.
+  for (const type of ["external-agent", "app"] as const) {
+    const peer = w.dir.add({ type, id: `peer.${type}` }, { granted: ["pages.write"] });
+    const fromPeer = await w.svc.propose({ projectId: P, intent: "from a peer", ops: edit(`From ${type}`) }, peer);
+    assert.equal((await w.store.getChangeSet(P, fromPeer.id))?.tainted, true, `${type}: marked`);
+  }
   const clean = await w.svc.propose({ projectId: P, intent: "clean", ops: edit("Clean") }, w.agentL3);
   assert.equal((await w.store.getChangeSet(P, clean.id))?.tainted, false, "an untainted run's change set is not marked");
 
@@ -1214,12 +1220,24 @@ await test("M4-2: a tainted run's change set is marked; only a person approves o
   const live = await w.store.getPublishedVersion(P, "production");
   assert.equal((await w.store.readNode(P, live as string, "home"))?.tainted, true, "its revision of home is marked");
   assert.equal((await w.store.readNode(P, live as string, "theme"))?.tainted, false, "nodes it did not change are not");
+  // A person's later edit of one prop leaves the rest of the text as the tainted run wrote it: the mark stays.
+  const touch = await w.svc.propose(
+    {
+      projectId: P,
+      intent: "a person edits one prop",
+      ops: [{ op: "setProp", nodeId: "home", instanceId: "cta", prop: "label", value: "Call us" }],
+    },
+    w.owner,
+  );
+  assert.equal((await w.svc.publish(P, touch.id, "production")).status, "published");
+  const after = (await w.store.getPublishedVersion(P, "production")) as string;
+  assert.equal((await w.store.readNode(P, after, "home"))?.tainted, true, "a clean edit never clears a mark");
 
   // publish's own decision: a tainted change set approved without a person is never published,
   // even when its principal is the system.
   const sys: ActorRef = { type: "system", id: "watch" };
   w.dir.add(sys, { granted: [] });
-  const base = live as string;
+  const base = (await w.store.getPublishedVersion(P, "production")) as string;
   const sneaked = await w.store.createChangeSet({
     projectId: P,
     baseVersion: base,

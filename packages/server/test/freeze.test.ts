@@ -6,7 +6,15 @@
 import assert from "node:assert/strict";
 import { z } from "zod";
 import { createRegistry, defineAction, defineComponent } from "@enidjs/core";
-import { actionRunner, changeSetService, freezeService, memoryIdempotencyStore, PolicyDeniedError, versionService } from "../src/index";
+import {
+  actionRunner,
+  agentSwitchService,
+  changeSetService,
+  freezeService,
+  memoryIdempotencyStore,
+  PolicyDeniedError,
+  versionService,
+} from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
 let passed = 0;
@@ -113,6 +121,35 @@ await test("freezing needs policy.manage: an editor cannot, and status needs gra
   await assert.rejects(w.freeze.set(P, true, w.editor), denied("capability_not_granted"));
   await assert.rejects(w.freeze.status(P, { type: "user", id: "stranger" }), PolicyDeniedError);
   assert.equal(await w.store.isFrozen(P), false);
+});
+
+await test("M4-2: the stop-agents switch: stopping without step-up, resuming with it, never by an editor or agent, audited, kept", async () => {
+  const w = world();
+  const sw = agentSwitchService({ control: w.store, policy: w.dir, audit: (e) => w.store.appendAudit(e) });
+  assert.deepEqual(await sw.status(P, w.editor), { stopped: false });
+  await assert.rejects(sw.set(P, true, w.editor), PolicyDeniedError, "an editor cannot stop agents");
+  await assert.rejects(sw.set(P, true, w.agent), PolicyDeniedError, "an agent cannot stop agents");
+  assert.deepEqual(await sw.set(P, true, w.owner), { stopped: true, changed: true }, "stopping is a kill switch: no step-up");
+  assert.equal(await w.store.agentsStopped(P), true);
+  await assert.rejects(sw.set(P, false, w.owner), denied("step_up_required"), "resuming needs step-up");
+  await assert.rejects(sw.set(P, false, w.agent), PolicyDeniedError);
+  assert.deepEqual(await sw.set(P, false, w.steppedUp), { stopped: false, changed: true });
+  assert.deepEqual(
+    w.store.audit.filter((e) => e.action === "agents.stop" || e.action === "agents.resume").map((e) => [e.action, e.decision]),
+    [
+      ["agents.stop", "deny"],
+      ["agents.stop", "deny"],
+      ["agents.stop", "allow"],
+      ["agents.resume", "deny"],
+      ["agents.resume", "deny"],
+      ["agents.resume", "allow"],
+    ],
+  );
+  // Kept like freeze: a dev store restored from its snapshot still has agents stopped.
+  await w.store.setAgentsStopped(P, true);
+  const again = new MemoryStore();
+  again.restore(w.store.snapshot());
+  assert.equal(await again.agentsStopped(P), true);
 });
 
 console.log(`\n${passed} tests passed`);

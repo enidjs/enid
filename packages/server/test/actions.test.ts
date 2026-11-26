@@ -236,6 +236,7 @@ await test("untrusted by schema (M4-2): only outputs that cannot carry words are
   const trusted = [
     z.object({ ok: z.boolean(), n: z.number(), tone: z.enum(["warm", "cool"]), kind: z.literal("x") }),
     z.object({ id: z.uuid(), at: z.iso.datetime(), slug: z.string().regex(/^[a-z0-9-]{1,64}$/), code: z.string().regex(/^[A-Z]{3}$/) }),
+    z.object({ sku: z.string().regex(/^SKU-\d{6}$/), ref: z.string().regex(/^[a-z]{2}_[0-9a-f]{8}$/), ulid: z.ulid() }),
     z.object({ items: z.array(z.object({ id: z.uuid(), count: z.number().int() })), maybe: z.number().nullable().optional() }),
     z.union([z.number(), z.boolean()]),
   ];
@@ -253,6 +254,20 @@ await test("untrusted by schema (M4-2): only outputs that cannot carry words are
     z.object({ notDigits: z.string().regex(/^\D+$/) }),
     z.object({ negated: z.string().regex(/^[^<>]+$/) }),
     z.object({ unanchored: z.string().regex(/[a-z]+/) }),
+    // Each of these once passed a denylist (M4-2 review): an allowlist of shapes refuses them all.
+    // eslint-disable-next-line no-control-regex -- the case under test: any ASCII, control characters included
+    z.object({ ascii: z.string().regex(/^[\x00-\x7f]+$/) }),
+    z.object({ printable: z.string().regex(/^[!-~]+$/) }),
+    z.object({ word: z.string().regex(/^\w+$/) }),
+    z.object({ letters: z.string().regex(/^\p{L}+$/u) }),
+    z.object({ tabbed: z.string().regex(/^[a-z\t]+$/) }),
+    z.object({ nbsp: z.string().regex(/^[a-z\u00a0]{1,20}$/) }),
+    z.object({ unbounded: z.string().regex(/^[a-z-]+$/) }),
+    z.object({ long: z.string().regex(/^[a-z0-9-]{1,65}$/) }),
+    z.object({ longInAll: z.string().regex(/^[a-z]{40}[0-9]{30}$/) }),
+    z.object({ grouped: z.string().regex(/^(ab|cd){1,10}$/) }),
+    z.object({ cuid: z.cuid() }),
+    z.object({ cuid2: z.cuid2() }),
     z.union([z.number(), z.string()]),
     z.array(z.string()),
     z.any(),

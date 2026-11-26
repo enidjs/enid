@@ -98,7 +98,17 @@ assert.ok(
   (await store.dueRuns(pA, 100)).some((r) => r.id === crashed.id),
   "a run whose lease expired is due again",
 );
-ok("at most maxConcurrency live leases per agent, even racing; an expired lease frees its place and makes its run due");
+// Per agent, across its installs: two installs of one agent share its places.
+const instA = await store.createRun(pA, { agentNode: "agent:twin-a", agent: "twin", trigger: {}, idempotencyKey: key() });
+const instB = await store.createRun(pA, { agentNode: "agent:twin-b", agent: "twin", trigger: {}, idempotencyKey: key() });
+assert.equal(await store.acquireLease(pA, instA.id, { holder: randomUUID(), until: soon(), maxConcurrency: 1 }), true);
+assert.equal(
+  await store.acquireLease(pA, instB.id, { holder: randomUUID(), until: soon(), maxConcurrency: 1 }),
+  false,
+  "two installs, one place",
+);
+assert.equal((await store.getRun(pA, instA.id))?.agent, "twin");
+ok("at most maxConcurrency live leases per agent, even racing and across installs; an expired lease frees its place and makes its run due");
 
 /* ---------- checkpoints and finishing: only the holder ---------- */
 const checkpoint = {

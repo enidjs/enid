@@ -48,23 +48,23 @@ An install is an `agent` node in the graph, made by a change set like any other:
 
 ## Running
 
-Agents run when [models](models.md) are configured (`ENID_ANTHROPIC_API_KEY`). A `schedule` trigger starts a run of every install of that agent at its slot; every tick (the inline executor, cron, or `enid worker`) runs what is due.
+Agents run when [models](models.md) are configured (`ENID_ANTHROPIC_API_KEY`). A `schedule` trigger starts a run of every install of that agent at its slot; every tick (the inline executor, cron, or `enid worker`) runs what is due. `event` and `threshold` triggers are accepted in a manifest but do not start runs yet.
 
 - **A run** acts as `{ type: "agent", id, runId }`. Each tool call is an action, called through the action runner as the run, with `decide()` on every call. Idempotency keys include the run id.
 - **Tools** are exactly the actions the install's grants allow, and the framework's reads (`enid.graph.node`, `enid.records.list`, `enid.visits.stats`). An action whose `dataClasses` include `personal` is never offered.
 - **Limits** end a run with their status: `max_turns`, `max_tool_calls`, `max_seconds` (counted across ticks), and `budget_stopped` (see [Budgets](budgets.md)). At most `maxConcurrency` runs of one agent hold a lease at a time.
 - **Across ticks.** A tick runs a run for at most 10 minutes, then saves its checkpoint (at most 1 MiB: every turn, each tool call, the counters, and its taint) and lets it go; the next tick resumes it.
-- **Stop agents.** A switch stored with the project stops every agent run at once: each ends with status `stopped` at its next turn or tool call, and no new run starts. It changes nothing else. Flipping it is decided like freeze: stopping needs no step-up (owners, admins), resuming does. The operator route and `enid` command for it come with the Site Manager (M4-3).
-- **Egress.** A run's outbound hosts are its manifest's `egress` list, kept only where the app's `egress.allow` covers them.
+- **Stop agents.** A switch stored with the project stops every agent run at once: each ends with status `stopped` at its next turn or tool call, and no new run starts. It changes nothing else. Flip it with `enid stop-agents` and `enid resume-agents` (`POST /_enid/api/agents/stop`). It is decided like freeze: stopping needs no step-up (owners and admins), resuming does, and every attempt is audited.
+- **Egress.** An agent's tools have no outbound requests yet. When they do, a run's hosts will be its manifest's `egress` list, kept only where the app's `egress.allow` covers it.
 
 ## Taint
 
 A run that reads untrusted content is tainted, from that moment to its end:
 
 - **What taints:** calling an untrusted action (before its result exists); reading a node whose revision came from a tainted change set; a trigger with a visitor's words; a turn with outside text. In a batch of tool calls, one untrusted call taints the whole batch before any of it runs.
-- **Which actions are untrusted:** decided by the action's output schema, never by its author's word. An action is trusted only if its output holds no free text: enums, booleans, numbers, and strings with a safe format (`uuid`, dates and times, IP addresses) or an anchored pattern that cannot match spaces or arbitrary text. No output schema means untrusted. `trusted: true` declares otherwise and needs review. The framework's reads of records and visits (the ask's unanswered questions) are untrusted.
+- **Which actions are untrusted:** decided by the action's output schema, never by its author's word. An action is trusted only if its output holds no free text: enums, booleans, numbers, and strings with a fixed format (`uuid`, `ulid`, dates and times, IP addresses) or an anchored pattern built only of letters, digits, `-`, `_`, and `.` with bounded counts, matching at most 64 characters (`^[a-z0-9-]{1,64}$`, `^SKU-\d{6}$`). Anything looser (`\w`, `.`, a negated class, `+`, a long or open count) counts as free text. No output schema means untrusted. `trusted: true` declares otherwise and needs review. The framework's reads of records and visits (the ask's unanswered questions) are untrusted.
 - **What it revokes:** a tainted run may still read and propose, but `decide()` refuses it `publish`, `rollback`, `net.fetch`, `secrets.use`, `policy.manage`, `links.manage`, `agents.manage`, and `modules.write`.
-- **It outlasts the run.** A change set a tainted run proposes is marked tainted. Only a signed-in person may approve or publish it, with their usual rules; no agent, outside agent, link, or the system, at any autonomy level. When it is published, the node revisions it writes are marked, so a later run that reads them is tainted in turn. The marks never clear.
+- **It outlasts the run.** A change set a tainted run proposes is marked tainted. Only a signed-in person may approve or publish it, with their usual rules; no agent, outside agent, link, or the system, at any autonomy level. When it is published, the node revisions it writes are marked, so a later run that reads them is tainted in turn. A change set an outside agent or a linked app proposes is marked the same way: their words are untrusted too. The marks never clear: a later clean edit of a marked node keeps its mark, since the rest of its text is still what the tainted run wrote. Only a node deleted and created again starts clean.
 
 ## Handing off to a clean run
 
@@ -81,7 +81,8 @@ export const faqGap = defineHandoff({
 });
 ```
 
-- **The schema** may hold only enums and booleans, numbers with both bounds, slugs (at most 64 characters of `[a-z0-9-]`), and node references, which must resolve to existing nodes of the named types at handoff. Free text, URLs, and unbounded numbers are refused when the handoff is defined.
+- **The schema** may hold only enums and booleans, numbers with both bounds (at most 8), slugs of at most 64 characters of `[a-z0-9-]` (at most 2), node references (at most 8, each resolving to an existing node of the named types at handoff), and lists of at most 10 enum values or booleans. Free text, URLs, unions, unbounded numbers, and lists of anything else are refused when the handoff is defined, so a value cannot spell out a sentence.
+- **The runner checks the record again** by its handoff's id before the clean run starts, and refuses a handoff it was not given, a value that does not parse, or grants beyond the handoff's. Starting clean runs from handoffs in an app arrives with the Site Manager (M4-3); the runner supports it now.
 - **The record** keeps its provenance: the tainted run, and what it read.
 - **The clean run** is untainted and holds only the handoff's grants, whatever its install grants.
 - When the original words matter, a person reads them.

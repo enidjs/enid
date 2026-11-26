@@ -270,7 +270,7 @@ export class DevStore
     this.changed();
   }
 
-  /** Projects whose agents are stopped (M4-2). Not saved in the snapshot: a restart of next dev clears it. */
+  /** Projects whose agents are stopped (M4-2). Saved in the snapshot, like freeze, so a restart keeps it. */
   readonly agentsStoppedIn = new Set<Id>();
 
   async agentsStopped(project: Id) {
@@ -301,9 +301,11 @@ export class DevStore
       const was = from.graph.get(nodeId);
       const now = r.graph.get(nodeId);
       if (!now) marked.delete(nodeId);
-      else if (!was || was.type !== now.type || !jsonEqual(was.data, now.data)) {
+      else if (!was) {
         if (cs.tainted) marked.add(nodeId);
-        else marked.delete(nodeId);
+        else marked.delete(nodeId); // created anew: it starts clean
+      } else if (was.type !== now.type || !jsonEqual(was.data, now.data)) {
+        if (cs.tainted) marked.add(nodeId); // a changed node keeps its old mark, as 0016 does
       }
     }
     const id = uuid();
@@ -447,6 +449,7 @@ export class DevStore
       id,
       projectId: project,
       agentNode: r.agentNode,
+      agent: r.agent ?? null,
       trigger: structuredClone(r.trigger),
       idempotencyKey: r.idempotencyKey,
       status: "queued",
@@ -497,7 +500,8 @@ export class DevStore
     if (!r || !(r.status === "queued" || r.status === "running")) return false;
     if (this.leaseLive(r) && r.leaseHolder !== lease.holder) return false;
     const others = [...this.agentRuns.values()].filter(
-      (x) => x.projectId === project && x.agentNode === r.agentNode && x.id !== runId && this.leaseLive(x),
+      // Per agent, across its installs (as 0016 counts them).
+      (x) => x.projectId === project && (x.agent ?? x.agentNode) === (r.agent ?? r.agentNode) && x.id !== runId && this.leaseLive(x),
     ).length;
     if (others >= lease.maxConcurrency) return false;
     Object.assign(r, { leaseHolder: lease.holder, leaseUntil: lease.until.toISOString(), status: "running" });
@@ -948,6 +952,14 @@ export class DevStore
     if (this.drafts.get(id)?.projectId === project) this.drafts.delete(id);
   }
 
+  async wasPublished(project: Id, version: VersionId) {
+    const v = this.versions.get(version);
+    if (!v || v.project !== project) return false;
+    if (!v.changeSetId) return true;
+    const cs = this.sets.get(v.changeSetId);
+    return !!cs && (cs.status === "published" || cs.status === "rolled_back") && cs.resultVersion === version;
+  }
+
   async listVersions(project: Id, limit: number) {
     return [...this.versions.entries()]
       .filter(([, v]) => v.project === project)
@@ -980,6 +992,7 @@ export class DevStore
       audit: this.audit,
       costs: this.costs,
       frozen: [...this.frozen],
+      agentsStopped: [...this.agentsStoppedIn],
       tokens: [...this.tokens],
       blobs: [...this.blobs].map(([k, b]) => [k, { ...b, bytes: toBase64(b.bytes) }]),
       limits: [...this.limits],
@@ -1004,6 +1017,7 @@ export class DevStore
       audit: AuditEvent[];
       costs?: CostEntry[];
       frozen: Id[];
+      agentsStopped?: Id[];
       tokens: [Id, OperatorToken & { hash: string }][];
       blobs?: [string, Omit<StoredBlob, "bytes"> & { bytes: string }][];
       limits?: [string, BudgetLimit & { projectId: Id }][];
@@ -1027,6 +1041,8 @@ export class DevStore
     this.costs.splice(0, this.costs.length, ...(s.costs ?? []));
     this.frozen.clear();
     for (const p of s.frozen) this.frozen.add(p);
+    this.agentsStoppedIn.clear();
+    for (const p of s.agentsStopped ?? []) this.agentsStoppedIn.add(p);
     this.tokens.clear();
     for (const [k, v] of s.tokens) this.tokens.set(k, v);
     this.blobs.clear();

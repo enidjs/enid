@@ -115,3 +115,5 @@ export function agentSwitchService(deps: {
     },
   };
 }
+
+export type AgentSwitchService = ReturnType<typeof agentSwitchService>;

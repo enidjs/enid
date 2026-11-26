@@ -18,6 +18,7 @@
 --    statuses a run can end with, and a checkpoint of at most 1 MiB.
 -- 4. projects.agents_stopped: the stop-agents switch (SECURITY-MODEL section 8). The runner reads
 --    it before every turn and every tool call, and a stopped run ends with status 'stopped'.
+-- 5. change_sets.actor_run_id: the run a change set came from, so publish decides as that run.
 -- What it does not do: the marks are set by the application (the change-set service, the
 -- runner); the database keeps them from being cleared, not from being left unset.
 
@@ -44,6 +45,8 @@ create trigger runs_taint_one_way before update on runs
 -- node; agent_install_id (0001, never used) is no longer required.
 alter table runs alter column agent_install_id drop not null;
 alter table runs add column agent_node text check (agent_node ~ '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$');
+-- The agent a run runs (its manifest id): maxConcurrency counts leases per agent, across its installs.
+alter table runs add column agent text check (agent ~ '^[a-z0-9][a-z0-9.-]*$');
 alter table runs add constraint runs_names_its_agent check (agent_node is not null or agent_install_id is not null);
 alter table runs add column lease_holder uuid;
 alter table runs add column lease_until timestamptz;
@@ -53,7 +56,10 @@ alter table runs drop constraint runs_status_check;
 alter table runs add constraint runs_status_check check (status in (
   'queued','running','waiting_approval','succeeded','failed','cancelled','budget_stopped',
   'stopped','max_turns','max_tool_calls','max_seconds'));
-create index runs_live_leases on runs (project_id, agent_node, lease_until) where lease_until is not null;
+create index runs_live_leases on runs (project_id, agent, lease_until) where lease_until is not null;
+
+-- 5. The run a change set was proposed in, so publishing an auto-approved one decides as that run.
+alter table change_sets add column actor_run_id uuid;
 
 -- 4. The stop-agents switch.
 alter table projects add column agents_stopped boolean not null default false;

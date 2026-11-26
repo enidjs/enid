@@ -58,7 +58,7 @@ The ModelGateway is the only path to a model, and your code is never given it. I
 
 ## Tainted change sets
 
-A run that has read untrusted content (a visitor's form, a question to the ask, another agent's message) is tainted, and so is every change set it proposes. Only a signed-in person approves or publishes a tainted change set, with their usual rules: agents, outside agents, links, and the system are refused at every autonomy level. Its published node revisions stay marked, so a run that later reads them is tainted too. See [Agents](agents.md#taint).
+A run that has read untrusted content (a visitor's form, a question to the ask, another agent's message) is tainted, and so is every change set it proposes. Only a signed-in person approves or publishes a tainted change set, with their usual rules: agents, outside agents, links, and the system are refused at every autonomy level. Change sets from outside agents and linked apps are marked the same way. Its published node revisions stay marked, even through later clean edits, so a run that later reads them is tainted too. A rollback goes only to a version that was published, never to a preview of a change set no one approved. See [Agents](agents.md#taint).
 
 ## Budgets
 

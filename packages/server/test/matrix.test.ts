@@ -337,19 +337,24 @@ for (const frozen of [false, true]) {
 // M4-2: tainted change sets. Every actor kind, approving one and publishing one on request.
 {
   dir.frozen = false; // the service reads the freeze from the store, which is not frozen
-  // Earlier cells may have rolled the site back past the fact; put it back so the edits apply.
+  // A page to edit: a content change, so an L3 agent would publish it on its own were it not tainted.
   const current = (await store.getPublishedVersion(P, "production")) as string;
-  if (!(await store.readNode(P, current, "f"))) {
-    const again = await changes.propose(
-      {
-        projectId: P,
-        intent: "fact again",
-        ops: [{ op: "createNode", nodeId: "f", type: "fact", data: { key: "f", statement: "v0", status: "draft" } }],
-      },
+  if (!(await store.readNode(P, current, "pg"))) {
+    const page = await changes.propose(
+      { projectId: P, intent: "a page", ops: [{ op: "createNode", nodeId: "pg", type: "page", data: { title: "P" } }] },
       systemRef,
     );
-    assert.equal((await changes.publish(P, again.id, "production")).status, "published");
+    assert.equal((await changes.publish(P, page.id, "production")).status, "published");
   }
+  const pageOps = (k: number): Operation[] => [{ op: "setField", nodeId: "pg", path: ["title"], value: `p${k}` }];
+  const pageClass = classify(pageOps(1), () => "page");
+  const l3 = await dir.policyContext(P, { type: "agent", id: "agent.l3" });
+  assert.ok(l3);
+  assert.equal(
+    decide({ ...l3, capability: "publish", classification: pageClass }).decision,
+    "allow",
+    "untainted, an L3 agent publishes this change itself: so its tainted cells test the tainted rule",
+  );
   // Each cell starts from what is live now, so an earlier cell's publish is not a conflict.
   const taintedSet = async (status: "awaiting_approval") =>
     store.createChangeSet({
@@ -357,13 +362,13 @@ for (const frozen of [false, true]) {
       baseVersion: (await store.getPublishedVersion(P, "production")) as string,
       actor: { type: "agent", id: "agent.l3" },
       intent: "tainted cell",
-      ops: editOps(++n),
+      ops: pageOps(++n),
       status,
       classification: {
-        rung: editClass.rung,
-        riskClass: editClass.riskClass,
-        destructive: editClass.destructive,
-        touched: editClass.touched,
+        rung: pageClass.rung,
+        riskClass: pageClass.riskClass,
+        destructive: pageClass.destructive,
+        touched: pageClass.touched,
       },
       findings: [],
       tainted: true,
@@ -371,7 +376,7 @@ for (const frozen of [false, true]) {
   for (const ref of [...actors.map((a) => a.ref), unknown]) {
     const ctx = await dir.policyContext(P, ref);
     const allowed = ctx
-      ? decide({ ...ctx, capability: "publish", classification: editClass, changeSetTainted: true }).decision === "allow"
+      ? decide({ ...ctx, capability: "publish", classification: pageClass, changeSetTainted: true }).decision === "allow"
       : false;
     if (ref.type !== "user") assert.equal(allowed, false, `${ref.type}:${ref.id} may never approve or publish a tainted change set`);
     const approved = await refused(changes.approve(P, await taintedSet("awaiting_approval"), ref));

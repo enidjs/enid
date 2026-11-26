@@ -55,6 +55,7 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | `enid publish <change set> [--env production\|staging]` | Publishes an approved change set. |
 | `enid rollback <version> [--env production\|staging]` | Points the environment at an earlier version. |
 | `enid freeze` / `enid unfreeze` | The kill switch. Unfreezing needs step-up, so it is refused for tokens. |
+| `enid stop-agents` / `enid resume-agents` | Stops every agent run of the project at its next turn or tool call, and starts none; or lets agents run again. Resuming needs step-up, so it is refused for tokens. |
 
 ## Operate
 

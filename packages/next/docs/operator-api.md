@@ -20,6 +20,8 @@ Bodies are JSON with exactly the listed keys; unknown keys are rejected. Errors 
 | `POST /_enid/api/rollback` | `{version, env?}` | `{from, to, ms}`; 409 when the version fails the check |
 | `GET /_enid/api/freeze` | | `{frozen}` |
 | `POST /_enid/api/freeze` | `{frozen: true \| false}` | `{frozen, changed}` |
+| `GET /_enid/api/agents/stop` | | `{stopped}` |
+| `POST /_enid/api/agents/stop` | `{stopped: true \| false}` | `{stopped, changed}` |
 | `POST /_enid/api/actions/<id>` | `{input}`, header `Idempotency-Key` | `{output}` |
 | `GET /_enid/api/tokens` | | your tokens (never the token values) |
 | `POST /_enid/api/tokens` | `{scopes, ttlSeconds?, label?}` | 201 with `token` (shown once) |

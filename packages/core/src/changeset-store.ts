@@ -132,6 +132,12 @@ export interface VersionEntry {
 export interface VersionHistory {
   /** The project's versions, newest first. */
   listVersions(projectId: Id, limit: number): Promise<VersionEntry[]>;
+  /**
+   * Whether this version was ever published: the project's first version, or the version a change
+   * set was published as. A preview of a change set awaiting approval (or one refused) never was,
+   * so a rollback cannot make it live (M4-2).
+   */
+  wasPublished(projectId: Id, version: VersionId): Promise<boolean>;
 }
 
 /** One cost entry (BUILD_PLAN M1-12). Kinds match the cost_ledger table in 0001_core.sql. */

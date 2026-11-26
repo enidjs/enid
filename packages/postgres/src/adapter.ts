@@ -163,16 +163,22 @@ interface ChangeSetRow {
   decided_by: string | null;
   created_at: string;
   tainted: boolean;
+  actor_run_id: string | null;
 }
 
 const CHANGE_SET_COLUMNS = `id::text, project_id::text, base_version_id::text, actor_type, actor_id, actor_token_id::text, intent, ops, status, rung,
-  risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text, tainted`;
+  risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text, tainted, actor_run_id::text`;
 
 const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   id: r.id,
   projectId: r.project_id,
   baseVersion: r.base_version_id,
-  actor: r.actor_token_id ? { type: r.actor_type, id: r.actor_id, token: r.actor_token_id } : { type: r.actor_type, id: r.actor_id },
+  actor: {
+    type: r.actor_type,
+    id: r.actor_id,
+    ...(r.actor_token_id ? { token: r.actor_token_id } : {}),
+    ...(r.actor_run_id ? { runId: r.actor_run_id } : {}),
+  },
   intent: r.intent,
   ops: r.ops,
   status: r.status,
@@ -188,6 +194,7 @@ type RunRow = {
   id: string;
   project_id: string;
   agent_node: string;
+  agent: string | null;
   trigger: Record<string, unknown>;
   idempotency_key: string;
   status: RunStatus;
@@ -200,13 +207,14 @@ type RunRow = {
   finished_at: string | null;
 };
 
-const RUN_COLUMNS = `id::text, project_id::text, agent_node, trigger, idempotency_key, status, tainted, checkpoint, cost_usd::text, error,
+const RUN_COLUMNS = `id::text, project_id::text, agent_node, agent, trigger, idempotency_key, status, tainted, checkpoint, cost_usd::text, error,
   lease_until::text, created_at::text, finished_at::text`;
 
 const toRun = (r: RunRow): RunRecord => ({
   id: r.id,
   projectId: r.project_id,
   agentNode: r.agent_node,
+  agent: r.agent,
   trigger: r.trigger,
   idempotencyKey: r.idempotency_key,
   status: r.status,
@@ -350,24 +358,30 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         ];
         const revIds = named.map((id) => manifest[id]).filter((id): id is string => id !== undefined);
         const before = new Map<Id, GraphNode>();
+        const wasTainted = new Set<Id>();
         if (revIds.length) {
-          const rows = await tx.query<{ node_id: string; type: NodeType; data: JsonObject }>(
-            `select node_id, type, data from node_revs where id = any($1::uuid[])`,
+          const rows = await tx.query<{ node_id: string; type: NodeType; data: JsonObject; tainted: boolean }>(
+            `select node_id, type, data, tainted from node_revs where id = any($1::uuid[])`,
             [revIds],
           );
-          for (const r of rows.rows) before.set(r.node_id, { type: r.type, data: r.data });
+          for (const r of rows.rows) {
+            before.set(r.node_id, { type: r.type, data: r.data });
+            if (r.tainted) wasTainted.add(r.node_id);
+          }
         }
         const result = applyOperations(before as Graph, ops);
         if (!result.ok) throw new CommitRefusedError(result.finding);
 
         const next: Manifest = { ...manifest };
-        const changed: { node_id: string; type: NodeType; data: JsonObject }[] = [];
+        const changed: { node_id: string; type: NodeType; data: JsonObject; tainted: boolean }[] = [];
         for (const id of named) {
           const was = before.get(id);
           const now = result.graph.get(id);
           if (!now) Reflect.deleteProperty(next, id);
           else if (!was || was.type !== now.type || !jsonEqual(was.data, now.data))
-            changed.push({ node_id: id, type: now.type, data: now.data });
+            // A changed node keeps its old mark: a clean edit of one field leaves the rest of the text
+            // as it was. Only a node created anew (or deleted and created again) starts clean.
+            changed.push({ node_id: id, type: now.type, data: now.data, tainted: tainted || (was !== undefined && wasTainted.has(id)) });
         }
         const total = Object.keys(next).length + changed.filter((c) => !(c.node_id in next)).length;
         if (total > GRAPH_LIMITS.maxNodes) {
@@ -382,10 +396,10 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         if (changed.length) {
           const revs = await tx.query<{ node_id: string; id: string }>(
             `insert into node_revs (org_id, project_id, node_id, type, data, change_set_id, tainted)
-             select $1, $2, x.node_id, x.type, x.data, $3, $5
-               from jsonb_to_recordset($4::jsonb) as x(node_id text, type text, data jsonb)
+             select $1, $2, x.node_id, x.type, x.data, $3, x.tainted
+               from jsonb_to_recordset($4::jsonb) as x(node_id text, type text, data jsonb, tainted boolean)
              returning node_id, id::text as id`,
-            [tx.orgId, project, changeSet, JSON.stringify(changed), tainted],
+            [tx.orgId, project, changeSet, JSON.stringify(changed)],
           );
           for (const r of revs.rows) next[r.node_id] = r.id;
         }
@@ -925,9 +939,9 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       return run(async (tx) => {
         const made = (
           await tx.query<{ id: string }>(
-            `insert into runs (org_id, project_id, agent_node, trigger, idempotency_key) values ($1, $2, $3, $4, $5)
+            `insert into runs (org_id, project_id, agent_node, agent, trigger, idempotency_key) values ($1, $2, $3, $4, $5, $6)
              on conflict (project_id, idempotency_key) do nothing returning id::text as id`,
-            [tx.orgId, project, r.agentNode, JSON.stringify(r.trigger), r.idempotencyKey],
+            [tx.orgId, project, r.agentNode, r.agent ?? null, JSON.stringify(r.trigger), r.idempotencyKey],
           )
         ).rows[0];
         if (made) return { id: made.id, created: true };
@@ -974,7 +988,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       return run(async (tx) => {
         const row = (
           await tx.query<{ agent_node: string; status: string; lease_holder: string | null; live: boolean }>(
-            `select agent_node, status, lease_holder::text, coalesce(lease_until > now(), false) as live
+            `select coalesce(agent, agent_node) as agent_node, status, lease_holder::text, coalesce(lease_until > now(), false) as live
                from runs where id = $1 and project_id = $2 for update`,
             [id, project],
           )
@@ -986,7 +1000,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         const others = Number(
           (
             await tx.query<{ n: string }>(
-              `select count(*)::text as n from runs where project_id = $1 and agent_node = $2 and id <> $3 and lease_until > now()`,
+              `select count(*)::text as n from runs where project_id = $1 and coalesce(agent, agent_node) = $2 and id <> $3 and lease_until > now()`,
               [project, row.agent_node, id],
             )
           ).rows[0]?.n ?? 0,
@@ -1273,6 +1287,23 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
 
     /* ---------- VersionHistory ---------- */
 
+    async wasPublished(projectId, version) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(version)) return false;
+      const row = (
+        await run((tx) =>
+          tx.query<{ ok: boolean }>(
+            `select v.change_set_id is null
+                    or exists (select 1 from change_sets c
+                                where c.id = v.change_set_id and c.status in ('published', 'rolled_back') and c.result_version_id = v.id) as ok
+               from versions v where v.id = $1 and v.project_id = $2`,
+            [version, project],
+          ),
+        )
+      ).rows[0];
+      return row?.ok === true;
+    },
+
     async listVersions(projectId, limit) {
       const project = uuid("projectId", projectId);
       const rows = await run((tx) =>
@@ -1303,8 +1334,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         const row = (
           await tx.query<{ id: string }>(
             `insert into change_sets (org_id, project_id, base_version_id, actor_type, actor_id, intent, ops, rung, risk_class,
-                                      destructive, touched, status, findings, actor_token_id, tainted)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) returning id::text as id`,
+                                      destructive, touched, status, findings, actor_token_id, tainted, actor_run_id)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) returning id::text as id`,
             [
               tx.orgId,
               project,
@@ -1321,6 +1352,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
               JSON.stringify(cs.findings),
               cs.actor.token ? uuid("actor.token", cs.actor.token) : null,
               cs.tainted === true,
+              cs.actor.runId ? uuid("actor.runId", cs.actor.runId) : null,
             ],
           )
         ).rows[0];

@@ -147,6 +147,15 @@ export function versionService(deps: VersionServiceDeps) {
           `Version ${to} does not validate against this deployment (${findings.length} finding${findings.length === 1 ? "" : "s"}). ${shown} Deploy a host that provides these components, or roll back to a version that passes GET /_enid/check?version=<id>.`,
         );
       }
+      // Only to a version that was published: never a preview of a change set no one approved, or of
+      // one refused (M4-2), so a rollback cannot go around approval, step-up, or the tainted rule.
+      if (!(await deps.history.wasPublished(projectId, to))) {
+        await audit("deny", "never_published", { versionId: to });
+        throw new ChangeSetError(
+          "version.unpublished",
+          `Version ${to} was never published (it is a preview, or not in this project). Roll back to a version from the history: enid history.`,
+        );
+      }
       for (let attempt = 0; attempt < 3; attempt++) {
         const from = await deps.storage.getPublishedVersion(projectId, env);
         if (from === to || (await deps.storage.publish(projectId, env, to, from))) {

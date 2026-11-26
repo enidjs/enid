@@ -24,8 +24,13 @@ import {
   type RunStore,
 } from "@enidjs/core";
 
+const LEVELS = ["L0", "L1", "L2", "L3"] as const;
+
 /** An agent node's data: the install (defined in core, where change sets are validated). */
 export { AgentInstall } from "@enidjs/core";
+
+/** The most tool calls one model turn may ask for; a turn that asks for more ends the run. */
+export const MAX_BATCH = 50;
 
 /** A run's checkpoint, version 1. */
 export const Checkpoint = z
@@ -50,8 +55,18 @@ export const Checkpoint = z
     done: z.boolean().default(false),
     /** The last turn's tool calls not yet run: a resumed run replays them under the same idempotency keys. */
     pending: z
-      .array(z.object({ id: z.string().min(1).max(128), action: z.string().min(1).max(128), input: z.unknown() }).strict())
-      .max(50)
+      .array(
+        z
+          .object({
+            id: z.string().min(1).max(128),
+            action: z.string().min(1).max(128),
+            input: z.unknown(),
+            /** Saved as soon as the call returns, so a resumed run never runs it again. */
+            result: z.object({ value: z.unknown(), untrusted: z.boolean(), ok: z.boolean() }).strict().optional(),
+          })
+          .strict(),
+      )
+      .max(MAX_BATCH)
       .default([]),
   })
   .strict();
@@ -120,7 +135,8 @@ export function runPolicy(
       return {
         actor: { type: "agent", id: actor.id, runId: run.id },
         granted: found.install.grants.filter((c) => asked.has(c) && (!capped || capped.has(c))),
-        autonomy: found.install.autonomy,
+        // Never above what the manifest says the agent may earn.
+        autonomy: LEVELS[Math.min(LEVELS.indexOf(found.install.autonomy), LEVELS.indexOf(found.manifest.autonomy.max))] ?? "L0",
         tainted: run.tainted,
       };
     },

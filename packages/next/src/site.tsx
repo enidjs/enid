@@ -149,6 +149,7 @@ import {
   type ChangeSetService,
   type FormService,
   type FreezeService,
+  type AgentSwitchService,
   type RecordsService,
   type UploadService,
   type Executor,
@@ -193,6 +194,8 @@ export interface EnidSiteConfig {
   actions?: Omit<ActionRouterDeps, "authenticate"> & Partial<Pick<ActionRouterDeps, "authenticate">> & { runner: ActionRunner };
   /** The kill switch at GET and POST /_enid/api/freeze, for signed-in callers. */
   freeze?: FreezeService;
+  /** The stop-agents switch at GET and POST /_enid/api/agents/stop (M4-2), for signed-in callers. */
+  agentSwitch?: AgentSwitchService;
   /** Form records and the outbox, for signed-in callers (M3-3): GET /_enid/api/records, /_enid/api/outbox. */
   records?: RecordsService;
   /** Budgets and scheduled runs (M3-10): GET and POST /_enid/api/budgets, GET /_enid/api/runs, POST /_enid/api/runs/<id>/approve or /cancel. */
@@ -847,6 +850,17 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
     }
 
+    if (route === "api/agents/stop") {
+      const by = await operator(request, Boolean(config.agentSwitch), "Sign in to see whether agents are stopped.");
+      if (by instanceof Response || !config.agentSwitch) return by as Response;
+      try {
+        return json(200, await config.agentSwitch.status(config.projectId, by));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+
     if (route === "api/freeze") {
       const by = await operator(request, Boolean(config.freeze), "Sign in to see whether the project is frozen.");
       if (by instanceof Response || !config.freeze) return by as Response;
@@ -1373,6 +1387,19 @@ export function createEnidSite(config: EnidSiteConfig) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof ChangeSetError)
           return json(e.code === "rollback.busy" || e.code === "version.drift" ? 409 : 400, { error: e.message, code: e.code });
+        throw e;
+      }
+    }
+    if (first === "agents" && id === "stop" && config.agentSwitch) {
+      const by = await operator(request, true, "Sign in to stop or resume the project's agents.");
+      if (by instanceof Response) return by;
+      const body = await strictBody(request, ["stopped"]);
+      if (typeof body?.stopped !== "boolean")
+        return json(400, { error: 'Send {"stopped": true} to stop every agent run, or {"stopped": false} to let agents run again.' });
+      try {
+        return json(200, await config.agentSwitch.set(config.projectId, body.stopped, by));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
       }
     }

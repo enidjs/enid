@@ -46,27 +46,52 @@ export type ActionResult = { ok: true; output: unknown; replayed: boolean } | { 
 
 /* Untrusted by schema (M4-2) ----------------------------------------------------------------- */
 
-/** String formats that cannot carry words: an id, a time, an address. Not email, URI, or base64. */
-const SAFE_FORMATS: ReadonlySet<string> = new Set([
-  "uuid",
-  "date-time",
-  "date",
-  "time",
-  "duration",
-  "ipv4",
-  "ipv6",
-  "cuid",
-  "cuid2",
-  "ulid",
-]);
+/** String formats with a fixed shape that cannot carry words: an id, a time, an address. Not email, URI, base64, or cuid. */
+const SAFE_FORMATS: ReadonlySet<string> = new Set(["uuid", "date-time", "date", "time", "duration", "ipv4", "ipv6", "ulid"]);
+
+/** The most characters a trusted pattern may match: a slug, a code, a short id. */
+const MAX_PATTERN_LENGTH = 64;
 
 /**
- * A pattern that cannot match free text: anchored at both ends, with no wildcard, whitespace, or
- * negated class, so it admits only the characters it names (a slug, a code, digits).
+ * A pattern that cannot match free text, by an allowlist of shapes (M4-2): anchored at both ends,
+ * made only of character classes of letters, digits, "-", "_", and "." (and those characters as
+ * literals), each with a fixed or bounded count, matching at most 64 characters in all. No
+ * wildcard, no negated class, no shorthand but \d, no alternation or group, no unbounded count.
  */
 function safePattern(p: unknown): boolean {
-  if (typeof p !== "string" || !p.startsWith("^") || !p.endsWith("$")) return false;
-  return !/(^|[^\\])\.|\\[sSWDB]|\[\^| |\\u0020|\\x20/.test(p);
+  if (typeof p !== "string" || !p.startsWith("^") || !p.endsWith("$") || p.length > 400) return false;
+  const body = p.slice(1, -1);
+  const CLASS_ITEM = /^(?:[a-z]-[a-z]|[A-Z]-[A-Z]|[0-9]-[0-9]|\\d|\\-|\\\.|\\_|[-_.a-zA-Z0-9])/;
+  let i = 0;
+  let total = 0;
+  while (i < body.length) {
+    // One atom: a class, \d, or a literal.
+    if (body[i] === "[") {
+      if (body[i + 1] === "^") return false;
+      let j = i + 1;
+      let items = 0;
+      while (j < body.length && body[j] !== "]") {
+        const m = CLASS_ITEM.exec(body.slice(j));
+        if (!m) return false;
+        j += m[0].length;
+        items++;
+      }
+      if (body[j] !== "]" || items === 0) return false;
+      i = j + 1;
+    } else if (body.startsWith("\\d", i) || body.startsWith("\\.", i) || body.startsWith("\\-", i)) i += 2;
+    else if (/[A-Za-z0-9_:/-]/.test(body[i] as string)) i += 1;
+    else return false;
+    // Its count: none (one), {n}, or {m,n}. Never +, *, ?, or {m,}.
+    let max = 1;
+    const q = /^\{(\d{1,3})(?:,(\d{1,3}))?\}/.exec(body.slice(i));
+    if (q) {
+      max = Number(q[2] ?? q[1]);
+      i += q[0].length;
+    } else if (/^[+*?{]/.test(body.slice(i))) return false;
+    total += max;
+    if (total > MAX_PATTERN_LENGTH) return false;
+  }
+  return total > 0;
 }
 
 /** Whether a JSON Schema admits free text anywhere: a string without a safe format or pattern, or anything unconstrained. */

@@ -173,6 +173,23 @@ try {
       tainted: true,
     });
     assert.equal((await store.getChangeSet(pA, taintedCs))?.tainted, true, "the mark is stored and read back");
+    const runId = randomUUID();
+    const fromRun = await store.createChangeSet({
+      projectId: pA,
+      baseVersion: vUndo,
+      actor: { type: "agent", id: "core.copy", runId },
+      intent: "from a run",
+      ops: [],
+      status: "proposed",
+      classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
+      findings: [],
+      tainted: false,
+    });
+    assert.deepEqual(
+      (await store.getChangeSet(pA, fromRun))?.actor,
+      { type: "agent", id: "core.copy", runId },
+      "the run id is kept, so publish decides as the run",
+    );
     const vT = await store.commit(pA, vUndo, taintedCs, ops);
     assert.equal((await store.readNode(pA, vT, "home"))?.tainted, true, "the changed node's revision is marked");
     assert.equal((await store.readNode(pA, vT, "theme"))?.tainted, false, "an unchanged node keeps its clean revision");
@@ -180,8 +197,16 @@ try {
     const cleanOps: Operation[] = [{ op: "setField", nodeId: "home", path: ["title"], value: "Rewritten by a person" }];
     const cleanCs = await propose(vT, cleanOps);
     const vC = await commit(vT, cleanCs);
-    assert.equal((await store.readNode(pA, vC, "home"))?.tainted, false, "a clean change writes a clean revision");
-    ok("0016: a tainted change set is stored marked, and its revisions are marked; clean revisions are not");
+    assert.equal(
+      (await store.readNode(pA, vC, "home"))?.tainted,
+      true,
+      "a clean edit of a tainted node keeps the mark: the rest of its text is still what the tainted run wrote",
+    );
+    const freshOps: Operation[] = [{ op: "createNode", nodeId: "fresh", type: "page", data: { title: "New" } }];
+    const freshCs = await propose(vC, freshOps);
+    const vF = await commit(vC, freshCs);
+    assert.equal((await store.readNode(pA, vF, "fresh"))?.tainted, false, "a node created by a clean change starts clean");
+    ok("0016: a tainted change set is stored marked, and its revisions are marked; a clean edit never clears a mark");
   }
 
   /* ---------- refused commits write nothing ---------- */

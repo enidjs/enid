@@ -9,7 +9,14 @@
  */
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { createRegistry, defineAction, type AgentManifest, type Capability, type PolicyContextProvider } from "@enidjs/core";
+import {
+  createRegistry,
+  defineAction,
+  type ActionDef,
+  type AgentManifest,
+  type Capability,
+  type PolicyContextProvider,
+} from "@enidjs/core";
 import { actionRunner, changeSetService, devStore, frameworkReads, memoryIdempotencyStore, meter, PolicyDeniedError } from "@enidjs/server";
 import {
   AgentInstall,
@@ -64,7 +71,15 @@ const say = (text: string): ProviderResponse => ({
 });
 
 async function world(
-  opts: { reply: FakeReply; manifest?: AgentManifest; grants?: Capability[]; sliceMs?: number; dayLimit?: number } = {
+  opts: {
+    reply: FakeReply;
+    manifest?: AgentManifest;
+    grants?: Capability[];
+    sliceMs?: number;
+    dayLimit?: number;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    actions?: ActionDef<any, any>[];
+  } = {
     reply: () => say("done"),
   },
 ) {
@@ -132,6 +147,7 @@ async function world(
     probe("leads.export", z.object({ ok: z.boolean() }), { ok: true }, "graph.read", { dataClasses: ["personal"] }),
     probe("site.publish-all", z.object({ ok: z.boolean() }), { ok: true }, "publish"),
     ...frameworkReads({ storage: store }),
+    ...(opts.actions ?? []),
   ];
   const runner = actionRunner({
     projectId: P,
@@ -300,6 +316,8 @@ await test("stop agents: the switch, read before every turn and every call, ends
       ]),
   });
   const r = await w.agents.start("agent:copy", task, key());
+  const liveBefore = await w.store.getPublishedVersion(P, "production");
+  const setsBefore = w.store.sets.size;
   const runner = w.runner;
   const originalCall = runner.call;
   let calls = 0;
@@ -312,11 +330,8 @@ await test("stop agents: the switch, read before every turn and every call, ends
   flip = () => w.store.setAgentsStopped(P, true);
   assert.equal((await w.agents.runOnce(r.id)).status, "stopped");
   assert.equal(calls, 1, "the second call of the batch never ran");
-  assert.equal(
-    await w.store.getPublishedVersion(P, "production"),
-    await w.store.getPublishedVersion(P, "production"),
-    "nothing else changed",
-  );
+  assert.equal(await w.store.getPublishedVersion(P, "production"), liveBefore, "nothing else changed: the site is as it was");
+  assert.equal(w.store.sets.size, setsBefore, "and no change set was made or touched");
   await assert.rejects(w.agents.start("agent:copy", task, key()), /Agents are stopped/);
   await w.store.setAgentsStopped(P, false);
   const again = await w.agents.start("agent:copy", task, key());
@@ -422,6 +437,182 @@ await test("install: an agent node made by a security change set (owner, with st
   ];
   const invalid = await svc.propose({ projectId: P, intent: "bad install", ops: bad }, { type: "user", id: "owner" });
   assert.equal(invalid.status, "invalid", "an install that does not parse is refused at validation");
+});
+
+await test("an action that fails, or returns what its schema refuses, is the model's to hear; the run goes on", async () => {
+  let turn = 0;
+  const broken = defineAction({
+    id: "site.broken",
+    description: "broken",
+    input: z.object({}),
+    output: z.object({ ok: z.boolean() }),
+    requires: "graph.read",
+    run: () => ({ ok: "yes" }) as never, // does not match its own output schema
+  });
+  const throws = defineAction({
+    id: "site.throws",
+    description: "throws",
+    input: z.object({}),
+    output: z.object({ ok: z.boolean() }),
+    requires: "graph.read",
+    run: () => {
+      throw new Error("database exploded with internals");
+    },
+  });
+  const w = await world({
+    actions: [broken, throws],
+    reply: () =>
+      ++turn === 1
+        ? use([
+            { id: "b1", action: "site.broken" },
+            { id: "b2", action: "site.throws" },
+          ])
+        : say("ok"),
+  });
+  const r = await w.agents.start("agent:copy", task, key());
+  assert.equal((await w.agents.runOnce(r.id)).status, "succeeded");
+  const told = JSON.stringify(w.transport.requests.at(-1)?.messages.at(-1));
+  assert.match(told, /site\.broken[^,]*failed/);
+  assert.match(told, /site\.throws[^,]*failed/);
+  assert.doesNotMatch(told, /internals/, "never its internals");
+});
+
+await test("a turn asking for more than 50 calls, or a checkpoint over 1 MiB, ends the run as failed, taint kept", async () => {
+  const many = await world({ reply: () => use(Array.from({ length: 51 }, (_, i) => ({ id: `m${i}`, action: "site.hours" }))) });
+  const a = await many.agents.start("agent:copy", task, key());
+  const outA = await many.agents.runOnce(a.id);
+  assert.equal(outA.status, "failed");
+  assert.match(outA.error ?? "", /51 tool calls at once; at most 50/);
+  assert.equal(many.seen.length, 0, "none of them ran");
+  const huge = defineAction({
+    id: "site.huge",
+    description: "huge",
+    input: z.object({}),
+    output: z.object({ blob: z.string() }),
+    requires: "graph.read",
+    run: () => ({ blob: "x".repeat(1_100_000) }),
+  });
+  let turn = 0;
+  const big = await world({ actions: [huge], reply: () => (++turn === 1 ? use([{ id: "h1", action: "site.huge" }]) : say("ok")) });
+  const b = await big.agents.start("agent:copy", task, key());
+  const outB = await big.agents.runOnce(b.id);
+  assert.equal(outB.status, "failed");
+  assert.match(outB.error ?? "", /at most 1048576 are kept/);
+  const stored = await big.store.getRun(P, b.id);
+  assert.equal(stored?.status, "failed", "it is finished, so it never comes back");
+  assert.equal(stored?.tainted, true, "an untrusted action ran: the run stays tainted");
+  assert.equal(decodeCheckpoint(stored?.checkpoint).tainted, true, "the minimal checkpoint keeps the taint");
+  assert.equal(await big.agents.tick().then((o) => o.length), 0, "nothing is due again");
+});
+
+await test("a run resumed after a crash mid-batch does not run again a call that already returned", async () => {
+  const w = await world({ reply: () => say("done") });
+  const r = await w.agents.start("agent:copy", task, key());
+  // A first process: took the lease, ran c1, saved its result, then died before c2.
+  assert.ok(
+    await w.store.acquireLease(P, r.id, { holder: "crashed", until: new Date(Date.parse("2026-11-26T10:00:05Z")), maxConcurrency: 1 }),
+  );
+  const checkpoint = {
+    v: 1 as const,
+    turns: [
+      { role: "user" as const, text: task.task },
+      {
+        role: "assistant" as const,
+        raw: use([
+          { id: "c1", action: "site.hours" },
+          { id: "c2", action: "site.hours" },
+        ]).raw,
+      },
+    ],
+    calls: [{ id: "c1", action: "site.hours", untrusted: false, ok: true }],
+    counters: { turns: 1, toolCalls: 1, ms: 1000, costUsd: 0.001 },
+    tainted: false,
+    done: false,
+    pending: [
+      { id: "c1", action: "site.hours", input: {}, result: { value: { open: true }, untrusted: false, ok: true } },
+      { id: "c2", action: "site.hours", input: {} },
+    ],
+  };
+  assert.ok(
+    await w.store.checkpointRun(P, r.id, "crashed", { checkpoint, costUsd: 0.001, until: new Date(Date.parse("2026-11-26T10:00:05Z")) }),
+  );
+  w.advance(60_000); // its lease expires
+  const [out] = await w.agents.tick();
+  assert.equal(out?.status, "succeeded");
+  assert.equal(w.seen.length, 1, "only c2 ran: c1's saved result was used");
+  const toolTurn = w.transport.requests[0]?.messages.at(-1)?.content ?? [];
+  assert.equal(toolTurn.length, 2, "and the model heard both results");
+});
+
+await test("a tick goes on past a run that cannot be run", async () => {
+  const w = await world({ reply: () => say("done") });
+  const bad = await w.agents.start("agent:copy", task, key());
+  const good = await w.agents.start("agent:copy", task, key());
+  const getRun = w.store.getRun.bind(w.store);
+  w.store.getRun = async (p, id) => {
+    if (id === bad.id) throw new Error("the row could not be read");
+    return getRun(p, id);
+  };
+  const out = await w.agents.tick();
+  assert.deepEqual(
+    out.map((o) => [o.runId, o.status]),
+    [
+      [bad.id, "failed"],
+      [good.id, "succeeded"],
+    ],
+  );
+});
+
+await test("taint from either side wins on resume: a checkpoint's taint marks the store, the store's taints the run", async () => {
+  // The checkpoint says tainted, the store does not: the store is marked before anything runs.
+  const a = await world({ reply: () => say("done") });
+  const ra = await a.agents.start("agent:copy", task, key());
+  assert.ok(await a.store.acquireLease(P, ra.id, { holder: "h", until: new Date(Date.parse("2026-11-26T10:00:05Z")), maxConcurrency: 1 }));
+  const cp = {
+    v: 1 as const,
+    turns: [{ role: "user" as const, text: task.task }],
+    calls: [],
+    counters: { turns: 0, toolCalls: 0, ms: 0, costUsd: 0 },
+    tainted: true,
+    done: false,
+    pending: [],
+  };
+  assert.ok(
+    await a.store.checkpointRun(P, ra.id, "h", { checkpoint: cp, costUsd: 0, until: new Date(Date.parse("2026-11-26T10:00:05Z")) }),
+  );
+  assert.equal(await a.store.runTainted(P, ra.id), false);
+  a.advance(60_000);
+  await a.agents.tick();
+  assert.equal(await a.store.runTainted(P, ra.id), true);
+  // The store says tainted, the checkpoint does not: the resumed run's calls are decided tainted.
+  let turn = 0;
+  let b: Awaited<ReturnType<typeof world>> | null = null;
+  b = await world({
+    sliceMs: 15_000,
+    reply: () => {
+      turn++;
+      b?.advance(20_000);
+      return turn <= 2 ? use([{ id: `t${turn}`, action: "site.hours" }]) : say("done");
+    },
+  });
+  const rb = await b.agents.start("agent:copy", task, key());
+  assert.equal((await b.agents.runOnce(rb.id)).status, "yielded");
+  assert.equal(decodeCheckpoint((await b.store.getRun(P, rb.id))?.checkpoint).tainted, false, "clean so far");
+  assert.deepEqual(b.seen.at(-1), { action: "site.hours", tainted: false, runId: rb.id });
+  await b.store.taintRun(P, rb.id); // another process saw something untrusted
+  await b.agents.tick();
+  assert.deepEqual(b.seen.at(-1), { action: "site.hours", tainted: true, runId: rb.id }, "the store's taint, not the checkpoint's");
+});
+
+await test("a clean run starts only from a registered handoff", async () => {
+  const w = await world({ reply: () => say("done") });
+  const record = {
+    handoff: "faq.gap",
+    value: { service: "home", intent: "price" },
+    grants: ["graph.read" as const],
+    provenance: { fromRun: "run-1", read: [] },
+  };
+  await assert.rejects(w.agents.start("agent:copy", { ...task, handoff: record }, key()), /no handoff "faq.gap"/);
 });
 
 console.log(`\n${passed} tests passed`);

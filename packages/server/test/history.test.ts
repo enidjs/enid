@@ -25,22 +25,26 @@ async function world() {
   const editor = dir.add({ type: "user", id: "editor" }, { role: "editor", granted: ["graph.read", "pages.write", "publish"] });
   const system = dir.add({ type: "system", id: "watch" }, { granted: [] });
   const v0 = store.bootstrap(P);
-  const commit = async (base: string, id: string, title: string, intent: string) => {
-    store.sets.set(id, { id, intent } as never);
-    return store.commit(P, base, id, [
+  const commit = async (base: string, id: string, title: string, intent: string, published = true) => {
+    store.sets.set(id, { id, intent, status: published ? "published" : "awaiting_approval" } as never);
+    const v = await store.commit(P, base, id, [
       {
         op: base === v0 ? "createNode" : "setField",
         nodeId: "home",
         ...(base === v0 ? { type: "page", data: { title } } : { path: ["title"], value: title }),
       } as never,
     ]);
+    if (published) Object.assign(store.sets.get(id) as object, { resultVersion: v });
+    return v;
   };
   const v1 = await commit(v0, "cs1", "One", "first page");
   const v2 = await commit(v1, "cs2", "Two", "new headline");
+  // A preview: committed for a change set that waits for approval, never published.
+  const preview = await commit(v2, "cs-preview", "Unapproved", "waiting", false);
   store.envs.set(`${P}:production`, v2);
   const registry = createRegistry([box]);
   const svc = versionService({ storage: store, history: store, policy: dir, registry });
-  return { store, dir, svc, owner, editor, system, v0, v1, v2, registry };
+  return { store, dir, svc, owner, editor, system, v0, v1, v2, preview, registry };
 }
 const title = (w: Awaited<ReturnType<typeof world>>) => (w.store.live(P).get("home")?.data as { title?: string } | undefined)?.title;
 
@@ -50,6 +54,7 @@ await test("history lists versions newest first, with intents and where each is 
   assert.deepEqual(
     h.map((e) => [e.id, e.intent, e.liveIn]),
     [
+      [w.preview, "waiting", []],
       [w.v2, "new headline", ["production"]],
       [w.v1, "first page", []],
       [w.v0, null, ["staging"]],
@@ -120,7 +125,10 @@ async function drifted(w: Awaited<ReturnType<typeof world>>) {
   const main = [
     { id: "b", component: "box@1", props: {}, slots: { children: [{ id: "c", component: "carousel@1", props: { speed: 2 } }] } },
   ];
-  return w.store.commit(P, w.v2, "cs3", [{ op: "createNode", nodeId: "promo", type: "page", data: { slots: { main } } } as never]);
+  const v = await w.store.commit(P, w.v2, "cs3", [{ op: "createNode", nodeId: "promo", type: "page", data: { slots: { main } } } as never]);
+  // It was published once (on a host that had carousel@1), so it may be rolled back to.
+  Object.assign(w.store.sets.get("cs3") as object, { status: "published", resultVersion: v });
+  return v;
 }
 
 await test("A2.6: check reports a version that references a component this host lacks", async () => {
@@ -164,6 +172,17 @@ await test("A2.6: rollback refuses a version that does not validate against this
   // The same version rolls back once a host that provides carousel@1 is deployed.
   const upgraded = versionService({ storage: w.store, history: w.store, policy: w.dir, registry: createRegistry([box, carousel]) });
   assert.equal((await upgraded.rollback(P, "production", v3, w.owner)).to, v3);
+});
+
+await test("M4-2: a rollback goes only to a version that was published, never to a preview of an unapproved change set", async () => {
+  const w = await world();
+  await assert.rejects(
+    w.svc.rollback(P, "production", w.preview, w.owner),
+    (e: unknown) => e instanceof ChangeSetError && e.code === "version.unpublished",
+  );
+  assert.equal(title(w), "Two", "nothing changed");
+  assert.equal(w.store.audit.at(-1)?.reason, "never_published", "the refusal is audited");
+  assert.equal((await w.svc.rollback(P, "production", w.v0, w.owner)).to, w.v0, "the first version is always a published one");
 });
 
 console.log(`\n${passed} tests passed`);

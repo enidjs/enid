@@ -50,6 +50,7 @@ Change it
   publish <change set> [--env production|staging]
   rollback <version> [--env production|staging]
   freeze  |  unfreeze                          the kill switch
+  stop-agents  |  resume-agents                stop every agent run of the project, or let agents run again
 
 Set up
   init [--with-proxy]                          add Enid to this Next.js app (adds files; never overwrites)
@@ -773,6 +774,16 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
             `${a.action.padEnd(28)} ${String(a.calls).padStart(7)} calls  ${(a.errorRate * 100).toFixed(1).padStart(5)}% errors  p95 ${a.p95Ms === null ? "-" : a.p95Ms === Infinity || a.p95Ms === null ? ">30000" : a.p95Ms} ms  $${a.costUsd}`,
           );
         print(lines.join("\n"), r);
+        return 0;
+      }
+
+      case "stop-agents":
+      case "resume-agents": {
+        const r = await api.call("POST", "agents/stop", { stopped: command === "stop-agents" });
+        print(
+          `${r.stopped ? "Agents stopped: every run ends at its next step, and none starts" : "Agents may run again"}${r.changed ? "." : " (no change)."}`,
+          r,
+        );
         return 0;
       }
 

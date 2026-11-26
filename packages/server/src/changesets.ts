@@ -864,8 +864,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const v = await validate(projectId, base, ops);
       const c = v.ok ? v.classification : NO_CLASSIFICATION;
       const ctx = await policy.policyContext(projectId, by, c);
-      // A change set proposed by a tainted run is marked, from the run's own context (rule 5).
-      const tainted = ctx?.tainted === true;
+      // A change set is marked (rule 5) when its proposer's run is tainted, or when it comes from
+      // outside: an external agent's or a linked app's words are untrusted content (rule 9).
+      const tainted = ctx?.tainted === true || by.type === "external-agent" || by.type === "app";
 
       // Proposing needs the write capability of every node type the change touches.
       const caps = [...new Set([...v.types].map((t) => CAPABILITY_BY_TYPE[t]))];

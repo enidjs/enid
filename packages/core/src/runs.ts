@@ -58,6 +58,8 @@ export interface RunRecord {
   projectId: Id;
   /** The agent node that installs the agent, e.g. "agent:copy". */
   agentNode: string;
+  /** The agent it runs (its manifest id): leases are counted per agent, across installs. */
+  agent: string | null;
   trigger: Record<string, unknown>;
   idempotencyKey: string;
   status: RunStatus;
@@ -72,6 +74,8 @@ export interface RunRecord {
 
 export interface NewRun {
   agentNode: string;
+  /** The agent's manifest id. */
+  agent?: string;
   trigger: Record<string, unknown>;
   /** One run per key: a repeated trigger finds the run it already started. */
   idempotencyKey: string;

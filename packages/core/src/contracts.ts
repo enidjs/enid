@@ -264,7 +264,7 @@ export interface ActionContext {
    * The caller as the services need it: who, and the operator token they acted through, if any.
    * Pass this (not actor) to the change-set and version services, so the token's scopes still apply.
    */
-  principal: { type: ActorType; id: Id; token?: Id };
+  principal: { type: ActorType; id: Id; token?: Id; runId?: Id };
   projectId: Id;
   idempotencyKey: string;
   /** True once this run has read untrusted content. */

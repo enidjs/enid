@@ -67,6 +67,15 @@ await test("the lease: at most maxConcurrency per agent; a live lease is its hol
     "a run whose lease expired is due again",
   );
   assert.equal(await store.finishRun(P, c, "h-c", { status: "succeeded", costUsd: 0 }), true);
+  // Counted per agent, across its installs: a second install of the same agent shares its places.
+  const solo = await store.createRun(P, { agentNode: "agent:solo-a", agent: "solo", trigger: {}, idempotencyKey: key(20) });
+  const twin = await store.createRun(P, { agentNode: "agent:solo-b", agent: "solo", trigger: {}, idempotencyKey: key(21) });
+  assert.equal(await store.acquireLease(P, solo.id, { holder: "s1", until: until(60), maxConcurrency: 1 }), true);
+  assert.equal(
+    await store.acquireLease(P, twin.id, { holder: "s2", until: until(60), maxConcurrency: 1 }),
+    false,
+    "two installs, one place",
+  );
   assert.equal(
     await store.acquireLease(P, c, { holder: "h-c", until: until(60), maxConcurrency: 2 }),
     false,
@@ -165,6 +174,16 @@ await test("the policy provider: a run's taint is read on every decision; grants
   // The install changes: the next decision sees it.
   install = { ...install, grants: ["graph.read"] };
   assert.deepEqual((await policy.policyContext(P, actor, content))?.granted, ["graph.read"]);
+  // Autonomy never above the manifest's max, whatever the install says.
+  install = { ...install, grants: ["graph.read"], autonomy: "L3" };
+  assert.equal((await policy.policyContext(P, actor, content))?.autonomy, "L3", "the manifest allows L3");
+  const capped = runPolicy(base, {
+    runs: store,
+    installs: {
+      install: async () => ({ install: { ...install, autonomy: "L3" }, manifest: { ...manifest, autonomy: { start: "L1", max: "L1" } } }),
+    },
+  });
+  assert.equal((await capped.policyContext(P, actor, content))?.autonomy, "L1", "capped at the manifest's max");
   // Unknown or mismatched: null, so decide() refuses.
   assert.equal(await policy.policyContext(P, { ...actor, runId: "00000000-0000-4000-8000-000000000000" }, content), null, "no such run");
   assert.equal(await policy.policyContext(P, { ...actor, id: "seo" }, content), null, "the run belongs to another agent");

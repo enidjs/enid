@@ -34,8 +34,16 @@ import {
   type ToolSpec,
 } from "@enidjs/core";
 import { ModelError, offeredAsTool } from "./gateway";
-import { decodeCheckpoint, encodeCheckpoint, type AgentInstall, type Checkpoint, type InstallSource } from "./runs";
-import { HandoffRecord } from "./handoff";
+import {
+  CheckpointError,
+  decodeCheckpoint,
+  encodeCheckpoint,
+  MAX_BATCH,
+  type AgentInstall,
+  type Checkpoint,
+  type InstallSource,
+} from "./runs";
+import { HandoffRecord, recheckHandoff, type HandoffDef } from "./handoff";
 
 /** What the runner needs of the action runner (packages/server actionRunner). */
 export interface RunnerActions {
@@ -78,6 +86,8 @@ export interface RunnerDeps {
   installs: InstallSource;
   actions: RunnerActions;
   gateway: ModelGateway | null;
+  /** The handoffs a clean run may start from. A handoff run is checked again against its handoff, by id. */
+  handoffs?: readonly HandoffDef<unknown>[];
   /** The budget a run's model calls are paid from: a meter for agent:<id> with the run's id. */
   budgetFor: (run: RunRecord, manifest: AgentManifest) => ModelBudget;
   /** Default 3. */
@@ -116,6 +126,7 @@ export function toolsFor(actions: ReturnType<RunnerActions["describe"]>, granted
     }));
 }
 
+const LEASE_LOST = "The run's lease was lost.";
 const keyFor = (runId: Id, callId: string) => `run:${runId}:${callId}`.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 128);
 const isBudgetStop = (e: unknown) =>
   e instanceof Error && (e.name === "BudgetStoppedError" || (e as { code?: unknown }).code === "budget_stopped");
@@ -133,11 +144,12 @@ export function agentRunner(deps: RunnerDeps) {
   /** Starts a run for an installed agent, or finds the one this key started. */
   async function start(agentNode: string, trigger: RunTrigger, idempotencyKey: string): Promise<{ id: Id; created: boolean }> {
     const t = RunTrigger.parse(trigger);
+    if (t.handoff) t.handoff = recheckHandoff(t.handoff, deps.handoffs ?? []);
     if (await deps.agentSwitch.agentsStopped(P))
       throw new Error("Agents are stopped for this project. An owner resumes them; no run starts until then.");
-    if (!(await deps.installs.install(P, agentNode)))
-      throw new Error(`There is no installed agent "${agentNode}" in the published site. Install it first.`);
-    return deps.runs.createRun(P, { agentNode, trigger: t, idempotencyKey });
+    const found = await deps.installs.install(P, agentNode);
+    if (!found) throw new Error(`There is no installed agent "${agentNode}" in the published site. Install it first.`);
+    return deps.runs.createRun(P, { agentNode, agent: found.manifest.id, trigger: t, idempotencyKey });
   }
 
   /** Runs one run for at most a slice. */
@@ -159,6 +171,8 @@ export function agentRunner(deps: RunnerDeps) {
     const cp: Checkpoint = decodeCheckpoint(run.checkpoint);
     // The store's taint wins: it is one-way and may have been set by another process.
     let tainted = run.tainted || cp.tainted;
+    // A checkpoint that says tainted wins too: the store is marked before anything else runs.
+    if (tainted && !run.tainted) await deps.runs.taintRun(P, runId);
     cp.tainted = tainted;
     const actor: ActorRef = { type: "agent", id: manifest.id, runId };
     const budget = deps.budgetFor(run, manifest);
@@ -185,15 +199,18 @@ export function agentRunner(deps: RunnerDeps) {
         costUsd: cp.counters.costUsd,
         until: leaseFor(leaseMs),
       });
-      if (!ok) throw new Error("The run's lease was lost.");
+      if (!ok) throw new Error(LEASE_LOST);
     };
     const finish = async (status: RunStatus, error?: string): Promise<RunOutcome> => {
       cp.counters.ms = elapsed();
-      await deps.runs.checkpointRun(P, runId, holder, {
-        checkpoint: encodeCheckpoint(cp),
-        costUsd: cp.counters.costUsd,
-        until: leaseFor(60_000),
-      });
+      let checkpoint: Checkpoint;
+      try {
+        checkpoint = encodeCheckpoint(cp);
+      } catch {
+        // Too big or not valid: keep what decides (counters, taint), drop the transcript.
+        checkpoint = encodeCheckpoint({ ...cp, turns: [], calls: [], pending: [] });
+      }
+      await deps.runs.checkpointRun(P, runId, holder, { checkpoint, costUsd: cp.counters.costUsd, until: leaseFor(60_000) });
       await deps.runs.finishRun(P, runId, holder, { status, costUsd: cp.counters.costUsd, ...(error ? { error } : {}) });
       return { runId, status, ...(error ? { error } : {}) };
     };
@@ -204,6 +221,13 @@ export function agentRunner(deps: RunnerDeps) {
       if (cp.turns.length === 0) {
         const t = RunTrigger.safeParse(run.trigger);
         if (!t.success) return await finish("failed", "The run's trigger is not valid.");
+        if (t.data.handoff) {
+          try {
+            t.data.handoff = recheckHandoff(t.data.handoff, deps.handoffs ?? []);
+          } catch (e) {
+            return await finish("failed", e instanceof Error ? e.message : String(e));
+          }
+        }
         if (t.data.data?.length) await taint();
         // A handoff's value can carry no words (cleanSchemaProblems), so it goes in as the task's own text.
         const text = t.data.handoff
@@ -252,6 +276,11 @@ export function agentRunner(deps: RunnerDeps) {
             await save(sliceMs + 60_000);
             continue;
           }
+          if (result.toolCalls.length > MAX_BATCH)
+            return await finish(
+              "failed",
+              `The model asked for ${result.toolCalls.length} tool calls at once; at most ${MAX_BATCH} are run.`,
+            );
           cp.pending = result.toolCalls.map((c) => ({ id: c.id, action: c.action, input: c.input }));
           await save(sliceMs + 60_000);
         }
@@ -260,21 +289,36 @@ export function agentRunner(deps: RunnerDeps) {
         if (cp.pending.some((c) => untrusted.get(c.action) !== false)) await taint();
         const results: { callId: string; value: unknown; untrusted: boolean }[] = [];
         for (const call of cp.pending) {
+          // A call that already returned (before a crash or a lost lease) is not run again.
+          if (call.result) {
+            results.push({ callId: call.id, value: call.result.value, untrusted: call.result.untrusted });
+            continue;
+          }
           if (await stopped()) return await finish("stopped");
           if (cp.counters.toolCalls >= limits.maxToolCalls) return await finish("max_tool_calls");
           cp.counters.toolCalls++;
           let readTainted = false;
-          const r = offered.has(call.action)
-            ? await deps.actions.call(call.action, call.input, actor, keyFor(runId, call.id), {
-                onTaint: async () => {
-                  readTainted = true;
-                  await taint();
-                },
-              })
-            : { ok: false as const, status: 403, error: `"${call.action}" is not one of this agent's tools.` };
+          let r: Awaited<ReturnType<RunnerActions["call"]>>;
+          try {
+            r = offered.has(call.action)
+              ? await deps.actions.call(call.action, call.input, actor, keyFor(runId, call.id), {
+                  onTaint: async () => {
+                    readTainted = true;
+                    await taint();
+                  },
+                })
+              : { ok: false as const, status: 403, error: `"${call.action}" is not one of this agent's tools.` };
+          } catch (e) {
+            if (isBudgetStop(e)) throw e;
+            // The action's own failure: the model hears it failed, never its internals.
+            r = { ok: false as const, status: 500, error: `The action "${call.action}" failed.` };
+          }
           const isUntrusted = untrusted.get(call.action) !== false || readTainted;
+          const value = r.ok ? r.output : { error: r.error, status: r.status };
           cp.calls.push({ id: call.id, action: call.action, untrusted: isUntrusted, ok: r.ok });
-          results.push({ callId: call.id, value: r.ok ? r.output : { error: r.error, status: r.status }, untrusted: isUntrusted });
+          call.result = { value, untrusted: isUntrusted, ok: r.ok };
+          results.push({ callId: call.id, value, untrusted: isUntrusted });
+          await save(sliceMs + 60_000);
         }
         cp.turns.push({ role: "tool", results });
         cp.pending = [];
@@ -282,14 +326,28 @@ export function agentRunner(deps: RunnerDeps) {
       }
     } catch (e) {
       if (isBudgetStop(e)) return finish("budget_stopped", (e as Error).message);
-      throw e;
+      if (e instanceof Error && e.message === LEASE_LOST) return { runId, status: "busy" };
+      // Anything else ends the run, so one bad run never comes back every tick.
+      const why = e instanceof CheckpointError ? e.message : `The run failed: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`;
+      try {
+        return await finish("failed", why);
+      } catch {
+        return { runId, status: "failed", error: why };
+      }
     }
   }
 
   /** Runs what is due: queued runs, and runs whose lease expired (yielded or crashed). */
   async function tick(limit = 10): Promise<RunOutcome[]> {
     const out: RunOutcome[] = [];
-    for (const r of await deps.runs.dueRuns(P, limit)) out.push(await runOnce(r.id));
+    for (const r of await deps.runs.dueRuns(P, limit)) {
+      // One run's failure is that run's: the tick goes on to the next.
+      try {
+        out.push(await runOnce(r.id));
+      } catch (e) {
+        out.push({ runId: r.id, status: "failed", error: e instanceof Error ? e.message.slice(0, 300) : String(e) });
+      }
+    }
     return out;
   }
 
