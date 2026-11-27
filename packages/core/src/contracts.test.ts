@@ -17,6 +17,7 @@ import {
   conflicts,
   decide,
   TAINT_REVOKED,
+  changeClass,
   type Capability,
   type Classification,
   type NodeType,
@@ -210,10 +211,77 @@ test("new site (L1): agent publish always needs approval", () => {
 test("L0 agents cannot publish", () => {
   assert.equal(pub(content, "L0"), "deny");
 });
-test("L2 auto-publishes only low-risk rung 0", () => {
-  assert.equal(pub(content, "L2", { lowRisk: true }), "allow");
-  assert.equal(pub(content, "L2", { lowRisk: false }), "require_approval");
-  assert.equal(pub(structure, "L2", { lowRisk: true }), "require_approval");
+test("L2 auto-publishes only low-risk rung 0, as classify() computes it", () => {
+  assert.equal(pub({ ...content, lowRisk: true }, "L2"), "allow");
+  assert.equal(pub({ ...content, lowRisk: false }, "L2"), "require_approval");
+  assert.equal(pub(content, "L2"), "require_approval", "absent is not low risk");
+  assert.equal(pub({ ...structure, lowRisk: true }, "L2"), "require_approval");
+  // A caller cannot supply it beside the classification: PolicyInput has no such field.
+  assert.equal(pub(content, "L2", { lowRisk: true }), "require_approval");
+});
+
+test("lowRisk (M4-4): only metadata, alt text, captions, and internal links on a page that exists", () => {
+  const typeOf = (id: string): NodeType | undefined => (id === "home" || id === "about" ? "page" : id === "fact.x" ? "fact" : undefined);
+  const low = (ops: Operation[]) => classify(ops, typeOf).lowRisk;
+  const field = (path: string[], value: unknown = "New title"): Operation => ({ op: "setField", nodeId: "home", path, value });
+  const prop = (p: string, value: unknown): Operation => ({ op: "setProp", nodeId: "home", instanceId: "img1", prop: p, value });
+  for (const path of [["title"], ["description"], ["seo", "title"], ["seo", "description"], ["seo", "imageAlt"]])
+    assert.equal(low([field(path)]), true, path.join("."));
+  assert.equal(low([prop("alt", "A red roof"), prop("caption", "Finished in May"), prop("href", "/contact#form")]), true);
+  assert.equal(low([field(["title"]), { op: "setField", nodeId: "about", path: ["description"], value: "x" }]), true, "several pages");
+  // Refused: anything else.
+  for (const [why, ops] of [
+    ["another field", [field(["slug"])]],
+    ["the whole seo object", [field(["seo"], { title: "x" })]],
+    ["a field below the metadata", [field(["seo", "title", "x"])]],
+    ["not text", [field(["title"], 42)]],
+    ["too long", [field(["title"], "x".repeat(501))]],
+    ["an external link", [prop("href", "https://attacker.example/")]],
+    ["a protocol-relative link", [prop("href", "//attacker.example/")]],
+    ["a backslash link", [prop("href", "/\\attacker.example")]],
+    ["a script link", [prop("href", "javascript:alert(1)")]],
+    ["another prop", [prop("src", "/a.png")]],
+    [
+      "a new page",
+      [
+        { op: "createNode", nodeId: "new", type: "page", data: { title: "x" } },
+        { op: "setField", nodeId: "new", path: ["title"], value: "y" },
+      ],
+    ],
+    ["a deletion", [{ op: "deleteNode", nodeId: "about" }]],
+    ["a fact", [{ op: "setField", nodeId: "fact.x", path: ["title"], value: "x" }]],
+    ["mixed with a section move", [field(["title"]), { op: "removeInstance", nodeId: "home", instanceId: "img1" }]],
+    ["nothing at all", []],
+  ] as [string, Operation[]][])
+    assert.equal(low(ops), false, why);
+  assert.equal(changeClass(classify([field(["title"])], typeOf)), "content.r0.meta");
+  assert.equal(changeClass(classify([field(["slug"])], typeOf)), "content.r0");
+  assert.equal(changeClass(structure), "structure.r1");
+});
+
+test("hasWarnings (M4-4): an agent's change with a warning waits at every level; a person's does not", () => {
+  for (const level of ["L1", "L2", "L3"] as const)
+    assert.equal(pub({ ...content, lowRisk: true }, level, { hasWarnings: true }), "require_approval", level);
+  assert.equal(
+    decide({ actor: agent, granted: agentCaps, capability: "publish", classification: content, autonomy: "L3", hasWarnings: true }).reason,
+    "warnings",
+  );
+  assert.equal(pub(content, "L3", { hasWarnings: false }), "allow");
+  const admin = { type: "user" as const, id: "a", role: "admin" as const };
+  assert.equal(
+    decide({ actor: admin, granted: ["publish"], capability: "publish", classification: content, hasWarnings: true }).decision,
+    "allow",
+  );
+  const editor = { type: "user" as const, id: "e", role: "editor" as const };
+  assert.equal(
+    decide({ actor: editor, granted: ["publish"], capability: "publish", classification: content, hasWarnings: true }).decision,
+    "allow",
+  );
+  const outside = { type: "external-agent" as const, id: "x" };
+  assert.equal(
+    decide({ actor: outside, granted: ["publish"], capability: "publish", classification: content, hasWarnings: true }).decision,
+    "deny",
+  );
 });
 test("L3 auto-publishes content and sections but not new pages", () => {
   assert.equal(pub(content, "L3"), "allow");
@@ -229,7 +297,7 @@ test("facts (M3-5): a change to a fact is data at rung 0, never published by an 
   assert.deepEqual([c.rung, c.riskClass], [0, "data"]);
   const created = classify([{ op: "createNode", nodeId: "fact.new", type: "fact", data: {} }], () => undefined);
   assert.equal(created.riskClass, "data");
-  for (const level of ["L1", "L2", "L3"] as const) assert.equal(pub(c, level, { lowRisk: true }), "require_approval", level);
+  for (const level of ["L1", "L2", "L3"] as const) assert.equal(pub({ ...c, lowRisk: true }, level), "require_approval", level);
   const mixed = classify([...ops, { op: "setField", nodeId: "home", path: ["title"], value: "x" }], (id) =>
     id === "fact.apr" ? "fact" : id === "home" ? "page" : undefined,
   );
@@ -246,7 +314,7 @@ test("testimonials (M3-14): citing or approving one is data at rung 0, never pub
   assert.deepEqual([c.rung, c.riskClass], [0, "data"]);
   const created = classify([{ op: "createNode", nodeId: "testimonial:new", type: "testimonial", data: {} }], () => undefined);
   assert.equal(created.riskClass, "data");
-  for (const level of ["L1", "L2", "L3"] as const) assert.equal(pub(c, level, { lowRisk: true }), "require_approval", level);
+  for (const level of ["L1", "L2", "L3"] as const) assert.equal(pub({ ...c, lowRisk: true }, level), "require_approval", level);
   const editor = { type: "user" as const, id: "e", role: "editor" as const };
   assert.equal(decide({ actor: editor, granted: ["pages.write"], capability: "pages.write", classification: c }).decision, "allow");
 });

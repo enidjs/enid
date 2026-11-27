@@ -5,6 +5,7 @@
  */
 import assert from "node:assert/strict";
 import {
+  ContentPolicy,
   buildFacts,
   combinationOf,
   compositeDefaultRefs,
@@ -12,6 +13,7 @@ import {
   CONTENT_POLICY_ID,
   factReferenceFindings,
   factRefs,
+  policyTextFindings,
   regulatedFindings,
   regulatedTerm,
   specificFacts,
@@ -263,6 +265,36 @@ test("a fact key passed through a composite's props is a reference, nested compo
   assert.deepEqual(specificFacts(page, tx, composites), ["tx.1", "tx.2", "tx.3"]);
   assert.deepEqual(thinFindings("p", page, tx, composites), []);
   assert.equal(thinFindings("p", page, tx).length, 1, "without the composites the page looks thin, as before");
+});
+
+test("step 3 (M4-4): a forbidden term, or a claim's outdated wording, in a page's text is refused", () => {
+  const policy = ContentPolicy.parse({
+    forbiddenTerms: ["cheapest", "best in town"],
+    claims: [{ name: "phone", current: "0113 496 0000", outdated: ["0113 496 0999"] }],
+  });
+  const page = (title: string) => ({
+    title,
+    slots: { main: [{ id: "b", component: "core.box@1", props: { label: "Call 0113 496 0000" } }] },
+  });
+  assert.deepEqual(policyTextFindings("home", page("Roof repairs"), policy), []);
+  const forbidden = policyTextFindings("home", page("The cheapest roofer in Leeds"), policy);
+  assert.deepEqual(
+    forbidden.map((f) => [f.level, f.step, f.code]),
+    [["error", "policy", "policy.forbidden"]],
+  );
+  assert.match(forbidden[0]?.message ?? "", /says "cheapest", which the content policy forbids/);
+  assert.deepEqual(policyTextFindings("home", page("Cheapestville roofing"), policy), [], "whole words only");
+  const old = policyTextFindings(
+    "home",
+    { title: "Roofs", slots: { main: [{ id: "b", component: "core.box@1", props: { label: "Call 0113 496 0999" } }] } },
+    policy,
+  );
+  assert.match(old[0]?.message ?? "", /states the phone as "0113 496 0999", which is out of date\. The site says "0113 496 0000"/);
+  assert.equal(
+    ContentPolicy.safeParse({ claims: [{ name: "phone", current: "x", outdated: [] }] }).success,
+    false,
+    "a claim lists what to refuse",
+  );
 });
 
 console.log(`\n${passed} tests passed`);

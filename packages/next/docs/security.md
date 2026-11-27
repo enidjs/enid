@@ -56,6 +56,16 @@ App code calls out only through the egress guard (the `fetch` given to delivery 
 
 The ModelGateway is the only path to a model, and your code is never given it. It has its own egress guard: only `api.anthropic.com`, pinned, with no redirects. Its key, `ENID_ANTHROPIC_API_KEY`, goes in its own secret broker and is never your app's secret. Your app's guard refuses Anthropic's API even when it is allowed. Every call reserves its worst case from the run's budgets first. Text from outside goes only in data slots, and personal data never reaches a model: requests that carry an email address or a phone number are refused, and agents read records without personal fields. See [Models](models.md).
 
+## Validation
+
+Every change set is checked before anyone can publish it (SPEC §5.3):
+
+1. **Structure:** schemas, components and props, links and assets, size limits. An error makes it invalid.
+2. **Quality:** on each page the change touches, accessibility (alt text, heading order, link text that says where it goes), leftover template text (`lorem ipsum`, `TODO`, `TBD`, `{{ }}`, `[placeholder]`, links to `example.com`), the page budget (images, embeds, and nesting depth, which `policy:quality` can set: `{ "maxImages": 40, "maxEmbeds": 5, "maxDepth": 12 }`), and SEO lint (title and description length, duplicates). Each is a warning, reported only when the change adds it.
+3. **Policy:** facts and regulated terms, forbidden terms, outdated claims, testimonials, and the weekly cap on combination pages. An error makes it invalid. See [Facts](facts.md#the-content-policy).
+
+A warning never stops a person. It stops an agent from publishing on its own, at every level: `decide()` holds the change for approval, from findings the service computes again at every decision. See [Agents](agents.md#what-waits-for-a-person).
+
 ## Tainted change sets
 
 A run that has read untrusted content (a visitor's form, a question to the ask, another agent's message) is tainted, and so is every change set it proposes. Only a signed-in person approves or publishes a tainted change set, with their usual rules: agents, outside agents, links, and the system are refused at every autonomy level. Change sets from outside agents and linked apps are marked the same way. Its published node revisions stay marked, even through later clean edits, so a run that later reads them is tainted too. A rollback goes only to a version that was published, never to a preview of a change set no one approved. See [Agents](agents.md#taint).

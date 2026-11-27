@@ -394,5 +394,39 @@ for (const frozen of [false, true]) {
     cells += 2;
   }
 }
+// M4-4: warnings. A change that adds a warning (a leftover TODO) never publishes on an agent's own
+// authority, at any level; a person's, or the platform's own (system), is decided as if it had none.
+{
+  dir.frozen = false;
+  const warned: Operation[] = [{ op: "setField", nodeId: "pg", path: ["title"], value: "TODO: a title" }];
+  const plain: Operation[] = [{ op: "setField", nodeId: "pg", path: ["title"], value: "A plain title" }];
+  const pageClass = classify(plain, () => "page");
+  const l3 = await dir.policyContext(P, { type: "agent", id: "agent.l3" });
+  assert.ok(l3);
+  const control = await changes.propose({ projectId: P, intent: "no warning", ops: plain }, { type: "agent", id: "agent.l3" });
+  assert.equal(
+    control.status,
+    "approved",
+    "without a warning, an L3 agent publishes this change itself: so its warning cells test the rule",
+  );
+  for (const ref of [...actors.map((a) => a.ref), unknown]) {
+    const ctx = await dir.policyContext(P, ref);
+    const r = await changes.propose({ projectId: P, intent: "warned", ops: warned }, ref).then(
+      (x) => x,
+      (e) => (e instanceof PolicyDeniedError ? null : Promise.reject(e)),
+    );
+    const withoutWarnings = ctx ? decide({ ...ctx, capability: "publish", classification: pageClass }).decision : "deny";
+    if (ref.type === "user" || ref.type === "system") {
+      if (r) assert.equal(r.status === "approved", withoutWarnings === "allow", `a warning does not hold ${ref.id}'s change`);
+    } else if (r) {
+      assert.notEqual(r.status, "approved", `${ref.type}:${ref.id}'s change with a warning waits for a person`);
+      assert.ok(
+        r.findings.some((f) => f.code === "artifact.text"),
+        "and carries the warning",
+      );
+    }
+    cells++;
+  }
+}
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);
 console.log(`\n1 tests passed`);

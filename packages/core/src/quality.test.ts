@@ -1,0 +1,95 @@
+/**
+ * Validation step 2, deterministic quality (BUILD_PLAN M4-4): each check alone, as warnings with a
+ * fix, and the page budget against policy:quality.
+ * Run: tsx src/quality.test.ts
+ */
+import assert from "node:assert/strict";
+import { pageQualityFindings, QualityPolicy, QUALITY_DEFAULTS, seoLintFindings } from "./quality";
+
+let passed = 0;
+const test = (name: string, fn: () => void) => {
+  fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+const codes = (data: unknown, policy = {}) => pageQualityFindings("home", data, policy).map((f) => f.code);
+const inst = (id: string, component: string, props: Record<string, unknown>, slots?: Record<string, unknown[]>) => ({
+  id,
+  component,
+  props,
+  ...(slots ? { slots } : {}),
+});
+const doc = (...blocks: unknown[]) => inst("t", "richtext@1", { doc: { type: "doc", content: blocks } });
+const text = (t: string, marks?: unknown[]) => ({ type: "text", text: t, ...(marks ? { marks } : {}) });
+
+test("a clean page has no findings, and every finding is a warning at step quality", () => {
+  const page = {
+    title: "Roof repair in Leeds",
+    slots: {
+      main: [
+        inst("img", "image@1", { src: "/a.png", alt: "A repaired slate roof" }),
+        doc(
+          { type: "heading", level: 2, content: [text("Prices")] },
+          { type: "paragraph", content: [text("See our prices", [{ type: "link", href: "/prices" }])] },
+        ),
+      ],
+    },
+  };
+  assert.deepEqual(codes(page), []);
+  for (const f of pageQualityFindings("home", { slots: { main: [inst("i", "image@1", { src: "/a.png", alt: "" })] } }))
+    assert.deepEqual([f.level, f.step, f.nodeId], ["warning", "quality", "home"]);
+});
+
+test("accessibility: empty alt text, a skipped heading level, and link text that says nothing", () => {
+  assert.deepEqual(codes({ slots: { main: [inst("i", "image@1", { src: "/a.png", alt: " " })] } }), ["a11y.alt"]);
+  assert.deepEqual(codes({ slots: { main: [doc({ type: "heading", level: 3, content: [text("x")] })] } }), ["a11y.heading_order"]);
+  assert.deepEqual(
+    codes({ slots: { main: [doc({ type: "heading", level: 2, content: [] }, { type: "heading", level: 3, content: [] })] } }),
+    [],
+  );
+  for (const words of ["Click here", "here", "Read more…", "LEARN MORE"])
+    assert.deepEqual(
+      codes({ slots: { main: [doc({ type: "paragraph", content: [text(words, [{ type: "link", href: "/x" }])] })] } }),
+      ["a11y.link_text"],
+      words,
+    );
+  assert.deepEqual(codes({ slots: { main: [inst("b", "button@1", { href: "/x", label: "click here" })] } }), ["a11y.link_text"]);
+  assert.deepEqual(codes({ slots: { main: [inst("b", "button@1", { href: "/x", label: "Book a survey" })] } }), []);
+});
+
+test("leftover artifacts: placeholder words, template braces, and example domains", () => {
+  for (const value of ["Lorem ipsum dolor sit amet", "Price: TODO", "Opening hours TBD", "Hello {{name}}", "Your [placeholder] here"])
+    assert.deepEqual(codes({ title: value }), ["artifact.text"], value);
+  assert.deepEqual(codes({ title: "Todo lists for roofers" }), [], "a word, not a marker");
+  assert.deepEqual(codes({ slots: { main: [inst("b", "button@1", { href: "https://www.example.com/x", label: "Our prices" })] } }), [
+    "artifact.example_link",
+  ]);
+  assert.deepEqual(codes({ slots: { main: [inst("b", "button@1", { href: "https://example.company.co/x", label: "Our prices" })] } }), []);
+});
+
+test("the page budget: images, embeds, and depth, against defaults or policy:quality", () => {
+  const images = Array.from({ length: QUALITY_DEFAULTS.maxImages + 1 }, (_, i) => inst(`i${i}`, "image@1", { src: `/${i}.png`, alt: "x" }));
+  assert.deepEqual(codes({ slots: { main: images } }), ["budget.images"]);
+  assert.deepEqual(codes({ slots: { main: images } }, { maxImages: 100 }), []);
+  const embeds = Array.from({ length: 6 }, (_, i) => inst(`e${i}`, "embed@1", { provider: "youtube", id: "x" }));
+  assert.deepEqual(codes({ slots: { main: embeds } }), ["budget.embeds"]);
+  let deep: unknown = inst("leaf", "box@1", {});
+  for (let i = 0; i < 13; i++) deep = inst(`b${i}`, "box@1", {}, { main: [deep] });
+  assert.deepEqual(codes({ slots: { main: [deep] } }), ["budget.depth"]);
+  assert.equal(QualityPolicy.safeParse({ maxImages: 5, other: 1 }).success, false, "unknown keys are refused");
+});
+
+test("SEO lint: title and description lengths, and duplicates with another indexed page", () => {
+  const good = {
+    title: "Roof repair in Leeds",
+    seo: { description: "Slate and tile roof repairs across Leeds, with a written quote in two days." },
+  };
+  assert.deepEqual(seoLintFindings("home", good, []), []);
+  const lint = (data: unknown, others: { id: string; data: unknown }[] = []) => seoLintFindings("home", data, others).map((f) => f.code);
+  assert.deepEqual(lint({ title: "Home" }), ["seo.title", "seo.description"]);
+  assert.deepEqual(lint(good, [{ id: "about", data: good }]), ["seo.duplicate_title", "seo.duplicate_description"]);
+  assert.deepEqual(lint(good, [{ id: "about", data: { ...good, noindex: true } }]), [], "a page not indexed is not a duplicate");
+  assert.deepEqual(lint({ ...good, noindex: true, title: "x" }), [], "a page not indexed is not linted");
+});
+
+console.log(`\n${passed} tests passed`);

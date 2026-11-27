@@ -242,7 +242,8 @@ await test("agents: L1 waits for approval, L3 publishes content, and design chan
   );
   assert.equal((await propose(w, w.agentL3, [setProp("cta", "label", "Go")])).status, "approved");
   const design = await propose(w, w.agentL3, [{ op: "setField", nodeId: "theme", path: ["tokens", "color", "accent"], value: "#b91c1c" }]);
-  assert.deepEqual([design.status, design.reason], ["awaiting_approval", "autonomy_l3_limit"]);
+  // It still waits: its visual-review warning holds it (M4-4), before the L3 rung limit would.
+  assert.deepEqual([design.status, design.reason], ["awaiting_approval", "warnings"]);
   await assert.rejects(
     propose(w, w.agentL3, [{ op: "createNode", nodeId: "p", type: "policy", data: {} }]),
     (e: Error) => e instanceof PolicyDeniedError,
@@ -1252,6 +1253,60 @@ await test("M4-2: a tainted run's change set is marked; only a person approves o
   const out = await w.svc.publish(P, sneaked, "production");
   assert.deepEqual(out, { status: "awaiting_approval", reason: "tainted_change_set" });
   assert.equal(await w.store.getPublishedVersion(P, "production"), base, "nothing was published");
+});
+
+await test("step 2 (M4-4): a warning a change adds holds an agent at every level, never a person; old findings are not reported again", async () => {
+  const w = await world();
+  // The seed page already fails SEO lint (a four-letter title, no description): that does not hold this.
+  const clean = await propose(w, w.agentL3, [setProp("cta", "label", "Get a quote")]);
+  assert.deepEqual([clean.status, clean.findings], ["approved", []]);
+  // A leftover TODO is new: the L3 agent's change waits, with the warning and its fix.
+  const todo = await propose(w, w.agentL3, [setProp("cta", "label", "TODO")]);
+  assert.deepEqual([todo.status, todo.reason], ["awaiting_approval", "warnings"]);
+  assert.deepEqual(
+    todo.findings.map((f) => [f.level, f.step, f.code]),
+    [["warning", "quality", "artifact.text"]],
+  );
+  // A person's change with the same warning is not held.
+  const owner = await propose(w, w.owner, [setProp("cta", "label", "TODO")]);
+  assert.equal(owner.status, "approved");
+  // Approval and publish decide again from a fresh validation: the agent still cannot approve its own.
+  await assert.rejects(w.svc.approve(P, todo.id, w.agentL3), (e: Error) => e instanceof PolicyDeniedError);
+  assert.equal((await w.svc.approve(P, todo.id, w.owner)).status, "approved");
+  assert.equal((await w.svc.publish(P, todo.id, "production")).status, "published", "a person approved it");
+});
+
+await test("L2 (M4-4): a low-risk metadata fix publishes, computed by classify(); anything more waits", async () => {
+  const w = await world();
+  const l2 = w.dir.add({ type: "agent", id: "core.meta" }, { granted: ["pages.write", "publish"], autonomy: "L2" });
+  const meta = await propose(w, l2, [{ op: "setField", nodeId: "home", path: ["seo", "title"], value: "Roof repairs in Leeds" }]);
+  assert.deepEqual([meta.status, meta.reason], ["approved", "autonomy_low_risk"]);
+  assert.equal((await w.svc.publish(P, meta.id, "production")).status, "published");
+  const more = await propose(w, l2, [setProp("hero", "tone", "x")]);
+  assert.deepEqual([more.status, more.reason], ["awaiting_approval", "autonomy_l2_limit"]);
+});
+
+await test("policy:quality sets the page budget; one that does not parse makes the change invalid", async () => {
+  const w = await world();
+  const bad = await propose(w, w.owner, [{ op: "createNode", nodeId: "policy:quality", type: "policy", data: { maxImages: "many" } }]);
+  assert.equal(bad.status, "invalid");
+  assert.equal(bad.findings[0]?.code, "quality.policy");
+});
+
+await test("steps 1 to 3 on a 200-instance page stay under 5 s at p95", async () => {
+  const w = await world();
+  const big = Array.from({ length: 200 }, (_, i) => box(`b${i}`, { label: `Section ${i}` }));
+  const times: number[] = [];
+  for (let i = 0; i < 20; i++) {
+    const t = performance.now();
+    const r = await propose(w, w.owner, [
+      { op: "createNode", nodeId: "big", type: "page", data: { title: "A long page", slots: { main: big } } },
+    ]);
+    times.push(performance.now() - t);
+    assert.notEqual(r.status, "invalid", JSON.stringify(r.findings[0]));
+  }
+  times.sort((a, b) => a - b);
+  assert.ok((times[18] as number) < 5000, `p95 ${times[18]} ms`);
 });
 
 console.log(`\n${passed} tests passed`);

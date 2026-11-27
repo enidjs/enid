@@ -28,6 +28,10 @@ import {
   type ChangeSetUpdate,
   type Classification,
   type Finding,
+  pageQualityFindings,
+  QUALITY_POLICY_ID,
+  QualityPolicy,
+  seoLintFindings,
   type Graph,
   type GraphNode,
   type JsonObject,
@@ -64,6 +68,7 @@ import {
   factReferenceFindings,
   isoDay,
   regulatedFindings,
+  policyTextFindings,
   thinFindings,
   redirectFindings,
   AgentInstall,
@@ -450,8 +455,69 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     // Testimonials (M3-14): each cites a consented record from a testimonials collection; pages place approved ones.
     const testimonialProblems = await checkTestimonials(projectId, base, named, graph, result.graph);
     if (testimonialProblems.length) return { ok: false, findings: testimonialProblems.slice(0, 50), types };
-    const warnings = [...(types.has("theme") || types.has("component") ? [VISUAL_REVIEW] : []), ...factCheck.warnings];
+    // Deterministic quality (M4-4; SPEC §5.3 step 2), on the pages this change touches.
+    const quality = await checkQuality(projectId, base, named, graph, result.graph);
+    if (quality.errors.length) return { ok: false, findings: quality.errors.slice(0, 50), types };
+    const warnings = [
+      ...(types.has("theme") || types.has("component") ? [VISUAL_REVIEW] : []),
+      ...factCheck.warnings,
+      ...quality.warnings.slice(0, 50),
+    ];
     return { ok: true, classification: classify(ops, (id) => graph.get(id)?.type), types, warnings };
+  }
+
+  /**
+   * Step 2 (M4-4): accessibility, leftover artifacts, the page budget, and SEO lint, on every page
+   * the change touches. A change is held only for what it adds: a finding the page already had
+   * before the change is not reported again. policy:quality, when the change sets it, must parse.
+   */
+  async function checkQuality(
+    projectId: Id,
+    base: VersionId,
+    named: readonly Id[],
+    before: ReadonlyMap<Id, GraphNode>,
+    after: ReadonlyMap<Id, GraphNode>,
+  ): Promise<{ errors: Finding[]; warnings: Finding[] }> {
+    const policyNode = named.includes(QUALITY_POLICY_ID)
+      ? after.get(QUALITY_POLICY_ID)
+      : await storage.readNode(projectId, base, QUALITY_POLICY_ID);
+    let policy: QualityPolicy = {};
+    if (policyNode) {
+      const parsed = QualityPolicy.safeParse(policyNode.data);
+      if (!parsed.success) {
+        const i = parsed.error.issues[0];
+        return {
+          errors: [
+            {
+              level: "error",
+              step: "structural",
+              code: "quality.policy",
+              nodeId: QUALITY_POLICY_ID,
+              message: `${QUALITY_POLICY_ID} ${i?.path.join(".") || "(data)"}: ${i?.message ?? "invalid"}. It holds maxImages, maxEmbeds, and maxDepth only.`,
+            },
+          ],
+          warnings: [],
+        };
+      }
+      policy = parsed.data;
+    }
+    const pages = named.filter((id) => after.get(id)?.type === "page");
+    if (!pages.length) return { errors: [], warnings: [] };
+    const others: { id: Id; data: unknown }[] = (await storage.listNodes(projectId, base, ["page"]))
+      .filter((n) => !pages.includes(n.id))
+      .map((n) => ({ id: n.id, data: n.data }));
+    for (const id of pages) others.push({ id, data: after.get(id)?.data });
+    const key = (f: Finding) => `${f.code}|${f.message}`;
+    const warnings: Finding[] = [];
+    for (const id of pages) {
+      const now = [...pageQualityFindings(id, after.get(id)?.data, policy), ...seoLintFindings(id, after.get(id)?.data, others)];
+      const prior = before.get(id);
+      const had = new Set(
+        prior?.type === "page" ? [...pageQualityFindings(id, prior.data, policy), ...seoLintFindings(id, prior.data, others)].map(key) : [],
+      );
+      warnings.push(...now.filter((f) => !had.has(key(f))));
+    }
+    return { errors: [], warnings };
   }
 
   /**
@@ -507,7 +573,11 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const slots = data[TREE_FIELD] as Parameters<typeof factRefs>[0];
       const ref = refOf(n);
       const own = ref ? compositeDefaultRefs(ref, composites) : [];
-      errors.push(...factReferenceFindings(id, slots, facts, composites, own), ...regulatedFindings(id, data, facts.policy));
+      errors.push(
+        ...factReferenceFindings(id, slots, facts, composites, own),
+        ...regulatedFindings(id, data, facts.policy),
+        ...policyTextFindings(id, data, facts.policy),
+      );
       if (n.type === "page") errors.push(...thinFindings(id, data, facts, composites));
     }
     // A fact that changes (retired, deleted, re-keyed, expired) re-checks the pages that show it.
@@ -815,10 +885,25 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
   /**
    * decide() for one capability, with the actor's current context. changeSetTainted is the stored
    * change set's mark (M4-2), passed at every approval and publish decision, never from input.
+   * hasWarnings (M4-4) comes from the validation just run, never from the caller or the stored
+   * findings: an agent's change with a warning waits for a person.
    */
-  function decideFor(ctx: PolicyContext | null, capability: Capability, c: Classification, changeSetTainted = false): PolicyDecision {
+  function decideFor(
+    ctx: PolicyContext | null,
+    capability: Capability,
+    c: Classification,
+    changeSetTainted = false,
+    warnings: readonly Finding[] = [],
+  ): PolicyDecision {
     if (!ctx) return { decision: "deny", reason: "unknown_actor" };
-    return decide({ ...ctx, capability, classification: c, ...(changeSetTainted ? { changeSetTainted: true } : {}) });
+    const hasWarnings = warnings.some((w) => w.level === "warning");
+    return decide({
+      ...ctx,
+      capability,
+      classification: c,
+      ...(changeSetTainted ? { changeSetTainted: true } : {}),
+      ...(hasWarnings ? { hasWarnings: true } : {}),
+    });
   }
 
   async function audit(
@@ -900,7 +985,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       }
 
       // Can the author publish it themselves? If not, it waits for someone who can.
-      const pub = decideFor(ctx, "publish", c, tainted);
+      const pub = decideFor(ctx, "publish", c, tainted, v.warnings);
       const status: ChangeSetStatus = write.decision === "allow" && pub.decision === "allow" ? "approved" : "awaiting_approval";
       const reason = write.decision !== "allow" ? write.reason : pub.reason;
       const id = await changeSets.createChangeSet({
@@ -969,7 +1054,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const v = await validate(projectId, cs.baseVersion, cs.ops);
       const c: Classification = v.ok ? v.classification : { ...cs.classification, routing: true };
       const ctx = await policy.policyContext(projectId, by, c);
-      const d = decideFor(ctx, "publish", c, cs.tainted);
+      const d = decideFor(ctx, "publish", c, cs.tainted, v.ok ? v.warnings : []);
       if (d.decision !== "allow") {
         await audit(projectId, ctx, by, "change.publish", d, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);
@@ -991,7 +1076,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         return { status: "invalid" };
       }
       const ctx = await policy.policyContext(projectId, by, v.classification);
-      const d = decideFor(ctx, "publish", v.classification, cs.tainted);
+      const d = decideFor(ctx, "publish", v.classification, cs.tainted, v.warnings);
       if (d.decision !== "allow") {
         await audit(projectId, ctx, by, "change.approve", { decision: "deny", reason: d.reason }, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);
@@ -1081,7 +1166,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
 
           // Authorization is checked again with the principal's current grants (SPEC §5.4 step 2).
           const ctx = await policy.policyContext(projectId, principal, v.classification);
-          const d = decideFor(ctx, "publish", v.classification, cs.tainted);
+          const d = decideFor(ctx, "publish", v.classification, cs.tainted, v.warnings);
           if (d.decision !== "allow") {
             const frozen = d.reason === "project_frozen";
             await release(frozen ? "approved" : "awaiting_approval", { classification: stored(v.classification) });

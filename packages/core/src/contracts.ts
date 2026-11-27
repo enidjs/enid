@@ -225,6 +225,11 @@ export interface Classification {
   destructive: boolean;
   routing: boolean; // creates or deletes a page, route, or redirect
   touched: string[]; // conflict keys
+  /**
+   * Metadata, alt text, and internal-link fixes only (SPEC §9, L2). Computed by classify(), never
+   * supplied: absent means false.
+   */
+  lowRisk?: boolean;
 }
 
 export const Finding = z
@@ -583,6 +588,42 @@ function riskOf(type: NodeType, rung: Rung): RiskClass {
   return "content";
 }
 
+/** Fields of an existing page that a low-risk change may set: its metadata. */
+const LOW_RISK_PAGE_PATHS: readonly (readonly string[])[] = [
+  ["title"],
+  ["description"],
+  ["seo", "title"],
+  ["seo", "description"],
+  ["seo", "imageAlt"],
+];
+/** Props of an instance on an existing page that a low-risk change may set. */
+const LOW_RISK_TEXT_PROPS: ReadonlySet<string> = new Set(["alt", "caption"]);
+/** A path on this site: "/" then no second "/" or "\\" (which would leave it), and no whitespace or markup. */
+const INTERNAL_PATH = /^\/(?![/\\])[^\s<>"'`]*$/;
+const MAX_LOW_RISK_TEXT = 500;
+
+/**
+ * Whether one operation is a low-risk fix (SPEC §9, L2): a page's metadata, an image's alt text or
+ * caption, or an internal link's target, on a page that already exists. Anything else is not.
+ */
+function lowRiskOp(op: Operation, type: NodeType, createdHere: boolean): boolean {
+  if (type !== "page" || createdHere) return false;
+  const text = (v: unknown) => typeof v === "string" && v.length <= MAX_LOW_RISK_TEXT;
+  if (op.op === "setField")
+    return text(op.value) && LOW_RISK_PAGE_PATHS.some((p) => p.length === op.path.length && p.every((k, i) => op.path[i] === k));
+  if (op.op === "setProp") {
+    if (LOW_RISK_TEXT_PROPS.has(op.prop)) return text(op.value);
+    if (op.prop === "href") return typeof op.value === "string" && INTERNAL_PATH.test(op.value);
+  }
+  return false;
+}
+
+/**
+ * A change's class, for autonomy (SPEC §9): `<riskClass>.r<rung>`, plus `.meta` when it is low risk,
+ * e.g. "content.r0.meta", "structure.r1". Computed, never supplied.
+ */
+export const changeClass = (c: Classification): string => `${c.riskClass}.r${c.rung}${c.lowRisk ? ".meta" : ""}`;
+
 /**
  * Classify a change set from its operations.
  * typeOf resolves the type of an existing node; createNode carries its own type.
@@ -595,10 +636,12 @@ export function classify(ops: Operation[], typeOf: (nodeId: Id) => NodeType | un
   let routing = false;
   const touched = new Set<string>();
   const created = new Map<Id, NodeType>();
+  let lowRisk = ops.length > 0;
 
   for (const op of ops) {
     const type = op.op === "createNode" ? op.type : (created.get(op.nodeId) ?? typeOf(op.nodeId));
     if (!type) throw new Error(`Unknown node "${op.nodeId}". Create it first or fix the id.`);
+    if (lowRisk && !lowRiskOp(op, type, created.has(op.nodeId))) lowRisk = false;
     if (op.op === "createNode") created.set(op.nodeId, op.type);
 
     let r: Rung = RUNG_BY_TYPE[type];
@@ -636,7 +679,9 @@ export function classify(ops: Operation[], typeOf: (nodeId: Id) => NodeType | un
     const k = riskOf(type, r);
     if (RISK_ORDER.indexOf(k) > RISK_ORDER.indexOf(risk)) risk = k;
   }
-  return { rung, riskClass: risk, destructive, routing, touched: [...touched].sort() };
+  // Low risk only where nothing else marks the change: content at rung 0, no deletion, no route.
+  lowRisk &&= rung === 0 && risk === "content" && !destructive && !routing;
+  return { rung, riskClass: risk, destructive, routing, touched: [...touched].sort(), lowRisk };
 }
 
 /**
@@ -684,7 +729,12 @@ export interface PolicyInput {
   capability: Capability;
   classification?: Classification; // present for publish decisions
   autonomy?: AutonomyLevel; // agents: level for this change class
-  lowRisk?: boolean; // metadata, alt text, broken-link and internal-link fixes
+  /**
+   * The change set has warnings from its validation (M4-4). Computed by the change-set service from
+   * the findings each time it decides, never accepted from a caller. An agent's change with any
+   * warning waits for a person at every level; a person's change is never held by one.
+   */
+  hasWarnings?: boolean;
   /** The run deciding has read untrusted content (TAINT_REVOKED applies). */
   tainted?: boolean;
   /**
@@ -777,13 +827,14 @@ export function decide(i: PolicyInput): PolicyDecision {
   if (!c) return deny("unclassified_publish");
   if (c.riskClass === "security" || c.riskClass === "code" || c.riskClass === "data" || c.destructive || c.rung >= 3)
     return approval("never_automatic");
+  if (i.hasWarnings) return approval("warnings");
   switch (i.autonomy ?? "L1") {
     case "L0":
       return deny("autonomy_observe_only");
     case "L1":
       return approval("autonomy_propose");
     case "L2":
-      return c.rung === 0 && i.lowRisk ? allow("autonomy_low_risk") : approval("autonomy_l2_limit");
+      return c.rung === 0 && c.lowRisk === true ? allow("autonomy_low_risk") : approval("autonomy_l2_limit");
     case "L3":
       return c.rung <= 1 && !c.routing ? allow("autonomy_content") : approval("autonomy_l3_limit");
   }

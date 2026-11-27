@@ -39,11 +39,19 @@ A change to a fact is classed as data. An agent can propose one but never publis
 The node `policy:content` lists the site's regulated terms and the limits for combination pages:
 
 ```json
-{ "regulatedTerms": ["APR", "guaranteed", "FDIC", "% off"], "programmatic": { "minFacts": 3, "weeklyCap": 50 } }
+{
+  "regulatedTerms": ["APR", "guaranteed", "FDIC", "% off"],
+  "programmatic": { "minFacts": 3, "weeklyCap": 50 },
+  "forbiddenTerms": ["cheapest", "best in town"],
+  "claims": [{ "name": "phone", "current": "0113 496 0000", "outdated": ["0113 496 0999"] }]
+}
 ```
 
 - Page text that contains a regulated term is refused, with the instance that says it: its title, description, SEO fields, and the props of every instance, rich text included. Say it with an approved fact and `fact@1` instead. Composite components are checked the same way.
 - Terms match whole words, ignoring case (`APR` matches "Low APR" but not "April"). A term that starts or ends with a symbol, such as `% off`, matches wherever it appears. Terms are plain text, never patterns.
+- **Forbidden terms** are never said: a changed page whose text uses one is refused, with a fix.
+- **Claims** the site makes in more than one place must agree. List each one's current wording and the outdated ones: a changed page that still states an outdated wording is refused, and told the current one. A claim stated once, as a fact shown with `fact@1`, always agrees.
+- Forbidden terms and outdated claims match like regulated terms: whole words, ignoring case, plain text.
 - The policy is a security-class node: owners and admins change it, with step-up. A change to it lists, as warnings, the pages its terms would now refuse. A changed page is checked whole, so those pages must be fixed when they next change.
 
 ## Combination pages

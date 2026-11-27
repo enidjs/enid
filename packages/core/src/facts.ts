@@ -10,9 +10,16 @@
  *     "reviewer": "Dana Lee, compliance", "reviewBy": "2027-05-01", "scope": { "state": "texas" } }
  *
  * The content policy is the node "policy:content" (security class: owners and admins, with
- * step-up). It lists regulated terms, and sets the thresholds for combination pages:
+ * step-up). It lists regulated terms, forbidden terms, and claims with their current and outdated
+ * wording, and sets the thresholds for combination pages:
  *
- *   { "regulatedTerms": ["APR", "guaranteed", "FDIC"], "programmatic": { "minFacts": 3, "weeklyCap": 50 } }
+ *   { "regulatedTerms": ["APR", "guaranteed", "FDIC"], "programmatic": { "minFacts": 3, "weeklyCap": 50 },
+ *     "forbiddenTerms": ["cheapest", "best in town"],
+ *     "claims": [{ "name": "phone", "current": "0113 496 0000", "outdated": ["0113 496 0999"] }] }
+ *
+ * - A forbidden term in a changed page's text is refused (M4-4): the site never says it.
+ * - A claim the site makes in more than one place must agree: changed text that still states an
+ *   outdated wording is refused, with the current one (M4-4).
  *
  * - Page text that contains a regulated term is refused: the statement must come from an
  *   approved fact, placed with fact@1. Terms match whole words, ignoring case, by plain
@@ -84,6 +91,21 @@ export const ContentPolicy = z
   .object({
     /** Words or phrases that only an approved fact may state. */
     regulatedTerms: z.array(PlainText(80).min(2)).max(200).optional(),
+    /** Words or phrases the site never uses (M4-4). */
+    forbiddenTerms: z.array(PlainText(80).min(2)).max(200).optional(),
+    /** Claims made in several places, with their current wording and the outdated ones to refuse (M4-4). */
+    claims: z
+      .array(
+        z
+          .object({
+            name: PlainText(60).min(1),
+            current: PlainText(200).min(1),
+            outdated: z.array(PlainText(200).min(2)).min(1).max(20),
+          })
+          .strict(),
+      )
+      .max(100)
+      .optional(),
     programmatic: z
       .object({
         /** Approved facts specific to a combination page before it may be indexed. Default 3. */
@@ -391,6 +413,41 @@ export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, pol
       }
     }
   });
+  return out;
+}
+
+/**
+ * Step 3, policy (M4-4): a changed page's text never uses a forbidden term, and never states a
+ * claim's outdated wording. Matched like regulated terms: whole words, ignoring case, by plain
+ * comparison. Errors, so a change that breaks the policy is invalid for everyone.
+ */
+export function policyTextFindings(nodeId: Id, data: Record<string, unknown>, policy: ContentPolicy): Finding[] {
+  const forbidden = policy.forbiddenTerms ?? [];
+  const claims = policy.claims ?? [];
+  if (!forbidden.length && !claims.length) return [];
+  const out: Finding[] = [];
+  const texts = strings(data);
+  for (const s of texts) {
+    const term = forbidden.length ? regulatedTerm(s, forbidden) : null;
+    if (term) {
+      out.push(finding(nodeId, "policy.forbidden", `"${nodeId}" says "${term}", which the content policy forbids. Reword it.`));
+      break;
+    }
+  }
+  for (const c of claims)
+    for (const s of texts) {
+      const old = regulatedTerm(s, c.outdated);
+      if (old) {
+        out.push(
+          finding(
+            nodeId,
+            "policy.claim",
+            `"${nodeId}" states the ${c.name} as "${old}", which is out of date. The site says "${c.current}".`,
+          ),
+        );
+        break;
+      }
+    }
   return out;
 }
 
