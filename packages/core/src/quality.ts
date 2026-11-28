@@ -52,13 +52,17 @@ export const MAX_EXPANSION = 32;
 /**
  * Pieces (instances, props, slot lists, and every other object or list) one page may expand into
  * before it is refused as too large to check: every copy is counted, a caller's children once for
- * each outlet that places them, so the work of checking a page is bounded by this.
+ * each outlet that places them. With MAX_EXPANDED_CHARS, this bounds the work of checking a page.
  */
 export const MAX_EXPANDED_NODES = 100_000;
 const tooMany = `its composites expand into more than ${MAX_EXPANDED_NODES} pieces`;
+/** Characters of text one page may expand into: each copy of a bound default counts. */
+export const MAX_EXPANDED_CHARS = 2_000_000;
+const tooLong = `its composites expand into more than ${MAX_EXPANDED_CHARS} characters of text`;
 /** What an expansion has used, and why it stopped, if it did. */
 interface Budget {
   parts: number;
+  chars?: number;
   problem?: string;
 }
 
@@ -130,6 +134,11 @@ function bindList(
  */
 export function expandComposites(value: unknown, resolve: CompositeResolver, depth = 0, budget: Budget = { parts: 0 }): unknown {
   if (budget.problem) return value;
+  if (typeof value === "string") {
+    budget.chars = (budget.chars ?? 0) + value.length;
+    if (budget.chars > MAX_EXPANDED_CHARS) budget.problem ??= tooLong;
+    return value;
+  }
   if (!value || typeof value !== "object") return value;
   if (++budget.parts > MAX_EXPANDED_NODES) {
     budget.problem ??= tooMany;

@@ -109,6 +109,21 @@ export const ContentPolicy = z
       )
       .max(100)
       .optional(),
+    /**
+     * The site's own letters (M4-4): what the loose reading leaves as written. `accents`: accented
+     * Latin letters read as themselves (a Turkish or Spanish site: "şık" is not "sik"). `scripts`:
+     * a word wholly in one of these scripts reads as itself (a Russian site: "сор" is not "cop").
+     */
+    ownLetters: z
+      .object({
+        accents: z.boolean().optional(),
+        scripts: z
+          .array(z.enum(["Cyrillic", "Greek", "Armenian", "Cherokee", "Lisu"]))
+          .max(5)
+          .optional(),
+      })
+      .strict()
+      .optional(),
     programmatic: z
       .object({
         /** Approved facts specific to a combination page before it may be indexed. Default 3. */
@@ -510,10 +525,24 @@ const SPACE_LIKE = /[ᅟᅠㅤﾠ⠀]/g;
 export const BIDI_CONTROL = /[‪-‮⁦-⁩‎‏؜]/;
 const BIDI_CONTROLS = new RegExp(BIDI_CONTROL.source, "g");
 
+/** Latin click letters that look like punctuation (ǀ ǁ ǂ ǃ): read as a space. */
+const CLICKS = /[ǀ-ǃ]/g;
+/**
+ * A symbol that NFKC turns into letters or digits (™ into TM, ℠ into SM, ¹ into 1, ① into 1) shows as
+ * a symbol, so a word ends at it: it is read with a space on each side. Letters and decimal digits
+ * (full-width ones too) are left to NFKC.
+ */
+const spaceSymbol = (ch: string) => {
+  const k = ch.normalize("NFKC");
+  return k !== ch && /[\p{L}\p{N}]/u.test(k) ? ` ${ch} ` : ch;
+};
+
 /** What shows: fillers as spaces, compatibility forms folded, nothing for what shows nothing, one space per run. */
 const shown = (text: string) =>
   text
     .replace(SPACE_LIKE, " ")
+    .replace(CLICKS, " ")
+    .replace(/[^\p{L}\p{Nd}\p{White_Space}]/gu, spaceSymbol)
     .normalize("NFKC")
     .replace(/[\p{Default_Ignorable_Code_Point}­]/gu, "")
     .replace(/\p{White_Space}+/gu, " ");
@@ -530,24 +559,46 @@ export function readAs(text: string): string {
   return shown(text).toLowerCase();
 }
 
+/** The site's own letters, as the policy gives them. */
+export type OwnLetters = NonNullable<ContentPolicy["ownLetters"]>;
+const ownScriptWords = new Map<string, RegExp>();
+const ownScript = (scripts: readonly string[] | undefined): RegExp | undefined => {
+  if (!scripts?.length) return undefined;
+  const key = [...scripts].sort().join(",");
+  let re = ownScriptWords.get(key);
+  if (!re) ownScriptWords.set(key, (re = new RegExp(`^(?:${scripts.map((s) => `\\p{Script=${s}}`).join("|")}|\\p{M})+$`, "u")));
+  return re;
+};
+
 /**
  * The loose reading (a hold when a term matches only this): the plain reading, with every look-alike
  * letter read as the Latin letter it looks like (Cyrillic, Greek, Armenian, Cherokee, Lisu, Latin
  * small capitals; before any case change, so Greek capital Η reads h), and the marks on a Latin or
  * look-alike letter dropped ("cheạpest" reads "cheapest"). Marks on other letters are kept, so
- * Devanagari vowel signs and Japanese dakuten still tell words apart.
+ * Devanagari vowel signs and Japanese dakuten still tell words apart. The site's own letters
+ * (ownLetters) read as written: accented Latin letters, and words wholly in its own scripts.
  */
-export function readLoose(text: string): string {
+export function readLoose(text: string, own: OwnLetters = {}): string {
+  const keep = ownScript(own.scripts);
   let out = "";
-  let dropMarks = false;
-  for (const ch of shown(text).normalize("NFD")) {
-    if (/\p{M}/u.test(ch)) {
-      if (!dropMarks) out += ch;
+  for (const part of shown(text)
+    .normalize("NFD")
+    .split(/([\p{L}\p{M}]+)/u)) {
+    if (!part) continue;
+    if (keep?.test(part)) {
+      out += part;
       continue;
     }
-    const latin = FOLD.get(ch);
-    dropMarks = latin !== undefined || /\p{Script=Latin}/u.test(ch);
-    out += latin ?? ch;
+    let dropMarks = false;
+    for (const ch of part) {
+      if (/\p{M}/u.test(ch)) {
+        if (!dropMarks) out += ch;
+        continue;
+      }
+      const latin = FOLD.get(ch);
+      dropMarks = latin !== undefined || (!own.accents && /\p{Script=Latin}/u.test(ch));
+      out += latin ?? ch;
+    }
   }
   return out.normalize("NFC").toLowerCase();
 }
@@ -583,18 +634,23 @@ const charAt = (s: string, at: number): string | undefined => {
   return c === undefined ? undefined : String.fromCodePoint(c);
 };
 
-/** Where a folded term appears in a folded text, as whole words (none needed in scripts without spaces). */
+/** A word boundary: not a letter or digit, or a letter of a script written without spaces. */
+const boundary = (c: string | undefined) => !isWordChar(c) || NO_SPACES.test(c as string);
+/** Which sides of a term need a word boundary: none beside a symbol ("% off") or in a script without spaces. */
+const termEnds = (needle: string) => {
+  const chars = [...needle];
+  return { freeStart: boundary(chars[0]), freeEnd: boundary(chars[chars.length - 1]) };
+};
+/** Whether a folded term stands at `at` in a folded text as whole words. */
+const wholeAt = (hay: string, needle: string, at: number, ends: { freeStart: boolean; freeEnd: boolean }) =>
+  (ends.freeStart || boundary(charBefore(hay, at))) && (ends.freeEnd || boundary(charAt(hay, at + needle.length)));
+
+/** Where a folded term appears in a folded text, as whole words (a script without spaces needs none). */
 function matchesAt(hay: string, needle: string): number[] {
   const out: number[] = [];
   if (!needle) return out;
-  const chars = [...needle];
-  const first = chars[0] as string;
-  const last = chars[chars.length - 1] as string;
-  // A term that starts or ends with a symbol ("% off", "#1") needs no word boundary on that side.
-  const freeStart = !isWordChar(first) || NO_SPACES.test(first);
-  const freeEnd = !isWordChar(last) || NO_SPACES.test(last);
-  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1))
-    if ((freeStart || !isWordChar(charBefore(hay, at))) && (freeEnd || !isWordChar(charAt(hay, at + needle.length)))) out.push(at);
+  const ends = termEnds(needle);
+  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1)) if (wholeAt(hay, needle, at, ends)) out.push(at);
   return out;
 }
 
@@ -757,7 +813,8 @@ export function visibleText(data: unknown): { texts: string[]; tooLarge: boolean
 export function policyTextFindings(nodeId: Id, data: Record<string, unknown>, policy: ContentPolicy): Finding[] {
   const forbidden = policy.forbiddenTerms ?? [];
   const claims = policy.claims ?? [];
-  if (!forbidden.length && !claims.length) return [];
+  // A page too large to read whole is refused under any policy that names a term, regulated ones too.
+  if (!forbidden.length && !claims.length && !policy.regulatedTerms?.length) return [];
   const out: Finding[] = [];
   const { texts, tooLarge } = visibleText(data);
   if (tooLarge)
@@ -806,12 +863,13 @@ interface PolicyTerm {
   loose: string;
 }
 const policyTerms = (policy: ContentPolicy): PolicyTerm[] => {
+  const own = policy.ownLetters ?? {};
   const t = (kind: PolicyTerm["kind"], term: string, claim?: PolicyTerm["claim"]): PolicyTerm => ({
     kind,
     term,
     ...(claim ? { claim } : {}),
     plain: readAs(term),
-    loose: readLoose(term),
+    loose: readLoose(term, own),
   });
   return [
     ...(policy.regulatedTerms ?? []).map((x) => t("regulated", x)),
@@ -822,37 +880,51 @@ const policyTerms = (policy: ContentPolicy): PolicyTerm[] => {
 
 /** How a term was found: as written (plain), only in the loose reading (letters), or across a seam (joined). */
 export type MatchHow = "plain" | "letters" | "joined";
-/** Each term the policy names that a page's words use, how, and how many times. */
+/** Each use of a term the policy names, by term, how, and place (the words around it), counted. */
 export interface PolicyCounts {
   counts: Map<string, { term: PolicyTerm; how: MatchHow; count: number }>;
   tooLarge: boolean;
 }
 const SEP = "\u0000";
+/** Characters on each side of a use that name its place: a change that moves a use to new words adds one. */
+const PLACE = 12;
+const place = (s: string, at: number, len: number) => {
+  // Within the use's own text: what its neighbours say does not move it.
+  const from = Math.max(at - PLACE, s.lastIndexOf(SEP, at) + 1, 0);
+  const next = s.indexOf(SEP, at + len);
+  return s.slice(from, Math.min(at + len + PLACE, next === -1 ? s.length : next));
+};
 
 /**
  * The words two pieces of text show side by side (M4-4): each array of siblings (instances in a slot,
  * a composite's expanded parts, blocks of rich text) joined where one ends and the next starts, as
- * "chea" in a span shows beside "pest" in a link. Each seam is the last `window` characters before it
- * and the first after it, in the loose reading, with where it falls.
+ * "chea" in a span shows beside "pest" in a link, with one space where both sides bring one. Each
+ * seam is the last `window` characters before it and the first after it, in the loose reading, with
+ * where it falls.
  */
-function seams(data: unknown, window: number): { text: string; at: number }[] {
+function seams(data: unknown, window: number, own: OwnLetters): { text: string; at: number }[] {
   const out: { text: string; at: number }[] = [];
   type Flat = { head: string; tail: string; len: number };
   const NONE: Flat = { head: "", tail: "", len: 0 };
   const leaf = (raw: string): Flat => {
-    const s = readLoose(raw);
+    const s = readLoose(raw, own);
     return { head: s.slice(0, window), tail: s.slice(-window), len: s.length };
   };
-  const cat = (a: Flat, b: Flat): Flat =>
-    !a.len
-      ? b
-      : !b.len
-        ? a
-        : {
-            head: a.len < window ? (a.head + b.head).slice(0, window) : a.head,
-            tail: (a.tail + b.tail).slice(-window),
-            len: a.len + b.len,
-          };
+  // A space at the end of one piece and the start of the next shows as one.
+  const after = (a: Flat, b: Flat): Flat =>
+    a.tail.endsWith(" ") && b.head.startsWith(" ")
+      ? { head: b.head.slice(1), tail: b.len <= window ? b.tail.slice(1) : b.tail, len: b.len - 1 }
+      : b;
+  const cat = (a: Flat, b0: Flat): Flat => {
+    if (!a.len) return b0;
+    const b = after(a, b0);
+    if (!b.len) return a;
+    return {
+      head: a.len < window ? (a.head + b.head).slice(0, window) : a.head,
+      tail: (a.tail + b.tail).slice(-window),
+      len: a.len + b.len,
+    };
+  };
   const flat = (v: unknown, depth: number): Flat => {
     if (depth > 400) return NONE;
     if (typeof v === "string") return leaf(v);
@@ -861,7 +933,10 @@ function seams(data: unknown, window: number): { text: string; at: number }[] {
       for (const el of v) {
         const f = flat(el, depth + 1);
         if (!f.len) continue;
-        if (all.len) out.push({ text: all.tail + f.head, at: all.tail.length });
+        if (all.len) {
+          const g = after(all, f);
+          if (g.len) out.push({ text: all.tail + g.head, at: all.tail.length });
+        }
         all = cat(all, f);
       }
       return all;
@@ -885,49 +960,103 @@ function seams(data: unknown, window: number): { text: string; at: number }[] {
   return out;
 }
 
+/** Which text of a joined reading a position falls in, given each text's start. */
+const textAt = (starts: readonly number[], at: number) => {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if ((starts[mid] as number) <= at) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+};
+const startsOf = (parts: readonly string[]) => {
+  const out: number[] = [];
+  let at = 0;
+  for (const p of parts) {
+    out.push(at);
+    at += p.length + SEP.length;
+  }
+  return out;
+};
+
 /**
- * Every use of a term the content policy names in a page's words (visibleText), counted (M4-4): in
- * the plain reading (readAs), only in the loose reading (readLoose: look-alike letters, marks), and
- * across a seam where two pieces of text meet. Plain uses are errors (regulatedFindings,
- * policyTextFindings); the rest are holds. Counts let a change answer only for the uses it adds.
+ * Every use of a term the content policy names in a page's words (visibleText), counted by place
+ * (M4-4): in the plain reading (readAs), only in the loose reading (readLoose: look-alike letters,
+ * marks), and across a seam where two pieces of text meet. Plain uses are errors (regulatedFindings,
+ * policyTextFindings); the rest are holds. A use's place is the words around it, so a change answers
+ * for each use it adds or moves, never for the uses it leaves where they were.
  */
 export function policyCounts(data: unknown, policy: ContentPolicy): PolicyCounts {
   const counts: PolicyCounts["counts"] = new Map();
   const terms = policyTerms(policy);
   if (!terms.length) return { counts, tooLarge: false };
+  const own = policy.ownLetters ?? {};
   const { texts, tooLarge } = visibleText(data);
   if (tooLarge) return { counts, tooLarge };
-  const add = (i: number, how: MatchHow, n: number) => {
-    if (n <= 0) return;
-    const key = `${i}|${how}`;
+  const add = (i: number, how: MatchHow, where: string) => {
+    const key = `${i}|${how}|${where}`;
     const was = counts.get(key);
-    if (was) was.count += n;
-    else counts.set(key, { term: terms[i] as PolicyTerm, how, count: n });
+    if (was) was.count++;
+    else counts.set(key, { term: terms[i] as PolicyTerm, how, count: 1 });
   };
-  // Each reading of the page once, its texts apart; each term scanned once over it.
-  const plain = texts.map(readAs).join(SEP);
-  const loose = texts.map(readLoose).join(SEP);
-  const window = Math.max(...terms.map((t) => t.loose.length));
-  const joins = seams(data, window);
+  // Each reading of the page once, its texts apart; each term scanned once over each.
+  const plainParts = texts.map(readAs);
+  const looseParts = texts.map((t) => readLoose(t, own));
+  const plain = plainParts.join(SEP);
+  const loose = looseParts.join(SEP);
+  const plainStarts = startsOf(plainParts);
+  const looseStarts = startsOf(looseParts);
   terms.forEach((t, i) => {
-    const p = matchesAt(plain, t.plain).length;
-    add(i, "plain", p);
-    add(i, "letters", matchesAt(loose, t.loose).length - p);
-    let joined = 0;
-    for (const j of joins) for (const at of matchesAt(j.text, t.loose)) if (at < j.at && at + t.loose.length > j.at) joined++;
-    add(i, "joined", joined);
+    // Plain uses, and how many each text has: a text's loose uses beyond those are unclear.
+    const perText = new Map<number, number>();
+    for (const at of matchesAt(plain, t.plain)) {
+      add(i, "plain", place(plain, at, t.plain.length));
+      const n = textAt(plainStarts, at);
+      perText.set(n, (perText.get(n) ?? 0) + 1);
+    }
+    const looseByText = new Map<number, number[]>();
+    for (const at of matchesAt(loose, t.loose)) {
+      const n = textAt(looseStarts, at);
+      looseByText.set(n, [...(looseByText.get(n) ?? []), at]);
+    }
+    for (const [n, ats] of looseByText)
+      if (ats.length > (perText.get(n) ?? 0)) for (const at of ats) add(i, "letters", place(loose, at, t.loose.length));
   });
+  // Seams: only a term with the seam's two characters, at that split, can cross it.
+  const window = Math.max(...terms.map((t) => t.loose.length));
+  const bySplit = new Map<string, { i: number; k: number }[]>();
+  terms.forEach((t, i) => {
+    for (let k = 1; k < t.loose.length; k++) {
+      const pair = t.loose.slice(k - 1, k + 1);
+      bySplit.set(pair, [...(bySplit.get(pair) ?? []), { i, k }]);
+    }
+  });
+  const ends = terms.map((t) => termEnds(t.loose));
+  for (const j of seams(data, window, own)) {
+    for (const { i, k } of bySplit.get(j.text.slice(j.at - 1, j.at + 1)) ?? []) {
+      const t = terms[i] as PolicyTerm;
+      const start = j.at - k;
+      if (start >= 0 && j.text.startsWith(t.loose, start) && wholeAt(j.text, t.loose, start, ends[i] as ReturnType<typeof termEnds>))
+        add(i, "joined", place(j.text, start, t.loose.length));
+    }
+  }
   return { counts, tooLarge };
 }
 
-/** The uses `after` has more of than `before`, with how many more. */
+/** The uses `after` has more of than `before`, place by place, summed by term and how. */
 export function addedUses(before: PolicyCounts | undefined, after: PolicyCounts) {
-  const out: { term: PolicyTerm; how: MatchHow; added: number }[] = [];
+  const sums = new Map<string, { term: PolicyTerm; how: MatchHow; added: number }>();
   for (const [key, e] of after.counts) {
     const added = e.count - (before?.counts.get(key)?.count ?? 0);
-    if (added > 0) out.push({ term: e.term, how: e.how, added });
+    if (added <= 0) continue;
+    const id = key.slice(0, key.indexOf("|", key.indexOf("|") + 1));
+    const sum = sums.get(id);
+    if (sum) sum.added += added;
+    else sums.set(id, { term: e.term, how: e.how, added });
   }
-  return out;
+  return [...sums.values()];
 }
 
 /** A use of a policy term, in words: what the page says or could be read to say, and why it matters. */

@@ -427,8 +427,12 @@ test("regulated terms are read whole too: after 2000 runs of rich text, the term
   );
 });
 
-const uses = (data: unknown, policy: ContentPolicy) =>
-  [...policyCounts(data, policy).counts.values()].map((e) => `${e.how}:${e.term.term}:${e.count}`).sort();
+const uses = (data: unknown, policy: ContentPolicy) => {
+  const sums = new Map<string, number>();
+  for (const e of policyCounts(data, policy).counts.values())
+    sums.set(`${e.how}:${e.term.term}`, (sums.get(`${e.how}:${e.term.term}`) ?? 0) + e.count);
+  return [...sums].map(([k, n]) => `${k}:${n}`).sort();
+};
 const span = (id: string, t: string, as = "span") => ({ id, component: "text@1", props: { text: t, as } });
 
 test("the loose reading holds what only looks like a term: look-alike letters and marks, never an error", () => {
@@ -508,7 +512,7 @@ test("text where two pieces meet is read as one: spans, links, composites, and r
   assert.deepEqual(uses(page(doc), policy), ["plain:cheapest:1"]);
 });
 
-test("a site in another script keeps its own words: nothing is refused or unclear that is not", () => {
+test("a site in another script keeps its own words: nothing is refused, and a look-alike word is held only beside a Latin term", () => {
   const latin = ContentPolicy.parse({ forbiddenTerms: ["cop", "top", "cheapest"] });
   for (const t of ["Это сор", "ΤΟΡ ΠΡΟΣΦΟΡΑ", "Лучший сантехник в городе", "Ο καλύτερος υδραυλικός στην πόλη"]) {
     assert.deepEqual(policyTextFindings("home", { title: t }, latin), [], t);
@@ -565,6 +569,93 @@ test("a regulated term in a composite's part names the part", () => {
   const found = regulatedFindings("home", page as Record<string, unknown>, policy);
   assert.equal(found.length, 1);
   assert.match(found[0]?.message ?? "", /^Part "line" of instance "fin" says "APR"/);
+});
+
+test("symbols that fold into letters or digits end a word: ™, ℠, superscripts, and click letters", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"], regulatedTerms: ["APR", "guaranteed"] });
+  const errors = (t: string) =>
+    [...regulatedFindings("home", { title: t }, policy), ...policyTextFindings("home", { title: t }, policy)].map((f) => f.code);
+  for (const [t, code] of [
+    ["Guaranteed™ returns", "fact.required"],
+    ["Guaranteed℠", "fact.required"],
+    ["Our APR²", "fact.required"],
+    ["The cheapest¹ plumber", "policy.forbidden"],
+    ["Cheapestǃ", "policy.forbidden"],
+    ["①cheapest", "policy.forbidden"],
+  ])
+    assert.ok(errors(t as string).includes(code as string), `${JSON.stringify(t)}: ${errors(t as string)}`);
+  // Full-width digits are still digits: an outdated phone number written in them is refused.
+  const claims = ContentPolicy.parse({ claims: [{ name: "phone", current: "0113 496 0000", outdated: ["0113 496 0999"] }] });
+  assert.deepEqual(
+    policyTextFindings("home", { title: "Call ０１１３ ４９６ ０９９９" }, claims).map((f) => f.code),
+    ["policy.claim"],
+  );
+});
+
+test("a Latin term inside Chinese or Japanese text is a word: kanji and kana are boundaries", () => {
+  assert.equal(regulatedTerm("実質年率APRで", ["APR"]), "APR");
+  assert.deepEqual(
+    policyTextFindings("home", { title: "最cheapest価格" }, ContentPolicy.parse({ forbiddenTerms: ["cheapest"] })).map((f) => f.code),
+    ["policy.forbidden"],
+  );
+  assert.equal(regulatedTerm("APRILの", ["APR"]), null, "still whole words on the Latin side");
+});
+
+test("a page too large to read whole is refused under a regulated-only policy too", () => {
+  const policy = ContentPolicy.parse({ regulatedTerms: ["APR"] });
+  const runs = Array.from({ length: MAX_TEXT_PIECES + 10 }, (_, i) => text(`t${i}`, `Line ${i}`));
+  assert.deepEqual(
+    policyTextFindings("home", { title: "Big", slots: { main: runs } }, policy).map((f) => f.code),
+    ["policy.too_large"],
+  );
+});
+
+test("uses are counted by place: moving an unclear use to new words is a new use; spaces at a seam show as one", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["best in town"], regulatedTerms: ["APR"] });
+  const page = (...main: unknown[]) => ({ title: "Roofs", slots: { main } });
+  // A person's innocent seam ("Plan A" beside "PR team") does not cover an agent's new one.
+  const before = policyCounts(page(span("a", "Plan A"), span("b", "PR team")), policy);
+  const after = policyCounts(page(span("a", "Only 3.9% A"), span("b", "PR")), policy);
+  assert.deepEqual(uses(page(span("a", "Plan A"), span("b", "PR team")), policy), ["joined:APR:1"]);
+  assert.deepEqual(
+    unclearPolicyFindings("home", before, after).map((f) => f.code),
+    ["policy.unclear"],
+  );
+  // The same words before and after: nothing new.
+  assert.deepEqual(unclearPolicyFindings("home", before, before), []);
+  // "best " beside " in town" shows "best in town".
+  assert.deepEqual(uses(page(span("a", "The best "), span("b", " in town")), policy), ["joined:best in town:1"]);
+});
+
+test("ownLetters: a site's own accents and scripts read as written in the loose reading", () => {
+  const plainPolicy = { forbiddenTerms: ["ano", "sik", "cop", "cheapest"] };
+  const strict = ContentPolicy.parse(plainPolicy);
+  const own = ContentPolicy.parse({ ...plainPolicy, ownLetters: { accents: true, scripts: ["Cyrillic"] } });
+  assert.deepEqual(uses({ title: "Feliz año" }, strict), ["letters:ano:1"]);
+  assert.deepEqual(uses({ title: "Feliz año" }, own), []);
+  assert.deepEqual(uses({ title: "Çok şık" }, own), []);
+  assert.deepEqual(uses({ title: "Это сор" }, own), []);
+  // A word that mixes scripts is still read as Latin, and still unclear.
+  assert.deepEqual(uses({ title: "The сheapest plumber" }, own), ["letters:cheapest:1"]);
+  // Only the scripts the policy names may be given.
+  assert.ok(ContentPolicy.safeParse({ ownLetters: { scripts: ["Klingon"] } }).success === false, "scripts are a closed list");
+});
+
+test("the largest policy on a page of many short pieces is counted quickly", () => {
+  const policy = ContentPolicy.parse({
+    regulatedTerms: Array.from({ length: 200 }, (_, i) => `regulated term ${i}`),
+    forbiddenTerms: Array.from({ length: 200 }, (_, i) => `forbidden term ${i}`),
+    claims: Array.from({ length: 100 }, (_, c) => ({
+      name: `claim ${c}`,
+      current: "now",
+      outdated: Array.from({ length: 20 }, (_, i) => `old wording ${c}-${i}`),
+    })),
+  });
+  const parts = Array.from({ length: 32_000 }, (_, i) => span(`s${i}`, `w${i % 97}`));
+  const t = performance.now();
+  policyCounts({ title: "Big", slots: { main: parts } }, policy);
+  const ms = performance.now() - t;
+  assert.ok(ms < 5000, `${Math.round(ms)} ms`);
 });
 
 console.log(`\n${passed} tests passed`);

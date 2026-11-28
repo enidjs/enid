@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   expandComposites,
   expandPage,
+  MAX_EXPANDED_CHARS,
   MAX_EXPANDED_NODES,
   MAX_EXPANSION,
   pageQualityFindings,
@@ -193,6 +194,16 @@ test("expansion stops, and says so, past its limits: nesting deeper than MAX_EXP
   const copied = expandPage({ slots: { main: [inst("c", "site.copies@1", {}, { items: kids })] } }, outlets);
   assert.match(copied.problem ?? "", /more than/);
   assert.ok(performance.now() - t < 1000, "refused quickly");
+  // Text counts too: 2000 parts that each show a 20 KB default are 40 million characters.
+  const heavy = (ref: string) =>
+    ref === "site.heavy@1"
+      ? {
+          tree: Array.from({ length: 2000 }, (_, i) => inst(`h${i}`, "text@1", { text: { $prop: "t" } })),
+          defaults: { t: "x".repeat(20_000) },
+        }
+      : undefined;
+  const long = expandPage({ slots: { main: [inst("h", "site.heavy@1", {})] } }, heavy);
+  assert.match(long.problem ?? "", new RegExp(`more than ${MAX_EXPANDED_CHARS} characters`));
   // Within the limits, no problem.
   const few = expandPage({ slots: { main: [inst("w", "site.wide@1", {})] } }, wide);
   assert.equal(few.problem, undefined);

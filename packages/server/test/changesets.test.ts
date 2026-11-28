@@ -1672,4 +1672,15 @@ await test("text that only reads as a refused term holds an agent: split across 
   assert.deepEqual([unrelated.status, unrelated.findings], ["approved", []]);
 });
 
+await test("ownLetters: a site's own words are not held for looking like a Latin term", async () => {
+  const w = await world();
+  await publishAll(w, [forbid("cop")]);
+  const russian = "Это сор";
+  const held = await propose(w, w.agentL3, [setProp("cta", "label", russian)]);
+  assert.deepEqual([held.status, held.findings.map((f) => f.code)], ["awaiting_approval", ["policy.unclear"]]);
+  await publishAll(w, [{ op: "setField", nodeId: "policy:content", path: ["ownLetters"], value: { scripts: ["Cyrillic"] } }]);
+  const own = await propose(w, w.agentL3, [setProp("cta", "label", russian)]);
+  assert.deepEqual([own.status, own.findings], ["approved", []]);
+});
+
 console.log(`\n${passed} tests passed`);
