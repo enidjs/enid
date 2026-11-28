@@ -36,19 +36,6 @@ import { COMPOSITE_ROOT, isBinding, MAX_COMPOSITE_DEPTH } from "./composites";
 
 /** The slot quality.ts expands a composite into (its EXPANDED_SLOT): read like any other. */
 const EXPANDED_SLOT = "$expanded";
-/** text@1 set `as` one of these is inline: siblings run together, as "chea" + "pest" in one link. */
-const INLINE_AS: ReadonlySet<string> = new Set(["span", "strong", "em", "small", "code"]);
-const inlineText = (v: unknown): string | null => {
-  const o = v as { component?: unknown; props?: { as?: unknown; text?: unknown } } | null;
-  return o &&
-    typeof o.component === "string" &&
-    /^text@/.test(o.component) &&
-    typeof o.props?.text === "string" &&
-    typeof o.props.as === "string" &&
-    INLINE_AS.has(o.props.as)
-    ? o.props.text
-    : null;
-};
 import { TREE_FIELD } from "./graph";
 import type { Finding, Id, NodeType } from "./contracts";
 
@@ -463,114 +450,188 @@ const LOOKALIKES: Readonly<Record<string, string>> = {
   ʏ: "y",
   ᴢ: "z",
 };
-/** Characters that show as a space: Hangul fillers. */
-const SPACE_LIKE = /[ᅟᅠㅤﾠ]/g;
+/** Cherokee and Lisu capitals that look like Latin ones (their other case is added below). */
+const MORE_LOOKALIKES: Readonly<Record<string, string>> = {
+  Ꭺ: "a",
+  Ᏼ: "b",
+  Ꮯ: "c",
+  Ꭰ: "d",
+  Ꭼ: "e",
+  Ꮐ: "g",
+  Ꮋ: "h",
+  Ꭻ: "j",
+  Ꮶ: "k",
+  Ꮮ: "l",
+  Ꮇ: "m",
+  Ꮲ: "p",
+  Ꭱ: "r",
+  Ꮪ: "s",
+  Ꭲ: "t",
+  Ꮩ: "v",
+  Ꮃ: "w",
+  Ꮓ: "z",
+  ꓮ: "a",
+  ꓐ: "b",
+  ꓚ: "c",
+  ꓓ: "d",
+  ꓰ: "e",
+  ꓝ: "f",
+  ꓖ: "g",
+  ꓧ: "h",
+  ꓲ: "i",
+  ꓙ: "j",
+  ꓗ: "k",
+  ꓡ: "l",
+  ꓟ: "m",
+  ꓠ: "n",
+  ꓳ: "o",
+  ꓑ: "p",
+  ꓣ: "r",
+  ꓢ: "s",
+  ꓔ: "t",
+  ꓴ: "u",
+  ꓦ: "v",
+  ꓪ: "w",
+  ꓫ: "x",
+  ꓬ: "y",
+  ꓜ: "z",
+};
+/** Every look-alike letter, in both cases, and the Latin letter it reads as in the loose reading. */
+const FOLD: ReadonlyMap<string, string> = (() => {
+  const m = new Map<string, string>(Object.entries({ ...LOOKALIKES, ...MORE_LOOKALIKES }));
+  for (const [ch, latin] of [...m])
+    for (const v of [ch.toLowerCase(), ch.toUpperCase()])
+      if (v !== ch && [...v].length === 1 && !m.has(v) && !/\p{Script=Latin}/u.test(v)) m.set(v, latin);
+  return m;
+})();
+/** Characters that show as a space: Hangul fillers and the Braille blank. */
+const SPACE_LIKE = /[ᅟᅠㅤﾠ⠀]/g;
 /** Bidi controls: they reorder what a reader sees. */
 export const BIDI_CONTROL = /[‪-‮⁦-⁩‎‏؜]/;
+const BIDI_CONTROLS = new RegExp(BIDI_CONTROL.source, "g");
 
-const isLatinLetter = (ch: string) => /\p{Script=Latin}/u.test(ch);
-const isPlainLatin = (ch: string) => isLatinLetter(ch) && LOOKALIKES[ch] === undefined;
-
-/**
- * Text as a reader sees it, for matching:
- * - characters that show as a space are spaces, and every run of white space is one space (a page
- *   shows "best  in\ntown" as "best in town");
- * - compatibility forms are folded (NFKC), and combining marks are dropped ("cheạpest");
- * - characters that show nothing are removed (soft hyphens, zero-width spaces and joiners, bidi
- *   controls, and the rest of Default_Ignorable_Code_Point);
- * - in a word with any Latin letter, look-alike letters read as Latin, before any case change (so
- *   Greek capital Η reads h). A word wholly in another script is left as it is, so a Cyrillic or
- *   Greek site's own words are not misread; unclearText() holds an agent's change that hides a
- *   Latin word that way.
- * - lowercase.
- */
-export function readAs(text: string): string {
-  const shown = text
+/** What shows: fillers as spaces, compatibility forms folded, nothing for what shows nothing, one space per run. */
+const shown = (text: string) =>
+  text
     .replace(SPACE_LIKE, " ")
     .normalize("NFKC")
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
     .replace(/[\p{Default_Ignorable_Code_Point}­]/gu, "")
     .replace(/\p{White_Space}+/gu, " ");
-  return shown
-    .split(/(\s)/)
-    .map((word) => {
-      const chars = [...word];
-      const mixed = chars.some(isLatinLetter) && chars.some((ch) => LOOKALIKES[ch] !== undefined);
-      return (mixed ? chars.map((ch) => LOOKALIKES[ch] ?? ch).join("") : word).toLowerCase();
-    })
-    .join("");
+
+/**
+ * The plain reading, for matching (an error when a term matches it): text as it shows, lowercase.
+ * Characters that show as a space are spaces and every run of white space is one space ("best  in\n
+ * town" reads "best in town"); compatibility forms are folded (NFKC: "ＣＨＥＡＰ" reads "cheap");
+ * characters that show nothing are removed (soft hyphens, zero-width spaces and joiners, bidi
+ * controls, the rest of Default_Ignorable_Code_Point). Letters and their marks are kept as they are,
+ * so a site's own words, in any script, read as themselves.
+ */
+export function readAs(text: string): string {
+  return shown(text).toLowerCase();
 }
 
 /**
- * Why text can be read more than one way, or null (M4-4): a bidi control (it reorders what is
- * shown), a word that mixes look-alike letters with plain Latin ones, or a word wholly of look-alike
- * letters among mostly plain Latin words. An agent's change that adds such text waits for a person.
+ * The loose reading (a hold when a term matches only this): the plain reading, with every look-alike
+ * letter read as the Latin letter it looks like (Cyrillic, Greek, Armenian, Cherokee, Lisu, Latin
+ * small capitals; before any case change, so Greek capital Η reads h), and the marks on a Latin or
+ * look-alike letter dropped ("cheạpest" reads "cheapest"). Marks on other letters are kept, so
+ * Devanagari vowel signs and Japanese dakuten still tell words apart.
  */
-export function unclearText(text: string): string | null {
-  if (BIDI_CONTROL.test(text)) return "a control character that reorders what is shown";
-  const words = text
-    .normalize("NFKC")
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
-    .split(/[^\p{L}]+/u)
-    .filter(Boolean);
-  const plainWords = words.filter((w) => [...w].every(isPlainLatin)).length;
-  for (const w of words) {
-    const chars = [...w];
-    const look = chars.filter((ch) => LOOKALIKES[ch] !== undefined).length;
-    if (!look) continue;
-    if (chars.some(isPlainLatin)) return `look-alike letters mixed into "${w}"`;
-    if (look === chars.length && plainWords > words.length / 2) return `look-alike letters in "${w}"`;
+export function readLoose(text: string): string {
+  let out = "";
+  let dropMarks = false;
+  for (const ch of shown(text).normalize("NFD")) {
+    if (/\p{M}/u.test(ch)) {
+      if (!dropMarks) out += ch;
+      continue;
+    }
+    const latin = FOLD.get(ch);
+    dropMarks = latin !== undefined || /\p{Script=Latin}/u.test(ch);
+    out += latin ?? ch;
   }
-  return null;
+  return out.normalize("NFC").toLowerCase();
 }
 
-/** Whether a folded term appears in a folded text, as whole words. */
-const termMatch = (hay: string, needle: string): boolean => {
-  if (!needle) return false;
-  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1)) {
-    // A term that starts or ends with a symbol ("% off", "#1") needs no word boundary on that side.
-    const startOk = !isWordChar(needle[0]) || !isWordChar(hay[at - 1]);
-    const endOk = !isWordChar(needle[needle.length - 1]) || !isWordChar(hay[at + needle.length]);
-    if (startOk && endOk) return true;
-  }
-  return false;
+/** Letters a Latin word may sit beside in one word: Han, kana, Hangul, Bopomofo, and the micro and ohm signs of units. */
+const OTHER_LETTER =
+  /(?![\p{Script=Latin}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\u00B5\u03BC\u2126\u03A9])\p{L}/u;
+
+/**
+ * Why text can be read more than one way, once per place (M4-4): each bidi control (it reorders what
+ * is shown), and each word that mixes Latin letters with letters of another script ("сheap" with a
+ * Cyrillic с, "Ꮯheap" with a Cherokee one), as Unicode's restriction levels treat them (UTS #39).
+ * Words wholly in one script are never unclear: Turkish ı, IPA, a Greek α beside English, and a
+ * Russian name are plain text. An agent's change that adds such text waits for a person.
+ */
+export function unclearReasons(text: string): string[] {
+  const out: string[] = [];
+  for (let i = (text.match(BIDI_CONTROLS) ?? []).length; i > 0; i--) out.push("a control character that reorders what is shown");
+  for (const word of text.split(/[^\p{L}\p{M}]+/u))
+    if (word && /\p{Script=Latin}/u.test(word) && OTHER_LETTER.test(word)) out.push(`letters from more than one script in "${word}"`);
+  return out;
+}
+
+/** Scripts written without spaces between words: a term in them needs no word boundary. */
+const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const charBefore = (s: string, at: number): string | undefined => {
+  if (at <= 0) return undefined;
+  const c = s.charCodeAt(at - 1);
+  return c >= 0xdc00 && c <= 0xdfff && at >= 2 ? s.slice(at - 2, at) : s[at - 1];
+};
+const charAt = (s: string, at: number): string | undefined => {
+  const c = s.codePointAt(at);
+  return c === undefined ? undefined : String.fromCodePoint(c);
 };
 
-/** The first of the terms in a text already folded with readAs, terms folded too, or null. */
+/** Where a folded term appears in a folded text, as whole words (none needed in scripts without spaces). */
+function matchesAt(hay: string, needle: string): number[] {
+  const out: number[] = [];
+  if (!needle) return out;
+  const chars = [...needle];
+  const first = chars[0] as string;
+  const last = chars[chars.length - 1] as string;
+  // A term that starts or ends with a symbol ("% off", "#1") needs no word boundary on that side.
+  const freeStart = !isWordChar(first) || NO_SPACES.test(first);
+  const freeEnd = !isWordChar(last) || NO_SPACES.test(last);
+  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1))
+    if ((freeStart || !isWordChar(charBefore(hay, at))) && (freeEnd || !isWordChar(charAt(hay, at + needle.length)))) out.push(at);
+  return out;
+}
+
+/** The first of the terms in a text already read with readAs, terms read too, or null. */
 function firstTerm(hay: string, terms: readonly { term: string; folded: string }[]): string | null {
-  for (const t of terms) if (termMatch(hay, t.folded)) return t.term;
+  for (const t of terms) if (matchesAt(hay, t.folded).length) return t.term;
   return null;
 }
 const foldTerms = (terms: readonly string[]) => terms.map((term) => ({ term, folded: readAs(term) }));
 
 /**
- * The first regulated term in a text, or null. Whole words, as a reader sees them (readAs), by
- * plain comparison.
+ * The first regulated term in a text, or null. Whole words, in the plain reading (readAs), by plain
+ * comparison.
  */
 export function regulatedTerm(text: string, terms: readonly string[]): string | null {
   return firstTerm(readAs(text), foldTerms(terms));
 }
 
-/**
- * Text on a page or in a composite that states a regulated term outside a fact: in its title,
- * description, SEO fields, or any prop of any instance but fact@1.
- */
 /** A composite's part, or a page's instance, in words. */
 const partOrInstance = (inst: { id: string }): string => {
   const p = inst as { id: string; $part?: unknown; $of?: unknown };
   return typeof p.$part === "string" && typeof p.$of === "string" ? `Part "${p.$part}" of instance "${p.$of}"` : `Instance "${p.id}"`;
 };
 
+/**
+ * Text on a page or in a composite that states a regulated term outside a fact: in its title,
+ * description, SEO fields, or any prop of any instance but fact@1. The plain reading; a term found
+ * only in the loose reading, or where two pieces of text meet, is policyCounts' (a hold).
+ */
 export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, policy: ContentPolicy): Finding[] {
-  const terms = policy.regulatedTerms ?? [];
+  const terms = foldTerms(policy.regulatedTerms ?? []);
   if (!terms.length) return [];
   const out: Finding[] = [];
   const advice = "Put the statement in an approved fact and show it with fact@1.";
   for (const field of ["title", "description"] as const) {
     const v = data[field];
-    const term = typeof v === "string" ? regulatedTerm(v, terms) : null;
+    const term = typeof v === "string" ? firstTerm(readAs(v), terms) : null;
     if (term)
       out.push(
         finding(
@@ -583,7 +644,7 @@ export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, pol
   const seo = visibleText(data.seo);
   let tooLarge = seo.tooLarge;
   for (const s of seo.texts) {
-    const term = regulatedTerm(s, terms);
+    const term = firstTerm(readAs(s), terms);
     if (term) {
       out.push(
         finding(
@@ -597,10 +658,10 @@ export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, pol
   }
   walk((data.slots ?? data.tree) as Slots, (inst) => {
     if (out.length >= 20 || inst.component === FACT_COMPONENT) return;
-    const shown = visibleText(inst.props);
-    if (shown.tooLarge) tooLarge = true;
-    for (const s of shown.texts) {
-      const term = regulatedTerm(s, terms);
+    const shownText = visibleText(inst.props);
+    if (shownText.tooLarge) tooLarge = true;
+    for (const s of shownText.texts) {
+      const term = firstTerm(readAs(s), terms);
       if (term) {
         out.push(
           finding(
@@ -665,21 +726,6 @@ export function visibleText(data: unknown): { texts: string[]; tooLarge: boolean
     if (texts.length > MAX_TEXT_PIECES) return { texts, tooLarge: true };
     const v = stack.pop();
     if (Array.isArray(v)) {
-      // Inline siblings read as one text, as they show.
-      let run = "";
-      let count = 0;
-      for (const el of v) {
-        const t = inlineText(el);
-        if (t !== null) {
-          run += t;
-          count++;
-          continue;
-        }
-        if (count > 1) texts.push(run);
-        run = "";
-        count = 0;
-      }
-      if (count > 1) texts.push(run);
       for (let i = v.length - 1; i >= 0; i--) stack.push(v[i]);
       continue;
     }
@@ -749,6 +795,161 @@ export function policyTextFindings(nodeId: Id, data: Record<string, unknown>, po
     }
   }
   return out;
+}
+
+/** One term the policy names: what kind, its words, and both its readings. */
+interface PolicyTerm {
+  kind: "regulated" | "forbidden" | "claim";
+  term: string;
+  claim?: { name: string; current: string };
+  plain: string;
+  loose: string;
+}
+const policyTerms = (policy: ContentPolicy): PolicyTerm[] => {
+  const t = (kind: PolicyTerm["kind"], term: string, claim?: PolicyTerm["claim"]): PolicyTerm => ({
+    kind,
+    term,
+    ...(claim ? { claim } : {}),
+    plain: readAs(term),
+    loose: readLoose(term),
+  });
+  return [
+    ...(policy.regulatedTerms ?? []).map((x) => t("regulated", x)),
+    ...(policy.forbiddenTerms ?? []).map((x) => t("forbidden", x)),
+    ...(policy.claims ?? []).flatMap((c) => c.outdated.map((x) => t("claim", x, { name: c.name, current: c.current }))),
+  ];
+};
+
+/** How a term was found: as written (plain), only in the loose reading (letters), or across a seam (joined). */
+export type MatchHow = "plain" | "letters" | "joined";
+/** Each term the policy names that a page's words use, how, and how many times. */
+export interface PolicyCounts {
+  counts: Map<string, { term: PolicyTerm; how: MatchHow; count: number }>;
+  tooLarge: boolean;
+}
+const SEP = "\u0000";
+
+/**
+ * The words two pieces of text show side by side (M4-4): each array of siblings (instances in a slot,
+ * a composite's expanded parts, blocks of rich text) joined where one ends and the next starts, as
+ * "chea" in a span shows beside "pest" in a link. Each seam is the last `window` characters before it
+ * and the first after it, in the loose reading, with where it falls.
+ */
+function seams(data: unknown, window: number): { text: string; at: number }[] {
+  const out: { text: string; at: number }[] = [];
+  type Flat = { head: string; tail: string; len: number };
+  const NONE: Flat = { head: "", tail: "", len: 0 };
+  const leaf = (raw: string): Flat => {
+    const s = readLoose(raw);
+    return { head: s.slice(0, window), tail: s.slice(-window), len: s.length };
+  };
+  const cat = (a: Flat, b: Flat): Flat =>
+    !a.len
+      ? b
+      : !b.len
+        ? a
+        : {
+            head: a.len < window ? (a.head + b.head).slice(0, window) : a.head,
+            tail: (a.tail + b.tail).slice(-window),
+            len: a.len + b.len,
+          };
+  const flat = (v: unknown, depth: number): Flat => {
+    if (depth > 400) return NONE;
+    if (typeof v === "string") return leaf(v);
+    if (Array.isArray(v)) {
+      let all = NONE;
+      for (const el of v) {
+        const f = flat(el, depth + 1);
+        if (!f.len) continue;
+        if (all.len) out.push({ text: all.tail + f.head, at: all.tail.length });
+        all = cat(all, f);
+      }
+      return all;
+    }
+    if (!v || typeof v !== "object") return NONE;
+    const o = v as Record<string, unknown>;
+    // A rich-text block reads as one text (its runs are joined by visibleText).
+    if (Array.isArray(o.content) && o.content.some((r) => typeof (r as { text?: unknown } | null)?.text === "string"))
+      return leaf(
+        o.content.map((r) => (typeof (r as { text?: unknown } | null)?.text === "string" ? (r as { text: string }).text : " ")).join(""),
+      );
+    let all = NONE;
+    for (const [k, x] of Object.entries(o)) {
+      if (k.startsWith("$") && k !== EXPANDED_SLOT) continue;
+      if (NON_TEXT_KEYS.has(k) && typeof x === "string" && !/\s/.test(x)) continue;
+      all = cat(all, flat(x, depth + 1));
+    }
+    return all;
+  };
+  flat(data, 0);
+  return out;
+}
+
+/**
+ * Every use of a term the content policy names in a page's words (visibleText), counted (M4-4): in
+ * the plain reading (readAs), only in the loose reading (readLoose: look-alike letters, marks), and
+ * across a seam where two pieces of text meet. Plain uses are errors (regulatedFindings,
+ * policyTextFindings); the rest are holds. Counts let a change answer only for the uses it adds.
+ */
+export function policyCounts(data: unknown, policy: ContentPolicy): PolicyCounts {
+  const counts: PolicyCounts["counts"] = new Map();
+  const terms = policyTerms(policy);
+  if (!terms.length) return { counts, tooLarge: false };
+  const { texts, tooLarge } = visibleText(data);
+  if (tooLarge) return { counts, tooLarge };
+  const add = (i: number, how: MatchHow, n: number) => {
+    if (n <= 0) return;
+    const key = `${i}|${how}`;
+    const was = counts.get(key);
+    if (was) was.count += n;
+    else counts.set(key, { term: terms[i] as PolicyTerm, how, count: n });
+  };
+  // Each reading of the page once, its texts apart; each term scanned once over it.
+  const plain = texts.map(readAs).join(SEP);
+  const loose = texts.map(readLoose).join(SEP);
+  const window = Math.max(...terms.map((t) => t.loose.length));
+  const joins = seams(data, window);
+  terms.forEach((t, i) => {
+    const p = matchesAt(plain, t.plain).length;
+    add(i, "plain", p);
+    add(i, "letters", matchesAt(loose, t.loose).length - p);
+    let joined = 0;
+    for (const j of joins) for (const at of matchesAt(j.text, t.loose)) if (at < j.at && at + t.loose.length > j.at) joined++;
+    add(i, "joined", joined);
+  });
+  return { counts, tooLarge };
+}
+
+/** The uses `after` has more of than `before`, with how many more. */
+export function addedUses(before: PolicyCounts | undefined, after: PolicyCounts) {
+  const out: { term: PolicyTerm; how: MatchHow; added: number }[] = [];
+  for (const [key, e] of after.counts) {
+    const added = e.count - (before?.counts.get(key)?.count ?? 0);
+    if (added > 0) out.push({ term: e.term, how: e.how, added });
+  }
+  return out;
+}
+
+/** A use of a policy term, in words: what the page says or could be read to say, and why it matters. */
+export function describeUse(nodeId: Id, use: { term: PolicyTerm; how: MatchHow; added: number }): string {
+  const { term, how, added } = use;
+  const times = added > 1 ? ` (${added} more times)` : "";
+  const why =
+    term.kind === "regulated"
+      ? "which the content policy marks as regulated"
+      : term.kind === "forbidden"
+        ? "which the content policy forbids"
+        : `the ${term.claim?.name} as it was; the site says "${term.claim?.current}"`;
+  if (how === "plain") return `"${nodeId}" says "${term.term}"${times}, ${why}.`;
+  const reads = how === "letters" ? "with look-alike letters or marks" : "where two pieces of text meet";
+  return `"${nodeId}" could read as "${term.term}" ${reads}${times}, ${why}. Write it so it reads one way; a person can approve it as it is.`;
+}
+
+/** Holds for the unclear uses (letters, joined) `after` adds to `before`: warnings at step 3. */
+export function unclearPolicyFindings(nodeId: Id, before: PolicyCounts | undefined, after: PolicyCounts, prefix = ""): Finding[] {
+  return addedUses(before, after)
+    .filter((u) => u.how !== "plain")
+    .map((u) => ({ ...finding(nodeId, "policy.unclear", `${prefix}${describeUse(nodeId, u)}`), level: "warning" as const }));
 }
 
 /* ------------------------------------------------------------------------------------------ */

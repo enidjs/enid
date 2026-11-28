@@ -1558,4 +1558,118 @@ await test("reject of a change that no longer validates keeps its stored classif
   assert.equal((await w.svc.reject(P, held.id, w.owner, "not needed")).status, "rejected");
 });
 
+/** site.note: declares a note, and shows a fixed line until a change binds it. */
+const noteComposite = (label: unknown = "Hello"): Operation => ({
+  op: "createNode",
+  nodeId: "component:note",
+  type: "component",
+  data: {
+    name: "site.note",
+    version: 1,
+    props: { note: { type: "text", max: 100 } },
+    slots: { root: [{ id: "line", component: "core.box@1", props: { label } }] },
+  } as JsonObject,
+});
+const placeNote = (note: string): Operation => ({
+  op: "addInstance",
+  nodeId: "home",
+  parentId: null,
+  slot: "main",
+  index: 0,
+  instance: { id: "n1", component: "site.note@1", props: { note } },
+});
+const forbid = (...terms: string[]): Operation => ({
+  op: "createNode",
+  nodeId: "policy:content",
+  type: "policy",
+  data: { forbiddenTerms: terms },
+});
+const publishAll = async (w: World, ...batches: Operation[][]) => {
+  for (const ops of batches) {
+    const r = await propose(w, w.owner, ops);
+    assert.equal((await w.svc.publish(P, r.id, "production")).status, "published", JSON.stringify(r.findings[0]));
+  }
+};
+
+await test("a composite change re-checks its pages even when the same change touches a fact they show", async () => {
+  const w = await world();
+  const fact: Operation = {
+    op: "createNode",
+    nodeId: "fact:phone",
+    type: "fact",
+    data: {
+      key: "phone",
+      statement: "Call 0113 496 0000.",
+      status: "approved",
+      source: { url: "https://example.com/source", retrievedAt: "2026-11-01" },
+      reviewer: "Dana, compliance",
+      reviewBy: "2099-01-01",
+    },
+  };
+  const showFact: Operation = {
+    op: "addInstance",
+    nodeId: "home",
+    parentId: null,
+    slot: "main",
+    index: 0,
+    instance: { id: "f1", component: "fact@1", props: { fact: "phone" } },
+  };
+  await publishAll(w, [noteComposite(), fact], [placeNote("The cheapest plumber"), showFact], [forbid("cheapest")]);
+  const both = await propose(w, w.owner, [
+    { op: "setProp", nodeId: "component:note", instanceId: "line", prop: "label", value: { $prop: "note" } },
+    { op: "setField", nodeId: "fact:phone", path: ["statement"], value: "Call us on 0113 496 0000." },
+  ]);
+  assert.equal(both.status, "invalid", JSON.stringify(both.findings));
+  assert.ok(
+    both.findings.some(
+      (f) => f.code === "policy.forbidden" && f.nodeId === "home" && /^Through the change to site\.note@1:/.test(f.message),
+    ),
+    JSON.stringify(both.findings),
+  );
+});
+
+await test("a page that already breaks the policy hides nothing new: each use a composite change adds is refused", async () => {
+  const w = await world();
+  // "home" says "cheapest" once, from before the policy.
+  await publishAll(
+    w,
+    [noteComposite()],
+    [placeNote("The cheapest plumber"), setProp("cta", "label", "Our cheapest roofs")],
+    [forbid("cheapest")],
+  );
+  const more = await propose(w, w.owner, [
+    { op: "setProp", nodeId: "component:note", instanceId: "line", prop: "label", value: { $prop: "note" } },
+  ]);
+  assert.equal(more.status, "invalid", JSON.stringify(more.findings));
+  assert.match(
+    more.findings[0]?.message ?? "",
+    /^Through the change to site\.note@1: "home" says "cheapest", which the content policy forbids\. Fix it/,
+  );
+});
+
+await test("text that only reads as a refused term holds an agent: split across instances, or in look-alike letters", async () => {
+  const w = await world();
+  await publishAll(w, [forbid("cheapest")]);
+  // "chea" in one box beside "pest" in the next.
+  const split = await propose(w, w.agentL3, [setProp("hero", "label", "The chea"), setProp("cta", "label", "pest plumber")]);
+  assert.deepEqual([split.status, split.reason], ["awaiting_approval", "warnings"]);
+  assert.deepEqual(
+    split.findings.map((f) => [f.level, f.step, f.code]),
+    [["warning", "policy", "policy.unclear"]],
+  );
+  assert.match(split.findings[0]?.message ?? "", /could read as "cheapest" where two pieces of text meet/);
+  // A Cyrillic с: the term only in the loose reading, and a word in two scripts.
+  const letters = await propose(w, w.agentL3, [setProp("cta", "label", "The сheapest plumber")]);
+  assert.deepEqual([letters.status, letters.reason], ["awaiting_approval", "warnings"]);
+  assert.deepEqual(letters.findings.map((f) => f.code).sort(), ["policy.unclear", "text.unclear"]);
+  // A person is not held, and the plain word is still refused for everyone.
+  assert.equal((await propose(w, w.owner, [setProp("cta", "label", "The сheapest plumber")])).status, "approved");
+  assert.equal((await propose(w, w.agentL3, [setProp("cta", "label", "The cheapest plumber")])).status, "invalid");
+  // A change that leaves a hold the page already had adds nothing new.
+  const owner = await propose(w, w.owner, [setProp("hero", "label", "The chea"), setProp("cta", "label", "pest plumber")]);
+  assert.equal((await w.svc.publish(P, owner.id, "production")).status, "published");
+  const unrelated = await propose(w, w.agentL3, [setProp("hero", "tone", "cool")]);
+  assert.deepEqual([unrelated.status, unrelated.findings], ["approved", []]);
+});
+
 console.log(`\n${passed} tests passed`);

@@ -14,16 +14,19 @@ import {
   factReferenceFindings,
   factRefs,
   MAX_TEXT_PIECES,
+  policyCounts,
   policyTextFindings,
   readAs,
+  readLoose,
+  unclearPolicyFindings,
   regulatedFindings,
   regulatedTerm,
   specificFacts,
   thinFindings,
   type FactSet,
-  unclearText,
+  unclearReasons,
 } from "./facts";
-import { EXPANDED_SLOT, expandComposites } from "./quality";
+import { expandComposites } from "./quality";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -364,16 +367,33 @@ test("step 3 (M4-4): the whole page is read, at any depth, as its words: never c
   );
 });
 
-test("matching reads text as a reader sees it: no invisible characters, no look-alike letters", () => {
-  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"], regulatedTerms: ["APR"] });
-  for (const word of ["chea\u00ADpest", "chea\u200Bpest", "chea\u2060pest", "\u0441heapest", "ＣＨＥＡＰＥＳＴ"])
+test("the plain reading: what shows nothing, spacing, and compatibility forms read as shown, and are refused", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest", "best in town"], regulatedTerms: ["APR"] });
+  for (const t of [
+    "The chea­pest plumber", // a soft hyphen
+    "The chea​pest plumber", // a zero-width space
+    "The chea⁠pest plumber", // a word joiner
+    "The chea‮pest plumber", // a bidi control
+    "The ＣＨＥＡＰＥＳＴ plumber", // full-width letters
+    "The best  in town", // two spaces
+    "The best\nin town",
+    "The best\tin town",
+    "The best in town",
+    "The bestㅤin town", // a Hangul filler shows as a space
+    "The best⠀in town", // so does the Braille blank
+  ])
     assert.deepEqual(
-      policyTextFindings("home", { title: `The ${word} plumber` }, policy).map((f) => f.code),
+      policyTextFindings("home", { title: t }, policy).map((f) => f.code),
       ["policy.forbidden"],
-      JSON.stringify(word),
+      JSON.stringify(t),
     );
-  assert.equal(regulatedTerm("Only 3.9% A\u200BPR", ["APR"]), "APR");
+  assert.equal(regulatedTerm("Only 3.9% A​PR", ["APR"]), "APR");
   assert.equal(regulatedTerm("April showers", ["APR"]), null, "still whole words");
+  // Words are split as a reader splits them: a Cyrillic term beside a Latin letter is still a word.
+  assert.equal(regulatedTerm("x-гарантия на 5 лет", ["гарантия"]), "гарантия");
+  // Scripts written without spaces need no word boundary.
+  assert.equal(regulatedTerm("当店は最安値です", ["最安値"]), "最安値");
+  assert.equal(regulatedTerm("ราคาถูกที่สุด", ["ถูกที่สุด"]), "ถูกที่สุด");
   // A key that names an option is skipped only for a value shaped like one.
   const typed = { title: "Roofs", slots: { main: [{ id: "t", component: "site.card@1", props: { type: "The cheapest, guaranteed" } }] } };
   assert.deepEqual(
@@ -407,59 +427,132 @@ test("regulated terms are read whole too: after 2000 runs of rich text, the term
   );
 });
 
-test("matching closes the third review's ways round it: spaces, fillers, capitals, small capitals, marks, split text", () => {
-  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest", "best in town"] });
-  const forbidden = (data: Record<string, unknown>) => policyTextFindings("home", data, policy).map((f) => f.code);
+const uses = (data: unknown, policy: ContentPolicy) =>
+  [...policyCounts(data, policy).counts.values()].map((e) => `${e.how}:${e.term.term}:${e.count}`).sort();
+const span = (id: string, t: string, as = "span") => ({ id, component: "text@1", props: { text: t, as } });
+
+test("the loose reading holds what only looks like a term: look-alike letters and marks, never an error", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
   for (const t of [
-    "The best  in town", // two spaces
-    "The best\nin town",
-    "The best\tin town",
-    "The best in town",
-    "The bestㅤin town", // a Hangul filler shows as a space
-    "The chea‮pest plumber", // a bidi control, dropped as it shows nothing
-    "The CΗEAPEST plumber", // Greek capital eta
+    "The сheapest plumber", // a Cyrillic с
+    "The CΗEAPEST plumber", // a Greek capital eta
     "The ᴄheapest plumber", // a Latin small capital c
-    "The cհeapest plumber", // Armenian ho
+    "The cհeapest plumber", // an Armenian ho
     "The cheạpest plumber", // a combining dot below
-  ])
-    assert.deepEqual(forbidden({ title: t }), ["policy.forbidden"], JSON.stringify(t));
-  // Inline text instances side by side read as one word, as they show.
-  const split = {
-    title: "Roofs",
-    slots: {
-      main: [
-        { id: "a", component: "text@1", props: { text: "The chea", as: "span" } },
-        { id: "b", component: "text@1", props: { text: "pest plumber", as: "strong" } },
-      ],
+    "сһеареѕт", // wholly look-alikes, alone on a button
+    "Shop сһеареѕт",
+    "ꓚhꓰapest deal", // Lisu
+    "Ꮯheapest", // Cherokee
+    "\uABAFheapest", // Cherokee, small
+  ]) {
+    assert.deepEqual(policyTextFindings("home", { title: t }, policy), [], `not an error: ${JSON.stringify(t)}`);
+    assert.deepEqual(uses({ title: t }, policy), ["letters:cheapest:1"], JSON.stringify(t));
+  }
+  assert.deepEqual(uses({ title: "cheapest, the cheapest" }, policy), ["plain:cheapest:2"], "plain uses are counted");
+  const held = unclearPolicyFindings("home", undefined, policyCounts({ title: "The сheapest plumber" }, policy));
+  assert.deepEqual(
+    held.map((f) => [f.level, f.step, f.code]),
+    [["warning", "policy", "policy.unclear"]],
+  );
+  assert.match(
+    held[0]?.message ?? "",
+    /^"home" could read as "cheapest" with look-alike letters or marks, which the content policy forbids\./,
+  );
+  // Only what a change adds is held: the same use before and after holds nothing.
+  const same = policyCounts({ title: "The сheapest plumber" }, policy);
+  assert.deepEqual(unclearPolicyFindings("home", same, same), []);
+});
+
+test("text where two pieces meet is read as one: spans, links, composites, and rows hold an agent", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"], regulatedTerms: ["APR"] });
+  const page = (...main: unknown[]) => ({ title: "Roofs", slots: { main } });
+  assert.deepEqual(uses(page(span("a", "The chea"), span("b", "pest plumber", "strong")), policy), ["joined:cheapest:1"]);
+  assert.deepEqual(uses(page(span("a", "Only 3.9% A"), span("b", "PR")), policy), ["joined:APR:1"], "a regulated term split across spans");
+  assert.deepEqual(
+    uses(page(span("a", "The chea"), { id: "l", component: "link@1", props: { href: "/p", text: "pest" } }), policy),
+    ["joined:cheapest:1"],
+    "a span beside a link",
+  );
+  const row = {
+    id: "row",
+    component: "stack@1",
+    props: { direction: "horizontal", gap: "none" },
+    slots: { content: [span("a", "chea", "p"), span("b", "pest", "p")] },
+  };
+  assert.deepEqual(uses(page(row), policy), ["joined:cheapest:1"], "two blocks in a row");
+  // A composite's expanded parts meet the text beside it.
+  const resolve = (ref: string) => (ref === "site.tail@1" ? { tree: [span("t", "pest")], defaults: {} } : undefined);
+  const withComposite = expandComposites(page(span("a", "The chea"), { id: "c", component: "site.tail@1", props: {} }), resolve);
+  assert.deepEqual(uses(withComposite, policy), ["joined:cheapest:1"], "a composite boundary");
+  // Words that only touch are not a use: "Cheap" beside "Roofs" reads "cheaproofs".
+  assert.deepEqual(uses(page(span("a", "Cheap"), span("b", "Roofs")), policy), []);
+  // Rich-text runs already read as one block: no seam is counted again.
+  const doc = {
+    id: "d",
+    component: "richtext@1",
+    props: {
+      doc: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "The chea" },
+              { type: "text", text: "pest", marks: [{ type: "bold" }] },
+            ],
+          },
+        ],
+      },
     },
   };
-  assert.deepEqual(forbidden(split), ["policy.forbidden"], "chea + pest");
-  const blocks = { title: "Roofs", slots: { main: [text("a", "chea"), text("b", "pest")] } };
-  assert.deepEqual(forbidden(blocks), [], "two blocks are two texts");
-  assert.equal(EXPANDED_SLOT, "$expanded", "facts.ts reads the slot quality.ts expands into");
+  assert.deepEqual(uses(page(doc), policy), ["plain:cheapest:1"]);
 });
 
-test("a site in another script keeps its own words: no Latin term is read into them, and nothing is unclear", () => {
-  const policy = ContentPolicy.parse({ forbiddenTerms: ["cop", "top", "cheapest"] });
+test("a site in another script keeps its own words: nothing is refused or unclear that is not", () => {
+  const latin = ContentPolicy.parse({ forbiddenTerms: ["cop", "top", "cheapest"] });
   for (const t of ["Это сор", "ΤΟΡ ΠΡΟΣΦΟΡΑ", "Лучший сантехник в городе", "Ο καλύτερος υδραυλικός στην πόλη"]) {
-    assert.deepEqual(policyTextFindings("home", { title: t }, policy), [], t);
-    assert.equal(unclearText(t), null, t);
+    assert.deepEqual(policyTextFindings("home", { title: t }, latin), [], t);
+    assert.deepEqual(unclearReasons(t), [], t);
   }
-  assert.equal(readAs("Это сор"), "это сор", "a Cyrillic word stays Cyrillic");
+  // A Cyrillic word that looks like a Latin term is at most a hold, and only beside that term.
+  assert.deepEqual(uses({ title: "Это сор" }, latin), ["letters:cop:1"]);
+  assert.equal(readAs("Это сор"), "это сор", "the plain reading keeps it Cyrillic");
+  assert.equal(readLoose("Это сор"), "эto cop");
+  // Marks that make another letter are kept outside Latin: Hindi vowel signs, Japanese dakuten, Russian й.
+  assert.deepEqual(uses({ title: "काम करो" }, ContentPolicy.parse({ forbiddenTerms: ["कम"] })), []);
+  assert.deepEqual(uses({ title: "がんばる" }, ContentPolicy.parse({ forbiddenTerms: ["かん"] })), []);
+  assert.deepEqual(uses({ title: "Мой дом" }, ContentPolicy.parse({ forbiddenTerms: ["мои"] })), []);
   // A Russian site's own forbidden word is matched in Russian.
-  const ru = ContentPolicy.parse({ forbiddenTerms: ["дешевле"] });
   assert.deepEqual(
-    policyTextFindings("home", { title: "Дешевле всех" }, ru).map((f) => f.code),
+    policyTextFindings("home", { title: "Дешевле всех" }, ContentPolicy.parse({ forbiddenTerms: ["дешевле"] })).map((f) => f.code),
     ["policy.forbidden"],
   );
+  // Accented Latin is itself in the plain reading: "año" is not "ano" (a hold at most).
+  assert.deepEqual(policyTextFindings("home", { title: "Feliz año" }, ContentPolicy.parse({ forbiddenTerms: ["ano"] })), []);
 });
 
-test("unclearText names text that reads more than one way: bidi controls and look-alike letters among Latin words", () => {
-  assert.match(unclearText("Price ‮$9‬") ?? "", /reorders/);
-  assert.match(unclearText("The сheapest plumber") ?? "", /mixed into "сheapest"/);
-  assert.match(unclearText("The СНЕАРЕЅТ plumber in town") ?? "", /look-alike letters in/);
-  assert.equal(unclearText("The cheapest plumber in town"), null);
-  assert.equal(unclearText("Café crème brûlée"), null, "accented Latin is plain Latin");
+test("unclearReasons names each place text reads two ways: bidi controls, and words in two scripts", () => {
+  assert.deepEqual(unclearReasons("Price ‮$9‬"), [
+    "a control character that reorders what is shown",
+    "a control character that reorders what is shown",
+  ]);
+  assert.deepEqual(unclearReasons("The сheapest plumber, Jоe"), [
+    'letters from more than one script in "сheapest"',
+    'letters from more than one script in "Jоe"',
+  ]);
+  assert.deepEqual(unclearReasons("Ꮯheapest"), ['letters from more than one script in "Ꮯheapest"']);
+  for (const t of [
+    "The cheapest plumber in town",
+    "Café crème brûlée",
+    "Kayıt formu açık", // Turkish dotless i is Latin
+    "The vowel ɑ and ɡ", // IPA is Latin
+    "Vitamin B and the α form",
+    "ООО Ромашка",
+    "5 µm, 10 kΩ and 3 μF",
+    "iPhoneの使い方",
+    "x-гарантия",
+  ])
+    assert.deepEqual(unclearReasons(t), [], t);
 });
 
 test("a regulated term in a composite's part names the part", () => {

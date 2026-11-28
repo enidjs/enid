@@ -22,7 +22,7 @@
  */
 import { z } from "zod";
 import { bindProps, OUTLET } from "./composites";
-import { unclearText } from "./facts";
+import { unclearReasons } from "./facts";
 import type { Finding, Id } from "./contracts";
 
 export const QUALITY_POLICY_ID = "policy:quality";
@@ -47,10 +47,15 @@ export type CompositeResolver = (ref: string) => { tree: readonly unknown[]; def
 
 /** The slot a composite's expanded tree is put in, for the checks only (never rendered or stored). */
 export const EXPANDED_SLOT = "$expanded";
-/** Composites nest at most this deep as they render (react's render.tsx); deeper is refused. */
+/** Composites nest at most this deep as they render (react's render.tsx renders depth 32, not 33); deeper is refused. */
 export const MAX_EXPANSION = 32;
-/** Parts one page may expand into before it is refused as too large to check. */
-export const MAX_EXPANDED_PARTS = 20_000;
+/**
+ * Pieces (instances, props, slot lists, and every other object or list) one page may expand into
+ * before it is refused as too large to check: every copy is counted, a caller's children once for
+ * each outlet that places them, so the work of checking a page is bounded by this.
+ */
+export const MAX_EXPANDED_NODES = 100_000;
+const tooMany = `its composites expand into more than ${MAX_EXPANDED_NODES} pieces`;
 /** What an expansion has used, and why it stopped, if it did. */
 interface Budget {
   parts: number;
@@ -76,8 +81,8 @@ function bindList(
 ): unknown[] {
   const out: unknown[] = [];
   for (const inner of list) {
-    if (++budget.parts > MAX_EXPANDED_PARTS) {
-      budget.problem ??= `its composites expand into more than ${MAX_EXPANDED_PARTS} parts`;
+    if (++budget.parts > MAX_EXPANDED_NODES) {
+      budget.problem ??= tooMany;
       return out;
     }
     if (!isInstance(inner)) {
@@ -87,7 +92,15 @@ function bindList(
     if (inner.component === OUTLET) {
       const slot = (inner.props as { slot?: unknown } | undefined)?.slot;
       const children = typeof slot === "string" ? callerSlots[slot] : undefined;
-      if (Array.isArray(children)) out.push(...children);
+      if (Array.isArray(children)) {
+        // Each outlet places the children again: each copy counts.
+        budget.parts += children.length;
+        if (budget.parts > MAX_EXPANDED_NODES) {
+          budget.problem ??= tooMany;
+          return out;
+        }
+        out.push(...children);
+      }
       continue;
     }
     const slots = inner.slots && typeof inner.slots === "object" ? (inner.slots as Obj) : undefined;
@@ -117,13 +130,17 @@ function bindList(
  */
 export function expandComposites(value: unknown, resolve: CompositeResolver, depth = 0, budget: Budget = { parts: 0 }): unknown {
   if (budget.problem) return value;
-  if (Array.isArray(value)) return value.map((v) => expandComposites(v, resolve, depth, budget));
   if (!value || typeof value !== "object") return value;
+  if (++budget.parts > MAX_EXPANDED_NODES) {
+    budget.problem ??= tooMany;
+    return value;
+  }
+  if (Array.isArray(value)) return value.map((v) => expandComposites(v, resolve, depth, budget));
   const o = value as Obj;
   if (isInstance(o)) {
     const c = resolve(o.component);
     if (c) {
-      if (depth >= MAX_EXPANSION) {
+      if (depth > MAX_EXPANSION) {
         budget.problem ??= `its composites nest more than ${MAX_EXPANSION} deep at instance "${o.id}"`;
         return o;
       }
@@ -140,7 +157,7 @@ export function expandComposites(value: unknown, resolve: CompositeResolver, dep
 
 /**
  * A page's data with its composites expanded (expandComposites), or why it cannot be: composites
- * that nest deeper than MAX_EXPANSION or expand into more than MAX_EXPANDED_PARTS. A page that
+ * that nest deeper than MAX_EXPANSION or expand into more than MAX_EXPANDED_NODES pieces. A page that
  * cannot be expanded is refused, never checked in part.
  */
 export function expandPage(data: unknown, resolve: CompositeResolver): { data: unknown; problem?: string } {
@@ -286,9 +303,8 @@ export function pageQualityFindings(nodeId: Id, data: unknown, policy: QualityPo
       );
     for (const [key, v] of Object.entries(o)) {
       if (typeof v !== "string") continue;
-      // Text that reads more than one way (bidi controls, look-alike letters) waits for a person.
-      const unclear = unclearText(v);
-      if (unclear)
+      // Text that reads more than one way (bidi controls, words in two scripts) waits for a person.
+      for (const unclear of unclearReasons(v))
         once(
           warn(
             nodeId,

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import {
   expandComposites,
   expandPage,
-  MAX_EXPANDED_PARTS,
+  MAX_EXPANDED_NODES,
   MAX_EXPANSION,
   pageQualityFindings,
   QualityPolicy,
@@ -153,24 +153,46 @@ test("SEO lint: title and description lengths, and duplicates with another index
   assert.deepEqual(lint({ ...good, noindex: true, title: "x" }), [], "a page not indexed is not linted");
 });
 
-test("text that reads more than one way is a warning: bidi controls, look-alike letters in Latin words", () => {
-  assert.deepEqual(codes({ title: "Home", slots: { main: [inst("t", "text@1", { text: "Call Jоe today" })] } }), ["text.unclear"]);
-  assert.deepEqual(codes({ title: "Home", slots: { main: [inst("t", "text@1", { text: "Price ‮$9" })] } }), ["text.unclear"]);
-  assert.deepEqual(codes({ title: "Главная", slots: { main: [inst("t", "text@1", { text: "Лучший сантехник в городе" })] } }), []);
+test("text that reads more than one way is a warning, once per place: bidi controls, and words in two scripts", () => {
+  const page = (t: string, title = "Home") => ({ title, slots: { main: [inst("t", "text@1", { text: t })] } });
+  assert.deepEqual(codes(page("Call Jоe today")), ["text.unclear"]);
+  assert.deepEqual(codes(page("Price ‮$9")), ["text.unclear"]);
+  assert.deepEqual(codes(page("Call Jоe or Mаry")), ["text.unclear", "text.unclear"], "each word is its own place");
+  for (const t of ["Лучший сантехник в городе", "Kayıt formu açık", "Vitamin B and the α form", "ООО Ромашка"])
+    assert.deepEqual(codes(page(t, "Главная")), [], t);
 });
 
-test("expansion stops, and says so, past its limits: nesting deeper than MAX_EXPANSION, or too many parts", () => {
+test("expansion stops, and says so, past its limits: nesting deeper than MAX_EXPANSION, or too many pieces", () => {
   // A composite that places itself never ends.
   const loop = (ref: string) => (ref === "site.loop@1" ? { tree: [inst("again", "site.loop@1", {})], defaults: {} } : undefined);
   const deep = expandPage({ slots: { main: [inst("l", "site.loop@1", {})] } }, loop);
   assert.match(deep.problem ?? "", new RegExp(`nest more than ${MAX_EXPANSION} deep`));
-  // 200 instances of a 200-part composite: 40000 parts.
+  // As render.tsx: composites 33 levels deep (depth 0 to 32) expand; one more is refused.
+  const chain = (n: number) => (ref: string) => {
+    const at = /^site\.c(\d+)@1$/.exec(ref);
+    if (!at) return undefined;
+    const i = Number(at[1]);
+    return { tree: i < n ? [inst(`c${i + 1}`, `site.c${i + 1}@1`, {})] : [inst("t", "text@1", { text: "end" })], defaults: {} };
+  };
+  assert.equal(expandPage({ slots: { main: [inst("c0", "site.c0@1", {})] } }, chain(32)).problem, undefined, "depth 32 renders");
+  assert.match(expandPage({ slots: { main: [inst("c0", "site.c0@1", {})] } }, chain(33)).problem ?? "", /nest more than/);
+  // 400 instances of a 200-part composite: more pieces than a page may check.
   const wide = (ref: string) =>
     ref === "site.wide@1"
       ? { tree: Array.from({ length: 200 }, (_, i) => inst(`p${i}`, "text@1", { text: `Part ${i}` })), defaults: {} }
       : undefined;
-  const many = expandPage({ slots: { main: Array.from({ length: 200 }, (_, i) => inst(`w${i}`, "site.wide@1", {})) } }, wide);
-  assert.match(many.problem ?? "", new RegExp(`more than ${MAX_EXPANDED_PARTS} parts`));
+  const many = expandPage({ slots: { main: Array.from({ length: 400 }, (_, i) => inst(`w${i}`, "site.wide@1", {})) } }, wide);
+  assert.match(many.problem ?? "", new RegExp(`more than ${MAX_EXPANDED_NODES} pieces`));
+  // Outlets count each copy of the children they place: 2000 outlets of 100 children is 200000.
+  const outlets = (ref: string) =>
+    ref === "site.copies@1"
+      ? { tree: Array.from({ length: 2000 }, (_, i) => inst(`o${i}`, "outlet@1", { slot: "items" })), defaults: {} }
+      : undefined;
+  const kids = Array.from({ length: 100 }, (_, i) => inst(`k${i}`, "text@1", { text: `Child ${i}` }));
+  const t = performance.now();
+  const copied = expandPage({ slots: { main: [inst("c", "site.copies@1", {}, { items: kids })] } }, outlets);
+  assert.match(copied.problem ?? "", /more than/);
+  assert.ok(performance.now() - t < 1000, "refused quickly");
   // Within the limits, no problem.
   const few = expandPage({ slots: { main: [inst("w", "site.wide@1", {})] } }, wide);
   assert.equal(few.problem, undefined);

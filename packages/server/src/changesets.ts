@@ -30,6 +30,10 @@ import {
   type Finding,
   pageQualityFindings,
   expandPage,
+  addedUses,
+  describeUse,
+  policyCounts,
+  unclearPolicyFindings,
   isComposite,
   type CompositeResolver,
   QUALITY_POLICY_ID,
@@ -228,9 +232,6 @@ const VISUAL_REVIEW: Finding = {
   message:
     "This changes how pages look. Before approving, compare every page as it is and as it would be: enid preview <change set id> --visual.",
 };
-
-/** A finding is the same one only at the same place: its code, its instance, and its words. */
-const findingKey = (f: Finding) => `${f.code}|${f.instanceId ?? ""}|${f.message}`;
 
 /** A page or composite whose composites cannot be expanded is refused, never checked in part. */
 const tooLargeToCheck = (nodeId: Id, problem: string): Finding => ({
@@ -619,6 +620,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       (f) => f.nodeId !== undefined && (touchedFacts.includes(f.nodeId) || (policyTouched && f.nodeId === CONTENT_POLICY_ID)),
     );
 
+    const holds: Finding[] = [];
     for (const id of trees) {
       const n = after.get(id) as GraphNode;
       const data = n.data as Record<string, unknown>;
@@ -644,6 +646,19 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         ...policyTextFindings(id, shown, facts.policy),
       );
       if (n.type === "page") errors.push(...thinFindings(id, data, facts, composites));
+      // Uses that read two ways (look-alike letters, text where two pieces meet) hold an agent, for
+      // each one more than the node had.
+      const prior = before.get(id);
+      const priorRef = refOf(prior);
+      const was =
+        prior?.type === "page"
+          ? expandPage(prior.data, resolveBefore).data
+          : prior?.type === "component" && priorRef
+            ? expandPage({ [TREE_FIELD]: { root: [{ id, component: priorRef, props: {} }] } }, resolveBefore).data
+            : undefined;
+      holds.push(
+        ...unclearPolicyFindings(id, was === undefined ? undefined : policyCounts(was, facts.policy), policyCounts(shown, facts.policy)),
+      );
     }
     // A fact that changes (retired, deleted, re-keyed, expired) re-checks the pages that show it.
     const keys = new Set<string>();
@@ -686,24 +701,28 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           errors.push(...factReferenceFindings(pg.id, {}, facts, composites, through));
           if (pg.type === "page" && thinFindings(pg.id, data, facts, compositesBefore).length === 0)
             errors.push(...thinFindings(pg.id, data, facts, composites));
-          // The words the changed composites now put on it, refused naming the composite: a composite
-          // change cannot put regulated or forbidden text on a page nobody edits.
-          if (pg.type === "page") {
-            const now = expandPage(data, resolve);
-            if (now.problem) errors.push(tooLargeToCheck(pg.id, now.problem));
-            else {
-              const was = expandPage(data, resolveBefore).data as Record<string, unknown>;
-              const had = new Set(
-                [...regulatedFindings(pg.id, was, facts.policy), ...policyTextFindings(pg.id, was, facts.policy)].map(findingKey),
-              );
-              const shownNow = now.data as Record<string, unknown>;
-              for (const f of [...regulatedFindings(pg.id, shownNow, facts.policy), ...policyTextFindings(pg.id, shownNow, facts.policy)])
-                if (!had.has(findingKey(f)))
-                  errors.push({
-                    ...f,
-                    message: `Through the change to ${[...changedRefs].sort().join(", ")}: ${f.message} Fix it in the composite.`,
-                  });
-            }
+        }
+        // The words the changed composites now put on a page nobody edits, whatever else this change
+        // touches: each use of a policy term it adds is refused (or, if it reads two ways, held),
+        // naming the composite. Uses the page already had are counted, so they hide none.
+        if (pg.type === "page" && usesChanged(slots)) {
+          const now = expandPage(data, resolve);
+          if (now.problem) errors.push(tooLargeToCheck(pg.id, now.problem));
+          else {
+            const through = `Through the change to ${[...changedRefs].sort().join(", ")}: `;
+            const was = policyCounts(expandPage(data, resolveBefore).data, facts.policy);
+            const is = policyCounts(now.data, facts.policy);
+            if (is.tooLarge) errors.push(...policyTextFindings(pg.id, now.data as Record<string, unknown>, facts.policy));
+            for (const u of addedUses(was, is))
+              if (u.how === "plain")
+                errors.push({
+                  level: "error",
+                  step: "policy",
+                  code: u.term.kind === "regulated" ? "fact.required" : u.term.kind === "forbidden" ? "policy.forbidden" : "policy.claim",
+                  nodeId: pg.id,
+                  message: `${through}${describeUse(pg.id, u)} Fix it in the composite.`,
+                });
+            holds.push(...unclearPolicyFindings(pg.id, was, is, through));
           }
         }
         if (policyTouched && warnings.length < 20) {
@@ -733,7 +752,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           message: `This change adds ${added.length} combination page${added.length === 1 ? "" : "s"}, and ${recent} were published in the last 7 days; the content policy allows ${cap} a week. Publish fewer now, or raise programmatic.weeklyCap.`,
         });
     }
-    return { errors, warnings };
+    return { errors, warnings: [...warnings, ...holds.slice(0, 50)] };
   }
 
   /**
