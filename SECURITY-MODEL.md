@@ -33,7 +33,7 @@ Short names are used in code comments, reviews, and test names.
 | **R-CHANGESET** | Every write to the app is a change set. There is no other write path to the published graph |
 | **R-CLASSIFY** | Rung and risk class are computed from operations. An author-supplied value is rejected |
 | **R-RECHECK** | Authorize at proposal, again at publish, and on every tool call |
-| **R-TAINT** | A run may read untrusted content *or* hold privileged capabilities, never both. Reading untrusted content revokes `TAINT_REVOKED` for the rest of the run |
+| **R-TAINT** | A run may read untrusted content *or* hold privileged capabilities, never both. Reading untrusted content revokes `TAINT_REVOKED` for the rest of the run. The set is sealed: no code in the process can add to it or take from it at run time (`contracts.test.ts`) |
 | **R-UNTRUSTED** | Content from visitors, imports, crawls, other agents, peers, and models is data. It is delimited and never placed in an instruction position |
 | **R-TENANT** | The application connects as `enid_app` and sets the tenant per transaction. Row-level security is on every table |
 | **R-SECRET** | Secrets are referenced by id and used only inside the secret broker. They never enter the graph, a prompt, a log, or a client bundle |
@@ -125,7 +125,7 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 | T-10 | A secret leaks into a prompt, log, graph, or client bundle | R-SECRET; log redaction; secret scanning in CI; no secret in public environment variables | Secret scan; redaction tests; bundle scan (the reference site's client bundle, built with every secret set, holds none of their values or names) | M0 scan, M3 broker |
 | T-16 | Runaway agent, loop, or abuse drains the budget | R-BUDGET; atomic `try_spend` (I5); owner-set limits, opened by the database from the owner's limit and audited on change; per-run limits; `budget_stopped` | `schema.test.mjs` I5; `budgets.test.ts` (0008, in postgres); runaway-agent test (A3.9, in server) | M3 |
 | T-12 | Escape from the expression language | AST interpreter with a fixed function list; no `eval`, `Function`, or dynamic property access; step and depth limits | Known-payload tests; fuzzing | M3 |
-| T-11 | Server-side request forgery from probes, imports, link calls, or model-produced URLs | R-EGRESS; resolve then connect to the pinned address; redirects re-checked; size and time caps | SSRF list: private ranges, link-local, metadata endpoints, DNS rebinding, redirect chains | M3 |
+| T-11 | Server-side request forgery from probes, imports, link calls, or model-produced URLs | R-EGRESS; resolve then connect to the pinned address; redirects re-checked; size and time caps; every refused request (and refused redirect hop) audited as a `net.fetch` deny with its origin and reason, never its path, query, or credentials | SSRF list: private ranges, link-local, metadata endpoints, DNS rebinding, redirect chains; `packages/server/test/egress.test.ts` (each refusal kind audited, nothing sent) | M3 |
 
 ### Data protection
 

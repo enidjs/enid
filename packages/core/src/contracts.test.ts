@@ -447,6 +447,84 @@ test("records.create (M3-2): a visitor creates one record through a published fo
   assert.ok(!(TAINT_REVOKED as ReadonlySet<string>).has("records.create"));
 });
 
+test("TAINT_REVOKED cannot be changed at run time, so no code in the process can switch off the taint rule", () => {
+  const want: Capability[] = [
+    "publish",
+    "rollback",
+    "net.fetch",
+    "secrets.use",
+    "links.manage",
+    "agents.manage",
+    "policy.manage",
+    "modules.write",
+  ];
+  const agent: Actor = { type: "agent", id: "agent-1" };
+  const holds = () => {
+    assert.deepEqual([...TAINT_REVOKED].sort(), [...want].sort());
+    assert.equal(TAINT_REVOKED.size, want.length);
+    for (const c of want) {
+      assert.ok(TAINT_REVOKED.has(c), c);
+      assert.equal(decide({ actor: agent, granted: [...CAPABILITIES], capability: c, tainted: true }).reason, "tainted_run", c);
+    }
+    assert.ok(!(TAINT_REVOKED as ReadonlySet<string>).has("data.read"));
+  };
+  holds();
+  const s = TAINT_REVOKED as unknown as Set<string> & Record<string, unknown>;
+  // The mutating methods do not exist, and the Set built-ins refuse it: it is not a Set.
+  assert.throws(() => s.delete("publish"), TypeError);
+  assert.throws(() => s.add("data.read"), TypeError);
+  assert.throws(() => s.clear(), TypeError);
+  assert.throws(() => Set.prototype.delete.call(s, "publish"), TypeError);
+  assert.throws(() => Set.prototype.add.call(s, "data.read"), TypeError);
+  assert.throws(() => Set.prototype.clear.call(s), TypeError);
+  // Frozen: its methods cannot be replaced, added, or removed (strict mode throws on each).
+  assert.ok(Object.isFrozen(s));
+  assert.throws(() => {
+    s.has = () => false;
+  }, TypeError);
+  assert.throws(() => {
+    s.delete = () => true;
+  }, TypeError);
+  assert.throws(() => Object.defineProperty(s, "has", { value: () => false }), TypeError);
+  assert.throws(() => {
+    delete (s as unknown as Record<string, unknown>).has;
+  }, TypeError);
+  // What it hands out reaches no Set it reads: an iterator, forEach's third argument.
+  const it = TAINT_REVOKED.values() as unknown as Record<string, unknown>;
+  assert.equal(typeof it.delete, "undefined");
+  TAINT_REVOKED.forEach((_v, _k, set) => assert.equal(set, TAINT_REVOKED));
+  // The newer read-only methods (where the runtime has them) hand back copies; changing a copy, or
+  // the set given to them, changes nothing.
+  const methods = s as unknown as Record<string, ((other: unknown) => unknown) | undefined>;
+  if (typeof (Set.prototype as unknown as Record<string, unknown>).union === "function") {
+    const other = new Set<string>(["publish", "data.read"]);
+    const union = methods.union?.(other) as Set<string>;
+    assert.ok(union instanceof Set && union.has("data.read"));
+    union.delete("publish");
+    union.clear();
+    (methods.difference?.(other) as Set<string>).clear();
+    (methods.intersection?.(other) as Set<string>).clear();
+    (methods.symmetricDifference?.(other) as Set<string>).clear();
+    assert.equal(methods.isSubsetOf?.(new Set(want)), true);
+    assert.equal(methods.isSupersetOf?.(new Set(["publish"])), true);
+    assert.equal(methods.isDisjointFrom?.(new Set(["data.read"])), true);
+    // A set-like argument sees only values, never the set behind the view.
+    const spy = { size: 1, has: (v: unknown) => v === "publish", keys: () => ["publish"][Symbol.iterator]() };
+    methods.isSubsetOf?.(spy);
+    methods.union?.(spy);
+    holds();
+  }
+  // Prototype pollution does not reach an own frozen property.
+  const proto = Object.prototype as Record<string, unknown>;
+  proto.has = () => false;
+  try {
+    holds();
+  } finally {
+    delete proto.has;
+  }
+  holds();
+});
+
 test("viewer cannot write; editor is limited; admin needs step-up for sensitive changes", () => {
   const u = (role: "owner" | "admin" | "editor" | "viewer") => ({ type: "user" as const, id: "u-1", role });
   const all: Capability[] = ["publish", "policy.manage"];

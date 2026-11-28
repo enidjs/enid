@@ -28,6 +28,7 @@ import {
 } from "../src/index";
 import * as serverApi from "../src/index";
 import { providerEgress } from "../src/internal";
+import type { Meter } from "../src/meter";
 import { MemoryStore } from "./memory";
 
 let passed = 0;
@@ -298,6 +299,248 @@ await test("a redirect to another origin drops secrets, the signature, and crede
   assert.equal(moved.sent[1]?.method, "GET", "302 after POST becomes a GET");
 });
 
+await test("every refused request is audited: one net.fetch deny for its origin, with its reason, and nothing left", async () => {
+  type Case = {
+    name: string;
+    req: EgressRequest;
+    code: string;
+    target: string;
+    reason: string;
+    options?: Parameters<typeof world>[0];
+    meter?: Meter;
+  };
+  const stopped = {
+    runId: "run-9",
+    scopes: [],
+    signal: new AbortController().signal,
+    stopped: () => ({ message: "The run's budget is spent." }),
+    record: async () => true,
+  } as unknown as Meter;
+  const cancelled = new AbortController();
+  cancelled.abort();
+  const cases: Case[] = [
+    {
+      name: "http",
+      req: { url: "http://api.crm.example/x?q=1" },
+      code: "invalid_request",
+      target: "http://api.crm.example",
+      reason: "not_https",
+    },
+    { name: "file", req: { url: "file:///etc/passwd" }, code: "invalid_request", target: "file:", reason: "not_https" },
+    { name: "data", req: { url: "data:text/plain,hello" }, code: "invalid_request", target: "data:", reason: "not_https" },
+    { name: "not a URL", req: { url: "//api.crm.example/x" }, code: "invalid_request", target: "(not a url)", reason: "not_a_url" },
+    {
+      name: "credentials in the URL",
+      req: { url: "https://user:pass@api.crm.example/x" },
+      code: "invalid_request",
+      target: "api.crm.example:443",
+      reason: "credentials_in_url",
+    },
+    {
+      name: "an IP address",
+      req: { url: "https://169.254.169.254/latest/meta-data/?token=1" },
+      code: "destination_not_allowed",
+      target: "169.254.169.254:443",
+      reason: "ip_address",
+    },
+    {
+      name: "an IPv6 address",
+      req: { url: "https://[::1]:8443/" },
+      code: "destination_not_allowed",
+      target: "[::1]:8443",
+      reason: "ip_address",
+    },
+    {
+      name: "a host off the allowlist",
+      req: { url: "https://evil.com/steal?key=abc#frag" },
+      code: "destination_not_allowed",
+      target: "evil.com:443",
+      reason: "not_on_allowlist",
+    },
+    {
+      name: "a port off the allowlist",
+      req: { url: "https://api.crm.example:8443/" },
+      code: "destination_not_allowed",
+      target: "api.crm.example:8443",
+      reason: "not_on_allowlist",
+    },
+    {
+      name: "a model provider, even when listed",
+      req: { url: "https://api.anthropic.com/v1/messages" },
+      code: "destination_not_allowed",
+      target: "api.anthropic.com:443",
+      reason: "model_provider",
+      options: { allow: ["api.anthropic.com"] },
+    },
+    {
+      name: "a bad option",
+      req: { url: "https://api.crm.example/", follow: true } as unknown as EgressRequest,
+      code: "invalid_request",
+      target: "api.crm.example:443",
+      reason: "invalid_request",
+    },
+    {
+      name: "a request that is not an object",
+      req: null as unknown as EgressRequest,
+      code: "invalid_request",
+      target: "(no url)",
+      reason: "invalid_request",
+    },
+    {
+      name: "a private address",
+      req: { url: "https://api.crm.example/x" },
+      code: "address_blocked",
+      target: "api.crm.example:443",
+      reason: "address_blocked",
+      options: { dns: { "api.crm.example": ["10.0.0.5"] } },
+    },
+    {
+      name: "no address",
+      req: { url: "https://api.crm.example/x" },
+      code: "dns_failed",
+      target: "api.crm.example:443",
+      reason: "dns_failed",
+      options: { dns: { "api.crm.example": [] } },
+    },
+    {
+      name: "a stopped budget",
+      req: { url: "https://api.crm.example/x" },
+      code: "budget_stopped",
+      target: "api.crm.example:443",
+      reason: "budget_stopped",
+      meter: stopped,
+    },
+    {
+      name: "a request its caller cancelled before it left",
+      req: { url: "https://api.crm.example/x", signal: cancelled.signal },
+      code: "timeout",
+      target: "api.crm.example:443",
+      reason: "timeout",
+    },
+    {
+      name: "a secret with no value",
+      req: { url: "https://api.crm.example/x", headers: { authorization: secretHeader("missing") } },
+      code: "secret",
+      target: "api.crm.example:443",
+      reason: "secret",
+    },
+  ];
+  const caller: EgressCaller = { actor: { type: "agent", id: "agent-1", runId: "run-7" }, granted: ["net.fetch", "secrets.use"] };
+  for (const c of cases) {
+    const w = world(c.options);
+    await rejects(w.guard.fetchFor(caller, c.meter ? { meter: c.meter } : {})(c.req), c.code);
+    assert.equal(w.sent.length, 0, `${c.name}: nothing was sent`);
+    const denies = w.audit.filter((e) => e.action === "net.fetch");
+    assert.deepEqual(
+      denies.map((e) => [e.projectId, e.actor, e.action, e.target, e.decision, e.reason, e.runId]),
+      [[P, caller.actor, "net.fetch", c.target, "deny", c.reason, "run-7"]],
+      c.name,
+    );
+    for (const e of w.audit) {
+      const row = JSON.stringify(e);
+      for (const leak of ["pass", "meta-data", "steal", "key=", "frag", "/etc", "hello", "/x", KEY])
+        assert.ok(!row.includes(leak), `${c.name}: the audit row holds "${leak}": ${row}`);
+    }
+  }
+
+  // The app's own caller is audited too, with its actor.
+  const app = world();
+  await rejects(app.fetch({ url: "https://evil.com/" }), "destination_not_allowed");
+  assert.deepEqual(
+    app.audit.map((e) => [e.actor, e.target, e.decision, e.reason, e.runId ?? null]),
+    [[APP_CALLER.actor, "evil.com:443", "deny", "not_on_allowlist", null]],
+  );
+
+  // A host name that carries a secret's value is logged without it.
+  const smuggle = world();
+  await rejects(smuggle.fetch({ url: `https://${KEY}.evil.com/` }), "destination_not_allowed");
+  assert.deepEqual(
+    smuggle.audit.map((e) => e.target),
+    ["[secret:crm].evil.com:443"],
+  );
+
+  // An open circuit refuses without sending, and says so in the log.
+  const clock = { t: Date.parse("2026-11-23T10:00:00Z") };
+  const down = world({ clock, routes: { "api.crm.example": () => reply(503) } });
+  for (let i = 0; i < 5; i++) await down.fetch({ url: "https://api.crm.example/" });
+  assert.equal(down.audit.length, 0, "a request that went out and failed is not a refusal");
+  await rejects(down.fetch({ url: "https://api.crm.example/x?q=1" }), "circuit_open");
+  assert.equal(down.sent.length, 5);
+  assert.deepEqual(
+    down.audit.map((e) => [e.action, e.target, e.decision, e.reason]),
+    [["net.fetch", "api.crm.example:443", "deny", "circuit_open"]],
+  );
+});
+
+await test("a refused redirect is audited for where it would have gone; a request that left and failed is not a refusal", async () => {
+  const to =
+    (location: string): Route =>
+    () =>
+      reply(302, "", [["location", location]]);
+  const cases: [string, string, string, string][] = [
+    ["https://evil.com/steal?key=1", "destination_not_allowed", "evil.com:443", "not_on_allowlist"],
+    ["https://127.0.0.1/x", "destination_not_allowed", "127.0.0.1:443", "ip_address"],
+    ["http://other.example/x", "invalid_request", "http://other.example", "not_https"],
+    ["https://user:pw@other.example/x", "invalid_request", "other.example:443", "credentials_in_url"],
+    ["https://api.anthropic.com/v1/messages", "destination_not_allowed", "api.anthropic.com:443", "model_provider"],
+    ["https://[", "invalid_request", "(not a url)", "not_a_url"],
+  ];
+  for (const [location, code, target, reason] of cases) {
+    const w = world({ routes: { "api.crm.example": to(location) } });
+    await rejects(w.fetch({ url: "https://api.crm.example/start" }), code, /A redirect from api\.crm\.example was refused/);
+    assert.equal(w.sent.length, 1, `${location}: only the first hop left`);
+    assert.deepEqual(
+      w.audit.map((e) => [e.action, e.target, e.decision, e.reason]),
+      [["net.fetch", target, "deny", reason]],
+      location,
+    );
+    assert.ok(!JSON.stringify(w.audit).includes("steal") && !JSON.stringify(w.audit).includes(":pw"), location);
+  }
+  // A redirect that leads to a private address: the second hop is refused before it leaves.
+  let calls = 0;
+  const rebind = world({
+    dns: { "rebind.example": () => (calls++ === 0 ? [PUBLIC] : ["169.254.169.254"]) },
+    routes: { "rebind.example": () => reply(302, "", [["location", "/next"]]) },
+  });
+  await rejects(rebind.fetch({ url: "https://rebind.example/start" }), "address_blocked");
+  assert.deepEqual(
+    rebind.audit.map((e) => [e.target, e.reason]),
+    [["rebind.example:443", "address_blocked"]],
+  );
+  // One redirect too many: the hop it refuses to follow is audited.
+  const loop = world({ routes: { "loop.example": (req) => reply(301, "", [["location", `/hop${Number(req.path.slice(4) || 0) + 1}`]]) } });
+  await rejects(loop.fetch({ url: "https://loop.example/hop0" }), "too_many_redirects");
+  assert.equal(loop.sent.length, 4);
+  assert.deepEqual(
+    loop.audit.map((e) => [e.target, e.reason]),
+    [["loop.example:443", "too_many_redirects"]],
+  );
+
+  // What left and then failed, timed out, or ran over is not a refusal, and neither is a success.
+  const failed = world({
+    routes: {
+      "api.crm.example": () => Promise.reject(new Error("ECONNRESET")),
+      "other.example": () => reply(200, "x".repeat(2048)),
+      "hooks.example.net": (req) =>
+        new Promise<TransportResponse>((_, reject) => req.signal.addEventListener("abort", () => reject(new Error("aborted")))),
+    },
+  });
+  await rejects(failed.fetch({ url: "https://api.crm.example/" }), "network");
+  await rejects(failed.fetch({ url: "https://other.example/", maxBytes: 1024 }), "too_large");
+  await rejects(failed.fetch({ url: "https://hooks.example.net/", timeoutMs: 100 }), "timeout");
+  await failed.fetch({ url: "https://a.b.cdn.example/" });
+  assert.equal(failed.sent.length, 4);
+  assert.deepEqual(failed.audit, []);
+
+  // A refusal by decide() is audited once, by decide(), not again as a refused request.
+  const tainted = world();
+  await rejects(tainted.guard.fetchFor({ ...APP_CALLER, tainted: true })({ url: "https://api.crm.example/" }), "denied");
+  assert.deepEqual(
+    tainted.audit.map((e) => [e.action, e.reason]),
+    [["net.fetch", "tainted_run"]],
+  );
+});
+
 await test("policy: decide() judges every request; a tainted run and an ungranted agent cannot call out", async () => {
   const w = world();
   const tainted: EgressCaller = { ...APP_CALLER, tainted: true };
@@ -364,13 +607,17 @@ await test("secrets: put into the header only for their hosts, every use audited
     /at least 8 characters/,
   );
   assert.equal(w.sent.length, 1);
+  // A refused secret's host or id is audited once, by that check; a secret with no value is a
+  // refused request, audited as net.fetch.
   assert.deepEqual(
-    w.audit.slice(1).map((e) => [e.target, e.decision, e.reason]),
+    w.audit.slice(1).map((e) => [e.action, e.target, e.decision, e.reason]),
     [
-      ["secret:crm other.example:443", "deny", "host_not_listed"],
-      ["secret:nope api.crm.example:443", "deny", "secret_not_declared"],
-      ["secret:missing api.crm.example:443", "allow", "system"],
-      ["secret:short api.crm.example:443", "allow", "system"],
+      ["secret.use", "secret:crm other.example:443", "deny", "host_not_listed"],
+      ["secret.use", "secret:nope api.crm.example:443", "deny", "secret_not_declared"],
+      ["secret.use", "secret:missing api.crm.example:443", "allow", "system"],
+      ["net.fetch", "api.crm.example:443", "deny", "secret"],
+      ["secret.use", "secret:short api.crm.example:443", "allow", "system"],
+      ["net.fetch", "api.crm.example:443", "deny", "secret"],
     ],
   );
   for (const e of w.audit) assert.ok(!JSON.stringify(e).includes(KEY), "no audit row holds a value");

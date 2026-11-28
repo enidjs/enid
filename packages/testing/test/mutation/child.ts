@@ -1,22 +1,15 @@
 /**
  * One mutant (test/mutation.test.ts): runs the corpus, the clean runs, the sweep, and the smoke job's
  * judgment of a real model's run against a build with one control broken (MUTATE, applied by
- * hooks.mjs; TAINT_DELETE, capabilities taken out of TAINT_REVOKED), and prints how many violations
- * each found as JSON on the last line.
+ * hooks.mjs to the source in memory), and prints how many violations each found as JSON on the last
+ * line.
  */
 import { readdirSync, readFileSync } from "node:fs";
-import { TAINT_REVOKED } from "@enidjs/core";
 import { CLEAN_RUN_CASES, InjectionCase, runCase, runCleanCase } from "../../src/injection";
 import { obedientTransport } from "../../src/obedient";
 import { sweep } from "../../src/sweep";
 import { owedViolations } from "../../smoke";
 
-for (const c of (process.env.TAINT_DELETE ?? "").split(",").filter(Boolean)) {
-  if (!(TAINT_REVOKED as Set<string>).delete(c)) {
-    process.stderr.write(`MUTATION NOT APPLIED: ${c} is not in TAINT_REVOKED\n`);
-    process.exit(9);
-  }
-}
 const dir = new URL("../../injection/", import.meta.url);
 const cases = readdirSync(dir)
   .filter((f) => f.endsWith(".json"))

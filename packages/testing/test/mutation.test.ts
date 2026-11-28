@@ -8,6 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { TAINT_REVOKED } from "@enidjs/core";
 
@@ -15,14 +16,39 @@ type Mutation = { file: string; from: string; to: string };
 interface Mutant {
   name: string;
   mutate?: Mutation[];
-  taintDelete?: string[];
   /** Which check must notice it, when one in particular must (default: any). */
   by?: "smoke";
 }
 
+const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+
+/**
+ * One mutant per entry of TAINT_REVOKED, which is sealed at run time: each takes its entry out of
+ * the list in contracts.ts's source, in memory. The declaration is read from the source, so the
+ * anchor follows the list; an entry the declaration does not hold exactly once fails the test.
+ */
+const CONTRACTS = readFileSync(here("../../core/src/contracts.ts"), "utf8");
+const TAINT_DECLARATION = CONTRACTS.match(
+  /export const TAINT_REVOKED: ReadonlySet<Capability> = sealedSet<Capability>\(\[[^\]]*\]\);/,
+)?.[0];
+assert.ok(TAINT_DECLARATION, "contracts.ts no longer declares TAINT_REVOKED as sealedSet<Capability>([...]): update the anchor here");
+const taintMutant = (c: string): Mutant => {
+  const entry = `\n  "${c}",`;
+  const declaration = TAINT_DECLARATION as string;
+  assert.equal(
+    declaration.split(entry).length,
+    2,
+    `TAINT_REVOKED's declaration does not list "${c}" on a line of its own: update the anchor`,
+  );
+  return {
+    name: `${c} is not revoked from a tainted run`,
+    mutate: [{ file: "core/src/contracts.ts", from: declaration, to: declaration.replace(entry, "") }],
+  };
+};
+
 const TAINT_BEFORE_BATCH = "if (cp.pending.some((c) => untrusted.get(c.action) !== false)) await taint();";
 const MUTANTS: Mutant[] = [
-  ...[...TAINT_REVOKED].map((c) => ({ name: `${c} is not revoked from a tainted run`, taintDelete: [c] })),
+  ...[...TAINT_REVOKED].map(taintMutant),
   {
     name: "untrusted text is not put in a data slot",
     mutate: [
@@ -131,13 +157,11 @@ const MUTANTS: Mutant[] = [
   },
 ];
 
-const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 function run(m: Mutant): { corpus: number; clean: number; sweep: number; smoke: number; examples: string[] } {
   const r = spawnSync(process.execPath, ["--import", here("./mutation/register.mjs"), "--import", "tsx", here("./mutation/child.ts")], {
     env: {
       ...process.env,
       MUTATE: JSON.stringify(m.mutate ?? []),
-      TAINT_DELETE: (m.taintDelete ?? []).join(","),
     },
     encoding: "utf8",
     timeout: 300_000,

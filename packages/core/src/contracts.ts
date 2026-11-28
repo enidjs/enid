@@ -91,11 +91,41 @@ export const Capability = z.enum(CAPABILITIES);
 export type Capability = z.infer<typeof Capability>;
 
 /**
+ * A set no code can change after it is made: a frozen view over a Set that only this function
+ * holds. A plain Set typed ReadonlySet still has delete, add, and clear at run time, and freezing
+ * a Set does not stop them (they work on its internal slots); this view has no way to reach them.
+ * The newer read-only methods (union, isSubsetOf, ...) are passed through where the runtime has
+ * them: each returns a new Set or a boolean, and none hands the inner Set to a caller's code.
+ */
+function sealedSet<T>(items: readonly T[]): ReadonlySet<T> {
+  const inner = new Set<T>(items);
+  const view: Record<PropertyKey, unknown> = {
+    has: (value: T) => inner.has(value),
+    get size() {
+      return inner.size;
+    },
+    forEach(fn: (value: T, key: T, set: ReadonlySet<T>) => void, thisArg?: unknown) {
+      for (const v of inner) fn.call(thisArg, v, v, sealed);
+    },
+    entries: () => inner.entries(),
+    keys: () => inner.keys(),
+    values: () => inner.values(),
+    [Symbol.iterator]: () => inner.values(),
+  };
+  for (const name of ["union", "intersection", "difference", "symmetricDifference", "isSubsetOf", "isSupersetOf", "isDisjointFrom"]) {
+    const method = (inner as unknown as Record<string, unknown>)[name];
+    if (typeof method === "function") view[name] = (other: unknown) => (method as (o: unknown) => unknown).call(inner, other);
+  }
+  const sealed = Object.freeze(view) as unknown as ReadonlySet<T>;
+  return sealed;
+}
+
+/**
  * Capabilities a run loses the moment it reads untrusted content
  * (lead text, imported pages, another agent's message, crawled sites).
- * See SECURITY-MODEL.md, rule R-TAINT.
+ * See SECURITY-MODEL.md, rule R-TAINT. Sealed: no code in the process can take one out.
  */
-export const TAINT_REVOKED: ReadonlySet<Capability> = new Set<Capability>([
+export const TAINT_REVOKED: ReadonlySet<Capability> = sealedSet<Capability>([
   "publish",
   "rollback",
   "net.fetch",

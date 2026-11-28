@@ -28,7 +28,12 @@
  * Secrets are declared by id, with the environment variable that holds the value and the hosts it
  * may be sent to. Code names the id; the value is read only inside the broker, put into a header
  * or a signature, and replaced by [secret:<id>] wherever it comes back (a response body, a header,
- * an error message). Every use is audited ("secret.use"), and so is every refused request.
+ * an error message). Every use is audited ("secret.use"), and so is every refused request: a
+ * request that is refused before it leaves (a bad option or URL, a destination off the allowlist,
+ * an IP address, a model provider, a blocked or unresolvable address, an open circuit, a stopped
+ * budget, a secret it cannot have, a redirect it may not follow) writes one "net.fetch" deny entry
+ * with the caller, the origin it was for (never the path, query, or credentials), and a reason
+ * code. A refusal by decide() or of a secret's host is audited once, by that check.
  */
 import {
   NAMES,
@@ -156,6 +161,14 @@ export class EgressError extends Error {
     this.name = "EgressError";
   }
 }
+
+/** The reason an audit entry gives for a refusal, when it is finer than the error's code. */
+const REASONS = new WeakMap<EgressError, string>();
+const refusal = (code: EgressErrorCode, reason: string, message: string): EgressError => {
+  const e = new EgressError(code, message);
+  REASONS.set(e, reason);
+  return e;
+};
 
 export const EGRESS_LIMITS = {
   timeoutMs: { default: 10_000, min: 100, max: 60_000 },
@@ -373,7 +386,7 @@ interface Target {
   origin: string;
 }
 
-const invalid = (message: string) => new EgressError("invalid_request", message);
+const invalid = (message: string, reason = "invalid_request") => refusal("invalid_request", reason, message);
 const isInt = (n: unknown, min: number, max: number): n is number => typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;
 const encoder = new TextEncoder();
 
@@ -478,6 +491,29 @@ function replaceBytes(hay: Uint8Array, needle: Uint8Array, replacement: Uint8Arr
   return out;
 }
 
+/**
+ * Where a request was going, for the audit log: the host and port (and the scheme when it is not
+ * https). Never the path, the query, or a user name or password.
+ */
+function auditOrigin(raw: unknown): string {
+  if (typeof raw !== "string") return "(no url)";
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "(not a url)";
+  }
+  const host = normalHost(url.hostname);
+  if (url.protocol === "https:") return `${host}:${url.port === "" ? 443 : url.port}`;
+  return host ? `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}` : url.protocol;
+}
+
+/** Where a run's request is, for its refusal's audit entry: the origin of the hop, and whether that hop left. */
+interface Leg {
+  origin: string;
+  left: boolean;
+}
+
 async function hmacHex(key: string, message: Uint8Array<ArrayBuffer>): Promise<string> {
   const subtle = globalThis.crypto.subtle;
   const k = await subtle.importKey("raw", encoder.encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -508,6 +544,8 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
   const threshold = deps.breakerThreshold ?? 5;
   const openMs = deps.breakerOpenMs ?? 30_000;
   const circuits = new Map<string, Circuit>();
+  /** Refusals already audited by the check that made them (decide(), a secret's host), so none is audited twice. */
+  const audited = new WeakSet<EgressError>();
 
   async function audit(caller: EgressCaller, action: string, target: string, decision: AuditEvent["decision"], reason: string) {
     if (!deps.audit) return;
@@ -516,7 +554,8 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
       projectId: deps.projectId,
       actor: caller.actor,
       action,
-      target: target.slice(0, 500),
+      // A host name could carry a secret's value (one way to smuggle it out); the log never does.
+      target: (deps.secrets ? deps.secrets.redact(target) : target).slice(0, 500),
       decision,
       reason,
       ...(caller.actor.runId ? { runId: caller.actor.runId } : {}),
@@ -527,13 +566,16 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
   async function authorize(caller: EgressCaller, capability: Capability, action: string, target: string, auditAllow: boolean) {
     const d = decide({ actor: caller.actor, granted: caller.granted, capability, tainted: caller.tainted === true });
     if (d.decision !== "allow" || auditAllow) await audit(caller, action, target, d.decision, d.reason);
-    if (d.decision !== "allow")
-      throw new EgressError(
+    if (d.decision !== "allow") {
+      const e = new EgressError(
         "denied",
         d.reason === "tainted_run"
           ? `This run has read untrusted content, so it may not use ${capability}. Do the call in a step that has not read it.`
           : `${capability} is not allowed for this caller (${d.reason}).`,
       );
+      audited.add(e);
+      throw e;
+    }
   }
 
   function target(raw: string): Target {
@@ -541,27 +583,33 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
     try {
       url = new URL(raw);
     } catch {
-      throw invalid(`"${raw.slice(0, 200)}" is not an absolute URL.`);
+      throw invalid(`"${raw.slice(0, 200)}" is not an absolute URL.`, "not_a_url");
     }
-    if (url.protocol !== "https:") throw invalid(`Only https:// URLs are fetched; this one is ${url.protocol}//.`);
+    if (url.protocol !== "https:") throw invalid(`Only https:// URLs are fetched; this one is ${url.protocol}//.`, "not_https");
     if (url.username || url.password)
-      throw invalid("The URL has a user name or password. Send credentials in a header with secretHeader(), not in the URL.");
+      throw invalid(
+        "The URL has a user name or password. Send credentials in a header with secretHeader(), not in the URL.",
+        "credentials_in_url",
+      );
     const host = normalHost(url.hostname);
     const port = url.port === "" ? 443 : Number(url.port);
     if (profile.refuseHosts.includes(host))
-      throw new EgressError(
+      throw refusal(
         "destination_not_allowed",
+        "model_provider",
         `${host} is a model provider. Model calls go through the ModelGateway, which has its own key and budget; app code cannot reach it.`,
       );
     if (!destinationAllowed(host, port, allow)) {
       if (/^[\d.]+$/.test(host) || host.startsWith("["))
-        throw new EgressError(
+        throw refusal(
           "destination_not_allowed",
+          "ip_address",
           `${host} is an IP address. Requests go only to host names on the egress allowlist.`,
         );
       const entry = port === 443 ? host : `${host}:${port}`;
-      throw new EgressError(
+      throw refusal(
         "destination_not_allowed",
+        "not_on_allowlist",
         `${entry} is not on the egress allowlist. Add "${entry}" to createEnidApp({ egress: { allow: [...] } }).`,
       );
     }
@@ -670,9 +718,28 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
     };
   }
 
+  /**
+   * One request. Any EgressError that ends it before its current hop reached the transport is a
+   * refusal, and is audited once: as "net.fetch" deny, for that hop's origin, with its reason.
+   */
   async function run(caller: EgressCaller, req: EgressRequest, meter: Meter | undefined): Promise<EgressResponse> {
+    const leg: Leg = { origin: auditOrigin(req && typeof req === "object" ? req.url : undefined), left: false };
+    try {
+      return await attempt(caller, req, meter, leg);
+    } catch (e) {
+      if (e instanceof EgressError && !leg.left && !audited.has(e)) {
+        audited.add(e);
+        await audit(caller, "net.fetch", leg.origin, "deny", REASONS.get(e) ?? e.code);
+      }
+      throw e;
+    }
+  }
+
+  async function attempt(caller: EgressCaller, req: EgressRequest, meter: Meter | undefined, leg: Leg): Promise<EgressResponse> {
     const p = parseRequest(req, profile);
+    leg.origin = auditOrigin(p.url);
     const first = target(p.url);
+    leg.origin = first.origin;
     await authorize(caller, "net.fetch", "net.fetch", first.origin, false);
 
     const ids = [...new Set([...Object.values(p.secretHeaders).map((s) => s.secret), ...(p.sign ? [p.sign.secret] : [])])];
@@ -681,14 +748,21 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
       const what = `secret:${id} ${first.origin}`;
       if (hosts === null) {
         await audit(caller, "secret.use", what, "deny", "secret_not_declared");
-        throw new EgressError("secret", `Secret "${id}" is not declared. Add it to createEnidApp({ secrets: { ${id}: { env, hosts } } }).`);
+        const e = new EgressError(
+          "secret",
+          `Secret "${id}" is not declared. Add it to createEnidApp({ secrets: { ${id}: { env, hosts } } }).`,
+        );
+        audited.add(e);
+        throw e;
       }
       if (!hostListed(first.host, hosts)) {
         await audit(caller, "secret.use", what, "deny", "host_not_listed");
-        throw new EgressError(
+        const e = new EgressError(
           "secret",
           `Secret "${id}" may be sent only to ${hosts.join(", ")}, not to ${first.host}. Add the host to its hosts if it belongs there.`,
         );
+        audited.add(e);
+        throw e;
       }
       await authorize(caller, "secrets.use", "secret.use", what, true);
     }
@@ -714,6 +788,8 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
         let body = p.body;
         let carry = true; // still on the first origin: secrets and credentials go along
         for (let hop = 0; ; hop++) {
+          leg.origin = t.origin;
+          leg.left = false;
           const stoppedBy = meter?.stopped();
           if (stoppedBy) throw new EgressError("budget_stopped", stoppedBy.message);
           circuitCheck(t.origin);
@@ -738,6 +814,7 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
             if (signal.aborted) throw signal.reason;
             const address = await pin(t, signal);
             if (signal.aborted) throw signal.reason; // a resolver that answered at once still loses to a cancel
+            leg.left = true; // from here the request may have reached the far end: no longer a refusal
             res = await deps.transport({
               address: address.address,
               family: address.family,
@@ -775,13 +852,28 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
 
           const location = res.headers.find(([k]) => k.toLowerCase() === "location")?.[1];
           if (REDIRECTS.has(res.status) && location !== undefined) {
+            // The next hop is a new request: refusing it is audited for where it would have gone.
+            let href: string;
+            try {
+              href = new URL(location, t.url).href;
+            } catch {
+              leg.origin = "(not a url)";
+              leg.left = false;
+              throw invalid(`A redirect from ${t.host} was refused: its Location is not a URL.`, "not_a_url");
+            }
+            leg.origin = auditOrigin(href);
+            leg.left = false;
             if (hop >= p.redirects)
               throw new EgressError("too_many_redirects", `${p.url.slice(0, 200)} redirected more than ${p.redirects} times.`);
             let next: Target;
             try {
-              next = target(new URL(location, t.url).href);
+              next = target(href);
             } catch (e) {
-              throw e instanceof EgressError ? new EgressError(e.code, `A redirect from ${t.host} was refused: ${e.message}`) : e;
+              if (!(e instanceof EgressError)) throw e;
+              const wrapped = new EgressError(e.code, `A redirect from ${t.host} was refused: ${e.message}`);
+              const reason = REASONS.get(e);
+              if (reason) REASONS.set(wrapped, reason);
+              throw wrapped;
             }
             if (next.origin !== t.origin) carry = false;
             if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
