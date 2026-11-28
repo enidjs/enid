@@ -29,7 +29,7 @@ import {
   type Classification,
   type Finding,
   pageQualityFindings,
-  expandComposites,
+  expandPage,
   isComposite,
   type CompositeResolver,
   QUALITY_POLICY_ID,
@@ -229,6 +229,18 @@ const VISUAL_REVIEW: Finding = {
     "This changes how pages look. Before approving, compare every page as it is and as it would be: enid preview <change set id> --visual.",
 };
 
+/** A finding is the same one only at the same place: its code, its instance, and its words. */
+const findingKey = (f: Finding) => `${f.code}|${f.instanceId ?? ""}|${f.message}`;
+
+/** A page or composite whose composites cannot be expanded is refused, never checked in part. */
+const tooLargeToCheck = (nodeId: Id, problem: string): Finding => ({
+  level: "error",
+  step: "structural",
+  code: "composite.too_large",
+  nodeId,
+  message: `"${nodeId}" cannot be checked: ${problem}. Use fewer or shallower composites on it.`,
+});
+
 export function changeSetService(deps: ChangeSetServiceDeps) {
   const { storage, changeSets, registry } = deps;
   const policy = frozenAware(deps.policy, deps.control);
@@ -274,8 +286,11 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       };
     const resolveAfter = resolverOf(versionRegistry);
     let baseRegistry: typeof versionRegistry | undefined;
-    const resolveBefore: CompositeResolver = (ref) =>
-      resolverOf((baseRegistry ??= buildComposites(registry, baseComponents).registry))(ref);
+    // With no composite in the change, the base's composites are this version's.
+    const componentChanged = named.some((id) => graph.get(id)?.type === "component" || result.graph.get(id)?.type === "component");
+    const resolveBefore: CompositeResolver = componentChanged
+      ? (ref) => resolverOf((baseRegistry ??= buildComposites(registry, baseComponents).registry))(ref)
+      : resolveAfter;
 
     // A changed composite re-checks every composite that uses it and every page that uses those.
     const affectedRefs = new Set<string>();
@@ -470,7 +485,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       if (seoProblems.length) return { ok: false, findings: seoProblems.slice(0, 50), types };
     }
     // Facts and the content policy (M3-5; SPEC §5.3 step 3).
-    const factCheck = await checkFacts(projectId, base, named, graph, result.graph, resolveAfter);
+    const factCheck = await checkFacts(projectId, base, named, graph, result.graph, resolveAfter, resolveBefore);
     if (factCheck.errors.length) return { ok: false, findings: factCheck.errors.slice(0, 50), types };
     // Testimonials (M3-14): each cites a consented record from a testimonials collection; pages place approved ones.
     const testimonialProblems = await checkTestimonials(projectId, base, named, graph, result.graph);
@@ -534,13 +549,15 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     const warnings: Finding[] = [];
     for (const id of pages) {
       const data = after.get(id)?.data;
-      const now = [...pageQualityFindings(id, expandComposites(data, resolve), policy), ...seoLintFindings(id, data, others)];
+      const expanded = expandPage(data, resolve);
+      if (expanded.problem) return { errors: [tooLargeToCheck(id, expanded.problem)], warnings: [] };
+      const now = [...pageQualityFindings(id, expanded.data, policy), ...seoLintFindings(id, data, others)];
       const prior = before.get(id);
       // How many of each the page had before; a change is held for each one more it makes.
       const had = new Map<string, number>();
       if (prior?.type === "page")
         for (const f of [
-          ...pageQualityFindings(id, expandComposites(prior.data, resolveBefore), policy),
+          ...pageQualityFindings(id, expandPage(prior.data, resolveBefore).data, policy),
           ...seoLintFindings(id, prior.data, others),
         ])
           had.set(key(f), (had.get(key(f)) ?? 0) + 1);
@@ -566,6 +583,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     before: ReadonlyMap<Id, GraphNode>,
     after: ReadonlyMap<Id, GraphNode>,
     resolve: CompositeResolver,
+    resolveBefore: CompositeResolver,
   ): Promise<{ errors: Finding[]; warnings: Finding[] }> {
     const isFact = (n: GraphNode | undefined) => n?.type === "fact";
     const touchedFacts = named.filter((id) => isFact(before.get(id)) || isFact(after.get(id)));
@@ -607,8 +625,19 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const slots = data[TREE_FIELD] as Parameters<typeof factRefs>[0];
       const ref = refOf(n);
       const own = ref ? compositeDefaultRefs(ref, composites) : [];
-      // The words as they render: a page with its composites' own text and defaults.
-      const shown = (n.type === "page" ? expandComposites(data, resolve) : data) as Record<string, unknown>;
+      // The words as they render: a page with its composites' own text and defaults, and a composite
+      // as it shows placed with no props (its tree, its defaults, the composites it nests).
+      const expanded =
+        n.type === "page"
+          ? expandPage(data, resolve)
+          : ref
+            ? expandPage({ [TREE_FIELD]: { root: [{ id, component: ref, props: {} }] } }, resolve)
+            : { data };
+      if (expanded.problem) {
+        errors.push(tooLargeToCheck(id, expanded.problem));
+        continue;
+      }
+      const shown = expanded.data as Record<string, unknown>;
       errors.push(
         ...factReferenceFindings(id, slots, facts, composites, own),
         ...regulatedFindings(id, shown, facts.policy),
@@ -657,11 +686,31 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           errors.push(...factReferenceFindings(pg.id, {}, facts, composites, through));
           if (pg.type === "page" && thinFindings(pg.id, data, facts, compositesBefore).length === 0)
             errors.push(...thinFindings(pg.id, data, facts, composites));
+          // The words the changed composites now put on it, refused naming the composite: a composite
+          // change cannot put regulated or forbidden text on a page nobody edits.
+          if (pg.type === "page") {
+            const now = expandPage(data, resolve);
+            if (now.problem) errors.push(tooLargeToCheck(pg.id, now.problem));
+            else {
+              const was = expandPage(data, resolveBefore).data as Record<string, unknown>;
+              const had = new Set(
+                [...regulatedFindings(pg.id, was, facts.policy), ...policyTextFindings(pg.id, was, facts.policy)].map(findingKey),
+              );
+              const shownNow = now.data as Record<string, unknown>;
+              for (const f of [...regulatedFindings(pg.id, shownNow, facts.policy), ...policyTextFindings(pg.id, shownNow, facts.policy)])
+                if (!had.has(findingKey(f)))
+                  errors.push({
+                    ...f,
+                    message: `Through the change to ${[...changedRefs].sort().join(", ")}: ${f.message} Fix it in the composite.`,
+                  });
+            }
+          }
         }
-        const shown = (pg.type === "page" ? expandComposites(data, resolve) : data) as Record<string, unknown>;
-        if (policyTouched && warnings.length < 20)
+        if (policyTouched && warnings.length < 20) {
+          const shown = (pg.type === "page" ? expandPage(data, resolve).data : data) as Record<string, unknown>;
           for (const f of [...regulatedFindings(pg.id, shown, facts.policy), ...policyTextFindings(pg.id, shown, facts.policy)])
             warnings.push({ ...f, level: "warning", message: `Under the new content policy: ${f.message}` });
+        }
       }
     }
 

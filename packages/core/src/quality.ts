@@ -22,6 +22,7 @@
  */
 import { z } from "zod";
 import { bindProps, OUTLET } from "./composites";
+import { unclearText } from "./facts";
 import type { Finding, Id } from "./contracts";
 
 export const QUALITY_POLICY_ID = "policy:quality";
@@ -46,8 +47,15 @@ export type CompositeResolver = (ref: string) => { tree: readonly unknown[]; def
 
 /** The slot a composite's expanded tree is put in, for the checks only (never rendered or stored). */
 export const EXPANDED_SLOT = "$expanded";
-/** Composites nest at most this deep before expansion stops (structural validation limits them further). */
-const MAX_EXPANSION = 16;
+/** Composites nest at most this deep as they render (react's render.tsx); deeper is refused. */
+export const MAX_EXPANSION = 32;
+/** Parts one page may expand into before it is refused as too large to check. */
+export const MAX_EXPANDED_PARTS = 20_000;
+/** What an expansion has used, and why it stopped, if it did. */
+interface Budget {
+  parts: number;
+  problem?: string;
+}
 
 type Obj = Record<string, unknown>;
 const isInstance = (v: unknown): v is Obj & { id: string; component: string } =>
@@ -59,9 +67,19 @@ const isInstance = (v: unknown): v is Obj & { id: string; component: string } =>
  * $of), so no page instance can pass for one. An outlet@1 is replaced, where it stands, by the
  * caller's children for its slot, as rendering does.
  */
-function bindList(list: readonly unknown[], values: Readonly<Record<string, unknown>>, prefix: string, callerSlots: Obj): unknown[] {
+function bindList(
+  list: readonly unknown[],
+  values: Readonly<Record<string, unknown>>,
+  prefix: string,
+  callerSlots: Obj,
+  budget: Budget,
+): unknown[] {
   const out: unknown[] = [];
   for (const inner of list) {
+    if (++budget.parts > MAX_EXPANDED_PARTS) {
+      budget.problem ??= `its composites expand into more than ${MAX_EXPANDED_PARTS} parts`;
+      return out;
+    }
     if (!isInstance(inner)) {
       out.push(inner);
       continue;
@@ -82,7 +100,7 @@ function bindList(list: readonly unknown[], values: Readonly<Record<string, unkn
       ...(slots
         ? {
             slots: Object.fromEntries(
-              Object.entries(slots).map(([k, v]) => [k, Array.isArray(v) ? bindList(v, values, prefix, callerSlots) : v]),
+              Object.entries(slots).map(([k, v]) => [k, Array.isArray(v) ? bindList(v, values, prefix, callerSlots, budget) : v]),
             ),
           }
         : {}),
@@ -97,22 +115,38 @@ function bindList(list: readonly unknown[], values: Readonly<Record<string, unkn
  * caller's children, in the slot EXPANDED_SLOT. The outer instance keeps its id and component but
  * no props of its own: its parts show them. Only for checking; nothing is written back.
  */
-export function expandComposites(value: unknown, resolve: CompositeResolver, depth = 0): unknown {
-  if (Array.isArray(value)) return value.map((v) => expandComposites(v, resolve, depth));
+export function expandComposites(value: unknown, resolve: CompositeResolver, depth = 0, budget: Budget = { parts: 0 }): unknown {
+  if (budget.problem) return value;
+  if (Array.isArray(value)) return value.map((v) => expandComposites(v, resolve, depth, budget));
   if (!value || typeof value !== "object") return value;
   const o = value as Obj;
-  if (isInstance(o) && depth < MAX_EXPANSION) {
+  if (isInstance(o)) {
     const c = resolve(o.component);
     if (c) {
+      if (depth >= MAX_EXPANSION) {
+        budget.problem ??= `its composites nest more than ${MAX_EXPANSION} deep at instance "${o.id}"`;
+        return o;
+      }
       const values = { ...c.defaults, ...((o.props ?? {}) as Record<string, unknown>) };
       const callerSlots = o.slots && typeof o.slots === "object" ? (o.slots as Obj) : {};
-      const tree = bindList(c.tree, values, o.id, callerSlots);
-      return { id: o.id, component: o.component, slots: { [EXPANDED_SLOT]: expandComposites(tree, resolve, depth + 1) } };
+      const tree = bindList(c.tree, values, o.id, callerSlots, budget);
+      return { id: o.id, component: o.component, slots: { [EXPANDED_SLOT]: expandComposites(tree, resolve, depth + 1, budget) } };
     }
   }
   const out: Obj = {};
-  for (const [k, v] of Object.entries(o)) out[k] = expandComposites(v, resolve, depth);
+  for (const [k, v] of Object.entries(o)) out[k] = expandComposites(v, resolve, depth, budget);
   return out;
+}
+
+/**
+ * A page's data with its composites expanded (expandComposites), or why it cannot be: composites
+ * that nest deeper than MAX_EXPANSION or expand into more than MAX_EXPANDED_PARTS. A page that
+ * cannot be expanded is refused, never checked in part.
+ */
+export function expandPage(data: unknown, resolve: CompositeResolver): { data: unknown; problem?: string } {
+  const budget: Budget = { parts: 0 };
+  const out = expandComposites(data, resolve, 0, budget);
+  return budget.problem ? { data: out, problem: budget.problem } : { data: out };
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -252,6 +286,17 @@ export function pageQualityFindings(nodeId: Id, data: unknown, policy: QualityPo
       );
     for (const [key, v] of Object.entries(o)) {
       if (typeof v !== "string") continue;
+      // Text that reads more than one way (bidi controls, look-alike letters) waits for a person.
+      const unclear = unclearText(v);
+      if (unclear)
+        once(
+          warn(
+            nodeId,
+            "text.unclear",
+            `${where(nodeId, at)} has ${unclear} in ${key}. Write it in plain letters, so a reader and the checks read the same words.`,
+            at?.id,
+          ),
+        );
       if (key === "href" && EXAMPLE_LINK.test(v.trim()))
         once(
           warn(

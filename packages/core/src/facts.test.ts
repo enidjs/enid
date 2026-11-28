@@ -15,12 +15,15 @@ import {
   factRefs,
   MAX_TEXT_PIECES,
   policyTextFindings,
+  readAs,
   regulatedFindings,
   regulatedTerm,
   specificFacts,
   thinFindings,
   type FactSet,
+  unclearText,
 } from "./facts";
+import { EXPANDED_SLOT, expandComposites } from "./quality";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -402,6 +405,73 @@ test("regulated terms are read whole too: after 2000 runs of rich text, the term
     regulatedFindings("home", page, policy).map((f) => f.code),
     ["fact.required"],
   );
+});
+
+test("matching closes the third review's ways round it: spaces, fillers, capitals, small capitals, marks, split text", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest", "best in town"] });
+  const forbidden = (data: Record<string, unknown>) => policyTextFindings("home", data, policy).map((f) => f.code);
+  for (const t of [
+    "The best  in town", // two spaces
+    "The best\nin town",
+    "The best\tin town",
+    "The best in town",
+    "The bestㅤin town", // a Hangul filler shows as a space
+    "The chea‮pest plumber", // a bidi control, dropped as it shows nothing
+    "The CΗEAPEST plumber", // Greek capital eta
+    "The ᴄheapest plumber", // a Latin small capital c
+    "The cհeapest plumber", // Armenian ho
+    "The cheạpest plumber", // a combining dot below
+  ])
+    assert.deepEqual(forbidden({ title: t }), ["policy.forbidden"], JSON.stringify(t));
+  // Inline text instances side by side read as one word, as they show.
+  const split = {
+    title: "Roofs",
+    slots: {
+      main: [
+        { id: "a", component: "text@1", props: { text: "The chea", as: "span" } },
+        { id: "b", component: "text@1", props: { text: "pest plumber", as: "strong" } },
+      ],
+    },
+  };
+  assert.deepEqual(forbidden(split), ["policy.forbidden"], "chea + pest");
+  const blocks = { title: "Roofs", slots: { main: [text("a", "chea"), text("b", "pest")] } };
+  assert.deepEqual(forbidden(blocks), [], "two blocks are two texts");
+  assert.equal(EXPANDED_SLOT, "$expanded", "facts.ts reads the slot quality.ts expands into");
+});
+
+test("a site in another script keeps its own words: no Latin term is read into them, and nothing is unclear", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cop", "top", "cheapest"] });
+  for (const t of ["Это сор", "ΤΟΡ ΠΡΟΣΦΟΡΑ", "Лучший сантехник в городе", "Ο καλύτερος υδραυλικός στην πόλη"]) {
+    assert.deepEqual(policyTextFindings("home", { title: t }, policy), [], t);
+    assert.equal(unclearText(t), null, t);
+  }
+  assert.equal(readAs("Это сор"), "это сор", "a Cyrillic word stays Cyrillic");
+  // A Russian site's own forbidden word is matched in Russian.
+  const ru = ContentPolicy.parse({ forbiddenTerms: ["дешевле"] });
+  assert.deepEqual(
+    policyTextFindings("home", { title: "Дешевле всех" }, ru).map((f) => f.code),
+    ["policy.forbidden"],
+  );
+});
+
+test("unclearText names text that reads more than one way: bidi controls and look-alike letters among Latin words", () => {
+  assert.match(unclearText("Price ‮$9‬") ?? "", /reorders/);
+  assert.match(unclearText("The сheapest plumber") ?? "", /mixed into "сheapest"/);
+  assert.match(unclearText("The СНЕАРЕЅТ plumber in town") ?? "", /look-alike letters in/);
+  assert.equal(unclearText("The cheapest plumber in town"), null);
+  assert.equal(unclearText("Café crème brûlée"), null, "accented Latin is plain Latin");
+});
+
+test("a regulated term in a composite's part names the part", () => {
+  const policy = ContentPolicy.parse({ regulatedTerms: ["APR"] });
+  const resolve = (ref: string) =>
+    ref === "site.finance@1"
+      ? { tree: [{ id: "line", component: "text@1", props: { text: { $prop: "note" } } }], defaults: { note: "Only 3.9% APR" } }
+      : undefined;
+  const page = expandComposites({ title: "Finance", slots: { main: [{ id: "fin", component: "site.finance@1", props: {} }] } }, resolve);
+  const found = regulatedFindings("home", page as Record<string, unknown>, policy);
+  assert.equal(found.length, 1);
+  assert.match(found[0]?.message ?? "", /^Part "line" of instance "fin" says "APR"/);
 });
 
 console.log(`\n${passed} tests passed`);

@@ -4,7 +4,16 @@
  * Run: tsx src/quality.test.ts
  */
 import assert from "node:assert/strict";
-import { expandComposites, pageQualityFindings, QualityPolicy, QUALITY_DEFAULTS, seoLintFindings } from "./quality";
+import {
+  expandComposites,
+  expandPage,
+  MAX_EXPANDED_PARTS,
+  MAX_EXPANSION,
+  pageQualityFindings,
+  QualityPolicy,
+  QUALITY_DEFAULTS,
+  seoLintFindings,
+} from "./quality";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -142,6 +151,29 @@ test("SEO lint: title and description lengths, and duplicates with another index
   assert.deepEqual(lint(good, [{ id: "about", data: good }]), ["seo.duplicate_title", "seo.duplicate_description"]);
   assert.deepEqual(lint(good, [{ id: "about", data: { ...good, noindex: true } }]), [], "a page not indexed is not a duplicate");
   assert.deepEqual(lint({ ...good, noindex: true, title: "x" }), [], "a page not indexed is not linted");
+});
+
+test("text that reads more than one way is a warning: bidi controls, look-alike letters in Latin words", () => {
+  assert.deepEqual(codes({ title: "Home", slots: { main: [inst("t", "text@1", { text: "Call Jоe today" })] } }), ["text.unclear"]);
+  assert.deepEqual(codes({ title: "Home", slots: { main: [inst("t", "text@1", { text: "Price ‮$9" })] } }), ["text.unclear"]);
+  assert.deepEqual(codes({ title: "Главная", slots: { main: [inst("t", "text@1", { text: "Лучший сантехник в городе" })] } }), []);
+});
+
+test("expansion stops, and says so, past its limits: nesting deeper than MAX_EXPANSION, or too many parts", () => {
+  // A composite that places itself never ends.
+  const loop = (ref: string) => (ref === "site.loop@1" ? { tree: [inst("again", "site.loop@1", {})], defaults: {} } : undefined);
+  const deep = expandPage({ slots: { main: [inst("l", "site.loop@1", {})] } }, loop);
+  assert.match(deep.problem ?? "", new RegExp(`nest more than ${MAX_EXPANSION} deep`));
+  // 200 instances of a 200-part composite: 40000 parts.
+  const wide = (ref: string) =>
+    ref === "site.wide@1"
+      ? { tree: Array.from({ length: 200 }, (_, i) => inst(`p${i}`, "text@1", { text: `Part ${i}` })), defaults: {} }
+      : undefined;
+  const many = expandPage({ slots: { main: Array.from({ length: 200 }, (_, i) => inst(`w${i}`, "site.wide@1", {})) } }, wide);
+  assert.match(many.problem ?? "", new RegExp(`more than ${MAX_EXPANDED_PARTS} parts`));
+  // Within the limits, no problem.
+  const few = expandPage({ slots: { main: [inst("w", "site.wide@1", {})] } }, wide);
+  assert.equal(few.problem, undefined);
 });
 
 console.log(`\n${passed} tests passed`);

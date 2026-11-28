@@ -1441,13 +1441,121 @@ await test("a composite's own words are checked where it is placed: an agent can
   assert.equal(placed.findings[0]?.code, "policy.forbidden");
 });
 
-await test("findings are counted: one more of the same at the same place is new; a page id cannot pass for a composite's part", async () => {
+await test("findings are counted: one more of the same at the same place is new, so a second TODO under the same words is held", async () => {
   const w = await world();
   // The page's title already holds a TODO; its seo.title gets another, read under the same words.
   const seeded = await propose(w, w.owner, [{ op: "setField", nodeId: "home", path: ["title"], value: "TODO" }]);
   assert.equal((await w.svc.publish(P, seeded.id, "production")).status, "published");
   const second = await propose(w, w.agentL3, [{ op: "setField", nodeId: "home", path: ["seo", "title"], value: "TODO: a title" }]);
   assert.deepEqual([second.status, second.reason], ["awaiting_approval", "warnings"]);
+});
+
+await test("a composite is checked as it renders: a regulated default is refused, whoever proposes it", async () => {
+  const w = await world();
+  const policy = await propose(w, w.owner, [
+    { op: "createNode", nodeId: "policy:content", type: "policy", data: { regulatedTerms: ["APR"] } },
+  ]);
+  assert.equal((await w.svc.publish(P, policy.id, "production")).status, "published");
+  const finance = await propose(w, w.owner, [
+    {
+      op: "createNode",
+      nodeId: "component:finance",
+      type: "component",
+      data: {
+        name: "site.finance",
+        version: 1,
+        props: { note: { type: "text", max: 100, default: "Only 3.9% APR" } },
+        slots: { root: [{ id: "line", component: "core.box@1", props: { label: { $prop: "note" } } }] },
+      } as JsonObject,
+    },
+  ]);
+  assert.equal(finance.status, "invalid", JSON.stringify(finance.findings));
+  assert.equal(finance.findings[0]?.code, "fact.required");
+  assert.match(finance.findings[0]?.message ?? "", /^Part "line" of instance "component:finance" says "APR"/);
+});
+
+await test("a changed composite re-checks the pages that use it: words it now shows there are refused, naming it", async () => {
+  const w = await world();
+  // site.note declares a note, but shows a fixed line.
+  const note = await propose(w, w.owner, [
+    {
+      op: "createNode",
+      nodeId: "component:note",
+      type: "component",
+      data: {
+        name: "site.note",
+        version: 1,
+        props: { note: { type: "text", max: 100 } },
+        slots: { root: [{ id: "line", component: "core.box@1", props: { label: "Hello" } }] },
+      } as JsonObject,
+    },
+  ]);
+  assert.equal((await w.svc.publish(P, note.id, "production")).status, "published");
+  const placed = await propose(w, w.owner, [
+    {
+      op: "addInstance",
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 0,
+      instance: { id: "n1", component: "site.note@1", props: { note: "The cheapest plumber" } },
+    },
+  ]);
+  assert.equal((await w.svc.publish(P, placed.id, "production")).status, "published");
+  const policy = await propose(w, w.owner, [
+    { op: "createNode", nodeId: "policy:content", type: "policy", data: { forbiddenTerms: ["cheapest"] } },
+  ]);
+  assert.equal((await w.svc.publish(P, policy.id, "production")).status, "published");
+  // Now the composite shows its note: on "home", which this change does not touch, that says "cheapest".
+  const shows = await propose(w, w.owner, [
+    { op: "setProp", nodeId: "component:note", instanceId: "line", prop: "label", value: { $prop: "note" } },
+  ]);
+  assert.equal(shows.status, "invalid", JSON.stringify(shows.findings));
+  const f = shows.findings.find((x) => x.code === "policy.forbidden");
+  assert.equal(f?.nodeId, "home");
+  assert.match(f?.message ?? "", /^Through the change to site\.note@1: .*Fix it in the composite\.$/);
+  // A composite change that adds nothing new to the page is not refused for what it already shows.
+  const same = await propose(w, w.owner, [{ op: "setProp", nodeId: "component:note", instanceId: "line", prop: "label", value: "Hi" }]);
+  assert.notEqual(same.status, "invalid", JSON.stringify(same.findings));
+});
+
+await test("text that reads more than one way holds an agent's change, not a person's", async () => {
+  const w = await world();
+  const agent = await propose(w, w.agentL3, [setProp("cta", "label", "Call Jоe today")]);
+  assert.deepEqual([agent.status, agent.reason], ["awaiting_approval", "warnings"]);
+  assert.deepEqual(
+    agent.findings.map((f) => f.code),
+    ["text.unclear"],
+  );
+  assert.equal((await propose(w, w.owner, [setProp("cta", "label", "Call Jоe today")])).status, "approved");
+});
+
+await test("reject of a change that no longer validates keeps its stored classification: an agent without the capability is refused", async () => {
+  const w = await world();
+  const design = w.dir.add(
+    { type: "agent", id: "core.design" },
+    { granted: ["components.write", "pages.write", "publish"], autonomy: "L1" },
+  );
+  const held = await propose(w, design, [
+    {
+      op: "createNode",
+      nodeId: "component:tag",
+      type: "component",
+      data: {
+        name: "site.tag",
+        version: 1,
+        props: {},
+        slots: { root: [{ id: "t", component: "core.box@1", props: { label: "New" } }] },
+      } as JsonObject,
+    },
+  ]);
+  assert.equal(held.status, "awaiting_approval");
+  // Its operations no longer apply (as after a registry change): validation now fails.
+  const stored = w.store.sets.get(held.id) as unknown as { ops: Operation[] };
+  stored.ops = [{ op: "setProp", nodeId: "home", instanceId: "gone", prop: "label", value: "x" }];
+  // The L3 agent may not write components: it may not reject this either.
+  await assert.rejects(w.svc.reject(P, held.id, w.agentL3, "not needed"), (e: Error) => e instanceof PolicyDeniedError);
+  assert.equal((await w.svc.reject(P, held.id, w.owner, "not needed")).status, "rejected");
 });
 
 console.log(`\n${passed} tests passed`);
