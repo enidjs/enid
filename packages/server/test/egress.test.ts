@@ -532,6 +532,53 @@ await test("a refused redirect is audited for where it would have gone; a reques
   assert.equal(failed.sent.length, 4);
   assert.deepEqual(failed.audit, []);
 
+  // A transport that refuses to connect to a blocked address is a refusal too.
+  const audit: AuditEvent[] = [];
+  const blocking = egressGuard({
+    projectId: P,
+    allow: ["api.crm.example"],
+    audit: async (e) => void audit.push(e),
+    resolve: async () => [{ address: PUBLIC, family: 4 }],
+    transport: async () => {
+      throw new EgressError("address_blocked", "The connected address is private.");
+    },
+  });
+  await rejects(blocking.fetchFor(APP_CALLER)({ url: "https://api.crm.example/x?q=1" }), "address_blocked");
+  assert.deepEqual(
+    audit.map((e) => [e.action, e.target, e.decision, e.reason]),
+    [["net.fetch", "api.crm.example:443", "deny", "address_blocked"]],
+  );
+
+  // An audit sink that fails does not hide the refusal: the caller still gets its code, with the
+  // sink's error as the cause, and nothing left.
+  const sinkDown = new Error("sink down");
+  let sent = 0;
+  const failing = egressGuard({
+    projectId: P,
+    allow: ["api.crm.example"],
+    audit: async () => {
+      throw sinkDown;
+    },
+    resolve: async () => [{ address: PUBLIC, family: 4 }],
+    transport: async () => {
+      sent++;
+      return reply(200);
+    },
+  });
+  for (const [url, code] of [
+    ["http://api.crm.example/", "invalid_request"],
+    ["https://evil.com/", "destination_not_allowed"],
+    ["https://127.0.0.1/", "destination_not_allowed"],
+  ] as const) {
+    await assert.rejects(failing.fetchFor(APP_CALLER)({ url }), (e: unknown) => {
+      assert.ok(e instanceof EgressError, `${url}: expected an EgressError, got ${String(e)}`);
+      assert.equal(e.code, code, url);
+      assert.equal(e.cause, sinkDown, url);
+      return true;
+    });
+  }
+  assert.equal(sent, 0);
+
   // A refusal by decide() is audited once, by decide(), not again as a refused request.
   const tainted = world();
   await rejects(tainted.guard.fetchFor({ ...APP_CALLER, tainted: true })({ url: "https://api.crm.example/" }), "denied");

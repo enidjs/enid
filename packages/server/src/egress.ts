@@ -720,16 +720,22 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
 
   /**
    * One request. Any EgressError that ends it before its current hop reached the transport is a
-   * refusal, and is audited once: as "net.fetch" deny, for that hop's origin, with its reason.
+   * refusal, and is audited once: as "net.fetch" deny, for that hop's origin, with its reason. So
+   * is a blocked address the transport itself refuses to connect to. If the audit sink fails, the
+   * caller still gets the refusal (callers branch on its code), with the sink's error as its cause.
    */
   async function run(caller: EgressCaller, req: EgressRequest, meter: Meter | undefined): Promise<EgressResponse> {
     const leg: Leg = { origin: auditOrigin(req && typeof req === "object" ? req.url : undefined), left: false };
     try {
       return await attempt(caller, req, meter, leg);
     } catch (e) {
-      if (e instanceof EgressError && !leg.left && !audited.has(e)) {
+      if (e instanceof EgressError && (!leg.left || e.code === "address_blocked") && !audited.has(e)) {
         audited.add(e);
-        await audit(caller, "net.fetch", leg.origin, "deny", REASONS.get(e) ?? e.code);
+        try {
+          await audit(caller, "net.fetch", leg.origin, "deny", REASONS.get(e) ?? e.code);
+        } catch (sinkError) {
+          if (e.cause === undefined) e.cause = sinkError;
+        }
       }
       throw e;
     }

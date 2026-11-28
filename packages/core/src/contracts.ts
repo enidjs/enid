@@ -91,30 +91,39 @@ export const Capability = z.enum(CAPABILITIES);
 export type Capability = z.infer<typeof Capability>;
 
 /**
- * A set no code can change after it is made: a frozen view over a Set that only this function
- * holds. A plain Set typed ReadonlySet still has delete, add, and clear at run time, and freezing
- * a Set does not stop them (they work on its internal slots); this view has no way to reach them.
- * The newer read-only methods (union, isSubsetOf, ...) are passed through where the runtime has
- * them: each returns a new Set or a boolean, and none hands the inner Set to a caller's code.
+ * A set of names no code can change after it is made, or make answer differently. A plain Set
+ * typed ReadonlySet still has delete, add, and clear at run time, and freezing a Set does not stop
+ * them (they work on its internal slots). So this is a frozen view with no way to reach them, and
+ * its membership test depends on nothing another module can patch: has() is the `in` operator on
+ * a frozen object with no prototype (replacing Set.prototype.has, Object.hasOwn, or
+ * Array.prototype.includes, or adding a key to Object.prototype, does not change its answer), and
+ * size is a frozen array's length. Iteration and the newer read-only methods (union, isSubsetOf,
+ * ..., where the runtime has them) use the built-ins, so a patched built-in could change what they
+ * report, never what has() decides; each returns a copy or a boolean, and none hands out the
+ * inner Set.
  */
-function sealedSet<T>(items: readonly T[]): ReadonlySet<T> {
-  const inner = new Set<T>(items);
+function sealedSet<T extends string>(items: readonly T[]): ReadonlySet<T> {
+  const list: readonly T[] = Object.freeze([...new Set(items)]);
+  const members: Readonly<Record<string, true>> = Object.create(null) as Record<string, true>;
+  for (const v of list) (members as Record<string, true>)[v] = true;
+  Object.freeze(members);
+  const probe = new Set<T>();
   const view: Record<PropertyKey, unknown> = {
-    has: (value: T) => inner.has(value),
-    get size() {
-      return inner.size;
-    },
+    has: (value: unknown) => typeof value === "string" && value in members,
+    size: list.length,
     forEach(fn: (value: T, key: T, set: ReadonlySet<T>) => void, thisArg?: unknown) {
-      for (const v of inner) fn.call(thisArg, v, v, sealed);
+      for (let i = 0; i < list.length; i++) fn.call(thisArg, list[i] as T, list[i] as T, sealed);
     },
-    entries: () => inner.entries(),
-    keys: () => inner.keys(),
-    values: () => inner.values(),
-    [Symbol.iterator]: () => inner.values(),
+    entries: () => new Set(list).entries(),
+    keys: () => new Set(list).keys(),
+    values: () => new Set(list).values(),
+    [Symbol.iterator]: () => new Set(list).values(),
+    [Symbol.toStringTag]: "SealedSet",
+    toJSON: () => [...list],
   };
   for (const name of ["union", "intersection", "difference", "symmetricDifference", "isSubsetOf", "isSupersetOf", "isDisjointFrom"]) {
-    const method = (inner as unknown as Record<string, unknown>)[name];
-    if (typeof method === "function") view[name] = (other: unknown) => (method as (o: unknown) => unknown).call(inner, other);
+    const method = (probe as unknown as Record<string, unknown>)[name];
+    if (typeof method === "function") view[name] = (other: unknown) => (method as (o: unknown) => unknown).call(new Set(list), other);
   }
   const sealed = Object.freeze(view) as unknown as ReadonlySet<T>;
   return sealed;

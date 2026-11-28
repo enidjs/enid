@@ -523,6 +523,30 @@ test("TAINT_REVOKED cannot be changed at run time, so no code in the process can
     delete proto.has;
   }
   holds();
+  // Patching the built-ins it might lean on does not change what decide() sees: has() uses none.
+  const setHas = Set.prototype.has;
+  const hasOwn = Object.hasOwn;
+  const includes = Array.prototype.includes;
+  Set.prototype.has = () => false;
+  Object.hasOwn = () => false;
+  Array.prototype.includes = () => false;
+  (Object.prototype as Record<string, unknown>)["data.read"] = true;
+  try {
+    for (const c of want) {
+      assert.equal(TAINT_REVOKED.has(c), true, c);
+      assert.equal(decide({ actor: agent, granted: [...CAPABILITIES], capability: c, tainted: true }).reason, "tainted_run", c);
+    }
+    assert.equal((TAINT_REVOKED as ReadonlySet<string>).has("data.read"), false, "an inherited key is not a member");
+    assert.equal((TAINT_REVOKED as ReadonlySet<string>).has("toString"), false);
+    assert.equal(TAINT_REVOKED.size, want.length);
+  } finally {
+    Set.prototype.has = setHas;
+    Object.hasOwn = hasOwn;
+    Array.prototype.includes = includes;
+    delete (Object.prototype as Record<string, unknown>)["data.read"];
+  }
+  holds();
+  assert.deepEqual(JSON.parse(JSON.stringify(TAINT_REVOKED)), want, "it logs as its list");
 });
 
 test("viewer cannot write; editor is limited; admin needs step-up for sensitive changes", () => {
