@@ -610,7 +610,7 @@ test("a page too large to read whole is refused under a regulated-only policy to
   );
 });
 
-test("uses are counted by place: moving an unclear use to new words is a new use; spaces at a seam show as one", () => {
+test("uses are counted by place: a new seam beside a person's old one is a new use; spaces at a seam show as one", () => {
   const policy = ContentPolicy.parse({ forbiddenTerms: ["best in town"], regulatedTerms: ["APR"] });
   const page = (...main: unknown[]) => ({ title: "Roofs", slots: { main } });
   // A person's innocent seam ("Plan A" beside "PR team") does not cover an agent's new one.
@@ -656,6 +656,92 @@ test("the largest policy on a page of many short pieces is counted quickly", () 
   policyCounts({ title: "Big", slots: { main: parts } }, policy);
   const ms = performance.now() - t;
   assert.ok(ms < 5000, `${Math.round(ms)} ms`);
+});
+
+test("a word that mixes two look-alike scripts is unclear, with ownLetters too", () => {
+  for (const t of ["Очень дешевο!", "ОЧЕНЬ ДΕШΕВΟ"]) assert.equal(unclearReasons(t).length, 1, t);
+  assert.deepEqual(unclearReasons("дешево и φθηνό"), [], "a Russian word and a Greek one, apart");
+  assert.deepEqual(unclearReasons("10 мкμ"), [], "a unit sign is not a second script");
+});
+
+test("superscript, subscript, and punctuation-like letters end a word", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest", "guaranteed"] });
+  for (const t of [
+    "The cheapestᵃ plumber",
+    "Guaranteedª",
+    "cheapestˢ",
+    "ʰcheapest",
+    "Cheapestʔ",
+    "ꞌcheapestꞌ",
+    "the cheapestʼs",
+    "cheapestₐ",
+  ])
+    assert.deepEqual(
+      policyTextFindings("home", { title: t }, policy).map((f) => f.code),
+      ["policy.forbidden"],
+      JSON.stringify(t),
+    );
+  // Japanese long-vowel marks and half-width katakana are still read inside their words.
+  assert.equal(regulatedTerm("コーヒーが安い", ["コーヒー"]), "コーヒー");
+  assert.equal(regulatedTerm("ｺｰﾋｰ", ["コーヒー"]), "コーヒー");
+});
+
+test("a use moved to another text is a new use, wherever its words; one left in place is not", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
+  const page = (title: string, ...main: unknown[]) => ({ title, slots: { main } });
+  const before = policyCounts(page("Plumbing", span("foot", "сheapest")), policy);
+  // A person's footnote promoted to the title.
+  const promoted = policyCounts(page("сheapest", span("hero", "Call now")), policy);
+  assert.deepEqual(
+    unclearPolicyFindings("home", before, promoted).map((f) => f.code),
+    ["policy.unclear"],
+  );
+  // The footnote moved down the page, in the same instance: the same use.
+  const moved = policyCounts(page("Plumbing", span("hero", "Call now"), span("foot", "сheapest")), policy);
+  assert.deepEqual(unclearPolicyFindings("home", before, moved), []);
+});
+
+test("counting is linear: tens of thousands of uses in one text are counted quickly", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
+  const t = performance.now();
+  const c = policyCounts({ title: "x", slots: { main: [span("a", "сheapest ".repeat(80_000))] } }, policy);
+  const ms = performance.now() - t;
+  assert.equal(
+    [...c.counts.values()].reduce((n, e) => n + e.count, 0),
+    80_000,
+  );
+  assert.ok(ms < 3000, `${Math.round(ms)} ms`);
+});
+
+test("ownLetters.accents keeps a language's accents, and nothing else", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["ano", "cheapest"], ownLetters: { accents: true } });
+  assert.deepEqual(uses({ title: "Feliz año" }, policy), []);
+  for (const t of ["The chẹapest roof", "The cheapes̱t roof", "The chea̅pest roof"])
+    assert.deepEqual(uses({ title: t }, policy), ["letters:cheapest:1"], JSON.stringify(t));
+});
+
+test("a page too large to read whole is refused once", () => {
+  const policy = ContentPolicy.parse({ regulatedTerms: ["APR"] });
+  const big = {
+    title: "Big",
+    slots: {
+      main: [{ id: "d", component: "text@1", props: { lines: Array.from({ length: MAX_TEXT_PIECES + 10 }, (_, i) => `Line ${i}`) } }],
+    },
+  };
+  const all = [...regulatedFindings("home", big, policy), ...policyTextFindings("home", big, policy)];
+  assert.deepEqual(
+    all.map((f) => f.code),
+    ["policy.too_large"],
+  );
+});
+
+test("strings in a list are words too", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
+  const page = { title: "Roofs", slots: { main: [{ id: "l", component: "list@1", props: { items: ["Fast", "The cheapest in town"] } }] } };
+  assert.deepEqual(
+    policyTextFindings("home", page, policy).map((f) => f.code),
+    ["policy.forbidden"],
+  );
 });
 
 console.log(`\n${passed} tests passed`);

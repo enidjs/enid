@@ -525,24 +525,29 @@ const SPACE_LIKE = /[ᅟᅠㅤﾠ⠀]/g;
 export const BIDI_CONTROL = /[‪-‮⁦-⁩‎‏؜]/;
 const BIDI_CONTROLS = new RegExp(BIDI_CONTROL.source, "g");
 
-/** Latin click letters that look like punctuation (ǀ ǁ ǂ ǃ): read as a space. */
-const CLICKS = /[ǀ-ǃ]/g;
 /**
- * A symbol that NFKC turns into letters or digits (™ into TM, ℠ into SM, ¹ into 1, ① into 1) shows as
- * a symbol, so a word ends at it: it is read with a space on each side. Letters and decimal digits
- * (full-width ones too) are left to NFKC.
+ * Letters that look like punctuation, read as a space: the Latin click letters (ǀ ǁ ǂ ǃ), the glottal
+ * stops (ʔ ɂ), the saltillo (ꞌ Ꞌ), and the spacing modifier letters (ʹ ʼ ˈ ˢ and the rest of
+ * U+02B9–U+02FF, U+A700–U+A71F).
+ */
+const PUNCT_LETTERS = /[ǀ-ǃʔɂꞋꞌʹ-˿꜀-ꜟ]/g;
+/**
+ * A symbol, or a superscript or subscript letter, that NFKC turns into letters or digits (™ into TM,
+ * ℠ into SM, ¹ into 1, ① into 1, ᵃ and ª into a) shows apart from the word beside it: it is read with
+ * a space on each side. Other letters and decimal digits (full-width ones too) are left to NFKC.
  */
 const spaceSymbol = (ch: string) => {
   const k = ch.normalize("NFKC");
   return k !== ch && /[\p{L}\p{N}]/u.test(k) ? ` ${ch} ` : ch;
 };
+const SYMBOL_OR_SMALL_LETTER = /[^\p{L}\p{Nd}\p{White_Space}]|[ªºʰ-ʸᴬ-ᶿⁱⁿₐ-ₜⱼⱽꚜꚝꝰꟸꟹꭜ-ꭟ]/gu;
 
 /** What shows: fillers as spaces, compatibility forms folded, nothing for what shows nothing, one space per run. */
 const shown = (text: string) =>
   text
     .replace(SPACE_LIKE, " ")
-    .replace(CLICKS, " ")
-    .replace(/[^\p{L}\p{Nd}\p{White_Space}]/gu, spaceSymbol)
+    .replace(PUNCT_LETTERS, " ")
+    .replace(SYMBOL_OR_SMALL_LETTER, spaceSymbol)
     .normalize("NFKC")
     .replace(/[\p{Default_Ignorable_Code_Point}­]/gu, "")
     .replace(/\p{White_Space}+/gu, " ");
@@ -559,6 +564,12 @@ export function readAs(text: string): string {
   return shown(text).toLowerCase();
 }
 
+/**
+ * The accents a language writes on Latin letters, kept by ownLetters.accents: grave, acute,
+ * circumflex, tilde, macron, breve, dot above, diaeresis, hook above, ring, double acute, caron,
+ * horn, comma below, cedilla, ogonek. Any other mark (a dot or line below, an overline) is dropped.
+ */
+const ACCENTS = /[\u0300-\u0304\u0306-\u030C\u031B\u0326-\u0328]/u;
 /** The site's own letters, as the policy gives them. */
 export type OwnLetters = NonNullable<ContentPolicy["ownLetters"]>;
 const ownScriptWords = new Map<string, RegExp>();
@@ -590,13 +601,15 @@ export function readLoose(text: string, own: OwnLetters = {}): string {
       continue;
     }
     let dropMarks = false;
+    let latinBase = false;
     for (const ch of part) {
       if (/\p{M}/u.test(ch)) {
-        if (!dropMarks) out += ch;
+        if (!dropMarks || (own.accents && latinBase && ACCENTS.test(ch))) out += ch;
         continue;
       }
       const latin = FOLD.get(ch);
-      dropMarks = latin !== undefined || (!own.accents && /\p{Script=Latin}/u.test(ch));
+      latinBase = latin === undefined && /\p{Script=Latin}/u.test(ch);
+      dropMarks = latin !== undefined || latinBase;
       out += latin ?? ch;
     }
   }
@@ -607,18 +620,28 @@ export function readLoose(text: string, own: OwnLetters = {}): string {
 const OTHER_LETTER =
   /(?![\p{Script=Latin}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\u00B5\u03BC\u2126\u03A9])\p{L}/u;
 
+/** Scripts with letters that look like Latin or like each other: a word in two of them is unclear. */
+const LOOKALIKE_SCRIPTS = [/\p{Script=Cyrillic}/u, /\p{Script=Greek}/u, /\p{Script=Armenian}/u, /\p{Script=Cherokee}/u, /\p{Script=Lisu}/u];
+const UNIT_LETTERS = /[\u00B5\u03BC\u2126\u03A9]/gu;
+
 /**
  * Why text can be read more than one way, once per place (M4-4): each bidi control (it reorders what
- * is shown), and each word that mixes Latin letters with letters of another script ("сheap" with a
- * Cyrillic с, "Ꮯheap" with a Cherokee one), as Unicode's restriction levels treat them (UTS #39).
+ * is shown), each word that mixes Latin letters with letters of another script ("сheap" with a
+ * Cyrillic с, "Ꮯheap" with a Cherokee one), and each word that mixes two scripts with look-alike
+ * letters ("дешевο" with a Greek ο), as Unicode's restriction levels treat them (UTS #39).
  * Words wholly in one script are never unclear: Turkish ı, IPA, a Greek α beside English, and a
  * Russian name are plain text. An agent's change that adds such text waits for a person.
  */
 export function unclearReasons(text: string): string[] {
   const out: string[] = [];
   for (let i = (text.match(BIDI_CONTROLS) ?? []).length; i > 0; i--) out.push("a control character that reorders what is shown");
-  for (const word of text.split(/[^\p{L}\p{M}]+/u))
-    if (word && /\p{Script=Latin}/u.test(word) && OTHER_LETTER.test(word)) out.push(`letters from more than one script in "${word}"`);
+  for (const word of text.split(/[^\p{L}\p{M}]+/u)) {
+    if (!word) continue;
+    const mixed = /\p{Script=Latin}/u.test(word)
+      ? OTHER_LETTER.test(word)
+      : LOOKALIKE_SCRIPTS.filter((re) => re.test(word.replace(UNIT_LETTERS, ""))).length > 1;
+    if (mixed) out.push(`letters from more than one script in "${word}"`);
+  }
   return out;
 }
 
@@ -698,7 +721,6 @@ export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, pol
       );
   }
   const seo = visibleText(data.seo);
-  let tooLarge = seo.tooLarge;
   for (const s of seo.texts) {
     const term = firstTerm(readAs(s), terms);
     if (term) {
@@ -715,7 +737,6 @@ export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, pol
   walk((data.slots ?? data.tree) as Slots, (inst) => {
     if (out.length >= 20 || inst.component === FACT_COMPONENT) return;
     const shownText = visibleText(inst.props);
-    if (shownText.tooLarge) tooLarge = true;
     for (const s of shownText.texts) {
       const term = firstTerm(readAs(s), terms);
       if (term) {
@@ -731,14 +752,7 @@ export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, pol
       }
     }
   });
-  if (tooLarge)
-    out.push(
-      finding(
-        nodeId,
-        "policy.too_large",
-        `"${nodeId}" holds more than ${MAX_TEXT_PIECES} pieces of text in one place, too many to check against the content policy. Split it up.`,
-      ),
-    );
+  // A part too large to read whole makes the page too large: policyTextFindings refuses it, once.
   return out;
 }
 
@@ -775,34 +789,48 @@ export const MAX_TEXT_PIECES = 50_000;
  * across runs ("chea" + bold "pest") is one word. Addresses, ids, and option names are left out.
  * Never cut short: past MAX_TEXT_PIECES it reports that the page is too large to check.
  */
-export function visibleText(data: unknown): { texts: string[]; tooLarge: boolean } {
+export function visibleText(data: unknown): { texts: string[]; where: string[]; tooLarge: boolean } {
   const texts: string[] = [];
-  const stack: unknown[] = [data];
+  const where: string[] = [];
+  // Each value with where its words are: a page field ("title", "seo"), or "<instance id>.<prop>".
+  const stack: [unknown, string][] = [[data, ""]];
   while (stack.length) {
-    if (texts.length > MAX_TEXT_PIECES) return { texts, tooLarge: true };
-    const v = stack.pop();
+    if (texts.length > MAX_TEXT_PIECES) return { texts, where, tooLarge: true };
+    const [v, at] = stack.pop() as [unknown, string];
+    // A string in a list (a list prop's items) is words too.
+    if (typeof v === "string") {
+      texts.push(v);
+      where.push(at);
+      continue;
+    }
     if (Array.isArray(v)) {
-      for (let i = v.length - 1; i >= 0; i--) stack.push(v[i]);
+      for (let i = v.length - 1; i >= 0; i--) stack.push([v[i], at]);
       continue;
     }
     if (!v || typeof v !== "object") continue;
     const o = v as Record<string, unknown>;
     // A rich-text block: its runs read as one text.
-    if (Array.isArray(o.content) && o.content.some((r) => typeof (r as { text?: unknown } | null)?.text === "string"))
+    if (Array.isArray(o.content) && o.content.some((r) => typeof (r as { text?: unknown } | null)?.text === "string")) {
       texts.push(
         o.content.map((r) => (typeof (r as { text?: unknown } | null)?.text === "string" ? (r as { text: string }).text : " ")).join(""),
       );
+      where.push(at);
+    }
+    const id = typeof o.id === "string" && typeof o.component === "string" ? o.id : undefined;
     for (const [k, x] of Object.entries(o)) {
       // "$" keys are bindings and the checks' own marks; a composite's expanded tree is read.
       if (k.startsWith("$") && k !== EXPANDED_SLOT) continue;
       // A key that names an address, id, or option is skipped only for a value shaped like one (no
       // spaces): words under such a name ("type": "The cheapest, guaranteed") are still read.
       if (NON_TEXT_KEYS.has(k) && typeof x === "string" && !/\s/.test(x)) continue;
-      if (typeof x === "string") texts.push(x);
-      else if (x && typeof x === "object") stack.push(x);
+      const here = id !== undefined ? (k === "props" ? `${id}.` : id) : at === "" || at.endsWith(".") ? at + k : at;
+      if (typeof x === "string") {
+        texts.push(x);
+        where.push(here);
+      } else if (x && typeof x === "object") stack.push([x, here]);
     }
   }
-  return { texts, tooLarge: false };
+  return { texts, where, tooLarge: false };
 }
 
 /**
@@ -888,12 +916,9 @@ export interface PolicyCounts {
 const SEP = "\u0000";
 /** Characters on each side of a use that name its place: a change that moves a use to new words adds one. */
 const PLACE = 12;
-const place = (s: string, at: number, len: number) => {
-  // Within the use's own text: what its neighbours say does not move it.
-  const from = Math.max(at - PLACE, s.lastIndexOf(SEP, at) + 1, 0);
-  const next = s.indexOf(SEP, at + len);
-  return s.slice(from, Math.min(at + len + PLACE, next === -1 ? s.length : next));
-};
+/** The words around a use, within its own text (from `lo` to `hi`): what its neighbours say does not move it. */
+const place = (s: string, at: number, len: number, lo = 0, hi = s.length) =>
+  s.slice(Math.max(at - PLACE, lo), Math.min(at + len + PLACE, hi));
 
 /**
  * The words two pieces of text show side by side (M4-4): each array of siblings (instances in a slot,
@@ -985,15 +1010,16 @@ const startsOf = (parts: readonly string[]) => {
  * Every use of a term the content policy names in a page's words (visibleText), counted by place
  * (M4-4): in the plain reading (readAs), only in the loose reading (readLoose: look-alike letters,
  * marks), and across a seam where two pieces of text meet. Plain uses are errors (regulatedFindings,
- * policyTextFindings); the rest are holds. A use's place is the words around it, so a change answers
- * for each use it adds or moves, never for the uses it leaves where they were.
+ * policyTextFindings); the rest are holds. A use's place is where its text is (a page field, or an
+ * instance's prop) and the words around it there, so a change answers for each use it adds or moves,
+ * never for the uses it leaves where they were. A seam's place is the words on both sides of it.
  */
 export function policyCounts(data: unknown, policy: ContentPolicy): PolicyCounts {
   const counts: PolicyCounts["counts"] = new Map();
   const terms = policyTerms(policy);
   if (!terms.length) return { counts, tooLarge: false };
   const own = policy.ownLetters ?? {};
-  const { texts, tooLarge } = visibleText(data);
+  const { texts, where, tooLarge } = visibleText(data);
   if (tooLarge) return { counts, tooLarge };
   const add = (i: number, how: MatchHow, where: string) => {
     const key = `${i}|${how}|${where}`;
@@ -1012,17 +1038,24 @@ export function policyCounts(data: unknown, policy: ContentPolicy): PolicyCounts
     // Plain uses, and how many each text has: a text's loose uses beyond those are unclear.
     const perText = new Map<number, number>();
     for (const at of matchesAt(plain, t.plain)) {
-      add(i, "plain", place(plain, at, t.plain.length));
       const n = textAt(plainStarts, at);
+      const lo = plainStarts[n] as number;
+      add(i, "plain", `${where[n]}|${place(plain, at, t.plain.length, lo, lo + (plainParts[n] as string).length)}`);
       perText.set(n, (perText.get(n) ?? 0) + 1);
     }
     const looseByText = new Map<number, number[]>();
     for (const at of matchesAt(loose, t.loose)) {
       const n = textAt(looseStarts, at);
-      looseByText.set(n, [...(looseByText.get(n) ?? []), at]);
+      const ats = looseByText.get(n);
+      if (ats) ats.push(at);
+      else looseByText.set(n, [at]);
     }
-    for (const [n, ats] of looseByText)
-      if (ats.length > (perText.get(n) ?? 0)) for (const at of ats) add(i, "letters", place(loose, at, t.loose.length));
+    for (const [n, ats] of looseByText) {
+      if (ats.length <= (perText.get(n) ?? 0)) continue;
+      const lo = looseStarts[n] as number;
+      const hi = lo + (looseParts[n] as string).length;
+      for (const at of ats) add(i, "letters", `${where[n]}|${place(loose, at, t.loose.length, lo, hi)}`);
+    }
   });
   // Seams: only a term with the seam's two characters, at that split, can cross it.
   const window = Math.max(...terms.map((t) => t.loose.length));
@@ -1030,7 +1063,9 @@ export function policyCounts(data: unknown, policy: ContentPolicy): PolicyCounts
   terms.forEach((t, i) => {
     for (let k = 1; k < t.loose.length; k++) {
       const pair = t.loose.slice(k - 1, k + 1);
-      bySplit.set(pair, [...(bySplit.get(pair) ?? []), { i, k }]);
+      const list = bySplit.get(pair);
+      if (list) list.push({ i, k });
+      else bySplit.set(pair, [{ i, k }]);
     }
   });
   const ends = terms.map((t) => termEnds(t.loose));
