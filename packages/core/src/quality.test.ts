@@ -209,4 +209,9 @@ test("expansion stops, and says so, past its limits: nesting deeper than MAX_EXP
   assert.equal(few.problem, undefined);
 });
 
+test("text in a list is read for unclear text too", () => {
+  const page = { title: "Home", slots: { main: [inst("l", "text@1", { items: ["Fast", "‮tsepaehc eht"] })] } };
+  assert.deepEqual(codes(page), ["text.unclear"]);
+});
+
 console.log(`\n${passed} tests passed`);

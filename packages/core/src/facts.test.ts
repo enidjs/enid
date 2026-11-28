@@ -658,7 +658,7 @@ test("the largest policy on a page of many short pieces is counted quickly", () 
   assert.ok(ms < 5000, `${Math.round(ms)} ms`);
 });
 
-test("a word that mixes two look-alike scripts is unclear, with ownLetters too", () => {
+test("a word that mixes two look-alike scripts is unclear", () => {
   for (const t of ["Очень дешевο!", "ОЧЕНЬ ДΕШΕВΟ"]) assert.equal(unclearReasons(t).length, 1, t);
   assert.deepEqual(unclearReasons("дешево и φθηνό"), [], "a Russian word and a Greek one, apart");
   assert.deepEqual(unclearReasons("10 мкμ"), [], "a unit sign is not a second script");
@@ -686,7 +686,7 @@ test("superscript, subscript, and punctuation-like letters end a word", () => {
   assert.equal(regulatedTerm("ｺｰﾋｰ", ["コーヒー"]), "コーヒー");
 });
 
-test("a use moved to another text is a new use, wherever its words; one left in place is not", () => {
+test("a look-alike use moved to another text is a new use, wherever its words; one left in place is not", () => {
   const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
   const page = (title: string, ...main: unknown[]) => ({ title, slots: { main } });
   const before = policyCounts(page("Plumbing", span("foot", "сheapest")), policy);
@@ -701,7 +701,7 @@ test("a use moved to another text is a new use, wherever its words; one left in 
   assert.deepEqual(unclearPolicyFindings("home", before, moved), []);
 });
 
-test("counting is linear: tens of thousands of uses in one text are counted quickly", () => {
+test("tens of thousands of uses in one text are counted quickly", () => {
   const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
   const t = performance.now();
   const c = policyCounts({ title: "x", slots: { main: [span("a", "сheapest ".repeat(80_000))] } }, policy);
@@ -741,6 +741,59 @@ test("strings in a list are words too", () => {
   assert.deepEqual(
     policyTextFindings("home", page, policy).map((f) => f.code),
     ["policy.forbidden"],
+  );
+});
+
+test("every modifier letter that folds into a letter ends a word, and so do the sinological dot and the tatweel's absence", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest", "дешево", "رخيص"] });
+  for (const t of [
+    "The cheapest\u{107A5} plumber",
+    "cheapestꟲ",
+    "cheapestꭩ",
+    "дешево\u{1E030}",
+    "The cheapestꞏ plumber",
+    "هذا رخيـص جدا", // a tatweel inside the word
+  ])
+    assert.deepEqual(
+      policyTextFindings("home", { title: t }, policy).map((f) => f.code),
+      ["policy.forbidden"],
+      JSON.stringify(t),
+    );
+});
+
+test("any two scripts in one word are unclear; Latin with CJK, and letters that look like punctuation, are not", () => {
+  for (const t of ["Очень дешевⲟ", "cheapⵔst", "дешевო"]) assert.equal(unclearReasons(t).length, 1, t);
+  for (const t of ["Hawaiʻi and Oʻahu", "bizaadʼ", "iPhoneの使い方", "K팝 스타", "中文 and English"])
+    assert.deepEqual(unclearReasons(t), [], t);
+});
+
+test("a seam moved to new places is a new use; so is a use moved between fields of one object", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
+  const page = (...main: unknown[]) => ({ title: "Roofs", slots: { main } });
+  const before = policyCounts(page(span("f1", "Ask for the chea"), span("f2", "pest rate")), policy);
+  const copied = policyCounts(
+    page(span("n1", "Ask for the chea"), span("n2", "pest rate"), span("f1", "Ask for the chea"), span("f2", "pest rate")),
+    policy,
+  );
+  assert.deepEqual(
+    unclearPolicyFindings("home", before, copied).map((f) => f.code),
+    ["policy.unclear"],
+  );
+  const inDescription = policyCounts({ title: "Roofs", seo: { description: "the сheapest in town" } }, policy);
+  const inTitle = policyCounts({ title: "Roofs", seo: { title: "the сheapest in town" } }, policy);
+  assert.deepEqual(
+    unclearPolicyFindings("home", inDescription, inTitle).map((f) => f.code),
+    ["policy.unclear"],
+  );
+});
+
+test("ownLetters.accents does not keep a dot above i or j, which shows nothing", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["financing"], ownLetters: { accents: true } });
+  assert.deepEqual(uses({ title: "Easy fi̇nancing" }, policy), ["letters:financing:1"]);
+  assert.deepEqual(
+    uses({ title: "İstanbul" }, ContentPolicy.parse({ forbiddenTerms: ["istanbul"], ownLetters: { accents: true } })),
+    [],
+    "a capital İ keeps its dot",
   );
 });
 

@@ -527,26 +527,33 @@ const BIDI_CONTROLS = new RegExp(BIDI_CONTROL.source, "g");
 
 /**
  * Letters that look like punctuation, read as a space: the Latin click letters (ǀ ǁ ǂ ǃ), the glottal
- * stops (ʔ ɂ), the saltillo (ꞌ Ꞌ), and the spacing modifier letters (ʹ ʼ ˈ ˢ and the rest of
- * U+02B9–U+02FF, U+A700–U+A71F).
+ * stops (ʔ ɂ), the saltillo (ꞌ Ꞌ), the sinological dot (ꞏ), and the spacing modifier letters (ʹ ʻ ʼ
+ * ˈ and the rest of U+02B9–U+02FF, U+A700–U+A71F).
  */
-const PUNCT_LETTERS = /[ǀ-ǃʔɂꞋꞌʹ-˿꜀-ꜟ]/g;
+export const PUNCT_LETTERS = /[ǀ-ǃʔɂꞋꞌꞏʹ-˿꜀-ꜟ]/g;
+/** Half-width katakana marks: NFKC makes them the full-width marks inside their word, not a new word. */
+const KANA_MARKS = /[ｰﾞﾟ]/;
 /**
- * A symbol, or a superscript or subscript letter, that NFKC turns into letters or digits (™ into TM,
- * ℠ into SM, ¹ into 1, ① into 1, ᵃ and ª into a) shows apart from the word beside it: it is read with
- * a space on each side. Other letters and decimal digits (full-width ones too) are left to NFKC.
+ * A symbol, or a modifier letter (superscript, subscript, and the like: every \p{Lm}, and ª º), that
+ * NFKC turns into letters or digits (™ into TM, ¹ into 1, ① into 1, ᵃ and ª into a, ꟲ into c) shows
+ * apart from the word beside it: it is read with a space on each side. Other letters and decimal
+ * digits (full-width ones too) are left to NFKC.
  */
 const spaceSymbol = (ch: string) => {
+  if (KANA_MARKS.test(ch)) return ch;
   const k = ch.normalize("NFKC");
   return k !== ch && /[\p{L}\p{N}]/u.test(k) ? ` ${ch} ` : ch;
 };
-const SYMBOL_OR_SMALL_LETTER = /[^\p{L}\p{Nd}\p{White_Space}]|[ªºʰ-ʸᴬ-ᶿⁱⁿₐ-ₜⱼⱽꚜꚝꝰꟸꟹꭜ-ꭟ]/gu;
+const SYMBOL_OR_SMALL_LETTER = /[^\p{L}\p{Nd}\p{White_Space}]|[\p{Lm}ªº]/gu;
+/** The Arabic tatweel stretches a word and shows no letter. */
+const TATWEEL = /ـ/g;
 
 /** What shows: fillers as spaces, compatibility forms folded, nothing for what shows nothing, one space per run. */
 const shown = (text: string) =>
   text
     .replace(SPACE_LIKE, " ")
     .replace(PUNCT_LETTERS, " ")
+    .replace(TATWEEL, "")
     .replace(SYMBOL_OR_SMALL_LETTER, spaceSymbol)
     .normalize("NFKC")
     .replace(/[\p{Default_Ignorable_Code_Point}­]/gu, "")
@@ -567,7 +574,8 @@ export function readAs(text: string): string {
 /**
  * The accents a language writes on Latin letters, kept by ownLetters.accents: grave, acute,
  * circumflex, tilde, macron, breve, dot above, diaeresis, hook above, ring, double acute, caron,
- * horn, comma below, cedilla, ogonek. Any other mark (a dot or line below, an overline) is dropped.
+ * horn, comma below, cedilla, ogonek (but not a dot above i or j, which shows nothing). Any other
+ * mark (a dot or line below, an overline) is dropped.
  */
 const ACCENTS = /[\u0300-\u0304\u0306-\u030C\u031B\u0326-\u0328]/u;
 /** The site's own letters, as the policy gives them. */
@@ -602,12 +610,14 @@ export function readLoose(text: string, own: OwnLetters = {}): string {
     }
     let dropMarks = false;
     let latinBase = false;
+    let dotted = false;
     for (const ch of part) {
       if (/\p{M}/u.test(ch)) {
-        if (!dropMarks || (own.accents && latinBase && ACCENTS.test(ch))) out += ch;
+        if (!dropMarks || (own.accents && latinBase && ACCENTS.test(ch) && !(dotted && ch === "\u0307"))) out += ch;
         continue;
       }
       const latin = FOLD.get(ch);
+      dotted = ch === "i" || ch === "j";
       latinBase = latin === undefined && /\p{Script=Latin}/u.test(ch);
       dropMarks = latin !== undefined || latinBase;
       out += latin ?? ch;
@@ -616,32 +626,103 @@ export function readLoose(text: string, own: OwnLetters = {}): string {
   return out.normalize("NFC").toLowerCase();
 }
 
-/** Letters a Latin word may sit beside in one word: Han, kana, Hangul, Bopomofo, and the micro and ohm signs of units. */
-const OTHER_LETTER =
-  /(?![\p{Script=Latin}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}\u00B5\u03BC\u2126\u03A9])\p{L}/u;
-
-/** Scripts with letters that look like Latin or like each other: a word in two of them is unclear. */
-const LOOKALIKE_SCRIPTS = [/\p{Script=Cyrillic}/u, /\p{Script=Greek}/u, /\p{Script=Armenian}/u, /\p{Script=Cherokee}/u, /\p{Script=Lisu}/u];
-const UNIT_LETTERS = /[\u00B5\u03BC\u2126\u03A9]/gu;
+/** Scripts a letter may be in, by name; Han, kana, Hangul, and Bopomofo are one way of writing (CJK). */
+const SCRIPTS: readonly [string, RegExp][] = [
+  ["Latin", /\p{Script=Latin}/u],
+  ["CJK", /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u],
+  ...[
+    "Cyrillic",
+    "Greek",
+    "Armenian",
+    "Cherokee",
+    "Lisu",
+    "Coptic",
+    "Tifinagh",
+    "Canadian_Aboriginal",
+    "Georgian",
+    "Arabic",
+    "Hebrew",
+    "Syriac",
+    "Thaana",
+    "Nko",
+    "Devanagari",
+    "Bengali",
+    "Gurmukhi",
+    "Gujarati",
+    "Oriya",
+    "Tamil",
+    "Telugu",
+    "Kannada",
+    "Malayalam",
+    "Sinhala",
+    "Thai",
+    "Lao",
+    "Tibetan",
+    "Myanmar",
+    "Khmer",
+    "Ethiopic",
+    "Mongolian",
+    "Glagolitic",
+    "Runic",
+    "Ogham",
+    "Gothic",
+    "Deseret",
+    "Osage",
+    "Adlam",
+    "Vai",
+    "Bamum",
+    "Yi",
+    "Javanese",
+    "Balinese",
+    "Sundanese",
+    "Old_Italic",
+    "Ol_Chiki",
+  ].map((n): [string, RegExp] => [n, new RegExp(`\\p{Script=${n}}`, "u")]),
+];
+/** The micro and ohm signs of units, which sit in a word of any script. */
+const UNIT_LETTERS = /[µμΩΩ]/u;
+const scriptCache = new Map<string, string | undefined>();
+/** A letter's script group, or undefined for a letter of no one script (Common, Inherited) or a unit sign. */
+const scriptOf = (ch: string): string | undefined => {
+  if (scriptCache.has(ch)) return scriptCache.get(ch);
+  let out: string | undefined;
+  if (!UNIT_LETTERS.test(ch) && !/[\p{Script=Common}\p{Script=Inherited}]/u.test(ch)) {
+    out = "other";
+    for (const [name, re] of SCRIPTS)
+      if (re.test(ch)) {
+        out = name;
+        break;
+      }
+  }
+  if (scriptCache.size < 10_000) scriptCache.set(ch, out);
+  return out;
+};
+/** Whether a word's letters are in more than one script, Latin with CJK aside. */
+const mixedScripts = (word: string) => {
+  if (/^[\p{Script=Latin}\p{M}]+$/u.test(word)) return false;
+  const seen = new Set<string>();
+  for (const ch of word) {
+    const sc = /\p{L}/u.test(ch) ? scriptOf(ch) : undefined;
+    if (sc) seen.add(sc);
+  }
+  return seen.size > 1 && !(seen.size === 2 && seen.has("Latin") && seen.has("CJK"));
+};
 
 /**
  * Why text can be read more than one way, once per place (M4-4): each bidi control (it reorders what
- * is shown), each word that mixes Latin letters with letters of another script ("сheap" with a
- * Cyrillic с, "Ꮯheap" with a Cherokee one), and each word that mixes two scripts with look-alike
- * letters ("дешевο" with a Greek ο), as Unicode's restriction levels treat them (UTS #39).
+ * is shown), each word whose letters are in more than one script ("сheap" with a Cyrillic с,
+ * "Ꮯheap" with a Cherokee one, "дешевο" with a Greek ο, "дешевⲟ" with a Coptic one), as Unicode's
+ * restriction levels treat them (UTS #39). Latin beside Han, kana, Hangul, or Bopomofo is one way to
+ * write (Japanese, Korean), and the micro and ohm signs are not a script.
  * Words wholly in one script are never unclear: Turkish ı, IPA, a Greek α beside English, and a
  * Russian name are plain text. An agent's change that adds such text waits for a person.
  */
 export function unclearReasons(text: string): string[] {
   const out: string[] = [];
   for (let i = (text.match(BIDI_CONTROLS) ?? []).length; i > 0; i--) out.push("a control character that reorders what is shown");
-  for (const word of text.split(/[^\p{L}\p{M}]+/u)) {
-    if (!word) continue;
-    const mixed = /\p{Script=Latin}/u.test(word)
-      ? OTHER_LETTER.test(word)
-      : LOOKALIKE_SCRIPTS.filter((re) => re.test(word.replace(UNIT_LETTERS, ""))).length > 1;
-    if (mixed) out.push(`letters from more than one script in "${word}"`);
-  }
+  // Letters that look like punctuation (the ʻokina in "Hawaiʻi") part words, as the readings read them.
+  for (const word of text.replace(PUNCT_LETTERS, " ").split(/[^\p{L}\p{M}]+/u))
+    if (word && mixedScripts(word)) out.push(`letters from more than one script in "${word}"`);
   return out;
 }
 
@@ -789,6 +870,15 @@ export const MAX_TEXT_PIECES = 50_000;
  * across runs ("chea" + bold "pest") is one word. Addresses, ids, and option names are left out.
  * Never cut short: past MAX_TEXT_PIECES it reports that the page is too large to check.
  */
+/**
+ * Where a value's words are: a page field by its path ("seo.title"), or an instance's prop by the
+ * instance's id and the prop's path ("hero.headline"). Never a position in a list, so moving an
+ * instance moves its words with it.
+ */
+const childAt = (id: string | undefined, at: string, k: string) =>
+  id !== undefined ? (k === "props" ? `${id}.` : id) : at === "" || at.endsWith(".") ? at + k : `${at}.${k}`;
+const instanceId = (o: Record<string, unknown>) => (typeof o.id === "string" && typeof o.component === "string" ? o.id : undefined);
+
 export function visibleText(data: unknown): { texts: string[]; where: string[]; tooLarge: boolean } {
   const texts: string[] = [];
   const where: string[] = [];
@@ -816,14 +906,14 @@ export function visibleText(data: unknown): { texts: string[]; where: string[]; 
       );
       where.push(at);
     }
-    const id = typeof o.id === "string" && typeof o.component === "string" ? o.id : undefined;
+    const id = instanceId(o);
     for (const [k, x] of Object.entries(o)) {
       // "$" keys are bindings and the checks' own marks; a composite's expanded tree is read.
       if (k.startsWith("$") && k !== EXPANDED_SLOT) continue;
       // A key that names an address, id, or option is skipped only for a value shaped like one (no
       // spaces): words under such a name ("type": "The cheapest, guaranteed") are still read.
       if (NON_TEXT_KEYS.has(k) && typeof x === "string" && !/\s/.test(x)) continue;
-      const here = id !== undefined ? (k === "props" ? `${id}.` : id) : at === "" || at.endsWith(".") ? at + k : at;
+      const here = childAt(id, at, k);
       if (typeof x === "string") {
         texts.push(x);
         where.push(here);
@@ -927,18 +1017,18 @@ const place = (s: string, at: number, len: number, lo = 0, hi = s.length) =>
  * seam is the last `window` characters before it and the first after it, in the loose reading, with
  * where it falls.
  */
-function seams(data: unknown, window: number, own: OwnLetters): { text: string; at: number }[] {
-  const out: { text: string; at: number }[] = [];
-  type Flat = { head: string; tail: string; len: number };
-  const NONE: Flat = { head: "", tail: "", len: 0 };
-  const leaf = (raw: string): Flat => {
+function seams(data: unknown, window: number, own: OwnLetters): { text: string; at: number; where: string }[] {
+  const out: { text: string; at: number; where: string }[] = [];
+  type Flat = { head: string; tail: string; len: number; first: string; last: string };
+  const NONE: Flat = { head: "", tail: "", len: 0, first: "", last: "" };
+  const leaf = (raw: string, at: string): Flat => {
     const s = readLoose(raw, own);
-    return { head: s.slice(0, window), tail: s.slice(-window), len: s.length };
+    return { head: s.slice(0, window), tail: s.slice(-window), len: s.length, first: at, last: at };
   };
   // A space at the end of one piece and the start of the next shows as one.
   const after = (a: Flat, b: Flat): Flat =>
     a.tail.endsWith(" ") && b.head.startsWith(" ")
-      ? { head: b.head.slice(1), tail: b.len <= window ? b.tail.slice(1) : b.tail, len: b.len - 1 }
+      ? { ...b, head: b.head.slice(1), tail: b.len <= window ? b.tail.slice(1) : b.tail, len: b.len - 1 }
       : b;
   const cat = (a: Flat, b0: Flat): Flat => {
     if (!a.len) return b0;
@@ -948,19 +1038,21 @@ function seams(data: unknown, window: number, own: OwnLetters): { text: string; 
       head: a.len < window ? (a.head + b.head).slice(0, window) : a.head,
       tail: (a.tail + b.tail).slice(-window),
       len: a.len + b.len,
+      first: a.first,
+      last: b.last,
     };
   };
-  const flat = (v: unknown, depth: number): Flat => {
+  const flat = (v: unknown, depth: number, at: string): Flat => {
     if (depth > 400) return NONE;
-    if (typeof v === "string") return leaf(v);
+    if (typeof v === "string") return leaf(v, at);
     if (Array.isArray(v)) {
       let all = NONE;
       for (const el of v) {
-        const f = flat(el, depth + 1);
+        const f = flat(el, depth + 1, at);
         if (!f.len) continue;
         if (all.len) {
           const g = after(all, f);
-          if (g.len) out.push({ text: all.tail + g.head, at: all.tail.length });
+          if (g.len) out.push({ text: all.tail + g.head, at: all.tail.length, where: `${all.last}~${g.first}` });
         }
         all = cat(all, f);
       }
@@ -972,16 +1064,18 @@ function seams(data: unknown, window: number, own: OwnLetters): { text: string; 
     if (Array.isArray(o.content) && o.content.some((r) => typeof (r as { text?: unknown } | null)?.text === "string"))
       return leaf(
         o.content.map((r) => (typeof (r as { text?: unknown } | null)?.text === "string" ? (r as { text: string }).text : " ")).join(""),
+        at,
       );
+    const id = instanceId(o);
     let all = NONE;
     for (const [k, x] of Object.entries(o)) {
       if (k.startsWith("$") && k !== EXPANDED_SLOT) continue;
       if (NON_TEXT_KEYS.has(k) && typeof x === "string" && !/\s/.test(x)) continue;
-      all = cat(all, flat(x, depth + 1));
+      all = cat(all, flat(x, depth + 1, childAt(id, at, k)));
     }
     return all;
   };
-  flat(data, 0);
+  flat(data, 0, "");
   return out;
 }
 
@@ -1012,7 +1106,8 @@ const startsOf = (parts: readonly string[]) => {
  * marks), and across a seam where two pieces of text meet. Plain uses are errors (regulatedFindings,
  * policyTextFindings); the rest are holds. A use's place is where its text is (a page field, or an
  * instance's prop) and the words around it there, so a change answers for each use it adds or moves,
- * never for the uses it leaves where they were. A seam's place is the words on both sides of it.
+ * never for the uses it leaves where they were. A seam's place is where both its sides are, and the
+ * words on both sides of it.
  */
 export function policyCounts(data: unknown, policy: ContentPolicy): PolicyCounts {
   const counts: PolicyCounts["counts"] = new Map();
@@ -1074,7 +1169,7 @@ export function policyCounts(data: unknown, policy: ContentPolicy): PolicyCounts
       const t = terms[i] as PolicyTerm;
       const start = j.at - k;
       if (start >= 0 && j.text.startsWith(t.loose, start) && wholeAt(j.text, t.loose, start, ends[i] as ReturnType<typeof termEnds>))
-        add(i, "joined", place(j.text, start, t.loose.length));
+        add(i, "joined", `${j.where}|${place(j.text, start, t.loose.length)}`);
     }
   }
   return { counts, tooLarge };

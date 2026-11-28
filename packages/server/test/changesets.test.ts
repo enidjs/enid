@@ -1683,4 +1683,23 @@ await test("ownLetters: a site's own words are not held for looking like a Latin
   assert.deepEqual([own.status, own.findings], ["approved", []]);
 });
 
+await test("a word in two scripts holds an agent, on a site with ownLetters too", async () => {
+  const w = await world();
+  await publishAll(w, [
+    {
+      op: "createNode",
+      nodeId: "policy:content",
+      type: "policy",
+      data: { forbiddenTerms: ["дешево"], ownLetters: { scripts: ["Cyrillic"] } },
+    },
+  ]);
+  const held = await propose(w, w.agentL3, [setProp("cta", "label", "Очень дешевο!")]);
+  assert.deepEqual([held.status, held.reason], ["awaiting_approval", "warnings"]);
+  assert.ok(
+    held.findings.some((f) => f.code === "text.unclear"),
+    JSON.stringify(held.findings),
+  );
+  assert.equal((await propose(w, w.agentL3, [setProp("cta", "label", "Очень дешево!")])).status, "invalid");
+});
+
 console.log(`\n${passed} tests passed`);

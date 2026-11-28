@@ -311,9 +311,10 @@ export function pageQualityFindings(nodeId: Id, data: unknown, policy: QualityPo
         ),
       );
     for (const [key, v] of Object.entries(o)) {
-      if (typeof v !== "string") continue;
-      // Text that reads more than one way (bidi controls, words in two scripts) waits for a person.
-      for (const unclear of unclearReasons(v))
+      // Text that reads more than one way (bidi controls, words in two scripts) waits for a person:
+      // a string, or each string in a list.
+      const strings = typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+      for (const unclear of strings.flatMap(unclearReasons))
         once(
           warn(
             nodeId,
@@ -322,6 +323,7 @@ export function pageQualityFindings(nodeId: Id, data: unknown, policy: QualityPo
             at?.id,
           ),
         );
+      if (typeof v !== "string") continue;
       if (key === "href" && EXAMPLE_LINK.test(v.trim()))
         once(
           warn(
