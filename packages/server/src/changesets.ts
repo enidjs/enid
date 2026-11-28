@@ -29,6 +29,9 @@ import {
   type Classification,
   type Finding,
   pageQualityFindings,
+  expandComposites,
+  isComposite,
+  type CompositeResolver,
   QUALITY_POLICY_ID,
   QualityPolicy,
   seoLintFindings,
@@ -456,7 +459,14 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     const testimonialProblems = await checkTestimonials(projectId, base, named, graph, result.graph);
     if (testimonialProblems.length) return { ok: false, findings: testimonialProblems.slice(0, 50), types };
     // Deterministic quality (M4-4; SPEC §5.3 step 2), on the pages this change touches.
-    const quality = await checkQuality(projectId, base, named, graph, result.graph);
+    const quality = await checkQuality(projectId, base, named, graph, result.graph, (ref) => {
+      const def = versionRegistry.get(ref);
+      if (!isComposite(def)) return undefined;
+      const defaults: Record<string, unknown> = {};
+      for (const [k, spec] of Object.entries(def.composite.specs))
+        if ((spec as { default?: unknown }).default !== undefined) defaults[k] = (spec as { default?: unknown }).default;
+      return { tree: def.composite.tree, defaults };
+    });
     if (quality.errors.length) return { ok: false, findings: quality.errors.slice(0, 50), types };
     const warnings = [
       ...(types.has("theme") || types.has("component") ? [VISUAL_REVIEW] : []),
@@ -477,6 +487,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     named: readonly Id[],
     before: ReadonlyMap<Id, GraphNode>,
     after: ReadonlyMap<Id, GraphNode>,
+    resolve: CompositeResolver,
   ): Promise<{ errors: Finding[]; warnings: Finding[] }> {
     const policyNode = named.includes(QUALITY_POLICY_ID)
       ? after.get(QUALITY_POLICY_ID)
@@ -507,13 +518,17 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       .filter((n) => !pages.includes(n.id))
       .map((n) => ({ id: n.id, data: n.data }));
     for (const id of pages) others.push({ id, data: after.get(id)?.data });
-    const key = (f: Finding) => `${f.code}|${f.message}`;
+    // A finding is the same one only at the same place: its code, its instance, and its words.
+    const key = (f: Finding) => `${f.code}|${f.instanceId ?? ""}|${f.message}`;
     const warnings: Finding[] = [];
     for (const id of pages) {
-      const now = [...pageQualityFindings(id, after.get(id)?.data, policy), ...seoLintFindings(id, after.get(id)?.data, others)];
+      const data = after.get(id)?.data;
+      const now = [...pageQualityFindings(id, expandComposites(data, resolve), policy), ...seoLintFindings(id, data, others)];
       const prior = before.get(id);
       const had = new Set(
-        prior?.type === "page" ? [...pageQualityFindings(id, prior.data, policy), ...seoLintFindings(id, prior.data, others)].map(key) : [],
+        prior?.type === "page"
+          ? [...pageQualityFindings(id, expandComposites(prior.data, resolve), policy), ...seoLintFindings(id, prior.data, others)].map(key)
+          : [],
       );
       warnings.push(...now.filter((f) => !had.has(key(f))));
     }
@@ -623,7 +638,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
             errors.push(...thinFindings(pg.id, data, facts, composites));
         }
         if (policyTouched && warnings.length < 20)
-          for (const f of regulatedFindings(pg.id, data, facts.policy))
+          for (const f of [...regulatedFindings(pg.id, data, facts.policy), ...policyTextFindings(pg.id, data, facts.policy)])
             warnings.push({ ...f, level: "warning", message: `Under the new content policy: ${f.message}` });
       }
     }
@@ -1093,7 +1108,8 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const v = await validate(projectId, cs.baseVersion, cs.ops);
       const c = v.ok ? v.classification : NO_CLASSIFICATION;
       const ctx = await policy.policyContext(projectId, by, c);
-      const d = decideFor(ctx, "publish", c);
+      // Who may reject is who may publish it: with its warnings and its taint, as at approval.
+      const d = decideFor(ctx, "publish", c, cs.tainted, v.ok ? v.warnings : []);
       if (d.decision !== "allow") {
         await audit(projectId, ctx, by, "change.reject", { decision: "deny", reason: d.reason }, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);

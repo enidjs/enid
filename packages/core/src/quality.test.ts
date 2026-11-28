@@ -36,12 +36,25 @@ test("a clean page has no findings, and every finding is a warning at step quali
     },
   };
   assert.deepEqual(codes(page), []);
-  for (const f of pageQualityFindings("home", { slots: { main: [inst("i", "image@1", { src: "/a.png", alt: "" })] } }))
-    assert.deepEqual([f.level, f.step, f.nodeId], ["warning", "quality", "home"]);
+  const found = pageQualityFindings("home", { slots: { main: [inst("i", "image@1", { src: "/a.png", alt: " " })] } });
+  assert.equal(found.length, 1);
+  for (const f of found) assert.deepEqual([f.level, f.step, f.nodeId, f.instanceId], ["warning", "quality", "home", "i"]);
 });
 
-test("accessibility: empty alt text, a skipped heading level, and link text that says nothing", () => {
+test("accessibility: missing alt text, a skipped heading level, and link text that says nothing", () => {
   assert.deepEqual(codes({ slots: { main: [inst("i", "image@1", { src: "/a.png", alt: " " })] } }), ["a11y.alt"]);
+  assert.deepEqual(codes({ slots: { main: [inst("i", "image@1", { src: "/a.png" })] } }), ["a11y.alt"], "no alt at all");
+  assert.deepEqual(codes({ slots: { main: [inst("i", "image@1", { src: "/a.png", alt: "" })] } }), [], "an empty alt is decorative");
+  assert.deepEqual(codes({ slots: { main: [inst("v", "embed@1", { src: "/v", provider: "youtube" })] } }), [], "not an image");
+  // text@1 sets its heading level with `as`, and reads in order with rich text.
+  const h = (id: string, as: string) => inst(id, "text@1", { text: "x", as });
+  assert.deepEqual(codes({ slots: { main: [h("a", "h2"), doc({ type: "heading", level: 3, content: [] })] } }), []);
+  assert.deepEqual(codes({ slots: { main: [h("a", "h2"), h("b", "h4")] } }), ["a11y.heading_order"]);
+  assert.deepEqual(
+    codes({ slots: { main: [inst("l", "link@1", { href: "/x", text: "Learn more" })] } }),
+    ["a11y.link_text"],
+    "link@1 text",
+  );
   assert.deepEqual(codes({ slots: { main: [doc({ type: "heading", level: 3, content: [text("x")] })] } }), ["a11y.heading_order"]);
   assert.deepEqual(
     codes({ slots: { main: [doc({ type: "heading", level: 2, content: [] }, { type: "heading", level: 3, content: [] })] } }),
@@ -65,6 +78,23 @@ test("leftover artifacts: placeholder words, template braces, and example domain
     "artifact.example_link",
   ]);
   assert.deepEqual(codes({ slots: { main: [inst("b", "button@1", { href: "https://example.company.co/x", label: "Our prices" })] } }), []);
+});
+
+test("every finding names its instance, so a second TODO elsewhere is a second finding", () => {
+  const f = pageQualityFindings("home", {
+    title: "Roofs",
+    slots: {
+      main: [inst("hero", "button@1", { href: "/q", label: "TODO" }), inst("box2", "button@1", { href: "/r", label: "TODO: prices" })],
+    },
+  });
+  assert.deepEqual(
+    f.map((x) => [x.code, x.instanceId]),
+    [
+      ["artifact.text", "hero"],
+      ["artifact.text", "box2"],
+    ],
+  );
+  assert.match(f[0]?.message ?? "", /Instance "hero" on "home" still holds a TODO in label/);
 });
 
 test("the page budget: images, embeds, and depth, against defaults or policy:quality", () => {

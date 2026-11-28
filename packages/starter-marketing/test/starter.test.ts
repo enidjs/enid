@@ -15,7 +15,10 @@ import {
   buildTools,
   checkAgainstHost,
   createRegistry,
+  expandComposites,
   factReferenceFindings,
+  isComposite,
+  pageQualityFindings,
   graphFrom,
   thinFindings,
   type Instance,
@@ -207,6 +210,49 @@ test("hostile text in every prop of every starter composite is refused or render
   assert.deepEqual(failures, []);
   assert.ok(refused > 0 && rendered > 0, `${refused} refused, ${rendered} rendered`);
   console.log(`    ${refused} refused, ${rendered} rendered as text`);
+});
+
+test("quality (M4-4): the starter's composites are checked as they render, with defaults and locations", () => {
+  const resolve = (ref: string) => {
+    const def = built.registry.get(ref);
+    if (!isComposite(def)) return undefined;
+    const defaults: Record<string, unknown> = {};
+    for (const [k, spec] of Object.entries(def.composite.specs))
+      if ((spec as { default?: unknown }).default !== undefined) defaults[k] = (spec as { default?: unknown }).default;
+    return { tree: def.composite.tree, defaults };
+  };
+  const check = (slots: Instance[]) => pageQualityFindings("home", expandComposites({ title: "Home", slots: { main: slots } }, resolve));
+  const hero = (props: Record<string, unknown>): Instance => ({
+    id: "hero",
+    component: "marketing.hero@1",
+    props: { headline: "Roof repairs", subhead: "Fast", image: "/hero.png", primaryLabel: "Get a quote", primaryHref: "/quote", ...props },
+  });
+  assert.deepEqual(check([hero({ imageAlt: "A slate roof" })]), [], "a described hero image");
+  assert.deepEqual(check([hero({ imageAlt: "" })]), [], "an empty alt marks it decorative");
+  const missing = check([hero({})]);
+  assert.deepEqual(
+    missing.map((f) => [f.code, f.instanceId]),
+    [["a11y.alt", "hero/picture"]],
+    "a hero with no imageAlt: its image@1 has no alt, named inside the composite",
+  );
+  // marketing.service's default link label is "Learn more": a link that does not say where it goes.
+  const service = (id: string, props: Record<string, unknown>): Instance => ({
+    id,
+    component: "marketing.service@1",
+    props: { title: "Roofing", text: "Repairs", icon: Object.keys({})[0] ?? "home", href: "/roofing", ...props },
+  });
+  // (A service's title is an h3: on its own under the page's h1 it also skips a level; only links here.)
+  const links = (slots: Instance[]) => check(slots).filter((f) => f.code === "a11y.link_text");
+  assert.deepEqual(
+    links([service("s1", {})]).map((f) => [f.code, f.instanceId]),
+    [["a11y.link_text", "s1/more"]],
+  );
+  assert.deepEqual(links([service("s1", { linkLabel: "See roofing prices" })]), []);
+  // Two services with the default label are two findings, one at each place.
+  assert.deepEqual(
+    links([service("s1", {}), service("s2", {})]).map((f) => f.instanceId),
+    ["s1/more", "s2/more"],
+  );
 });
 
 console.log(`\n${passed} tests passed`);

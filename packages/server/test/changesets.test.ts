@@ -50,6 +50,9 @@ const registry = createRegistry([
     slots: ["content"],
     render: () => null,
   }),
+  // An image and a link, as the host's image@1 and link@1 are (M4-4: alt text and link targets).
+  defineComponent({ id: "image", version: 1, props: z.object({ src: z.string(), alt: z.string().optional() }), render: () => null }),
+  defineComponent({ id: "link", version: 1, props: z.object({ href: z.string(), text: z.string().optional() }), render: () => null }),
   // Places a calculator (M3-4), as the host's calculator@1 does.
   defineComponent({ id: "calculator", version: 1, props: z.object({ tool: z.string() }), render: () => null }),
   // Shows a fact (M3-5), as the host's fact@1 does.
@@ -1293,17 +1296,112 @@ await test("policy:quality sets the page budget; one that does not parse makes t
   assert.equal(bad.findings[0]?.code, "quality.policy");
 });
 
-await test("steps 1 to 3 on a 200-instance page stay under 5 s at p95", async () => {
+await test("a finding is the same one only at the same place: a second TODO in another instance holds an agent", async () => {
   const w = await world();
-  const big = Array.from({ length: 200 }, (_, i) => box(`b${i}`, { label: `Section ${i}` }));
+  const seeded = await propose(w, w.owner, [setProp("hero", "label", "TODO")]);
+  assert.equal((await w.svc.publish(P, seeded.id, "production")).status, "published");
+  // The page already holds a TODO in hero.label; a new box with its own TODO is a new finding.
+  const added = await propose(w, w.agentL3, [
+    { op: "addInstance", nodeId: "home", parentId: null, slot: "main", index: 2, instance: box("prices", { label: "TODO: real prices" }) },
+  ]);
+  assert.deepEqual([added.status, added.reason], ["awaiting_approval", "warnings"]);
+  assert.deepEqual(
+    added.findings.map((f) => [f.code, f.instanceId]),
+    [["artifact.text", "prices"]],
+  );
+  // An edit to the instance that already had one is not held for it again.
+  const same = await propose(w, w.agentL3, [setProp("hero", "label", "TODO: soon")]);
+  assert.equal(same.status, "approved");
+});
+
+await test("L2 (M4-4), end to end: alt text and an internal link target publish on their own; a link off the site waits", async () => {
+  const w = await world();
+  const page = await propose(w, w.owner, [
+    {
+      op: "createNode",
+      nodeId: "gallery",
+      type: "page",
+      data: {
+        title: "Gallery",
+        slots: {
+          main: [
+            { id: "pic", component: "image@1", props: { src: "/roof.png", alt: "old" } },
+            { id: "go", component: "link@1", props: { href: "/old", text: "See our prices" } },
+          ],
+        },
+      },
+    },
+  ]);
+  assert.equal((await w.svc.publish(P, page.id, "production")).status, "published");
+  const l2 = w.dir.add({ type: "agent", id: "core.meta" }, { granted: ["pages.write", "publish"], autonomy: "L2" });
+  const alt = await propose(w, l2, [{ op: "setProp", nodeId: "gallery", instanceId: "pic", prop: "alt", value: "A red slate roof" }]);
+  assert.deepEqual([alt.status, alt.reason], ["approved", "autonomy_low_risk"]);
+  assert.equal((await w.svc.publish(P, alt.id, "production")).status, "published");
+  const href = await propose(w, l2, [{ op: "setProp", nodeId: "gallery", instanceId: "go", prop: "href", value: "/prices#table" }]);
+  assert.deepEqual([href.status, href.reason], ["approved", "autonomy_low_risk"]);
+  assert.equal((await w.svc.publish(P, href.id, "production")).status, "published");
+  const away = await propose(w, l2, [
+    { op: "setProp", nodeId: "gallery", instanceId: "go", prop: "href", value: "https://elsewhere.example/" },
+  ]);
+  assert.deepEqual([away.status, away.reason], ["awaiting_approval", "autonomy_l2_limit"]);
+});
+
+await test("reject decides like publish: an agent cannot reject a change it could not publish; a person can", async () => {
+  const w = await world();
+  const held = await propose(w, w.agentL1, [setProp("cta", "label", "TODO")]);
+  assert.equal(held.status, "awaiting_approval");
+  // The L3 agent could not publish it (it has a warning), so it cannot reject it either.
+  await assert.rejects(w.svc.reject(P, held.id, w.agentL3, "not needed"), (e: Error) => e instanceof PolicyDeniedError);
+  assert.equal((await w.svc.reject(P, held.id, w.owner, "not needed")).status, "rejected");
+});
+
+await test("a new forbidden term lists, as warnings, the pages it would now refuse", async () => {
+  const w = await world();
+  const page = await propose(w, w.owner, [setProp("cta", "label", "The cheapest roofs")]);
+  assert.equal((await w.svc.publish(P, page.id, "production")).status, "published");
+  const policyChange = await propose(w, w.owner, [
+    { op: "createNode", nodeId: "policy:content", type: "policy", data: { forbiddenTerms: ["cheapest"] } },
+  ]);
+  assert.notEqual(policyChange.status, "invalid", JSON.stringify(policyChange.findings[0]));
+  const listed = policyChange.findings.filter((f) => f.code === "policy.forbidden");
+  assert.deepEqual(
+    listed.map((f) => [f.level, f.nodeId]),
+    [["warning", "home"]],
+  );
+  assert.match(listed[0]?.message ?? "", /^Under the new content policy: "home" says "cheapest"/);
+});
+
+await test("steps 1 to 3 stay under 5 s at p95: an edit inside a nested 200-instance page on a 50-page site", async () => {
+  const w = await world();
+  // 50 pages, and one with 200 instances nested 10 deep (20 per level).
+  const pages = Array.from({ length: 50 }, (_, i) => ({
+    op: "createNode" as const,
+    nodeId: `p${i}`,
+    type: "page" as const,
+    data: {
+      title: `Page number ${i} of the site`,
+      seo: { description: `What page ${i} offers, said in enough words to show well in search.` },
+    },
+  }));
+  let level: Instance[] = Array.from({ length: 20 }, (_, i) => box(`l9-${i}`, { label: `Item 9.${i}` }));
+  for (let d = 8; d >= 0; d--) {
+    const inner = level;
+    level = Array.from({ length: 20 }, (_, i) => ({
+      ...box(`l${d}-${i}`, { label: `Item ${d}.${i}` }),
+      ...(i === 0 ? { slots: { content: inner } } : {}),
+    }));
+  }
+  const seed = await propose(w, w.owner, [
+    ...pages,
+    { op: "createNode", nodeId: "big", type: "page", data: { title: "A long page", slots: { main: level } } },
+  ]);
+  assert.equal((await w.svc.publish(P, seed.id, "production")).status, "published");
   const times: number[] = [];
   for (let i = 0; i < 20; i++) {
     const t = performance.now();
-    const r = await propose(w, w.owner, [
-      { op: "createNode", nodeId: "big", type: "page", data: { title: "A long page", slots: { main: big } } },
-    ]);
+    const r = await propose(w, w.agentL3, [{ op: "setProp", nodeId: "big", instanceId: "l9-3", prop: "label", value: `Edited ${i}` }]);
     times.push(performance.now() - t);
-    assert.notEqual(r.status, "invalid", JSON.stringify(r.findings[0]));
+    assert.equal(r.status, "approved", JSON.stringify(r.findings[0]));
   }
   times.sort((a, b) => a - b);
   assert.ok((times[18] as number) < 5000, `p95 ${times[18]} ms`);

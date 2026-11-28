@@ -51,10 +51,10 @@ An install is an `agent` node in the graph, made by a change set like any other:
 Every change an agent proposes is validated like a person's (structure, then quality, then policy). What it may publish on its own depends on its autonomy level, and on what validation found:
 
 - **L0** reads and reports. **L1** proposes; every publish waits.
-- **L2** publishes low-risk fixes on its own: a page's title or description (and its `seo.title`, `seo.description`, `seo.imageAlt`), an image's `alt` or `caption`, or an internal link's target, on a page that already exists. `classify()` decides what is low risk; nothing an agent sends can say so.
+- **L2** publishes low-risk fixes on its own, on a page that already exists: the page's title or description (and its `seo.title`, `seo.description`, `seo.imageAlt`), or an instance's `alt` or `caption` prop or internal `href` (a path on this site, never `//` or `/\`). `classify()` decides what is low risk; nothing an agent sends can say so. A composite's own props are not covered yet (the starter hero's `imageAlt` is a prop of `marketing.hero@1`, not `alt`): an agent's change to one waits at L2.
 - **L3** publishes changes to existing pages and sections that create or delete no page, route, or redirect.
 - **Never on its own, at any level:** data, code, security changes (agents, policy, links), deletions, and rung 3 and above.
-- **A warning holds it.** Any warning that the change adds (a leftover `TODO`, an image with no alt text, a title that is too long) makes it wait for a person, at every level. A person's change is never held by a warning. A problem the page already had is not reported again.
+- **A warning holds it.** Any warning that the change adds (a leftover `TODO`, an image with no alt text, a title that is too long) makes it wait for a person, at every level. A person's change is never held by a warning. A problem the page already had at the same place (the same check, on the same instance) is not reported again; the same problem on another instance is.
 
 ## Running
 

@@ -416,6 +416,65 @@ export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, pol
   return out;
 }
 
+/** Keys whose strings are never shown as words: addresses, ids, names of components and options. */
+const NON_TEXT_KEYS: ReadonlySet<string> = new Set([
+  "href",
+  "src",
+  "image",
+  "url",
+  "canonical",
+  "provider",
+  "as",
+  "tone",
+  "size",
+  "weight",
+  "align",
+  "fit",
+  "loading",
+  "variant",
+  "fact",
+  "id",
+  "component",
+  "type",
+  "marks",
+  "combination",
+  "scope",
+]);
+/** Pieces of text one page may hold before the check refuses to vouch for it. */
+export const MAX_TEXT_PIECES = 50_000;
+
+/**
+ * The words a page shows (M4-4), all of them, at any depth: its title, description, and seo text,
+ * every instance's text props, and every rich-text block with its runs joined, so a word split
+ * across runs ("chea" + bold "pest") is one word. Addresses, ids, and option names are left out.
+ * Never cut short: past MAX_TEXT_PIECES it reports that the page is too large to check.
+ */
+export function visibleText(data: unknown): { texts: string[]; tooLarge: boolean } {
+  const texts: string[] = [];
+  const stack: unknown[] = [data];
+  while (stack.length) {
+    if (texts.length > MAX_TEXT_PIECES) return { texts, tooLarge: true };
+    const v = stack.pop();
+    if (Array.isArray(v)) {
+      for (let i = v.length - 1; i >= 0; i--) stack.push(v[i]);
+      continue;
+    }
+    if (!v || typeof v !== "object") continue;
+    const o = v as Record<string, unknown>;
+    // A rich-text block: its runs read as one text.
+    if (Array.isArray(o.content) && o.content.some((r) => typeof (r as { text?: unknown } | null)?.text === "string"))
+      texts.push(
+        o.content.map((r) => (typeof (r as { text?: unknown } | null)?.text === "string" ? (r as { text: string }).text : " ")).join(""),
+      );
+    for (const [k, x] of Object.entries(o)) {
+      if (NON_TEXT_KEYS.has(k) || k.startsWith("$")) continue;
+      if (typeof x === "string") texts.push(x);
+      else if (x && typeof x === "object") stack.push(x);
+    }
+  }
+  return { texts, tooLarge: false };
+}
+
 /**
  * Step 3, policy (M4-4): a changed page's text never uses a forbidden term, and never states a
  * claim's outdated wording. Matched like regulated terms: whole words, ignoring case, by plain
@@ -426,7 +485,15 @@ export function policyTextFindings(nodeId: Id, data: Record<string, unknown>, po
   const claims = policy.claims ?? [];
   if (!forbidden.length && !claims.length) return [];
   const out: Finding[] = [];
-  const texts = strings(data);
+  const { texts, tooLarge } = visibleText(data);
+  if (tooLarge)
+    return [
+      finding(
+        nodeId,
+        "policy.too_large",
+        `"${nodeId}" holds more than ${MAX_TEXT_PIECES} pieces of text, too many to check against the content policy. Split it into smaller pages.`,
+      ),
+    ];
   for (const s of texts) {
     const term = forbidden.length ? regulatedTerm(s, forbidden) : null;
     if (term) {

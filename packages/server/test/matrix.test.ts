@@ -425,7 +425,8 @@ for (const frozen of [false, true]) {
         "and carries the warning",
       );
     }
-    cells++;
+    // A cell counts only where the rule can bite: an actor who would publish it without the warning.
+    if (withoutWarnings === "allow") cells++;
   }
 }
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);

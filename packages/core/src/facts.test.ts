@@ -13,6 +13,7 @@ import {
   CONTENT_POLICY_ID,
   factReferenceFindings,
   factRefs,
+  MAX_TEXT_PIECES,
   policyTextFindings,
   regulatedFindings,
   regulatedTerm,
@@ -294,6 +295,69 @@ test("step 3 (M4-4): a forbidden term, or a claim's outdated wording, in a page'
     ContentPolicy.safeParse({ claims: [{ name: "phone", current: "x", outdated: [] }] }).success,
     false,
     "a claim lists what to refuse",
+  );
+});
+
+test("step 3 (M4-4): the whole page is read, at any depth, as its words: never cut short", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest", "free"] });
+  // Nested 40 deep, past where a capped walk stopped.
+  let deep: unknown = { id: "t", component: "text@1", props: { text: "We are the cheapest" } };
+  for (let i = 0; i < 40; i++) deep = { id: `s${i}`, component: "stack@1", props: {}, slots: { children: [deep] } };
+  assert.deepEqual(
+    policyTextFindings("home", { title: "Roofs", slots: { main: [deep] } }, policy).map((f) => f.code),
+    ["policy.forbidden"],
+  );
+  // After 6000 other pieces of text.
+  const many = Array.from({ length: 6000 }, (_, i) => ({ id: `b${i}`, component: "text@1", props: { text: `Line ${i}` } }));
+  const late = { title: "Roofs", slots: { main: [...many, { id: "z", component: "text@1", props: { text: "the cheapest" } }] } };
+  assert.deepEqual(
+    policyTextFindings("home", late, policy).map((f) => f.code),
+    ["policy.forbidden"],
+  );
+  // A word split across rich-text runs is one word.
+  const split = {
+    title: "Roofs",
+    slots: {
+      main: [
+        {
+          id: "r",
+          component: "richtext@1",
+          props: {
+            doc: {
+              type: "doc",
+              content: [
+                {
+                  type: "paragraph",
+                  content: [
+                    { type: "text", text: "the chea" },
+                    { type: "text", text: "pest", marks: [{ type: "bold" }] },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      ],
+    },
+  };
+  assert.deepEqual(
+    policyTextFindings("home", split, policy).map((f) => f.code),
+    ["policy.forbidden"],
+  );
+  // Addresses and ids are not words: a link to /free-quote, an instance "free-quote".
+  const ids = {
+    title: "Roofs",
+    slots: { main: [{ id: "free-quote", component: "button@1", props: { href: "/free-quote", label: "Get a quote" } }] },
+  };
+  assert.deepEqual(policyTextFindings("home", ids, policy), []);
+  // Past the hard limit, the page is too large to check: refused, never passed.
+  const huge = {
+    title: "x",
+    slots: { main: Array.from({ length: MAX_TEXT_PIECES + 10 }, (_, i) => ({ id: `h${i}`, component: "text@1", props: { text: "ok" } })) },
+  };
+  assert.deepEqual(
+    policyTextFindings("home", huge, policy).map((f) => [f.level, f.code]),
+    [["error", "policy.too_large"]],
   );
 });
 
