@@ -1407,4 +1407,47 @@ await test("steps 1 to 3 stay under 5 s at p95: an edit inside a nested 200-inst
   assert.ok((times[18] as number) < 5000, `p95 ${times[18]} ms`);
 });
 
+await test("a composite's own words are checked where it is placed: an agent cannot spread a term the policy now forbids", async () => {
+  const w = await world();
+  const promo = await propose(w, w.owner, [
+    {
+      op: "createNode",
+      nodeId: "component:promo",
+      type: "component",
+      data: {
+        name: "site.promo",
+        version: 1,
+        props: {},
+        slots: { root: [{ id: "line", component: "core.box@1", props: { label: "The cheapest plumber in town" } }] },
+      } as JsonObject,
+    },
+  ]);
+  assert.equal((await w.svc.publish(P, promo.id, "production")).status, "published");
+  const policyChange = await propose(w, w.owner, [
+    { op: "createNode", nodeId: "policy:content", type: "policy", data: { forbiddenTerms: ["cheapest"] } },
+  ]);
+  assert.equal((await w.svc.publish(P, policyChange.id, "production")).status, "published");
+  const placed = await propose(w, w.agentL3, [
+    {
+      op: "addInstance",
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 0,
+      instance: { id: "p1", component: "site.promo@1", props: {} },
+    },
+  ]);
+  assert.equal(placed.status, "invalid", JSON.stringify(placed.findings));
+  assert.equal(placed.findings[0]?.code, "policy.forbidden");
+});
+
+await test("findings are counted: one more of the same at the same place is new; a page id cannot pass for a composite's part", async () => {
+  const w = await world();
+  // The page's title already holds a TODO; its seo.title gets another, read under the same words.
+  const seeded = await propose(w, w.owner, [{ op: "setField", nodeId: "home", path: ["title"], value: "TODO" }]);
+  assert.equal((await w.svc.publish(P, seeded.id, "production")).status, "published");
+  const second = await propose(w, w.agentL3, [{ op: "setField", nodeId: "home", path: ["seo", "title"], value: "TODO: a title" }]);
+  assert.deepEqual([second.status, second.reason], ["awaiting_approval", "warnings"]);
+});
+
 console.log(`\n${passed} tests passed`);

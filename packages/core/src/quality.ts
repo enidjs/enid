@@ -12,14 +12,16 @@
  * - The page budget: images, embeds, and component tree depth, against `policy:quality`.
  * - SEO lint: the daily scanner's title and description rules, and duplicates across the site.
  *
- * Composites are checked as they render: each composite instance's tree is expanded under it with
- * its props bound (expandComposites), so the starter's hero is checked for its image's alt text.
- * Every finding names where it is: `instanceId` is the instance (an instance inside a composite is
- * "<outer>/<inner>"), and the message names the prop. Spelling is not checked yet (the design's E3),
+ * Composites are checked as they render: each composite instance is replaced by its tree, its props
+ * bound and its outlets filled with the caller's children in place (expandComposites), so the
+ * starter's hero is checked for its image's alt text, and headings read in the order they show.
+ * Every finding names where it is: `instanceId` is the instance (a part of a composite is
+ * "<outer>/<inner>", and its message says "Part <inner> of instance <outer>", so no page instance
+ * can pass for one), and the message names the prop. Each occurrence is its own finding. Spelling is not checked yet (the design's E3),
  * and declared asset bytes wait until assets carry their size.
  */
 import { z } from "zod";
-import { bindProps } from "./composites";
+import { bindProps, OUTLET } from "./composites";
 import type { Finding, Id } from "./contracts";
 
 export const QUALITY_POLICY_ID = "policy:quality";
@@ -51,43 +53,65 @@ type Obj = Record<string, unknown>;
 const isInstance = (v: unknown): v is Obj & { id: string; component: string } =>
   !!v && typeof v === "object" && typeof (v as Obj).id === "string" && typeof (v as Obj).component === "string";
 
-/** An inner instance of a composite, bound to its values, with ids under the outer instance's. */
-function bindInner(inner: unknown, values: Readonly<Record<string, unknown>>, prefix: string): unknown {
-  if (!isInstance(inner)) return inner;
-  const slots = inner.slots && typeof inner.slots === "object" ? (inner.slots as Record<string, unknown>) : undefined;
-  return {
-    ...inner,
-    id: `${prefix}/${inner.id}`,
-    props: bindProps((inner.props ?? {}) as Record<string, unknown>, values),
-    ...(slots
-      ? {
-          slots: Object.fromEntries(
-            Object.entries(slots).map(([k, v]) => [k, Array.isArray(v) ? v.map((c) => bindInner(c, values, prefix)) : v]),
-          ),
-        }
-      : {}),
-  };
+/**
+ * A composite's inner instances, bound to its values: each keeps its place, with an id under the
+ * outer instance's ("<outer>/<inner>") and marks that say it is a part of that instance ($part,
+ * $of), so no page instance can pass for one. An outlet@1 is replaced, where it stands, by the
+ * caller's children for its slot, as rendering does.
+ */
+function bindList(list: readonly unknown[], values: Readonly<Record<string, unknown>>, prefix: string, callerSlots: Obj): unknown[] {
+  const out: unknown[] = [];
+  for (const inner of list) {
+    if (!isInstance(inner)) {
+      out.push(inner);
+      continue;
+    }
+    if (inner.component === OUTLET) {
+      const slot = (inner.props as { slot?: unknown } | undefined)?.slot;
+      const children = typeof slot === "string" ? callerSlots[slot] : undefined;
+      if (Array.isArray(children)) out.push(...children);
+      continue;
+    }
+    const slots = inner.slots && typeof inner.slots === "object" ? (inner.slots as Obj) : undefined;
+    out.push({
+      ...inner,
+      id: `${prefix}/${inner.id}`,
+      $part: inner.id,
+      $of: prefix,
+      props: bindProps((inner.props ?? {}) as Record<string, unknown>, values),
+      ...(slots
+        ? {
+            slots: Object.fromEntries(
+              Object.entries(slots).map(([k, v]) => [k, Array.isArray(v) ? bindList(v, values, prefix, callerSlots) : v]),
+            ),
+          }
+        : {}),
+    });
+  }
+  return out;
 }
 
 /**
- * A copy of a page's data with each composite instance's tree expanded under it: its props bound,
- * with the composite's defaults under the instance's own, in the slot EXPANDED_SLOT. Only for
- * checking; nothing is written back.
+ * A copy of a page's data with each composite instance replaced by what renders: its tree, its
+ * props bound (the composite's defaults under the instance's own), its outlets filled with the
+ * caller's children, in the slot EXPANDED_SLOT. The outer instance keeps its id and component but
+ * no props of its own: its parts show them. Only for checking; nothing is written back.
  */
 export function expandComposites(value: unknown, resolve: CompositeResolver, depth = 0): unknown {
   if (Array.isArray(value)) return value.map((v) => expandComposites(v, resolve, depth));
   if (!value || typeof value !== "object") return value;
   const o = value as Obj;
-  const out: Obj = {};
-  for (const [k, v] of Object.entries(o)) out[k] = expandComposites(v, resolve, depth);
   if (isInstance(o) && depth < MAX_EXPANSION) {
     const c = resolve(o.component);
     if (c) {
       const values = { ...c.defaults, ...((o.props ?? {}) as Record<string, unknown>) };
-      const tree = c.tree.map((inner) => bindInner(inner, values, o.id));
-      out.slots = { ...((out.slots ?? {}) as Obj), [EXPANDED_SLOT]: expandComposites(tree, resolve, depth + 1) };
+      const callerSlots = o.slots && typeof o.slots === "object" ? (o.slots as Obj) : {};
+      const tree = bindList(c.tree, values, o.id, callerSlots);
+      return { id: o.id, component: o.component, slots: { [EXPANDED_SLOT]: expandComposites(tree, resolve, depth + 1) } };
     }
   }
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(o)) out[k] = expandComposites(v, resolve, depth);
   return out;
 }
 
@@ -104,20 +128,32 @@ const warn = (nodeId: Id, code: string, message: string, instanceId?: string): F
   ...(instanceId ? { instanceId } : {}),
 });
 
-type Visit = (o: Obj, depth: number, at: string | undefined) => void;
+/** Where a finding is: the nearest instance's id, and how to name it in words. */
+interface At {
+  id: string;
+  label: string;
+}
+type Visit = (o: Obj, depth: number, at: At | undefined) => void;
 /**
  * Every object in the value, depth first, in order. depth counts nested instances; `at` is the
- * nearest instance's id, so a finding says where it is.
+ * nearest instance, so a finding says where it is: "Instance x", or for a part of a composite,
+ * "Part y of instance x".
  */
-function walk(value: unknown, visit: Visit, depth = 0, at?: string): void {
+function walk(value: unknown, visit: Visit, depth = 0, at?: At): void {
   if (Array.isArray(value)) for (const v of value) walk(v, visit, depth, at);
   else if (value && typeof value === "object") {
     const o = value as Obj;
     const inst = isInstance(o);
     const d = inst ? depth + 1 : depth;
-    const here = inst ? o.id : at;
+    const here: At | undefined = inst
+      ? {
+          id: o.id,
+          label:
+            typeof o.$part === "string" && typeof o.$of === "string" ? `Part "${o.$part}" of instance "${o.$of}"` : `Instance "${o.id}"`,
+        }
+      : at;
     visit(o, d, here);
-    for (const v of Object.values(o)) walk(v, visit, d, here);
+    for (const [k, v] of Object.entries(o)) if (k !== "$part" && k !== "$of") walk(v, visit, d, here);
   }
 }
 
@@ -140,7 +176,7 @@ const ARTIFACTS: { re: RegExp; what: string }[] = [
 const EXAMPLE_LINK = /^(https?:)?\/\/([a-z0-9-]+\.)*example\.(com|org|net)(?=[/:?#]|$)/i;
 
 /** Where a finding is, in words: the instance, or the page itself. */
-const where = (nodeId: Id, at: string | undefined) => (at ? `Instance "${at}" on "${nodeId}"` : `"${nodeId}"`);
+const where = (nodeId: Id, at: At | undefined) => (at ? `${at.label} on "${nodeId}"` : `"${nodeId}"`);
 
 /**
  * Accessibility, leftover artifacts, and the page budget, for one page. Pass the page's data after
@@ -153,22 +189,16 @@ export function pageQualityFindings(nodeId: Id, data: unknown, policy: QualityPo
   let embeds = 0;
   let deepest = 0;
   let lastHeading = 1; // a page's title is its h1
-  const seen = new Set<string>();
-  const once = (f: Finding) => {
-    const k = `${f.code}|${f.instanceId ?? ""}|${f.message}`;
-    if (!seen.has(k)) {
-      seen.add(k);
-      out.push(f);
-    }
-  };
-  const heading = (level: number, at: string | undefined) => {
+  // Every occurrence counts: a change is compared with the page before it by how many of each.
+  const once = (f: Finding) => void out.push(f);
+  const heading = (level: number, at: At | undefined) => {
     if (level > lastHeading + 1)
       once(
         warn(
           nodeId,
           "a11y.heading_order",
           `${where(nodeId, at)} is a level ${level} heading after a level ${lastHeading} one. Use level ${lastHeading + 1}, so headings do not skip a level.`,
-          at,
+          at?.id,
         ),
       );
     lastHeading = level;
@@ -188,7 +218,7 @@ export function pageQualityFindings(nodeId: Id, data: unknown, policy: QualityPo
               nodeId,
               "a11y.alt",
               `${where(nodeId, at)} is an image with no alt text. Describe what it shows in alt, or set alt to "" if it is decorative.`,
-              at,
+              at?.id,
             ),
           );
       }
@@ -203,7 +233,7 @@ export function pageQualityFindings(nodeId: Id, data: unknown, policy: QualityPo
               nodeId,
               "a11y.link_text",
               `${where(nodeId, at)} is a link that says "${words}". Say where it goes, for example "See our roofing prices".`,
-              at,
+              at?.id,
             ),
           );
       }
@@ -217,7 +247,7 @@ export function pageQualityFindings(nodeId: Id, data: unknown, policy: QualityPo
           nodeId,
           "a11y.link_text",
           `${where(nodeId, at)} has a link that says "${o.text}". Say where it goes, for example "See our roofing prices".`,
-          at,
+          at?.id,
         ),
       );
     for (const [key, v] of Object.entries(o)) {
@@ -228,12 +258,14 @@ export function pageQualityFindings(nodeId: Id, data: unknown, policy: QualityPo
             nodeId,
             "artifact.example_link",
             `${where(nodeId, at)} links to ${v.slice(0, 80)} in ${key}, a placeholder domain. Point it at the real page.`,
-            at,
+            at?.id,
           ),
         );
       for (const a of ARTIFACTS)
         if (a.re.test(v))
-          once(warn(nodeId, "artifact.text", `${where(nodeId, at)} still holds ${a.what} in ${key}. Replace it with the real words.`, at));
+          once(
+            warn(nodeId, "artifact.text", `${where(nodeId, at)} still holds ${a.what} in ${key}. Replace it with the real words.`, at?.id),
+          );
     }
   });
   if (images > limits.maxImages)

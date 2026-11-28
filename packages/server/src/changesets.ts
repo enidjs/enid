@@ -252,6 +252,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     if (!result.ok) return { ok: false, findings: [result.finding], types };
     // Composites (M3-1): trees are checked against the code plus every composite in the result.
     const components = new Map((await storage.listNodes(projectId, base, ["component"])).map((n) => [n.id, n]));
+    const baseComponents = [...components.values()];
     for (const id of named) {
       const n = result.graph.get(id);
       if (n?.type === "component") components.set(id, { id, type: n.type, data: n.data });
@@ -259,6 +260,22 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     }
     const built = buildComposites(registry, [...components.values()]);
     const versionRegistry = built.registry;
+    // Composites as they render, for the quality and policy checks: after the change, and before it
+    // (with the base version's composites, so a composite change shows what it adds).
+    const resolverOf =
+      (reg: typeof versionRegistry): CompositeResolver =>
+      (ref) => {
+        const def = reg.get(ref);
+        if (!isComposite(def)) return undefined;
+        const defaults: Record<string, unknown> = {};
+        for (const [k, spec] of Object.entries(def.composite.specs))
+          if ((spec as { default?: unknown }).default !== undefined) defaults[k] = (spec as { default?: unknown }).default;
+        return { tree: def.composite.tree, defaults };
+      };
+    const resolveAfter = resolverOf(versionRegistry);
+    let baseRegistry: typeof versionRegistry | undefined;
+    const resolveBefore: CompositeResolver = (ref) =>
+      resolverOf((baseRegistry ??= buildComposites(registry, baseComponents).registry))(ref);
 
     // A changed composite re-checks every composite that uses it and every page that uses those.
     const affectedRefs = new Set<string>();
@@ -453,20 +470,13 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       if (seoProblems.length) return { ok: false, findings: seoProblems.slice(0, 50), types };
     }
     // Facts and the content policy (M3-5; SPEC §5.3 step 3).
-    const factCheck = await checkFacts(projectId, base, named, graph, result.graph);
+    const factCheck = await checkFacts(projectId, base, named, graph, result.graph, resolveAfter);
     if (factCheck.errors.length) return { ok: false, findings: factCheck.errors.slice(0, 50), types };
     // Testimonials (M3-14): each cites a consented record from a testimonials collection; pages place approved ones.
     const testimonialProblems = await checkTestimonials(projectId, base, named, graph, result.graph);
     if (testimonialProblems.length) return { ok: false, findings: testimonialProblems.slice(0, 50), types };
     // Deterministic quality (M4-4; SPEC §5.3 step 2), on the pages this change touches.
-    const quality = await checkQuality(projectId, base, named, graph, result.graph, (ref) => {
-      const def = versionRegistry.get(ref);
-      if (!isComposite(def)) return undefined;
-      const defaults: Record<string, unknown> = {};
-      for (const [k, spec] of Object.entries(def.composite.specs))
-        if ((spec as { default?: unknown }).default !== undefined) defaults[k] = (spec as { default?: unknown }).default;
-      return { tree: def.composite.tree, defaults };
-    });
+    const quality = await checkQuality(projectId, base, named, graph, result.graph, resolveAfter, resolveBefore);
     if (quality.errors.length) return { ok: false, findings: quality.errors.slice(0, 50), types };
     const warnings = [
       ...(types.has("theme") || types.has("component") ? [VISUAL_REVIEW] : []),
@@ -488,6 +498,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     before: ReadonlyMap<Id, GraphNode>,
     after: ReadonlyMap<Id, GraphNode>,
     resolve: CompositeResolver,
+    resolveBefore: CompositeResolver,
   ): Promise<{ errors: Finding[]; warnings: Finding[] }> {
     const policyNode = named.includes(QUALITY_POLICY_ID)
       ? after.get(QUALITY_POLICY_ID)
@@ -525,12 +536,19 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const data = after.get(id)?.data;
       const now = [...pageQualityFindings(id, expandComposites(data, resolve), policy), ...seoLintFindings(id, data, others)];
       const prior = before.get(id);
-      const had = new Set(
-        prior?.type === "page"
-          ? [...pageQualityFindings(id, expandComposites(prior.data, resolve), policy), ...seoLintFindings(id, prior.data, others)].map(key)
-          : [],
-      );
-      warnings.push(...now.filter((f) => !had.has(key(f))));
+      // How many of each the page had before; a change is held for each one more it makes.
+      const had = new Map<string, number>();
+      if (prior?.type === "page")
+        for (const f of [
+          ...pageQualityFindings(id, expandComposites(prior.data, resolveBefore), policy),
+          ...seoLintFindings(id, prior.data, others),
+        ])
+          had.set(key(f), (had.get(key(f)) ?? 0) + 1);
+      for (const f of now) {
+        const n = had.get(key(f)) ?? 0;
+        if (n > 0) had.set(key(f), n - 1);
+        else warnings.push(f);
+      }
     }
     return { errors: [], warnings };
   }
@@ -547,6 +565,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     named: readonly Id[],
     before: ReadonlyMap<Id, GraphNode>,
     after: ReadonlyMap<Id, GraphNode>,
+    resolve: CompositeResolver,
   ): Promise<{ errors: Finding[]; warnings: Finding[] }> {
     const isFact = (n: GraphNode | undefined) => n?.type === "fact";
     const touchedFacts = named.filter((id) => isFact(before.get(id)) || isFact(after.get(id)));
@@ -588,10 +607,12 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const slots = data[TREE_FIELD] as Parameters<typeof factRefs>[0];
       const ref = refOf(n);
       const own = ref ? compositeDefaultRefs(ref, composites) : [];
+      // The words as they render: a page with its composites' own text and defaults.
+      const shown = (n.type === "page" ? expandComposites(data, resolve) : data) as Record<string, unknown>;
       errors.push(
         ...factReferenceFindings(id, slots, facts, composites, own),
-        ...regulatedFindings(id, data, facts.policy),
-        ...policyTextFindings(id, data, facts.policy),
+        ...regulatedFindings(id, shown, facts.policy),
+        ...policyTextFindings(id, shown, facts.policy),
       );
       if (n.type === "page") errors.push(...thinFindings(id, data, facts, composites));
     }
@@ -637,8 +658,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           if (pg.type === "page" && thinFindings(pg.id, data, facts, compositesBefore).length === 0)
             errors.push(...thinFindings(pg.id, data, facts, composites));
         }
+        const shown = (pg.type === "page" ? expandComposites(data, resolve) : data) as Record<string, unknown>;
         if (policyTouched && warnings.length < 20)
-          for (const f of [...regulatedFindings(pg.id, data, facts.policy), ...policyTextFindings(pg.id, data, facts.policy)])
+          for (const f of [...regulatedFindings(pg.id, shown, facts.policy), ...policyTextFindings(pg.id, shown, facts.policy)])
             warnings.push({ ...f, level: "warning", message: `Under the new content policy: ${f.message}` });
       }
     }
@@ -1106,7 +1128,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     async reject(projectId: Id, id: Id, by: ActorRef, reason: string): Promise<{ status: ChangeSetStatus }> {
       const cs = await load(projectId, id);
       const v = await validate(projectId, cs.baseVersion, cs.ops);
-      const c = v.ok ? v.classification : NO_CLASSIFICATION;
+      // A change that no longer validates keeps its stored classification, as publishAs does: never
+      // the empty one, which would let an agent reject what nobody may publish.
+      const c: Classification = v.ok ? v.classification : { ...cs.classification, routing: true };
       const ctx = await policy.policyContext(projectId, by, c);
       // Who may reject is who may publish it: with its warnings and its taint, as at approval.
       const d = decideFor(ctx, "publish", c, cs.tainted, v.ok ? v.warnings : []);

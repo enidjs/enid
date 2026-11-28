@@ -4,7 +4,7 @@
  * Run: tsx src/quality.test.ts
  */
 import assert from "node:assert/strict";
-import { pageQualityFindings, QualityPolicy, QUALITY_DEFAULTS, seoLintFindings } from "./quality";
+import { expandComposites, pageQualityFindings, QualityPolicy, QUALITY_DEFAULTS, seoLintFindings } from "./quality";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -95,6 +95,28 @@ test("every finding names its instance, so a second TODO elsewhere is a second f
     ],
   );
   assert.match(f[0]?.message ?? "", /Instance "hero" on "home" still holds a TODO in label/);
+});
+
+test("a composite's parts are named as parts: an instance with the same id is not the same place", () => {
+  const resolve = (ref: string) =>
+    ref === "site.hero@1" ? { tree: [inst("subhead", "text@1", { text: { $prop: "subhead" } })], defaults: {} } : undefined;
+  const part = pageQualityFindings(
+    "home",
+    expandComposites({ slots: { main: [inst("hero", "site.hero@1", { subhead: "TODO" })] } }, resolve),
+  );
+  const lookalike = pageQualityFindings("home", { slots: { main: [inst("hero/subhead", "text@1", { text: "TODO" })] } });
+  assert.equal(part[0]?.instanceId, lookalike[0]?.instanceId, "the same id");
+  assert.notEqual(part[0]?.message, lookalike[0]?.message, "but not the same place in words");
+  assert.match(part[0]?.message ?? "", /^Part "subhead" of instance "hero" on "home"/);
+});
+
+test("outlets are filled in place: headings read in the order they show", () => {
+  const resolve = (ref: string) =>
+    ref === "site.section@1"
+      ? { tree: [inst("h", "text@1", { text: "Services", as: "h2" }), inst("o", "outlet@1", { slot: "items" })], defaults: {} }
+      : undefined;
+  const page = { slots: { main: [inst("s", "site.section@1", {}, { items: [inst("i1", "text@1", { text: "Drains", as: "h3" })] })] } };
+  assert.deepEqual(codes(expandComposites(page, resolve)), [], "h2 then the item's h3");
 });
 
 test("the page budget: images, embeds, and depth, against defaults or policy:quality", () => {

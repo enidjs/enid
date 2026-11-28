@@ -361,4 +361,47 @@ test("step 3 (M4-4): the whole page is read, at any depth, as its words: never c
   );
 });
 
+test("matching reads text as a reader sees it: no invisible characters, no look-alike letters", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"], regulatedTerms: ["APR"] });
+  for (const word of ["chea\u00ADpest", "chea\u200Bpest", "chea\u2060pest", "\u0441heapest", "ＣＨＥＡＰＥＳＴ"])
+    assert.deepEqual(
+      policyTextFindings("home", { title: `The ${word} plumber` }, policy).map((f) => f.code),
+      ["policy.forbidden"],
+      JSON.stringify(word),
+    );
+  assert.equal(regulatedTerm("Only 3.9% A\u200BPR", ["APR"]), "APR");
+  assert.equal(regulatedTerm("April showers", ["APR"]), null, "still whole words");
+  // A key that names an option is skipped only for a value shaped like one.
+  const typed = { title: "Roofs", slots: { main: [{ id: "t", component: "site.card@1", props: { type: "The cheapest, guaranteed" } }] } };
+  assert.deepEqual(
+    policyTextFindings("home", typed, policy).map((f) => f.code),
+    ["policy.forbidden"],
+  );
+  const option = { title: "Roofs", slots: { main: [{ id: "t", component: "site.card@1", props: { variant: "cheapest" } }] } };
+  assert.deepEqual(policyTextFindings("home", option, policy), [], "an option value is not a word");
+});
+
+test("regulated terms are read whole too: after 2000 runs of rich text, the term is still found", () => {
+  const policy = ContentPolicy.parse({ regulatedTerms: ["APR"] });
+  const runs = Array.from({ length: 2000 }, (_, i) => ({ type: "text", text: `run ${i} `, marks: [{ type: "bold" }] }));
+  const page = {
+    title: "Finance",
+    slots: {
+      main: [
+        {
+          id: "faq",
+          component: "richtext@1",
+          props: {
+            doc: { type: "doc", content: [{ type: "paragraph", content: [...runs, { type: "text", text: "Financing at 3.9% APR." }] }] },
+          },
+        },
+      ],
+    },
+  };
+  assert.deepEqual(
+    regulatedFindings("home", page, policy).map((f) => f.code),
+    ["fact.required"],
+  );
+});
+
 console.log(`\n${passed} tests passed`);

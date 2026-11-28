@@ -24,7 +24,7 @@ import {
   type Instance,
 } from "@enidjs/core";
 import { compileTree, PRIMITIVES, renderPlan, type SitePolicy } from "@enidjs/react";
-import { citeTestimonial, STARTER_COMPONENTS, STARTER_EMBEDS, starterGraph } from "../src/index";
+import { citeTestimonial, STARTER_COMPONENTS, STARTER_EMBEDS, STARTER_ICONS, starterGraph } from "../src/index";
 import { STRINGS } from "../../react/test/corpus";
 
 /** A plan's slots, rendered one after another. */
@@ -229,17 +229,18 @@ test("quality (M4-4): the starter's composites are checked as they render, with 
   });
   assert.deepEqual(check([hero({ imageAlt: "A slate roof" })]), [], "a described hero image");
   assert.deepEqual(check([hero({ imageAlt: "" })]), [], "an empty alt marks it decorative");
-  const missing = check([hero({})]);
+  const blank = check([hero({ imageAlt: "   " })]);
   assert.deepEqual(
-    missing.map((f) => [f.code, f.instanceId]),
+    blank.map((f) => [f.code, f.instanceId]),
     [["a11y.alt", "hero/picture"]],
-    "a hero with no imageAlt: its image@1 has no alt, named inside the composite",
+    "a hero whose imageAlt is only spaces: its image@1 has no alt, named inside the composite",
   );
+  assert.match(blank[0]?.message ?? "", /^Part "picture" of instance "hero" on "home"/);
   // marketing.service's default link label is "Learn more": a link that does not say where it goes.
   const service = (id: string, props: Record<string, unknown>): Instance => ({
     id,
     component: "marketing.service@1",
-    props: { title: "Roofing", text: "Repairs", icon: Object.keys({})[0] ?? "home", href: "/roofing", ...props },
+    props: { title: "Roofing", text: "Repairs", icon: STARTER_ICONS[0], href: "/roofing", ...props },
   });
   // (A service's title is an h3: on its own under the page's h1 it also skips a level; only links here.)
   const links = (slots: Instance[]) => check(slots).filter((f) => f.code === "a11y.link_text");
@@ -253,6 +254,22 @@ test("quality (M4-4): the starter's composites are checked as they render, with 
     links([service("s1", {}), service("s2", {})]).map((f) => f.instanceId),
     ["s1/more", "s2/more"],
   );
+});
+
+test("quality (M4-4): every starter page, its composites expanded, has no quality finding", () => {
+  const resolve = (ref: string) => {
+    const def = built.registry.get(ref);
+    if (!isComposite(def)) return undefined;
+    const defaults: Record<string, unknown> = {};
+    for (const [k, spec] of Object.entries(def.composite.specs))
+      if ((spec as { default?: unknown }).default !== undefined) defaults[k] = (spec as { default?: unknown }).default;
+    return { tree: def.composite.tree, defaults };
+  };
+  for (const demo of [false, true])
+    for (const [id, page] of pagesOf(starterGraph({ demo }))) {
+      const found = pageQualityFindings(id, expandComposites(page.data, resolve));
+      assert.deepEqual(found, [], `${id}${demo ? " (demo)" : ""}: ${found.map((f) => f.message).join("; ")}`);
+    }
 });
 
 console.log(`\n${passed} tests passed`);

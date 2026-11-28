@@ -358,7 +358,14 @@ export function starterGraph(options: { demo?: boolean } = {}): SeedGraph {
 
   // Pages.
   const services = SERVICES.map((s) =>
-    i(`svc-${s.slug}`, "marketing.service@1", { title: s.title, text: s.short, icon: s.icon, href: `/services/${s.slug}` }),
+    i(`svc-${s.slug}`, "marketing.service@1", {
+      title: s.title,
+      text: s.short,
+      icon: s.icon,
+      href: `/services/${s.slug}`,
+      // Says where it goes (a "Learn more" link does not: validation step 2).
+      linkLabel: `Our ${s.slug.replace(/-/g, " ")} service`,
+    }),
   );
   g.home = page("Licensed plumbers", "Licensed plumbers for repairs, drains, leaks, and water heaters. Quotes within one business day.", [
     i("hero", "marketing.hero@1", {

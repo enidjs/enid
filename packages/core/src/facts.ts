@@ -33,6 +33,7 @@
 import { z } from "zod";
 import { PlainText } from "./components";
 import { COMPOSITE_ROOT, isBinding, MAX_COMPOSITE_DEPTH } from "./composites";
+import { EXPANDED_SLOT } from "./quality";
 import { TREE_FIELD } from "./graph";
 import type { Finding, Id, NodeType } from "./contracts";
 
@@ -338,11 +339,68 @@ export function factReferenceFindings(
 
 const isWordChar = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
 
-/** The first regulated term in a text, or null. Whole words, ignoring case, by plain comparison. */
+/** Letters from other scripts that look like Latin ones, as a reader sees them (lowercase). */
+const LOOKALIKES: Readonly<Record<string, string>> = {
+  а: "a",
+  в: "b",
+  е: "e",
+  ё: "e",
+  к: "k",
+  м: "m",
+  н: "h",
+  о: "o",
+  р: "p",
+  с: "c",
+  т: "t",
+  у: "y",
+  х: "x",
+  і: "i",
+  ї: "i",
+  ј: "j",
+  ѕ: "s",
+  ԁ: "d",
+  ӏ: "l",
+  ԛ: "q",
+  ԝ: "w",
+  α: "a",
+  β: "b",
+  ε: "e",
+  η: "n",
+  ι: "i",
+  κ: "k",
+  ν: "v",
+  ο: "o",
+  ρ: "p",
+  τ: "t",
+  υ: "u",
+  χ: "x",
+};
+/**
+ * Text as a reader sees it, for matching: Unicode compatibility forms folded (NFKC), characters that
+ * show nothing removed (soft hyphens, zero-width spaces and joiners, and the rest of
+ * Default_Ignorable_Code_Point), lowercase, and look-alike letters from other scripts read as Latin.
+ * So "chea\u00ADpest", "chea\u200Bpest", and "cheapest" with a Cyrillic "с" all read "cheapest".
+ */
+export function readAs(text: string): string {
+  return [
+    ...text
+      .normalize("NFKC")
+      .replace(/[\p{Default_Ignorable_Code_Point}\u00AD]/gu, "")
+      .toLowerCase(),
+  ]
+    .map((ch) => LOOKALIKES[ch] ?? ch)
+    .join("");
+}
+
+/**
+ * The first regulated term in a text, or null. Whole words, as a reader sees them (readAs: no
+ * invisible characters, no look-alike letters, any case), by plain comparison.
+ */
 export function regulatedTerm(text: string, terms: readonly string[]): string | null {
-  const hay = text.toLowerCase();
+  const hay = readAs(text);
   for (const term of terms) {
-    const needle = term.toLowerCase();
+    const needle = readAs(term);
+    if (!needle) continue;
     for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1)) {
       // A term that starts or ends with a symbol ("% off", "#1") needs no word boundary on that side.
       const startOk = !isWordChar(needle[0]) || !isWordChar(hay[at - 1]);
@@ -351,15 +409,6 @@ export function regulatedTerm(text: string, terms: readonly string[]): string | 
     }
   }
   return null;
-}
-
-/** Every string inside a value, capped so a huge tree cannot stall the check. */
-function strings(value: unknown, out: string[] = [], depth = 0): string[] {
-  if (out.length > 5000 || depth > 32) return out;
-  if (typeof value === "string") out.push(value);
-  else if (Array.isArray(value)) for (const v of value) strings(v, out, depth + 1);
-  else if (value && typeof value === "object") for (const v of Object.values(value)) strings(v, out, depth + 1);
-  return out;
 }
 
 /**
@@ -383,7 +432,9 @@ export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, pol
         ),
       );
   }
-  for (const s of strings(data.seo)) {
+  const seo = visibleText(data.seo);
+  let tooLarge = seo.tooLarge;
+  for (const s of seo.texts) {
     const term = regulatedTerm(s, terms);
     if (term) {
       out.push(
@@ -398,7 +449,9 @@ export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, pol
   }
   walk((data.slots ?? data.tree) as Slots, (inst) => {
     if (out.length >= 20 || inst.component === FACT_COMPONENT) return;
-    for (const s of strings(inst.props)) {
+    const shown = visibleText(inst.props);
+    if (shown.tooLarge) tooLarge = true;
+    for (const s of shown.texts) {
       const term = regulatedTerm(s, terms);
       if (term) {
         out.push(
@@ -413,6 +466,14 @@ export function regulatedFindings(nodeId: Id, data: Record<string, unknown>, pol
       }
     }
   });
+  if (tooLarge)
+    out.push(
+      finding(
+        nodeId,
+        "policy.too_large",
+        `"${nodeId}" holds more than ${MAX_TEXT_PIECES} pieces of text in one place, too many to check against the content policy. Split it up.`,
+      ),
+    );
   return out;
 }
 
@@ -467,7 +528,11 @@ export function visibleText(data: unknown): { texts: string[]; tooLarge: boolean
         o.content.map((r) => (typeof (r as { text?: unknown } | null)?.text === "string" ? (r as { text: string }).text : " ")).join(""),
       );
     for (const [k, x] of Object.entries(o)) {
-      if (NON_TEXT_KEYS.has(k) || k.startsWith("$")) continue;
+      // "$" keys are bindings and the checks' own marks; a composite's expanded tree is read.
+      if (k.startsWith("$") && k !== EXPANDED_SLOT) continue;
+      // A key that names an address, id, or option is skipped only for a value shaped like one (no
+      // spaces): words under such a name ("type": "The cheapest, guaranteed") are still read.
+      if (NON_TEXT_KEYS.has(k) && !(typeof x === "string" && /\s/.test(x))) continue;
       if (typeof x === "string") texts.push(x);
       else if (x && typeof x === "object") stack.push(x);
     }
