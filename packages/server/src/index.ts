@@ -3,6 +3,7 @@ export * from "./site";
 export * from "./actions";
 export * from "./auth";
 export * from "./history";
+export * from "./watch";
 export * from "./agent";
 export * from "./freeze";
 export * from "./policy";

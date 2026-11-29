@@ -25,6 +25,7 @@ import {
   type Digest,
   type DigestItem,
   type DigestStore,
+  type LevelChange,
   type Id,
   type OutboxStore,
   type PolicyContextProvider,
@@ -46,6 +47,8 @@ export interface DigestDeps {
    * only stored, to read at GET /_enid/api/digests and on the approvals page. Default true.
    */
   deliver?: boolean;
+  /** Autonomy moves since a time (M4-6), for the digest's "Autonomy changes". */
+  levels?: (since: string | null) => Promise<LevelChange[]>;
   now?: () => Date;
 }
 
@@ -116,7 +119,7 @@ export function digestService(deps: DigestDeps) {
       openMore: page.items.length - open.length + (page.next ? 1 : 0),
       urgent: await urgentSince(last?.generatedAt ?? null),
       urgentMore: 0,
-      levels: [],
+      levels: deps.levels ? (await deps.levels(last?.generatedAt ?? null)).slice(0, 50) : [],
     });
   }
 

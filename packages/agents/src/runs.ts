@@ -11,10 +11,16 @@
  *   verbatim), each tool call with its untrusted mark, the counters, and the taint.
  * - runPolicy reads the run's taint from the run store on every decision for an actor with that
  *   run id. Nothing is cached (AGENTS.md rule 3).
+ * - Its autonomy (M4-6; security-critical) is the lowest of three levels: the change class's level
+ *   for this install (starting at the manifest's `start`), the install's level, and the manifest's
+ *   `max`. The class is computed from the classification decide() gets, never supplied.
  */
 import { z } from "zod";
 import {
+  changeClass,
+  effectiveLevel,
   MAX_CHECKPOINT_BYTES,
+  type AutonomyStore,
   ModelTurn,
   type AgentInstall,
   type AgentManifest,
@@ -23,8 +29,6 @@ import {
   type PolicyContextProvider,
   type RunStore,
 } from "@enidjs/core";
-
-const LEVELS = ["L0", "L1", "L2", "L3"] as const;
 
 /** An agent node's data: the install (defined in core, where change sets are validated). */
 export { AgentInstall } from "@enidjs/core";
@@ -119,7 +123,7 @@ export interface InstallSource {
  */
 export function runPolicy(
   base: PolicyContextProvider,
-  deps: { runs: Pick<RunStore, "getRun">; installs: InstallSource },
+  deps: { runs: Pick<RunStore, "getRun">; installs: InstallSource; autonomy?: Pick<AutonomyStore, "getClassAutonomy"> },
 ): PolicyContextProvider {
   return {
     async policyContext(projectId, actor, classification): Promise<PolicyContext | null> {
@@ -132,11 +136,14 @@ export function runPolicy(
       // A clean run from a handoff holds at most the grants the handoff names.
       const handoff = (run.trigger as { handoff?: { grants?: unknown } }).handoff;
       const capped = handoff ? new Set(Array.isArray(handoff.grants) ? (handoff.grants as string[]) : []) : null;
+      // The class's level, read now; a class with no row yet is at the manifest's start.
+      const row = deps.autonomy ? await deps.autonomy.getClassAutonomy(projectId, run.agentNode, changeClass(classification)) : null;
+      const classLevel = row?.level ?? found.manifest.autonomy.start;
       return {
         actor: { type: "agent", id: actor.id, runId: run.id },
         granted: found.install.grants.filter((c) => asked.has(c) && (!capped || capped.has(c))),
-        // Never above what the manifest says the agent may earn.
-        autonomy: LEVELS[Math.min(LEVELS.indexOf(found.install.autonomy), LEVELS.indexOf(found.manifest.autonomy.max))] ?? "L0",
+        // Never above the install's level or what the manifest says the agent may earn.
+        autonomy: effectiveLevel(classLevel, found.install.autonomy, found.manifest.autonomy.max),
         tainted: run.tainted,
       };
     },

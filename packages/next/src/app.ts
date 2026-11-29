@@ -55,7 +55,10 @@ import {
   DIGEST_JOB,
   URGENT_JOB,
   type DigestStore,
+  type ChangeSetRecord,
   type UrgentNotice,
+  type AutonomyStore,
+  type WatchStore,
 } from "@enidjs/core";
 import { PRIMITIVES, type EmbedProvider, type SitePolicy } from "@enidjs/react";
 import {
@@ -83,6 +86,9 @@ import {
   budgetService,
   type Meter,
   apiMonitor,
+  watchProbe,
+  watchService,
+  WATCH_ACTOR,
   monitorService,
   seoScanner,
   reportService,
@@ -109,7 +115,15 @@ import {
   digestReader,
   digestService,
 } from "@enidjs/server";
-import { AgentInstall, agentRunner, runPolicy, type AgentRunner, type InstallSource, type ModelTransport } from "@enidjs/agents";
+import {
+  AgentInstall,
+  agentRunner,
+  classAutonomy,
+  runPolicy,
+  type AgentRunner,
+  type InstallSource,
+  type ModelTransport,
+} from "@enidjs/agents";
 import { nodeResolve, nodeTransport } from "./egress";
 import { buildModelGateway, registerAgentRunner, registerModelGateway } from "./models";
 import { snapshotFile } from "./dev-file";
@@ -167,6 +181,12 @@ export interface EnidAppOptions {
    * and urgent notices with "enid.urgent"; with no handler the digest is only stored.
    */
   timeZone?: string;
+  /**
+   * The post-publish watch (M4-6) follows every agent's publish, and rolls it back on a breach.
+   * Set true to watch people's publishes too: they are never rolled back, and you are told of a
+   * breach at once (an enid.urgent notice). Default false.
+   */
+  watchPeople?: boolean;
   /**
    * Site-wide SEO (M3-7): siteName, titleTemplate ("%s | Acme"), defaultDescription, logo, image,
    * and organization (Organization or LocalBusiness). Pages add their own under "seo". See SEO in the docs.
@@ -436,10 +456,11 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const storage = lazy(raw);
   // The setup actor (in-process only: no request authenticates as a system actor) seeds the
   // welcome page through the normal pipeline; everyone else is the host's auth to decide.
+  // The watch (M4-6) rolls back as its own in-process system actor, the same way.
   const people: PolicyContextProvider = {
     policyContext: (project, actor, classification) =>
-      actor.type === SYSTEM.type && actor.id === SYSTEM.id && !actor.token
-        ? Promise.resolve({ actor: { type: SYSTEM.type, id: SYSTEM.id }, granted: [] })
+      actor.type === "system" && (actor.id === SYSTEM.id || actor.id === WATCH_ACTOR.id) && !actor.token
+        ? Promise.resolve({ actor: { type: "system", id: actor.id }, granted: [] })
         : auth.policyContext(project, actor, classification),
   };
   // Agent runs (M4-2): an install is an agent node of the published version, naming an agent this
@@ -457,7 +478,42 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       return parsed.success && manifest ? { install: parsed.data, manifest } : null;
     },
   };
-  const policy = tokenScoped(runPolicy(people, { runs: runStore, installs }), storage);
+  // Autonomy per change class and the post-publish watch (M4-6), when the storage keeps them.
+  const stateOf = async (): Promise<AutonomyStore & WatchStore> => {
+    const s = (await raw()) as Partial<AutonomyStore & WatchStore>;
+    if (typeof s.stepClassAutonomy !== "function" || typeof s.createWatch !== "function")
+      throw new Error("This storage keeps no autonomy levels or watches. Use the Postgres adapter or the dev store.");
+    return s as AutonomyStore & WatchStore;
+  };
+  const autonomyStore: AutonomyStore = {
+    getClassAutonomy: async (p, node, cls) => (await stateOf()).getClassAutonomy(p, node, cls),
+    listClassAutonomy: async (p, node) => (await stateOf()).listClassAutonomy(p, node),
+    stepClassAutonomy: async (p, node, cls, ev, at) => (await stateOf()).stepClassAutonomy(p, node, cls, ev, at),
+  };
+  const watchStore: WatchStore = {
+    createWatch: async (w) => (await stateOf()).createWatch(w),
+    getWatch: async (p, id) => (await stateOf()).getWatch(p, id),
+    dueWatches: async (p, at, limit) => (await stateOf()).dueWatches(p, at, limit),
+    openWatches: async (p, env) => (await stateOf()).openWatches(p, env),
+    advanceWatch: async (p, id, n, u) => (await stateOf()).advanceWatch(p, id, n, u),
+  };
+  const policy = tokenScoped(runPolicy(people, { runs: runStore, installs, autonomy: autonomyStore }), storage);
+  const audit0 = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
+  const autonomy = classAutonomy({
+    store: autonomyStore,
+    runs: runStore,
+    installs,
+    policy,
+    audit: audit0,
+    ...(options.clock ? { now: options.clock } : {}),
+  });
+  // The hooks both change-set services share: the watch at publish, demotion on "wrong", the run's cost.
+  const changeSetHooks = {
+    watch: { published: (...a: Parameters<ReturnType<typeof watchService>["published"]>) => watch.published(...a) },
+    onRejected: async (cs: ChangeSetRecord, rejection: { kind: string }) =>
+      void (rejection.kind === "wrong" ? await autonomy.demote(projectId, cs, "rejected_wrong") : undefined),
+    runCost: async (p: string, runId: string) => (await runStore.getRun(p, runId))?.costUsd ?? null,
+  };
   const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
   const redirectHosts = options.policy?.redirectHosts ?? [];
   // One rendering policy for pages and the monitor: image hosts, redirect hosts, and the embeds allowed.
@@ -484,6 +540,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     blobs,
     // Testimonials (M3-14) cite records; read through the records store, declared below.
     records: { getRecord: (project, id) => records.getRecord(project, id) },
+    ...changeSetHooks,
   });
   const provides = { actions: actions.map((a) => a.id), agents: conventions?.provides.agents ?? [] };
 
@@ -739,6 +796,17 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     runs: monitorRuns,
   });
   const seoScan = seoScanner({ projectId, storage: readyStorage, runs: monitorRuns });
+  // One version service: the site's rollbacks and the watch's. A rollback marks the change set
+  // rolled_back and demotes its agent's class.
+  const versions = versionService({
+    storage: readyStorage,
+    history: readyStorage,
+    policy,
+    registry,
+    provides,
+    changeSets: readyStorage,
+    onRolledBack: async (cs) => void (await autonomy.demote(projectId, cs, "rolled_back")),
+  });
   // The weekly report (M3-12): built every Monday from the stores, kept as it was.
   const reportsOf = async (): Promise<ReportSources & ReportStore> => {
     const s = (await raw()) as Partial<ReportSources & ReportStore>;
@@ -774,10 +842,25 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     outbox,
     // With no enid.digest handler the digest is only stored, to read on the page and the API.
     deliver: Boolean(deliveries[DIGEST_JOB]),
+    levels: (since) => autonomy.changesSince(projectId, since),
     ...(options.timeZone ? { timeZone: options.timeZone } : {}),
     ...(options.clock ? { now: options.clock } : {}),
   });
   const notify = (n: Omit<UrgentNotice, "at">) => digest.urgent(n);
+  // The post-publish watch (M4-6): zero-token probes of what an agent's change touched.
+  const watch = watchService({
+    projectId,
+    watches: watchStore,
+    changeSets: readyStorage,
+    storage: readyStorage,
+    probe: watchProbe({ projectId, storage: readyStorage, forms, pages: pageProbe(registry, sitePolicy) }),
+    metrics,
+    rollback: (env, to, o) => versions.rollback(projectId, env, to, WATCH_ACTOR, o),
+    notify,
+    autonomy: { kept: async (cs) => void (await autonomy.kept(projectId, cs)) },
+    ...(options.watchPeople ? { watchPeople: true } : {}),
+    ...(options.clock ? { now: options.clock } : {}),
+  });
   // The front door (M3-13): what outside agents read, and every visit, when the storage keeps them.
   const visitsOf = async (): Promise<VisitStore | null> => {
     const s = (await raw()) as Partial<VisitStore>;
@@ -850,6 +933,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       "enid.report": { cron: "0 7 * * 1", timeoutMs: 120_000, run: async () => void (await reporter.buildAndStore()) },
       // Every hour; it builds and sends once, when the site's clock reaches 08:00.
       "enid.digest": { cron: "0 * * * *", timeoutMs: 60_000, run: async () => void (await digest.tick()) },
+      // Every minute: the watch's checks at 1, 5, and 15 minutes after an agent's publish.
+      "enid.watch": { cron: "* * * * *", timeoutMs: 50_000, run: async () => void (await watch.tick()) },
     },
     fetch: appFetch,
     redact: secrets.redact,
@@ -892,6 +977,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     blobs,
     records: { getRecord: (project, id) => records.getRecord(project, id) },
     notify,
+    ...changeSetHooks,
   });
   const site = createEnidSite({
     projectId,
@@ -907,7 +993,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     policy: sitePolicy,
     ...(options.env ? { env: options.env } : {}),
     auth,
-    versions: versionService({ storage: readyStorage, history: readyStorage, policy, registry, provides }),
+    versions,
+    autonomy,
     freeze: freezeService({ control: storage, policy, audit }),
     agentSwitch: agentSwitchService({ control: runStore, policy, audit }),
     tokens,

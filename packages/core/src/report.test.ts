@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { z } from "zod";
 import type { ActionMetric, MonitorRun } from "./action-contracts";
+import type { ChangeSetRecord } from "./changeset-store";
 import type { ActionDef } from "./contracts";
 import { buildWeeklyReport, lastWeekOf, reportMarkdown, weekBounds, weekOf, weekProblem, type PublishEvent } from "./report";
 
@@ -203,6 +204,71 @@ await test("agent visitors: totals, surfaces, and the questions the site did not
   assert.match(text, /12 visits, 7 questions answered, 0 used a model\./);
   assert.match(text, /- ask: 9\n- markdown: 3/);
   assert.match(text, /- Do you sell \\\*pizza\\\*\? \(2\)/, "a visitor's question is escaped, as data");
+});
+
+await test("agent changes (M4-6): each with its evidence, cost, and measured outcome; contacts removed, taint marked", async () => {
+  const cs = (id: string, extra: Partial<ChangeSetRecord>): ChangeSetRecord => ({
+    id,
+    projectId: "p",
+    baseVersion: "v",
+    actor: { type: "agent", id: "seo", runId: "r" },
+    intent: "Shorten the roofing title",
+    ops: [],
+    status: "published",
+    classification: { rung: 0, riskClass: "content", destructive: false, touched: [], lowRisk: true },
+    findings: [],
+    resultVersion: null,
+    decidedBy: null,
+    createdAt: "2026-11-18T09:00:00.000Z",
+    tainted: false,
+    rejection: null,
+    evidence: [{ kind: "scanner_finding", key: "seo.title:home" }],
+    checks: null,
+    costUsd: 0.0021,
+    outcome: { kind: "kept", at: "2026-11-18T09:15:00.000Z" },
+    ...extra,
+  });
+  const report = await buildWeeklyReport({
+    week: "2026-11-16",
+    generatedAt: new Date("2026-11-23T07:00:00Z"),
+    events: [],
+    changeDetails: async () => null,
+    runs: [],
+    leads: [],
+    costs: [],
+    budgets: [],
+    metrics: [],
+    actions: [],
+    agentChanges: [
+      cs("a", {}),
+      cs("b", {
+        intent: "Reply to jane@example.org",
+        tainted: true,
+        outcome: {
+          kind: "rolled_back",
+          at: "x",
+          breach: { kind: "probe", target: "form:q", detail: "form:q passed before and fails now" },
+        },
+      }),
+      cs("c", { outcome: null, costUsd: null, evidence: [] }),
+      cs("old", { createdAt: "2026-11-01T00:00:00.000Z" }),
+    ],
+  });
+  assert.deepEqual(
+    report.agentChanges?.map((c) => [c.id, c.changeClass, c.outcome]),
+    [
+      ["a", "content.r0.meta", "kept"],
+      ["b", "content.r0.meta", "rolled_back"],
+      ["c", "content.r0.meta", "open"],
+    ],
+    "only the week's",
+  );
+  assert.equal(report.agentChanges?.[1]?.intent, "[written by a run that read untrusted content] Reply to [removed]");
+  const text = reportMarkdown(report);
+  assert.match(text, /## Agent changes/);
+  assert.match(text, /Evidence: scanner\\_finding seo.title:home. USD 0.0021. Outcome: kept./);
+  assert.match(text, /Outcome: rolled back \(form:q passed before and fails now\)/);
+  assert.match(text, /Evidence: none given. cost unknown. Outcome: open./);
 });
 
 console.log(`\n${passed} tests passed`);

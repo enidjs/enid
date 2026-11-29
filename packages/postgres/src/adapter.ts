@@ -32,6 +32,15 @@ import {
   type RejectionKind,
   type Digest,
   type DigestStore,
+  applyAutonomy,
+  type AutonomyStore,
+  type ClassAutonomy,
+  type Checks,
+  type Evidence,
+  type Outcome,
+  type NewWatch,
+  type Watch,
+  type WatchStore,
   OPEN_STATUSES,
   decodeCursor,
   encodeCursor,
@@ -172,13 +181,19 @@ interface ChangeSetRow {
   actor_run_id: string | null;
   rejection_reason: string | null;
   rejection_kind: RejectionKind | null;
+  low_risk: boolean;
+  evidence: Evidence[];
+  checks: Checks | null;
+  cost_usd: string | null;
+  outcome: Outcome | null;
   /** created_at as ISO 8601 with microseconds, for the page cursor. */
   created_iso: string;
 }
 
 const CHANGE_SET_COLUMNS = `id::text, project_id::text, base_version_id::text, actor_type, actor_id, actor_token_id::text, intent, ops, status, rung,
   risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text, tainted, actor_run_id::text,
-  rejection_reason, rejection_kind, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_iso`;
+  rejection_reason, rejection_kind, low_risk, evidence, checks, cost_usd::text, outcome,
+  to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_iso`;
 
 const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   id: r.id,
@@ -193,13 +208,90 @@ const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   intent: r.intent,
   ops: r.ops,
   status: r.status,
-  classification: { rung: r.rung, riskClass: r.risk_class, destructive: r.destructive, touched: r.touched },
+  classification: {
+    rung: r.rung,
+    riskClass: r.risk_class,
+    destructive: r.destructive,
+    touched: r.touched,
+    ...(r.low_risk ? { lowRisk: true } : {}),
+  },
   findings: r.findings,
   resultVersion: r.result_version_id,
   decidedBy: r.decided_by,
   createdAt: r.created_at,
   tainted: r.tainted,
   rejection: r.rejection_reason !== null && r.rejection_kind !== null ? { reason: r.rejection_reason, kind: r.rejection_kind } : null,
+  evidence: r.evidence,
+  checks: r.checks,
+  costUsd: r.cost_usd === null ? null : Number(r.cost_usd),
+  outcome: r.outcome,
+});
+
+interface WatchRow {
+  id: string;
+  project_id: string;
+  change_set_id: string;
+  env: Watch["env"];
+  version_id: string;
+  previous_version_id: string;
+  author_type: Watch["author"]["type"];
+  author_id: string;
+  author_run_id: string | null;
+  auto_rollback: boolean;
+  targets: string[];
+  started_at: string;
+  checks_done: number;
+  next_check_at: string | null;
+  baseline: Watch["baseline"];
+  results: Watch["results"];
+  status: Watch["status"];
+  breach: Watch["breach"];
+  closed_at: string | null;
+}
+
+const iso = (column: string) => `to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+const WATCH_COLUMNS = `id::text, project_id::text, change_set_id::text, env, version_id::text, previous_version_id::text, author_type,
+  author_id, author_run_id, auto_rollback, targets, ${iso("started_at")} as started_at, checks_done, ${iso("next_check_at")} as next_check_at,
+  baseline, results, status, breach, ${iso("closed_at")} as closed_at`;
+
+const toWatch = (r: WatchRow): Watch => ({
+  id: r.id,
+  projectId: r.project_id,
+  changeSetId: r.change_set_id,
+  env: r.env,
+  version: r.version_id,
+  previousVersion: r.previous_version_id,
+  author: { type: r.author_type, id: r.author_id, ...(r.author_run_id ? { runId: r.author_run_id } : {}) },
+  autoRollback: r.auto_rollback,
+  targets: r.targets,
+  startedAt: r.started_at,
+  checksDone: r.checks_done,
+  nextCheckAt: r.next_check_at,
+  baseline: r.baseline,
+  results: r.results,
+  status: r.status,
+  breach: r.breach,
+  closedAt: r.closed_at,
+});
+
+interface ClassLevelRow {
+  agent_node: string;
+  change_class: string;
+  level: ClassAutonomy["level"];
+  clean_streak: number;
+  pinned: boolean;
+  updated_at: string;
+  last_change: ClassAutonomy["lastChange"];
+}
+const CLASS_LEVEL_COLUMNS = `agent_node, change_class, level, clean_streak, pinned, ${iso("updated_at")} as updated_at, last_change`;
+const toClassLevel = (r: ClassLevelRow): ClassAutonomy => ({
+  agentNode: r.agent_node,
+  changeClass: r.change_class,
+  level: r.level,
+  cleanStreak: r.clean_streak,
+  pinned: r.pinned,
+  updatedAt: r.updated_at,
+  lastChange: r.last_change,
 });
 
 type RunRow = {
@@ -281,7 +373,9 @@ export interface PostgresStorageAdapter
     DigestStore,
     VisitStore,
     RunStore,
-    AgentSwitch {
+    AgentSwitch,
+    WatchStore,
+    AutonomyStore {
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -1386,8 +1480,9 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         const row = (
           await tx.query<{ id: string }>(
             `insert into change_sets (org_id, project_id, base_version_id, actor_type, actor_id, intent, ops, rung, risk_class,
-                                      destructive, touched, status, findings, actor_token_id, tainted, actor_run_id)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) returning id::text as id`,
+                                      destructive, touched, status, findings, actor_token_id, tainted, actor_run_id,
+                                      evidence, checks, cost_usd, low_risk)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) returning id::text as id`,
             [
               tx.orgId,
               project,
@@ -1405,6 +1500,10 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
               cs.actor.token ? uuid("actor.token", cs.actor.token) : null,
               cs.tainted === true,
               cs.actor.runId ? uuid("actor.runId", cs.actor.runId) : null,
+              JSON.stringify(cs.evidence ?? []),
+              cs.checks ? JSON.stringify(cs.checks) : null,
+              cs.costUsd ?? null,
+              cs.classification.lowRisk === true,
             ],
           )
         ).rows[0];
@@ -1447,7 +1546,10 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
                   decided_by = coalesce($12::text, decided_by),
                   decided_at = case when $12::text is null then decided_at else now() end,
                   rejection_reason = coalesce($13::text, rejection_reason),
-                  rejection_kind = coalesce($14::text, rejection_kind)
+                  rejection_kind = coalesce($14::text, rejection_kind),
+                  checks = coalesce($15::jsonb, checks),
+                  outcome = coalesce(outcome, $16::jsonb),
+                  low_risk = case when $6::smallint is null then low_risk else coalesce($17::boolean, false) end
             where id = $1 and project_id = $2 and status = any($3::text[])`,
           [
             id,
@@ -1464,6 +1566,9 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
             update.decidedBy ?? null,
             update.rejection?.reason ?? null,
             update.rejection?.kind ?? null,
+            update.checks === undefined ? null : JSON.stringify(update.checks),
+            update.outcome === undefined ? null : JSON.stringify(update.outcome),
+            c ? c.lowRisk === true : null,
           ],
         ),
       );
@@ -1494,6 +1599,203 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       const items = rows.slice(0, limit);
       const last = items[items.length - 1];
       return { items: items.map(toRecord), next: rows.length > limit && last ? encodeCursor(last.created_iso, last.id) : null };
+    },
+
+    async setOutcome(projectId, id, outcome: Outcome, checks?: Checks) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return false;
+      // Only while it has none: an outcome is set once (and 0021's trigger refuses a second).
+      const r = await run((tx) =>
+        tx.query(
+          `update change_sets set outcome = $3::jsonb, checks = coalesce($4::jsonb, checks)
+            where id = $1 and project_id = $2 and outcome is null`,
+          [id, project, JSON.stringify(outcome), checks ? JSON.stringify(checks) : null],
+        ),
+      );
+      return r.rowCount === 1;
+    },
+
+    async listAgentChanges(projectId, since, limit) {
+      const project = uuid("projectId", projectId);
+      const rows = (
+        await run((tx) =>
+          tx.query<ChangeSetRow & Record<string, unknown>>(
+            `select ${CHANGE_SET_COLUMNS} from change_sets
+              where project_id = $1 and actor_type = 'agent' and created_at >= $2::timestamptz
+              order by created_at, id limit $3`,
+            [project, since, Math.min(Math.max(Math.trunc(limit), 1), 500)],
+          ),
+        )
+      ).rows;
+      return rows.map(toRecord);
+    },
+
+    /* ---------- WatchStore (M4-6) ---------- */
+
+    async createWatch(w: NewWatch) {
+      const project = uuid("projectId", w.projectId);
+      return run(async (tx) => {
+        const row = (
+          await tx.query<{ id: string }>(
+            `insert into watches (org_id, project_id, change_set_id, env, version_id, previous_version_id, author_type, author_id,
+                                  author_run_id, auto_rollback, targets, started_at, next_check_at, baseline)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) returning id::text as id`,
+            [
+              tx.orgId,
+              project,
+              uuid("changeSetId", w.changeSetId),
+              w.env,
+              uuid("version", w.version),
+              uuid("previousVersion", w.previousVersion),
+              w.author.type,
+              w.author.id,
+              w.author.runId ?? null,
+              w.autoRollback,
+              w.targets,
+              w.startedAt,
+              w.nextCheckAt,
+              JSON.stringify(w.baseline),
+            ],
+          )
+        ).rows[0];
+        if (!row) throw new StorageError("The watch was not written.");
+        return row.id;
+      });
+    },
+
+    async getWatch(projectId, id) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return null;
+      const row = (
+        await run((tx) =>
+          tx.query<WatchRow & Record<string, unknown>>(`select ${WATCH_COLUMNS} from watches where id = $1 and project_id = $2`, [
+            id,
+            project,
+          ]),
+        )
+      ).rows[0];
+      return row ? toWatch(row) : null;
+    },
+
+    async dueWatches(projectId, at, limit) {
+      const project = uuid("projectId", projectId);
+      const rows = (
+        await run((tx) =>
+          tx.query<WatchRow & Record<string, unknown>>(
+            `select ${WATCH_COLUMNS} from watches
+              where project_id = $1 and status = 'watching' and next_check_at <= $2::timestamptz
+              order by next_check_at limit $3`,
+            [project, at, Math.min(Math.max(Math.trunc(limit), 1), 100)],
+          ),
+        )
+      ).rows;
+      return rows.map(toWatch);
+    },
+
+    async openWatches(projectId, env) {
+      const project = uuid("projectId", projectId);
+      const rows = (
+        await run((tx) =>
+          tx.query<WatchRow & Record<string, unknown>>(
+            `select ${WATCH_COLUMNS} from watches where project_id = $1 and env = $2 and status = 'watching' order by started_at`,
+            [project, env],
+          ),
+        )
+      ).rows;
+      return rows.map(toWatch);
+    },
+
+    async advanceWatch(projectId, id, checksDone, update) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return false;
+      // One statement: only the tick that saw this many checks moves the watch on.
+      const r = await run((tx) =>
+        tx.query(
+          `update watches
+              set checks_done = $4, next_check_at = $5::timestamptz, results = $6::jsonb, status = $7,
+                  breach = $8::jsonb, closed_at = $9::timestamptz
+            where id = $1 and project_id = $2 and status = 'watching' and checks_done = $3`,
+          [
+            id,
+            project,
+            checksDone,
+            update.checksDone,
+            update.nextCheckAt,
+            JSON.stringify(update.results),
+            update.status,
+            update.breach ? JSON.stringify(update.breach) : null,
+            update.closedAt,
+          ],
+        ),
+      );
+      return r.rowCount === 1;
+    },
+
+    /* ---------- AutonomyStore (M4-6) ---------- */
+
+    async getClassAutonomy(projectId, agentNode, cls) {
+      const project = uuid("projectId", projectId);
+      const row = (
+        await run((tx) =>
+          tx.query<ClassLevelRow & Record<string, unknown>>(
+            `select ${CLASS_LEVEL_COLUMNS} from autonomy_levels where project_id = $1 and agent_node = $2 and change_class = $3`,
+            [project, agentNode, cls],
+          ),
+        )
+      ).rows[0];
+      return row ? toClassLevel(row) : null;
+    },
+
+    async listClassAutonomy(projectId, agentNode) {
+      const project = uuid("projectId", projectId);
+      const rows = (
+        await run((tx) =>
+          tx.query<ClassLevelRow & Record<string, unknown>>(
+            `select ${CLASS_LEVEL_COLUMNS} from autonomy_levels
+              where project_id = $1 and ($2::text is null or agent_node = $2) order by updated_at desc limit 500`,
+            [project, agentNode ?? null],
+          ),
+        )
+      ).rows;
+      return rows.map(toClassLevel);
+    },
+
+    async stepClassAutonomy(projectId, agentNode, cls, event, at) {
+      const project = uuid("projectId", projectId);
+      // One transaction: the row is created if missing, locked, and updated, so two concurrent
+      // events apply one after the other and neither is lost.
+      return run(async (tx) => {
+        const created = await tx.query(
+          `insert into autonomy_levels (org_id, project_id, agent_node, change_class, level, updated_at)
+           values ($1, $2, $3, $4, $5, $6::timestamptz) on conflict (project_id, agent_node, change_class) do nothing`,
+          [tx.orgId, project, agentNode, cls, event.start, at],
+        );
+        const locked = (
+          await tx.query<ClassLevelRow & Record<string, unknown>>(
+            `select ${CLASS_LEVEL_COLUMNS} from autonomy_levels where project_id = $1 and agent_node = $2 and change_class = $3 for update`,
+            [project, agentNode, cls],
+          )
+        ).rows[0];
+        if (!locked) throw new StorageError("The autonomy row was not written.");
+        // A row this event created is the class at its start: "before" is none, as in the dev store.
+        const before = created.rowCount === 1 ? null : toClassLevel(locked);
+        const after = applyAutonomy(before, agentNode, cls, event, at);
+        await tx.query(
+          `update autonomy_levels set level = $4, clean_streak = $5, pinned = $6, updated_at = $7::timestamptz, last_change = $8::jsonb
+            where project_id = $1 and agent_node = $2 and change_class = $3`,
+          [
+            project,
+            agentNode,
+            cls,
+            after.level,
+            after.cleanStreak,
+            after.pinned,
+            at,
+            after.lastChange ? JSON.stringify(after.lastChange) : null,
+          ],
+        );
+        return { before, after };
+      });
     },
   };
 }

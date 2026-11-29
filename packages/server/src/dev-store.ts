@@ -20,6 +20,17 @@ import {
   type ChangeSetUpdate,
   type ChangeSetPage,
   type Digest,
+  applyAutonomy,
+  type AutonomyEvent,
+  type AutonomyStore,
+  type Checks,
+  type ClassAutonomy,
+  type NewWatch,
+  type Outcome,
+  type Watch,
+  type WatchEnv,
+  type WatchStore,
+  type WatchUpdate,
   type OpenStatus,
   decodeCursor,
   encodeCursor,
@@ -135,7 +146,9 @@ export class DevStore
     ReportStore,
     VisitStore,
     RunStore,
-    AgentSwitch
+    AgentSwitch,
+    WatchStore,
+    AutonomyStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
@@ -156,6 +169,10 @@ export class DevStore
   readonly records: (Omit<NewRecord, "jobs"> & { id: string; createdAt: string })[] = [];
   readonly outbox: OutboxJob[] = [];
   readonly digests = new Map<string, { projectId: Id; digest: Digest }>();
+  /** Post-publish watches (M4-6), by id; saved in the snapshot. */
+  readonly watches = new Map<Id, Watch>();
+  /** Autonomy per change class (M4-6), by project, agent node, and class; saved in the snapshot. */
+  readonly classLevels = new Map<string, ClassAutonomy & { projectId: Id }>();
   readonly drafts = new Map<string, FormDraft>();
   /** Uploaded files (M3-6), by project and SHA-256. Saved in the snapshot, so uploads survive a restart. */
   readonly blobs = new Map<string, StoredBlob>();
@@ -752,6 +769,10 @@ export class DevStore
       decidedBy: null,
       createdAt: this.clock().toISOString(),
       rejection: null,
+      evidence: structuredClone(cs.evidence ?? []),
+      checks: cs.checks ? structuredClone(cs.checks) : null,
+      costUsd: cs.costUsd ?? null,
+      outcome: null,
     });
     this.changed();
     return id;
@@ -765,9 +786,86 @@ export class DevStore
   async transitionChangeSet(project: Id, id: Id, from: readonly ChangeSetStatus[], to: ChangeSetStatus, update: ChangeSetUpdate = {}) {
     const cs = this.sets.get(id);
     if (!cs || cs.projectId !== project || !from.includes(cs.status)) return false;
-    Object.assign(cs, structuredClone(update), { status: to });
+    const { outcome, ...rest } = structuredClone(update);
+    // An outcome is set once (0021's trigger): a later one never replaces it.
+    Object.assign(cs, rest, { status: to }, outcome && !cs.outcome ? { outcome } : {});
     this.changed();
     return true;
+  }
+
+  async setOutcome(project: Id, id: Id, outcome: Outcome, checks?: Checks) {
+    const cs = this.sets.get(id);
+    if (!cs || cs.projectId !== project || cs.outcome) return false;
+    cs.outcome = structuredClone(outcome);
+    if (checks) cs.checks = structuredClone(checks);
+    this.changed();
+    return true;
+  }
+
+  async listAgentChanges(project: Id, since: string, limit: number): Promise<ChangeSetRecord[]> {
+    return [...this.sets.values()]
+      .filter((cs) => cs.projectId === project && cs.actor.type === "agent" && cs.createdAt >= since)
+      .sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1))
+      .slice(0, Math.min(Math.max(Math.trunc(limit), 1), 500))
+      .map((cs) => structuredClone(cs));
+  }
+
+  async createWatch(w: NewWatch) {
+    const id = uuid();
+    this.watches.set(id, { ...structuredClone(w), id, checksDone: 0, results: [], status: "watching", breach: null, closedAt: null });
+    this.changed();
+    return id;
+  }
+
+  async getWatch(project: Id, id: Id) {
+    const w = this.watches.get(id);
+    return w && w.projectId === project ? structuredClone(w) : null;
+  }
+
+  async dueWatches(project: Id, at: string, limit: number) {
+    return [...this.watches.values()]
+      .filter((w) => w.projectId === project && w.status === "watching" && w.nextCheckAt !== null && w.nextCheckAt <= at)
+      .sort((a, b) => ((a.nextCheckAt ?? "") < (b.nextCheckAt ?? "") ? -1 : 1))
+      .slice(0, limit)
+      .map((w) => structuredClone(w));
+  }
+
+  async openWatches(project: Id, env: WatchEnv) {
+    return [...this.watches.values()]
+      .filter((w) => w.projectId === project && w.env === env && w.status === "watching")
+      .map((w) => structuredClone(w));
+  }
+
+  async advanceWatch(project: Id, id: Id, checksDone: number, update: WatchUpdate) {
+    const w = this.watches.get(id);
+    if (!w || w.projectId !== project || w.status !== "watching" || w.checksDone !== checksDone || update.checksDone < checksDone)
+      return false;
+    Object.assign(w, structuredClone(update));
+    this.changed();
+    return true;
+  }
+
+  async getClassAutonomy(project: Id, agentNode: string, changeClass: string) {
+    const row = this.classLevels.get(`${project}|${agentNode}|${changeClass}`);
+    return row ? structuredClone(withoutProject(row)) : null;
+  }
+
+  async listClassAutonomy(project: Id, agentNode?: string) {
+    return [...this.classLevels.values()]
+      .filter((r) => r.projectId === project && (!agentNode || r.agentNode === agentNode))
+      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1))
+      .map((r) => structuredClone(withoutProject(r)));
+  }
+
+  async stepClassAutonomy(project: Id, agentNode: string, changeClass: string, event: AutonomyEvent, at: string) {
+    const k = `${project}|${agentNode}|${changeClass}`;
+    // One step, nothing awaited in between: two events apply one after the other.
+    const row = this.classLevels.get(k);
+    const before = row ? structuredClone(withoutProject(row)) : null;
+    const after = applyAutonomy(before, agentNode, changeClass, event, at);
+    this.classLevels.set(k, { ...structuredClone(after), projectId: project });
+    this.changed();
+    return { before, after };
   }
 
   async listOpen(project: Id, query: { status: OpenStatus; limit: number; cursor?: string | null }): Promise<ChangeSetPage> {
@@ -1073,6 +1171,8 @@ export class DevStore
       visits: this.visits,
       budgetRows: [...this.budgetRows],
       agentRuns: [...this.agentRuns],
+      watches: [...this.watches],
+      classLevels: [...this.classLevels],
     });
   }
 
@@ -1098,6 +1198,8 @@ export class DevStore
       visits?: (AgentVisit & { projectId: Id; at: string })[];
       budgetRows?: [string, BudgetPeriodState & { projectId: Id }][];
       agentRuns?: [Id, RunRecord & { leaseHolder: Id | null }][];
+      watches?: [Id, Watch][];
+      classLevels?: [string, ClassAutonomy & { projectId: Id }][];
     };
     if (s.format !== 1)
       throw new Error(`The dev store snapshot has format ${String(s.format)}; this version reads format 1. Delete it to start over.`);
@@ -1106,7 +1208,13 @@ export class DevStore
     this.envs.clear();
     for (const [k, v] of s.envs) this.envs.set(k, v);
     this.sets.clear();
-    for (const [k, v] of s.sets) this.sets.set(k, v);
+    // Change sets saved before M4-5 and M4-6 have no rejection or history: they start empty.
+    const blank = { rejection: null, evidence: [], checks: null, costUsd: null, outcome: null };
+    for (const [k, v] of s.sets) this.sets.set(k, { ...blank, ...v });
+    this.watches.clear();
+    for (const [k, w] of s.watches ?? []) this.watches.set(k, w);
+    this.classLevels.clear();
+    for (const [k, r] of s.classLevels ?? []) this.classLevels.set(k, r);
     this.audit.splice(0, this.audit.length, ...s.audit);
     this.costs.splice(0, this.costs.length, ...(s.costs ?? []));
     this.frozen.clear();

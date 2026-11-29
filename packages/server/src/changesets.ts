@@ -11,6 +11,8 @@
  */
 import { z } from "zod";
 import {
+  checksOf,
+  EvidenceList,
   actorKey,
   applyOperations,
   classify,
@@ -130,6 +132,8 @@ export const ProposeInput = z
     ops: z.array(Operation).min(1).max(500),
     /** The version the change was made against. Defaults to production's published version. */
     base: VersionId.optional(),
+    /** What prompted it (M4-6): typed references (a monitor run, a scanner finding, a watch, a metric, an owner's request), no free text. */
+    evidence: EvidenceList.optional(),
   })
   .strict();
 export type ProposeInput = z.infer<typeof ProposeInput>;
@@ -156,6 +160,15 @@ export interface ChangeSetServiceDeps {
    * hears at once. A failure here never fails the proposal.
    */
   notify?: (notice: Omit<UrgentNotice, "at">) => Promise<void>;
+  /**
+   * The post-publish watch (M4-6, SPEC §5.4 step 7): told of every publish, after the pointer moved.
+   * A failure here never fails the publish (the change is live); it is audited.
+   */
+  watch?: { published: (cs: ChangeSetRecord, env: Environment, version: VersionId, previous: VersionId) => Promise<unknown> };
+  /** Told of every rejection, after it is stored (autonomy demotes on "wrong"). A failure is audited. */
+  onRejected?: (cs: ChangeSetRecord, rejection: Rejection) => Promise<void>;
+  /** The proposing run's cost so far, from the ledger (M4-6 history). Null when unknown. */
+  runCost?: (projectId: Id, runId: Id) => Promise<number | null>;
   /** Versions and nodes; listNodes reads the version's composites and, when one changes, its pages. */
   storage: StorageAdapter & GraphScanner;
   changeSets: ChangeSetStore;
@@ -220,6 +233,7 @@ const stored = (c: Classification): StoredClassification => ({
   riskClass: c.riskClass,
   destructive: c.destructive,
   touched: c.touched,
+  ...(c.lowRisk === true ? { lowRisk: true } : {}),
 });
 /**
  * The approver as stored in decidedBy: "type:id", with "#token" when they acted through an operator
@@ -1185,6 +1199,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         );
       }
       const { projectId, intent, ops } = parsed.data;
+      const evidence = parsed.data.evidence ?? [];
       const base = parsed.data.base ?? (await storage.getPublishedVersion(projectId, "production"));
       if (!base) throw new ChangeSetError("project.empty", `Project ${projectId} has no published version. Bootstrap the project first.`);
 
@@ -1194,6 +1209,8 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       // A change set is marked (rule 5) when its proposer's run is tainted, or when it comes from
       // outside: an external agent's or a linked app's words are untrusted content (rule 9).
       const tainted = ctx?.tainted === true || by.type === "external-agent" || by.type === "app";
+      // The proposing run's cost so far (M4-6 history): what this change cost to make.
+      const costUsd = by.type === "agent" && by.runId && deps.runCost ? await deps.runCost(projectId, by.runId).catch(() => null) : null;
 
       // Proposing needs the write capability of every node type the change touches.
       const caps = [...new Set([...v.types].map((t) => CAPABILITY_BY_TYPE[t]))];
@@ -1214,6 +1231,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           classification: stored(c),
           findings: v.findings,
           tainted,
+          evidence,
+          checks: checksOf(v.findings),
+          costUsd,
         });
         await audit(
           projectId,
@@ -1240,6 +1260,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         classification: stored(c),
         findings: v.warnings,
         tainted,
+        evidence,
+        checks: checksOf(v.warnings),
+        costUsd,
       });
       await audit(projectId, ctx, by, "change.propose", status === "approved" ? pub : { decision: "require_approval", reason }, {
         changeSetId: id,
@@ -1420,6 +1443,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         !(await changeSets.transitionChangeSet(projectId, id, ["awaiting_approval", "approved"], "rejected", {
           decidedBy: principalKey(by),
           rejection,
+          outcome: { kind: "rejected", at: now().toISOString(), rejection: rejection.kind },
         }))
       ) {
         throw new ChangeSetError(
@@ -1435,6 +1459,22 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         { decision: "allow", reason: `${rejection.kind}: ${rejection.reason}`.slice(0, 500) },
         { changeSetId: id },
       );
+      if (deps.onRejected)
+        await deps
+          .onRejected(
+            { ...cs, status: "rejected", classification: v.ok ? stored(v.classification) : cs.classification, rejection },
+            rejection,
+          )
+          .catch((e: unknown) =>
+            audit(
+              projectId,
+              null,
+              by,
+              "autonomy.demote",
+              { decision: "deny", reason: `demote_failed: ${String(e).slice(0, 200)}` },
+              { changeSetId: id },
+            ),
+          );
       return { status: "rejected" };
     },
 
@@ -1504,9 +1544,36 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           const version = await storage.commit(projectId, base, id, cs.ops);
           if (await storage.publish(projectId, env, version, current)) {
             moved = true;
-            await release("published", { resultVersion: version, baseVersion: base, classification: stored(v.classification) });
+            await release("published", {
+              resultVersion: version,
+              baseVersion: base,
+              classification: stored(v.classification),
+              checks: checksOf(v.warnings),
+            });
             // The environment is the target, so the weekly report (M3-12) can tell production from staging.
             await audit(projectId, ctx, principal, "change.publish", d, { changeSetId: id, versionId: version, target: env });
+            // Step 7: start the watch. The change is live, so a failure here is audited, never thrown.
+            if (deps.watch) {
+              const live: ChangeSetRecord = {
+                ...cs,
+                status: "published",
+                resultVersion: version,
+                baseVersion: base,
+                classification: stored(v.classification),
+              };
+              await deps.watch
+                .published(live, env, version, current)
+                .catch((e: unknown) =>
+                  audit(
+                    projectId,
+                    null,
+                    principal,
+                    "watch.start",
+                    { decision: "deny", reason: `watch_failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` },
+                    { changeSetId: id, versionId: version, target: env },
+                  ),
+                );
+            }
             return { status: "published", version };
           }
           // Another publish moved the pointer first; start again from the conflict check.

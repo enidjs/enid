@@ -108,6 +108,7 @@ import {
   TESTIMONIAL_COMPONENT,
   type RecordStore,
   type TestimonialData,
+  type AutonomyLevel,
 } from "@enidjs/core";
 import {
   calculator as calculatorPrimitive,
@@ -164,6 +165,7 @@ import {
   type FrontDoor,
   type OwnerSignIn,
 } from "@enidjs/server";
+import { AutonomyError, type ClassAutonomyService } from "@enidjs/agents";
 import { APPROVALS_HEADERS, renderApprovals, renderApprovalsMessage } from "./approvals";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
@@ -232,6 +234,8 @@ export interface EnidSiteConfig {
   tokens?: TokenService;
   /** Stored daily digests (M4-5): GET /_enid/api/digests and /_enid/api/digests/<day>. */
   digests?: DigestReader;
+  /** Autonomy per change class (M4-6): GET /_enid/api/autonomy and POST /_enid/api/autonomy/pin. */
+  autonomy?: ClassAutonomyService;
   /** Whether the daily digest is delivered (the app has an enid.digest handler); the approvals page says so (M4-5). */
   digestDelivered?: boolean;
   /** Change sets for the operator API (/_enid/api/change-sets): propose, approve, reject, preview, publish. */
@@ -1129,6 +1133,18 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
     }
 
+    // Autonomy per change class (M4-6): every class's level, streak, pin, and last move.
+    if (route === "api/autonomy") {
+      const by = await operator(request, Boolean(config.autonomy), "Sign in to read the agents' autonomy levels.");
+      if (by instanceof Response || !config.autonomy) return by as Response;
+      try {
+        return json(200, { classes: await config.autonomy.list(config.projectId, by) });
+      } catch (e) {
+        if (e instanceof AutonomyError) return json(403, { error: e.message, reason: e.reason });
+        throw e;
+      }
+    }
+
     // The daily digests (M4-5): the newest first, or one day's.
     if (route === "api/digests" || route.startsWith("api/digests/")) {
       const by = await operator(request, Boolean(config.digests), "Sign in to read the daily digests.");
@@ -1594,6 +1610,22 @@ export function createEnidSite(config: EnidSiteConfig) {
         return json(200, await config.agentSwitch.set(config.projectId, body.stopped, by));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+    if (first === "autonomy" && id === "pin" && rest.length === 0 && config.autonomy) {
+      const by = await operator(request, true, "Sign in to pin an agent's autonomy level.");
+      if (by instanceof Response) return by;
+      const body = await strictBody(request, ["agent", "changeClass", "level"]);
+      const level = body?.level;
+      if (typeof body?.agent !== "string" || typeof body.changeClass !== "string" || !(level === null || typeof level === "string"))
+        return json(400, {
+          error: 'Send {"agent": "agent:<name>", "changeClass": "content.r0.meta", "level": "L1"} to pin, or "level": null to unpin.',
+        });
+      try {
+        return json(200, await config.autonomy.pin(config.projectId, body.agent, body.changeClass, level as AutonomyLevel | null, by));
+      } catch (e) {
+        if (e instanceof AutonomyError) return json(e.code === "autonomy.denied" ? 403 : 400, { error: e.message, reason: e.reason });
         throw e;
       }
     }

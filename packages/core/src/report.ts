@@ -9,11 +9,16 @@
  *
  * "What followed each change" is correlation, not proof: the monitor failures that first appeared
  * after it and those that cleared, and the actions' error rate and p95 in the 24 hours before and
- * after. Measured outcomes with evidence come with M4-6.
+ * after. For agents' changes (M4-6) the report also lists what was measured: each change's
+ * evidence, what it cost, and its outcome (kept through its watch, rolled back with the breach,
+ * rejected, or superseded).
  */
 import { objectiveProblems, summarize, type ActionMetric, type ActionSummary, type MonitorRun } from "./action-contracts";
 import type { BudgetPeriodState } from "./budgets";
-import type { CostEntry } from "./changeset-store";
+import type { ChangeSetRecord, CostEntry } from "./changeset-store";
+import { changeClass } from "./contracts";
+import { payloadIntent } from "./digest";
+import type { Evidence } from "./watch";
 import type { ActionDef } from "./contracts";
 import type { VisitStats } from "./frontdoor";
 
@@ -112,6 +117,22 @@ export interface ChangeOutcome {
   after: { errorRate: number | null; p95Ms: number | null };
 }
 
+/** An agent's change and what was measured of it (M4-6). */
+export interface AgentChange {
+  id: string;
+  at: string;
+  /** Contacts removed, and marked when a tainted run wrote it. */
+  intent: string;
+  agent: string;
+  changeClass: string;
+  evidence: Evidence[];
+  costUsd: number | null;
+  /** kept, rolled_back, rejected, superseded, or open (no outcome yet). */
+  outcome: "kept" | "rolled_back" | "rejected" | "superseded" | "open";
+  /** The breach of a rollback, or the kind of a rejection. */
+  detail: string | null;
+}
+
 export interface ActionReport extends ActionSummary {
   objectives: { p95Ms: number; errorRate: number } | null;
   /** What missed its objectives; empty when met, or when there were too few calls to judge. */
@@ -134,6 +155,8 @@ export interface WeeklyReport {
     open: ReportProblem[];
   };
   changes: ChangeOutcome[];
+  /** The agents' change sets proposed this week, with their evidence, cost, and outcome (M4-6). Absent in reports made before M4-6. */
+  agentChanges?: AgentChange[];
   leads: { collection: string; count: number }[];
   /** The week's front-door visits (M3-13); null when the storage keeps none. */
   visitors: null | VisitStats;
@@ -170,7 +193,26 @@ export interface ReportInputs {
   actions: readonly ActionDef<any, any>[];
   /** The week's front-door visits, when the storage keeps them. */
   visitors?: VisitStats | null;
+  /** The agents' change sets proposed this week (M4-6). */
+  agentChanges?: readonly ChangeSetRecord[];
 }
+
+const agentChange = (cs: ChangeSetRecord): AgentChange => ({
+  id: cs.id,
+  at: cs.createdAt,
+  intent: payloadIntent(cs.intent, cs.tainted),
+  agent: cs.actor.id,
+  changeClass: changeClass({ ...cs.classification, routing: false }),
+  evidence: cs.evidence,
+  costUsd: cs.costUsd,
+  outcome: cs.outcome?.kind ?? "open",
+  detail:
+    cs.outcome?.kind === "rolled_back"
+      ? (cs.outcome.breach?.detail ?? "rolled back by hand")
+      : cs.outcome?.kind === "rejected"
+        ? cs.outcome.rejection
+        : null,
+});
 
 const round = (n: number) => Math.round(n * 1e6) / 1e6;
 const failing = (run: MonitorRun | undefined) => new Set((run?.results ?? []).filter((r) => !r.ok).map((r) => `${r.kind} ${r.target}`));
@@ -263,6 +305,7 @@ export async function buildWeeklyReport(input: ReportInputs): Promise<WeeklyRepo
     generatedAt: input.generatedAt.toISOString(),
     checks: { monitorRuns: monitorRuns.length, seoRuns: seoRuns.length, found: [...found.values()], fixed, open },
     changes,
+    agentChanges: (input.agentChanges ?? []).filter((cs) => inWeek(cs.createdAt)).map(agentChange),
     leads: [...input.leads].sort((a, b) => (a.collection < b.collection ? -1 : 1)),
     visitors: input.visitors ?? null,
     spend: {
@@ -321,6 +364,17 @@ export function reportMarkdown(r: WeeklyReport): string {
     out.push(`  After it: ${follow.join("; ")}.`);
   }
   if (r.changes.length) out.push("", "What followed a change is correlation, not proof.", "");
+  out.push("## Agent changes", "");
+  const agentChanges = r.agentChanges ?? [];
+  if (!agentChanges.length) out.push("No agent proposed a change.", "");
+  for (const c of agentChanges) {
+    const evidence = c.evidence.length ? c.evidence.map((e) => md(Object.values(e).join(" "))).join(", ") : "none given";
+    const cost = c.costUsd === null ? "cost unknown" : `USD ${c.costUsd.toFixed(4)}`;
+    out.push(
+      `- ${c.at.slice(0, 16).replace("T", " ")} ${md(c.agent)}, ${md(c.changeClass)}: "${md(c.intent)}". Evidence: ${evidence}. ${cost}. Outcome: ${c.outcome.replace("_", " ")}${c.detail ? ` (${md(c.detail)})` : ""}.`,
+    );
+  }
+  if (agentChanges.length) out.push("", "Outcomes are measured: kept means its watch found nothing broken in 15 minutes.", "");
   out.push("## Leads", "");
   out.push(r.leads.length ? r.leads.map((l) => `- ${md(l.collection)}: ${l.count}`).join("\n") : "No submissions.", "");
   out.push("## Agent visitors", "");

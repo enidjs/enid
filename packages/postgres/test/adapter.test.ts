@@ -213,6 +213,137 @@ try {
     );
     ok("0019: listOpen pages newest first by a cursor; a rejection's reason and kind are stored only on a rejected change set");
   }
+  /* ---------- M4-6 (0020, 0021): watches, autonomy per class, and a change set's history ---------- */
+  {
+    const agentCs = await store.createChangeSet({
+      projectId: pA,
+      baseVersion: v1,
+      actor: { type: "agent", id: "core.copy" },
+      intent: "A meta fix",
+      ops: [],
+      status: "approved",
+      classification: { rung: 0, riskClass: "content", destructive: false, touched: ["home"], lowRisk: true },
+      findings: [],
+      tainted: false,
+      evidence: [{ kind: "scanner_finding", key: "abc123" }, { kind: "owner_request" }],
+      checks: { findings: { quality: { errors: 0, warnings: 0 } } },
+      costUsd: 0.0123,
+    });
+    const got = await store.getChangeSet(pA, agentCs);
+    assert.equal(got?.classification.lowRisk, true, "low_risk is kept (the change class needs it)");
+    assert.deepEqual(got?.evidence, [{ kind: "scanner_finding", key: "abc123" }, { kind: "owner_request" }]);
+    assert.equal(got?.costUsd, 0.0123);
+    assert.equal(got?.outcome, null);
+    assert.ok(
+      (await store.listAgentChanges(pA, "2000-01-01T00:00:00Z", 50)).some((c) => c.id === agentCs),
+      "listed for the weekly report",
+    );
+    // An outcome is set once.
+    assert.equal(await store.setOutcome(pA, agentCs, { kind: "kept", at: "2026-11-30T10:15:00.000Z" }), true);
+    assert.equal(await store.setOutcome(pA, agentCs, { kind: "superseded", at: "2026-11-30T10:16:00.000Z", by: null }), false);
+    assert.equal((await store.getChangeSet(pA, agentCs))?.outcome?.kind, "kept");
+    await assert.rejects(
+      db.query(`update change_sets set outcome = '{"kind":"rejected","at":"x","rejection":"wrong"}' where id = $1`, [agentCs]),
+      /an outcome is set once/,
+      "the database refuses to replace an outcome",
+    );
+    // A rejection is set once (the 0019 review).
+    const rejected = await store.createChangeSet({
+      projectId: pA,
+      baseVersion: v1,
+      actor: { type: "agent", id: "core.copy" },
+      intent: "r",
+      ops: [],
+      status: "awaiting_approval",
+      classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
+      findings: [],
+      tainted: false,
+    });
+    assert.ok(
+      await store.transitionChangeSet(pA, rejected, ["awaiting_approval"], "rejected", {
+        rejection: { reason: "off brand", kind: "not_now" },
+      }),
+    );
+    await assert.rejects(
+      db.query(`update change_sets set rejection_kind = 'wrong' where id = $1`, [rejected]),
+      /a rejection is not changed/,
+    );
+
+    // Watches: written once, advanced by compare-and-set, closed for good.
+    const watch = {
+      projectId: pA,
+      changeSetId: agentCs,
+      env: "production" as const,
+      version: v2,
+      previousVersion: v1,
+      author: { type: "agent" as const, id: "core.copy" },
+      autoRollback: true,
+      targets: ["render:home"],
+      startedAt: "2026-11-30T10:00:00.000Z",
+      nextCheckAt: "2026-11-30T10:01:00.000Z",
+      baseline: { probes: [], before: { calls: 0, errors: 0 }, atStart: { calls: 0, errors: 0 } },
+    };
+    const wid = await store.createWatch(watch);
+    assert.equal((await store.dueWatches(pA, "2026-11-30T10:00:30.000Z", 10)).length, 0, "not due yet");
+    assert.deepEqual(
+      (await store.dueWatches(pA, "2026-11-30T10:01:00.000Z", 10)).map((w) => w.id),
+      [wid],
+    );
+    assert.equal((await storeB.dueWatches(pB, "2030-01-01T00:00:00.000Z", 10)).length, 0, "another tenant sees none");
+    const step = {
+      checksDone: 1,
+      nextCheckAt: "2026-11-30T10:05:00.000Z",
+      results: [],
+      status: "watching" as const,
+      breach: null,
+      closedAt: null,
+    };
+    assert.equal(await store.advanceWatch(pA, wid, 0, step), true);
+    assert.equal(await store.advanceWatch(pA, wid, 0, step), false, "a second tick on the same check changes nothing");
+    await assert.rejects(
+      db.query(`update watches set previous_version_id = $2 where id = $1`, [wid, vUndo]),
+      /only its checks and its status change/,
+      "the rollback target is fixed",
+    );
+    await assert.rejects(
+      store.createWatch({ ...watch, changeSetId: rejected, author: { type: "user", id: "owner" }, autoRollback: true }),
+      /watches_people_not_rolled_back/,
+      "a person's publish is never rolled back automatically",
+    );
+    const breach = { kind: "probe" as const, target: "form:x", detail: "fails" };
+    assert.equal(
+      await store.advanceWatch(pA, wid, 1, {
+        ...step,
+        nextCheckAt: null,
+        status: "rolled_back",
+        breach,
+        closedAt: "2026-11-30T10:05:00.000Z",
+      }),
+      true,
+    );
+    assert.equal((await store.getWatch(pA, wid))?.status, "rolled_back");
+    await assert.rejects(
+      db.query(`update watches set status = 'kept', breach = null where id = $1`, [wid]),
+      /a closed watch does not change/,
+    );
+
+    // Autonomy per class: twenty events at once all apply, in order, and the promotion is not lost.
+    const at = "2026-11-30T10:00:00.000Z";
+    await Promise.all(
+      Array.from({ length: 20 }, () =>
+        store.stepClassAutonomy(pA, "agent:copy", "content.r0.meta", { kind: "kept", start: "L1", cap: "L3" }, at),
+      ),
+    );
+    const row = await store.getClassAutonomy(pA, "agent:copy", "content.r0.meta");
+    assert.deepEqual([row?.level, row?.cleanStreak, row?.lastChange?.why], ["L2", 0, "promoted"]);
+    assert.equal(await storeB.getClassAutonomy(pB, "agent:copy", "content.r0.meta"), null, "another tenant sees none");
+    await assert.rejects(
+      store.stepClassAutonomy(pA, "agent:copy", "content.r9", { kind: "kept", start: "L1", cap: "L3" }, at),
+      /change_class/,
+      "a class the platform cannot compute is refused",
+    );
+    ok("0020/0021: watches advance by compare-and-set and stay closed; outcomes and rejections are set once; class levels step atomically");
+  }
 
   /* ---------- M4-2 (0016): a tainted change set's revisions are marked ---------- */
   {

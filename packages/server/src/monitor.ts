@@ -201,6 +201,97 @@ export function apiMonitor(deps: MonitorDeps) {
 }
 
 /* ------------------------------------------------------------------------------------------ */
+/* The watch's probes (M4-6)                                                                  */
+/* ------------------------------------------------------------------------------------------ */
+
+const MAX_TARGETS = 50;
+
+/**
+ * The probes a change needs (design E9): each page it touched, the pages on a route it touched or
+ * that show a form it touched, and each form it touched or that such a page shows. Read from both
+ * versions, so a page the change removed is still probed. A change to a component or a theme
+ * reaches every page, so every page is probed (at most 50). Targets are named as the monitor names
+ * its results: "render:<page>", "form:<form>", "route:<path>".
+ */
+export function watchTargets(versions: readonly (readonly ScannedNode[])[], touched: readonly string[]): string[] {
+  const ids = new Set(touched.map((k) => k.split("#")[0] as string));
+  const out = new Set<string>();
+  for (const nodes of versions) {
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const pages = nodes.filter((n) => n.type === "page");
+    const forms = new Set(nodes.filter((n) => n.type === "form").map((n) => n.id));
+    const everyPage = [...ids].some((id) => {
+      const t = byId.get(id)?.type;
+      return t === "component" || t === "theme";
+    });
+    const probedPages = new Set(pages.filter((p) => everyPage || ids.has(p.id)).map((p) => p.id));
+    for (const r of nodes.filter((n) => n.type === "route" && ids.has(n.id))) {
+      out.add(`route:${routePath(r.id)}`);
+      const page = (r.data as { page?: unknown }).page;
+      if (typeof page === "string" && byId.get(page)?.type === "page") probedPages.add(page);
+    }
+    for (const f of forms)
+      if (ids.has(f) || ids.has(String((byId.get(f)?.data as { collection?: unknown })?.collection ?? ""))) out.add(`form:${f}`);
+    // A page shows a form by naming its id in a prop.
+    for (const p of pages) {
+      const named = new Set<string>();
+      walk(p.data, (o) => {
+        for (const v of Object.values(o)) if (typeof v === "string" && forms.has(v)) named.add(v);
+      });
+      if ([...named].some((f) => out.has(`form:${f}`))) probedPages.add(p.id);
+      if (probedPages.has(p.id)) for (const f of named) out.add(`form:${f}`);
+    }
+    for (const id of probedPages) out.add(`render:${id}`);
+  }
+  return [...out].sort().slice(0, MAX_TARGETS);
+}
+
+/**
+ * Runs the named probes against one version, with no model and no side effect: the page probe for
+ * "render:" targets, form dry runs for "form:" targets, route checks for "route:" targets. A target
+ * the version does not have gives no result (its absence is what the route check reports).
+ */
+export function watchProbe(deps: Pick<MonitorDeps, "projectId" | "storage" | "forms" | "pages">) {
+  return async (version: string, targets: readonly string[]): Promise<MonitorResult[]> => {
+    const nodes = (await deps.storage.listNodes(deps.projectId, version, SCANNED)) as ScannedNode[];
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const want = new Set(targets);
+    const results: MonitorResult[] = [];
+    for (const t of targets.filter((x) => x.startsWith("route:"))) {
+      const path = t.slice("route:".length);
+      const route = byId.get(path === "/" ? "route:" : `route:${path}`) ?? byId.get(`route:${path}`);
+      if (!route) continue;
+      const page = (route.data as { page?: unknown }).page;
+      results.push(
+        record(
+          "page",
+          t,
+          typeof page === "string" && byId.get(page)?.type === "page"
+            ? []
+            : [`The route ${path} points at page "${String(page)}", which this version does not have.`],
+        ),
+      );
+    }
+    if (deps.forms)
+      for (const t of targets.filter((x) => x.startsWith("form:"))) {
+        const id = t.slice("form:".length);
+        if (byId.get(id)?.type !== "form") continue;
+        const started = Date.now();
+        results.push(record("form", t, await deps.forms.dryRun(deps.projectId, id, version), Date.now() - started));
+      }
+    if (deps.pages) {
+      const pages = nodes.filter((n) => n.type === "page" && want.has(`render:${n.id}`));
+      if (pages.length) {
+        // The page probe renders the pages it is given, with the version's own components.
+        const rendered = await deps.pages(version, [...nodes.filter((n) => n.type !== "page"), ...pages]);
+        results.push(...rendered.filter((r) => want.has(r.target)));
+      }
+    }
+    return results;
+  };
+}
+
+/* ------------------------------------------------------------------------------------------ */
 /* SEO                                                                                        */
 /* ------------------------------------------------------------------------------------------ */
 

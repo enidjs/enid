@@ -1896,4 +1896,34 @@ await test("review of 31e1b6e: mayDecide matches what approve() allows, per chan
   }
 });
 
+await test("M4-6: a proposal's evidence is typed, its checks and its run's cost are kept, and a rejection is its outcome", async () => {
+  const rejections: string[] = [];
+  const w = await world({
+    runCost: async (_p, runId) => (runId === "run-1" ? 0.042 : null),
+    onRejected: async (cs, r) => void rejections.push(`${cs.id}:${r.kind}`),
+  });
+  const agent = w.dir.add({ type: "agent", id: "core.seo", runId: "run-1" }, { granted: ["pages.write", "publish"], autonomy: "L1" });
+  // Unknown kinds and free text are refused (rule 6).
+  for (const evidence of [[{ kind: "hunch" }], [{ kind: "owner_request", note: "please" }], [{ kind: "metric", name: "Not A Name!" }]])
+    await assert.rejects(
+      propose(w, agent, [setProp("hero", "label", "x")], { evidence }),
+      (e: unknown) => e instanceof ChangeSetError && e.code === "input.invalid",
+    );
+  const r = await propose(w, agent, [setProp("hero", "label", "Better")], {
+    evidence: [{ kind: "scanner_finding", key: "seo.title:home:title" }, { kind: "owner_request" }],
+  });
+  const cs = await w.store.getChangeSet(P, r.id);
+  assert.deepEqual(cs?.evidence, [{ kind: "scanner_finding", key: "seo.title:home:title" }, { kind: "owner_request" }]);
+  assert.equal(cs?.costUsd, 0.042, "the proposing run's cost");
+  assert.ok(cs?.checks?.findings, "its findings, counted by step");
+  await w.svc.reject(P, r.id, w.owner, { reason: "wrong tone", kind: "wrong" });
+  const after = await w.store.getChangeSet(P, r.id);
+  assert.equal(after?.outcome?.kind, "rejected");
+  assert.equal(after?.outcome?.kind === "rejected" && after.outcome.rejection, "wrong");
+  assert.deepEqual(rejections, [`${r.id}:wrong`], "autonomy hears of it");
+  // A person's change has no run, so no cost.
+  const mine = await propose(w, w.owner, [setProp("hero", "label", "Mine")]);
+  assert.equal((await w.store.getChangeSet(P, mine.id))?.costUsd, null);
+});
+
 console.log(`\n${passed} tests passed`);

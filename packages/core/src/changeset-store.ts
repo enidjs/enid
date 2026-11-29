@@ -18,6 +18,7 @@ import type {
   VersionId,
 } from "./contracts";
 import type { JsonObject } from "./graph";
+import type { Checks, Evidence, Outcome } from "./watch";
 
 /** Who, without their grants. Grants are looked up fresh through PolicyContextProvider. */
 export interface ActorRef {
@@ -38,6 +39,8 @@ export interface StoredClassification {
   riskClass: RiskClass;
   destructive: boolean;
   touched: string[];
+  /** classify() found it low risk (M4-6): part of its change class. Absent means false. */
+  lowRisk?: boolean;
 }
 
 export interface ChangeSetRecord {
@@ -58,6 +61,14 @@ export interface ChangeSetRecord {
   tainted: boolean;
   /** Why it was rejected, and whether it was wrong or only not wanted now (M4-5, E12). Null until rejected. */
   rejection: Rejection | null;
+  /** What prompted it (M4-6, SPEC §19.7): typed references, no free text. */
+  evidence: Evidence[];
+  /** What covered it: its findings by step, and its watch. Null until validated. */
+  checks: Checks | null;
+  /** The proposing run's cost when it proposed, from the ledger. Null for a person's change. */
+  costUsd: number | null;
+  /** How it ended: kept, rolled back, rejected, or superseded. Set once; null until then. */
+  outcome: Outcome | null;
 }
 
 /** How a person rejected a change (M4-5, E12): only "wrong" demotes an agent and breaks its streak. */
@@ -89,6 +100,9 @@ export interface NewChangeSet {
   findings: Finding[];
   /** Set by the change-set service from the proposer's run, never from input (rule 5). */
   tainted: boolean;
+  evidence?: Evidence[];
+  checks?: Checks;
+  costUsd?: number | null;
 }
 
 export interface ChangeSetUpdate {
@@ -98,6 +112,9 @@ export interface ChangeSetUpdate {
   resultVersion?: VersionId;
   decidedBy?: string;
   rejection?: Rejection;
+  checks?: Checks;
+  /** Set only if the change set has no outcome yet: an outcome is never replaced. */
+  outcome?: Outcome;
 }
 
 export interface ChangeSetStore {
@@ -120,6 +137,13 @@ export interface ChangeSetStore {
    * time (M4-5). `cursor` is the `next` of the page before; at most 100 a page. Tenant-scoped.
    */
   listOpen(projectId: Id, query: { status: OpenStatus; limit: number; cursor?: string | null }): Promise<ChangeSetPage>;
+  /**
+   * Records how a change set ended, once (M4-6): false, changing nothing, if it already has an
+   * outcome. `checks`, when given, replaces its checks in the same step.
+   */
+  setOutcome(projectId: Id, id: Id, outcome: Outcome, checks?: Checks): Promise<boolean>;
+  /** Agent-authored change sets created since a time, oldest first, for the weekly report. */
+  listAgentChanges(projectId: Id, since: string, limit: number): Promise<ChangeSetRecord[]>;
 }
 
 /** A page cursor: the last row's created_at and id, in hex. Opaque to callers. */

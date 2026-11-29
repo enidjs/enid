@@ -6,6 +6,11 @@
  * caller's current grants; while a project is frozen only the system may roll back. Every
  * attempt is audited, and the time it took is returned.
  *
+ * A rollback that moves the pointer off a version a change set published marks that change set
+ * rolled_back, with its outcome (M4-6), and tells onRolledBack (which demotes an agent's class).
+ * The watch's system rollback passes `expect`: it moves the pointer only from the watched version,
+ * and to the version before it, so it can never undo a later publish.
+ *
  * Drift (BUILD_PLAN M2-6; threat T-33; acceptance A2.6). check() validates a whole version against
  * this deployment's registry. Rollback runs the same check on the target first: a version that
  * references a component this host no longer provides is refused at validation, before it is
@@ -17,6 +22,9 @@ import {
   hostManifest,
   DRIFT_TYPES,
   type ActorRef,
+  type Breach,
+  type ChangeSetRecord,
+  type ChangeSetStore,
   type Classification,
   type Finding,
   type GraphScanner,
@@ -46,7 +54,18 @@ export interface VersionServiceDeps {
   /** Its actions and agents, from loadConventions().provides (BUILD_PLAN M2-3). Default: none. */
   provides?: HostProvides;
   policy: PolicyContextProvider;
+  /** Change sets (M4-6): the one that published the version rolled back from is marked rolled_back. */
+  changeSets?: Pick<ChangeSetStore, "getChangeSet" | "transitionChangeSet">;
+  /** Called after a change set is marked rolled_back (the autonomy demotion). A failure is audited, never thrown. */
+  onRolledBack?: (cs: ChangeSetRecord, breach: Breach | null) => Promise<void>;
   now?: () => Date;
+}
+
+export interface RollbackOptions {
+  /** Move the pointer only from this version (the watch): if it serves another, nothing moves. */
+  expect?: VersionId;
+  /** What the watch measured, kept on the change set's outcome. */
+  breach?: Breach;
 }
 
 export interface HistoryEntry extends VersionEntry {
@@ -75,6 +94,30 @@ export function versionService(deps: VersionServiceDeps) {
       throw new ChangeSetError("version.missing", `Version ${version} is not in project ${projectId}. Pick one from the version history.`);
     }
     return checkAgainstHost(deps.registry, nodes, deps.provides);
+  }
+
+  /** The change set that published `version`, if it is still marked published, becomes rolled_back. */
+  async function markRolledBack(projectId: Id, version: VersionId, breach: Breach | null) {
+    if (!deps.changeSets) return;
+    try {
+      const entry = (await deps.history.listVersions(projectId, 200)).find((e) => e.id === version);
+      if (!entry?.changeSetId) return;
+      const cs = await deps.changeSets.getChangeSet(projectId, entry.changeSetId);
+      if (!cs || cs.status !== "published" || cs.resultVersion !== version) return;
+      const outcome = { kind: "rolled_back" as const, at: now().toISOString(), breach };
+      if (!(await deps.changeSets.transitionChangeSet(projectId, cs.id, ["published"], "rolled_back", { outcome }))) return;
+      await deps.onRolledBack?.({ ...cs, status: "rolled_back", outcome }, breach);
+    } catch (e) {
+      await deps.storage.appendAudit({
+        at: now().toISOString(),
+        projectId,
+        actor: { type: "system", id: "enid.history" },
+        action: "change.rolled_back",
+        target: version,
+        decision: "deny",
+        reason: `mark_failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`,
+      });
+    }
   }
 
   async function authorize(projectId: Id, by: ActorRef, capability: "graph.read" | "rollback") {
@@ -117,6 +160,7 @@ export function versionService(deps: VersionServiceDeps) {
       env: Environment,
       to: VersionId,
       by: ActorRef,
+      options: RollbackOptions = {},
     ): Promise<{ from: VersionId | null; to: VersionId; ms: number }> {
       const started = now().getTime();
       const { ctx, d } = await authorize(projectId, by, "rollback");
@@ -158,8 +202,16 @@ export function versionService(deps: VersionServiceDeps) {
       }
       for (let attempt = 0; attempt < 3; attempt++) {
         const from = await deps.storage.getPublishedVersion(projectId, env);
+        if (options.expect !== undefined && from !== options.expect) {
+          await audit("deny", "pointer_moved", { versionId: to });
+          throw new ChangeSetError(
+            "rollback.moved",
+            `${env} no longer serves ${options.expect} (it serves ${from ?? "nothing"}); nothing was rolled back.`,
+          );
+        }
         if (from === to || (await deps.storage.publish(projectId, env, to, from))) {
           await audit("allow", from === to ? "already_live" : "rolled_back", { versionId: to });
+          if (from && from !== to) await markRolledBack(projectId, from, options.breach ?? null);
           return { from, to, ms: now().getTime() - started };
         }
       }

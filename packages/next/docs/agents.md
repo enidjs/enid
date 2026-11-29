@@ -56,6 +56,31 @@ Every change an agent proposes is validated like a person's (structure, then qua
 - **Never on its own, at any level:** data, code, security changes (agents, policy, links), deletions, and rung 3 and above.
 - **A warning holds it.** Any warning that the change adds (any change to what a page shows while the content policy names a term, by default; see [the agent text backstop](facts.md#the-agent-text-backstop); a leftover `TODO`, an image with no alt text, a title that is too long, a bidi control, a word in two scripts, or text that only reads as a term the content policy refuses, unless it is written in the site's `ownLetters`; see [Facts](facts.md#the-content-policy)) makes it wait for a person, at every level. A person's change is never held by a warning. A problem the page already had is not reported again: findings are counted by check, place (the instance, or a composite's part), and words, so the change is held for each one more it makes.
 
+## Autonomy per change class
+
+An install's `autonomy` is a ceiling, not the level it starts at. Each kind of change it makes has a level of its own, and a run gets the lowest of three: that class's level, the install's level, and the manifest's `max`.
+
+- **A change class** is the change's risk class and rung, plus `.meta` when it is low risk: `content.r0.meta` (a title or alt text), `content.r1`, `structure.r1`. It is computed from the change, never sent.
+- **It starts** at the manifest's `start` (usually L1).
+- **It rises** one level after 20 of the agent's changes in that class in a row were approved by a person and kept through the watch, with no warning, and not from a tainted run. It never rises past the install's level or the manifest's `max`. A change counts once, when its watch keeps it.
+- **It falls** to L1 at once, and its streak restarts, when one of its changes is rolled back or a person rejects one as wrong. A rejection as "not now" changes nothing.
+- **An owner can pin** a class at a level (`POST /_enid/api/autonomy/pin`); a pinned class never moves. `GET /_enid/api/autonomy` lists every class.
+- Every move is audited and listed in the next daily digest under "Autonomy changes".
+
+## The watch after a publish
+
+Every publish of an agent's change is watched for 15 minutes, at no token cost (`enid.watch`, every minute):
+
+- **What it probes:** the pages the change touched, the pages on a route it touched or that show a form it touched, and those forms (a dry run that submits nothing). A change to a component or the theme probes every page. Each probe is first run on the version before the publish.
+- **When:** 1, 5, and 15 minutes after the publish.
+- **What breaks it:** a probe that passed before the publish (or is new) and fails now; a page that renders in more than twice its time before, and 200 ms more; or actions failing at more than twice the rate of the hour before, with at least 5 errors. A probe that was already failing does not count.
+- **On a breach,** the change is rolled back to the version before it, and to no other (if something else was published since, nothing is rolled back). The change set becomes `rolled_back`, its class falls to L1, and an urgent notice goes out.
+- **A clean 15 minutes** keeps it, and the change set's outcome says so.
+- **A person's publish** is watched only with `createEnidApp({ watchPeople: true })`. It is never rolled back automatically: you are told of a breach at once instead.
+- **A later publish** over a watched one stops its watch without a rollback, and you are told.
+
+Each change set keeps its history: what prompted it (`evidence`: a monitor run, a scanner finding, a watch, a metric, or your request), what checked it (its findings by step, and the watch's probes), what the proposing run cost, and how it ended (kept, rolled back, rejected, or superseded). The weekly report lists each agent change with them.
+
 ## Approvals and the daily digest
 
 What waits for a person is listed at `/_enid/approvals`, a page for anyone signed in who may read the site (each change shows its buttons only to someone `decide()` lets approve it), at `GET /_enid/api/change-sets?status=awaiting_approval`, and by `enid approvals`. Each row shows what changes, the intent, who proposed it, whether a tainted run proposed it, and its findings, with buttons to approve, to reject as wrong, to reject as not now, and to preview. The buttons go through the same service and `decide()` as the API. A rejection keeps its reason and its kind: only "wrong" counts against the agent.
