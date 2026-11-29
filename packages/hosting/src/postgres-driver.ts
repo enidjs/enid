@@ -71,8 +71,6 @@ export const databaseNames = (id: string) => {
     owner: `${base}__owner`,
     admin: `${base}__admin`,
     restorer: `${base}__restore`,
-    /** While the site is frozen, its login reads through this role, which can only SELECT. */
-    reader: `${base}__reader`,
     /** A kept copy (k) or a restore in progress (r), exactly: <base>__k<stamp> or <base>__r<stamp>. */
     copies: `^${base}__[kr][0-9a-z]{1,16}$`,
     kept: (stamp: string) => `${base}__k${stamp}`,
@@ -233,83 +231,148 @@ export function postgresDriver(options: PostgresDriverOptions): DatabaseDriver {
       throw new HostingError("server", `The login ${n.login} cannot connect to its own database ${n.database}. Run createDatabase again.`);
   }
 
-  /** Whether the login is a member of the role (any grant, any options). */
-  const isMember = async (s: AdminTx, member: string, role: string) =>
-    (
-      await s.query(
-        "select 1 from pg_auth_members m join pg_roles g on g.oid = m.roleid join pg_roles u on u.oid = m.member where g.rolname = $1 and u.rolname = $2",
-        [role, member],
-      )
-    ).rowCount > 0;
-
-  /**
-   * The reader role: SELECT on every relation enid_app can read in the site's database, USAGE on
-   * its schemas, and EXECUTE on its functions that are not SECURITY DEFINER (those can write as
-   * their owner). Grants only: no code of the site's runs. Run again on every freeze and provisioning.
+  /*
+   * The platform's freeze. enid_app is one role for the whole cluster, but its rights in a site's
+   * database are that database's own ACLs: a freeze revokes enid_app's write rights in that one
+   * database (tables, columns, sequences, CREATE on schemas), after recording them in the
+   * platform's own tables in the maintenance database, where no site can connect. The login keeps
+   * its usual membership, so the app (withTenant's SET LOCAL ROLE enid_app) connects and reads,
+   * and PostgreSQL refuses every write. Unfreezing grants back exactly what was recorded. Grants
+   * only: no code of the site's runs.
    */
-  async function grantReader(n: Names): Promise<void> {
+  const ensurePlatformTables = async (s: AdminTx) => {
+    await s.query(
+      "create table if not exists enid_platform_locks (database text primary key, frozen_at timestamptz not null default now())",
+    );
+    await s.query(
+      "create table if not exists enid_platform_frozen_grants (database text not null, kind text not null, object text not null, column_name text not null default '', privilege text not null, primary key (database, kind, object, column_name, privilege))",
+    );
+    await s.query("revoke all on enid_platform_locks, enid_platform_frozen_grants from public");
+  };
+
+  const isFrozen = async (s: AdminTx, database: string) =>
+    (await s.query("select 1 from enid_platform_locks where database = $1", [database])).rowCount > 0;
+
+  /** Built-in functions that write outside the tables' privileges (large objects, WAL messages): off for PUBLIC in every site database. */
+  const WRITE_FUNCTIONS =
+    "'lo_create', 'lo_creat', 'lo_from_bytea', 'lo_put', 'lowrite', 'lo_import', 'lo_unlink', 'lo_truncate', 'lo_truncate64', 'lo_open', 'pg_logical_emit_message'";
+  async function closeWriteFunctions(database: string): Promise<void> {
     await session(async (s) => {
-      if (!(await roleExists(s, n.reader))) await s.query(`create role ${s.identifier(n.reader)} nologin noinherit`);
-    });
-    await session(async (s) => {
-      const r = s.identifier(n.reader);
-      const schemas = (
-        await s.query<{ name: string }>(
-          "select nspname as name from pg_namespace where nspname not like 'pg\\_%' and nspname <> 'information_schema' and has_schema_privilege($1, oid, 'USAGE')",
-          [APP_ROLE],
+      const fns = (
+        await s.query<{ sig: string }>(
+          `select p.oid::regprocedure::text as sig from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
+            where ns.nspname = 'pg_catalog' and p.proname in (${WRITE_FUNCTIONS})`,
         )
-      ).rows.map((x) => x.name);
-      for (const schema of schemas) {
-        await s.query(`grant usage on schema ${s.identifier(schema)} to ${r}`);
-        const tables = (
-          await s.query<{ name: string }>(
-            "select c.relname as name from pg_class c join pg_namespace ns on ns.oid = c.relnamespace where ns.nspname = $2 and c.relkind in ('r', 'p', 'v', 'm', 'f') and has_table_privilege($1, c.oid, 'SELECT')",
-            [APP_ROLE, schema],
-          )
-        ).rows.map((x) => x.name);
-        for (const t of tables) await s.query(`grant select on ${s.identifier(schema)}.${s.identifier(t)} to ${r}`);
-        const functions = (
-          await s.query<{ sig: string }>(
-            "select p.oid::regprocedure::text as sig from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace where ns.nspname = $2 and not p.prosecdef and p.prokind = 'f' and has_function_privilege($1, p.oid, 'EXECUTE')",
-            [APP_ROLE, schema],
-          )
-        ).rows.map((x) => x.sig);
-        for (const f of functions) await s.query(`grant execute on function ${f} to ${r}`);
-      }
-    }, n.database);
+      ).rows.map((r) => r.sig);
+      for (const f of fns) await s.query(`revoke execute on function ${f} from public`);
+    }, database);
   }
 
-  async function lockOf(n: Names, id: string) {
-    const roles = await session(async (s) => {
-      const app = (
-        await s.query<{ uses: boolean | null }>(
-          `select bool_or(m.inherit_option or m.set_option) as uses from pg_auth_members m join pg_roles g on g.oid = m.roleid join pg_roles u on u.oid = m.member
-            where g.rolname = $1 and u.rolname = $2`,
-          [APP_ROLE, n.login],
+  type Grant = { kind: "table" | "column" | "sequence" | "schema"; object: string; column_name: string; privilege: string };
+  const USER_SCHEMA = "ns.nspname not like 'pg\\_%' and ns.nspname <> 'information_schema'";
+
+  /** Records, then takes away, enid_app's write rights in the database; rolls back the login's prepared transactions. */
+  async function freezeIn(n: Names, database: string): Promise<void> {
+    await session(ensurePlatformTables);
+    await session((s) => s.query("insert into enid_platform_locks (database) values ($1) on conflict do nothing", [database]));
+    const grants = await session(async (s) => {
+      const app = `(select oid from pg_roles where rolname = ${s.literal(APP_ROLE)})`;
+      return (
+        await s.query<Grant>(
+          `select 'table' as kind, c.oid::regclass::text as object, '' as column_name, a.privilege_type as privilege
+             from pg_class c join pg_namespace ns on ns.oid = c.relnamespace, aclexplode(c.relacl) a
+            where ${USER_SCHEMA} and c.relkind in ('r', 'p', 'v', 'm', 'f') and a.grantee = ${app} and a.privilege_type in ('INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER')
+           union all
+           select 'sequence', c.oid::regclass::text, '', a.privilege_type
+             from pg_class c join pg_namespace ns on ns.oid = c.relnamespace, aclexplode(c.relacl) a
+            where ${USER_SCHEMA} and c.relkind = 'S' and a.grantee = ${app} and a.privilege_type in ('USAGE', 'UPDATE')
+           union all
+           select 'column', t.attrelid::regclass::text, t.attname::text, a.privilege_type
+             from pg_attribute t join pg_class c on c.oid = t.attrelid join pg_namespace ns on ns.oid = c.relnamespace, aclexplode(t.attacl) a
+            where ${USER_SCHEMA} and a.grantee = ${app} and a.privilege_type in ('INSERT', 'UPDATE', 'REFERENCES')
+           union all
+           select 'schema', ns.nspname::text, '', a.privilege_type
+             from pg_namespace ns, aclexplode(ns.nspacl) a
+            where ${USER_SCHEMA} and a.grantee = ${app} and a.privilege_type = 'CREATE'`,
         )
-      ).rows[0]?.uses;
-      // Any role the login can SET ROLE to could carry write rights.
-      const canSet =
-        (await s.query("select 1 from pg_roles r where r.rolname <> $1 and pg_has_role($1, r.oid, 'SET')", [n.login])).rowCount > 0;
-      return { reader: await isMember(s, n.login, n.reader), app: app === true, canSet };
+      ).rows;
+    }, database);
+    // Recorded before anything is taken away, so a failure half way loses nothing.
+    await session(async (s) => {
+      for (const g of grants)
+        await s.query(
+          "insert into enid_platform_frozen_grants (database, kind, object, column_name, privilege) values ($1, $2, $3, $4, $5) on conflict do nothing",
+          [database, g.kind, g.object, g.column_name, g.privilege],
+        );
     });
-    const writable = await session(
-      async (s) =>
-        (
-          await s.query(
-            `select 1 from pg_class c join pg_namespace ns on ns.oid = c.relnamespace
-              where c.relkind in ('r', 'p') and ns.nspname not like 'pg\\_%' and ns.nspname <> 'information_schema'
-                and has_table_privilege($1, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE') limit 1`,
-            [n.login],
-          )
-        ).rowCount > 0,
-      n.database,
-    );
-    return parse(
-      DatabaseLock,
-      { id, frozen: roles.reader && !roles.app && !roles.canSet, writable: writable || roles.canSet },
-      "database lock",
-    );
+    await session(async (s) => {
+      const app = s.identifier(APP_ROLE);
+      for (const g of grants) {
+        if (g.kind === "table") await s.query(`revoke ${g.privilege} on table ${g.object} from ${app}`);
+        else if (g.kind === "sequence") await s.query(`revoke ${g.privilege} on sequence ${g.object} from ${app}`);
+        else if (g.kind === "column")
+          await s.query(`revoke ${g.privilege} (${s.identifier(g.column_name)}) on table ${g.object} from ${app}`);
+        else await s.query(`revoke create on schema ${s.identifier(g.object)} from ${app}`);
+      }
+      // A prepared transaction outlives a session and could be committed after the freeze.
+      const prepared = (
+        await s.query<{ gid: string }>("select gid from pg_prepared_xacts where database = current_database() and owner = $1", [n.login])
+      ).rows;
+      for (const p of prepared) await s.query(`rollback prepared ${s.literal(p.gid)}`);
+    }, database);
+    await closeWriteFunctions(database);
+  }
+
+  /** Grants back what freezeIn recorded for the database, and forgets the record. */
+  async function unfreezeIn(database: string): Promise<void> {
+    await session(ensurePlatformTables);
+    const grants = (
+      await session((s) =>
+        s.query<Grant>("select kind, object, column_name, privilege from enid_platform_frozen_grants where database = $1", [database]),
+      )
+    ).rows;
+    await session(async (s) => {
+      const app = s.identifier(APP_ROLE);
+      for (const g of grants) {
+        // An object a later migration dropped is skipped.
+        if (g.kind !== "schema" && !(await s.query<{ r: string | null }>("select to_regclass($1)::text as r", [g.object])).rows[0]?.r)
+          continue;
+        if (g.kind === "table") await s.query(`grant ${g.privilege} on table ${g.object} to ${app}`);
+        else if (g.kind === "sequence") await s.query(`grant ${g.privilege} on sequence ${g.object} to ${app}`);
+        else if (g.kind === "column") await s.query(`grant ${g.privilege} (${s.identifier(g.column_name)}) on table ${g.object} to ${app}`);
+        else await s.query(`grant create on schema ${s.identifier(g.object)} to ${app}`);
+      }
+    }, database);
+    await session(async (s) => {
+      await s.query("delete from enid_platform_frozen_grants where database = $1", [database]);
+      await s.query("delete from enid_platform_locks where database = $1", [database]);
+    });
+  }
+
+  /** What the catalog says, from outside the site: frozen, and whether the login could write anything at all. */
+  async function lockOf(n: Names, id: string) {
+    const frozen = await session(async (s) => {
+      await ensurePlatformTables(s);
+      return isFrozen(s, n.database);
+    });
+    const writable = await session(async (s) => {
+      const r = await s.query(
+        `select 1 where
+              exists (select 1 from pg_class c join pg_namespace ns on ns.oid = c.relnamespace where ${USER_SCHEMA}
+                       and case when c.relkind in ('r', 'p', 'v', 'm', 'f')
+                                then has_table_privilege($1, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE') or has_any_column_privilege($1, c.oid, 'INSERT, UPDATE')
+                                when c.relkind = 'S' then has_sequence_privilege($1, c.oid, 'USAGE, UPDATE')
+                                else false end)
+           or exists (select 1 from pg_namespace ns where ${USER_SCHEMA} and has_schema_privilege($1, ns.oid, 'CREATE'))
+           or has_database_privilege($1, current_database(), 'CREATE, TEMPORARY')
+           or exists (select 1 from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
+                       where ((ns.nspname = 'pg_catalog' and p.proname in (${WRITE_FUNCTIONS})) or (${USER_SCHEMA} and p.prosecdef))
+                         and has_function_privilege($1, p.oid, 'EXECUTE'))`,
+        [n.login],
+      );
+      return r.rowCount > 0;
+    }, n.database);
+    return parse(DatabaseLock, { id, frozen, writable }, "database lock");
   }
 
   async function present(n: Names, id: string) {
@@ -364,14 +427,15 @@ export function postgresDriver(options: PostgresDriverOptions): DatabaseDriver {
       return existed;
     });
 
-    // A frozen site provisioned again: its login is shut out (CONNECT off, sessions ended) while
-    // provisionDatabase runs, since that grants enid_app as usual; the freeze is put back after.
+    // A frozen site provisioned again: its login is shut out (CONNECT off, sessions ended) for the
+    // whole of it, and gets CONNECT back only once the new migrations' grants are frozen too.
     const wasFrozen = await session(async (s) => {
-      if (!(await isMember(s, n.login, n.reader))) return false;
-      const login = s.identifier(n.login);
-      await s.query(`revoke connect on database ${s.identifier(n.database)} from ${login}`);
-      await s.query(`revoke ${s.identifier(n.reader)} from ${login}`);
-      await terminate(s, { logins: [n.login] });
+      await ensurePlatformTables(s);
+      if (!(await isFrozen(s, n.database))) return false;
+      if (await roleExists(s, n.login)) {
+        await s.query(`revoke connect on database ${s.identifier(n.database)} from ${s.identifier(n.login)}`);
+        await terminate(s, { logins: [n.login] });
+      }
       return true;
     });
     let migrated: string[] = [];
@@ -400,25 +464,22 @@ export function postgresDriver(options: PostgresDriverOptions): DatabaseDriver {
     await session(async (s) => {
       if (!(await roleExists(s, n.login))) return;
       const login = s.identifier(n.login);
-      // A frozen site stays frozen through provisioning again (a new release's migrations).
-      if (wasFrozen) await s.query(`grant ${s.identifier(n.reader)} to ${login} with inherit true, set false`);
-      await s.query(
-        `grant ${s.identifier(APP_ROLE)} to ${login} with ${wasFrozen ? "inherit false, set false" : "inherit true, set true"}`,
-      );
-      await s.query(`grant connect on database ${s.identifier(n.database)} to ${login}`);
+      await s.query(`grant ${s.identifier(APP_ROLE)} to ${login}`);
+      if (!wasFrozen) await s.query(`grant connect on database ${s.identifier(n.database)} to ${login}`);
       await s.query(`alter role ${login} connection limit ${limit}`);
       await s.query(`alter role ${login} set statement_timeout = '60s'`);
       await s.query(`alter role ${login} set idle_in_transaction_session_timeout = '60s'`);
     }).catch((e: unknown) => after.push(e));
     await dropTemporary(n.admin, n.owner, n.database).catch((e: unknown) => after.push(e));
+    await closeWriteFunctions(n.database).catch((e: unknown) => after.push(e));
     await (async () => {
-      if (await session((s) => roleExists(s, n.login))) await session((s) => closeOthers(s, n));
+      if (!wasFrozen || !(await session((s) => roleExists(s, n.login)))) return;
+      // The new migrations' grants are frozen too, and only then may the login connect again.
+      await freezeIn(n, n.database);
+      await session((s) => s.query(`grant connect on database ${s.identifier(n.database)} to ${s.identifier(n.login)}`));
     })().catch((e: unknown) => after.push(e));
     await (async () => {
-      if (!wasFrozen) return;
-      // New tables from the migrations become readable, and sessions opened while it could write end.
-      await grantReader(n);
-      await session((s) => terminate(s, { logins: [n.login] }));
+      if (await session((s) => roleExists(s, n.login))) await session((s) => closeOthers(s, n));
     })().catch((e: unknown) => after.push(e));
 
     if (failure) {
@@ -496,6 +557,9 @@ export function postgresDriver(options: PostgresDriverOptions): DatabaseDriver {
       for (const g of grantees) await s.query(`revoke all on database ${t} from ${s.identifier(g)}`);
       await terminate(s, { databases: [target] });
     });
+    // A frozen site's restored database is frozen before it takes the site's name.
+    await closeWriteFunctions(target);
+    if (await session(async (s) => (await ensurePlatformTables(s), await isFrozen(s, n.database)))) await freezeIn(n, target);
     // The swap, undone if it cannot finish.
     await session(async (s) => {
       const login = s.identifier(n.login);
@@ -513,6 +577,11 @@ export function postgresDriver(options: PostgresDriverOptions): DatabaseDriver {
           `The restored database could not take the site's name: ${messageOf(e)}. The site was put back on its own database; run restore again.`,
         );
       }
+      // The freeze's record now belongs to the restored database, under the site's name.
+      await s.query("delete from enid_platform_frozen_grants where database = $1", [n.database]);
+      await s.query("delete from enid_platform_locks where database = $1", [n.database]);
+      await s.query("update enid_platform_frozen_grants set database = $2 where database = $1", [target, n.database]);
+      await s.query("update enid_platform_locks set database = $2 where database = $1", [target, n.database]);
       await s.query(`grant connect on database ${current} to ${login}`);
       await closeOthers(s, n);
     });
@@ -545,7 +614,10 @@ export function postgresDriver(options: PostgresDriverOptions): DatabaseDriver {
             if (await roleExists(s, role)) await s.query(`alter role ${s.identifier(role)} nologin`);
           await terminate(s, { logins: [n.login, n.admin, n.restorer], databases: all });
           for (const db of all) await s.query(`drop database if exists ${s.identifier(db)} with (force)`);
-          for (const role of [n.login, n.admin, n.restorer, n.reader, n.owner]) await s.query(`drop role if exists ${s.identifier(role)}`);
+          for (const role of [n.login, n.admin, n.restorer, n.owner]) await s.query(`drop role if exists ${s.identifier(role)}`);
+          await ensurePlatformTables(s);
+          await s.query("delete from enid_platform_frozen_grants where database = any($1::text[])", [all]);
+          await s.query("delete from enid_platform_locks where database = any($1::text[])", [all]);
         }),
       );
     },
@@ -555,15 +627,9 @@ export function postgresDriver(options: PostgresDriverOptions): DatabaseDriver {
       const n = databaseNames(id);
       return exclusive(async () => {
         await present(n, id);
-        await grantReader(n);
-        await session(async (s) => {
-          const login = s.identifier(n.login);
-          await s.query(`grant ${s.identifier(n.reader)} to ${login} with inherit true, set false`);
-          // The membership stays (the app's own check needs it), with no rights and no SET ROLE.
-          await s.query(`grant ${s.identifier(APP_ROLE)} to ${login} with inherit false, set false`);
-          // A session opened before the freeze ends: privileges are checked per statement, but an open transaction is not.
-          await terminate(s, { logins: [n.login] });
-        });
+        await freezeIn(n, n.database);
+        // A session opened before the freeze ends: privileges are checked per statement, but an open transaction is not.
+        await session((s) => terminate(s, { logins: [n.login] }));
         return lockOf(n, id);
       });
     },
@@ -573,11 +639,7 @@ export function postgresDriver(options: PostgresDriverOptions): DatabaseDriver {
       const n = databaseNames(id);
       return exclusive(async () => {
         await present(n, id);
-        await session(async (s) => {
-          const login = s.identifier(n.login);
-          await s.query(`grant ${s.identifier(APP_ROLE)} to ${login} with inherit true, set true`);
-          if (await roleExists(s, n.reader)) await s.query(`revoke ${s.identifier(n.reader)} from ${login}`);
-        });
+        await unfreezeIn(n.database);
         return lockOf(n, id);
       });
     },

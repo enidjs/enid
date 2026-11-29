@@ -314,23 +314,73 @@ try {
     assert.equal(await write(), "42501", "every write is refused by PostgreSQL");
     const c = await asA();
     try {
-      assert.equal((await c.query<{ n: number }>("select count(*)::int as n from projects")).rows[0]?.n, 1, "reads work");
-      await assert.rejects(c.query("set role enid_app"), /permission denied/, "and SET ROLE cannot get the rights back");
-      await assert.rejects(c.query(`set role ${a.reader}`), /permission denied/);
+      // As the app itself does it: SET LOCAL ROLE enid_app in each transaction (withTenant).
+      await c.query("begin");
+      await c.query("set local role enid_app");
+      assert.equal((await c.query<{ n: number }>("select count(*)::int as n from projects")).rows[0]?.n, 1, "reads work, as enid_app");
+      await assert.rejects(
+        c.query("insert into orgs (id, name) values (gen_random_uuid(), 'y')"),
+        /permission denied/,
+        "and as enid_app it cannot write either",
+      );
+      await c.query("rollback");
+      for (const sql of [
+        "select lo_create(0)",
+        "select lo_from_bytea(0, 'x')",
+        "select pg_logical_emit_message(false, 'p', 'x')",
+        "create temp table t (x int)",
+        "create table public.t (x int)",
+      ])
+        await assert.rejects(c.query(sql), /permission denied/, `${sql} is refused`);
     } finally {
       await c.end();
     }
+    // The app's own connection and transaction, as the site runs them.
     const app = await connectAsApp(asLogin(a.login, pw, a.database));
-    await app.close();
+    try {
+      const rows = await app.withTenant(specA.orgId, (tx) => tx.query<{ n: number }>("select count(*)::int as n from projects"));
+      assert.equal(rows.rows[0]?.n, 1, "the app's withTenant reads while frozen");
+      await assert.rejects(
+        app.withTenant(specA.orgId, (tx) => tx.query("insert into orgs (id, name) values ($1, 'z') on conflict do nothing", [specA.orgId])),
+        /permission denied/,
+      );
+    } finally {
+      await app.close();
+    }
+    // Provisioning again, with the site trying to write all the while: nothing gets in.
+    let attempts = 0;
+    let written = 0;
+    let stop = false;
+    const hammer = (async () => {
+      while (!stop) {
+        attempts++;
+        if ((await write().catch(() => "error")) === "written") written++;
+      }
+    })();
     await driver.createDatabase({ ...specA, passwordRef: `site/${A}/db-2` });
+    stop = true;
+    await hammer;
+    assert.ok(attempts > 0);
+    assert.equal(written, 0, `no write got in during provisioning (${attempts} tries)`);
     assert.deepEqual(await driver.databaseLock(A), { id: A, frozen: true, writable: false }, "provisioning again keeps it frozen");
     assert.equal(await write(), "42501");
     assert.deepEqual(await driver.databaseLock(B), { id: B, frozen: false, writable: true }, "B is not touched");
+    // A frozen site restored from a backup taken before the freeze is still frozen.
+    await q("select pg_terminate_backend(pid) from pg_stat_activity where datname = $1", [a.database]);
+    await driver.unfreezeDatabase(A);
+    const before = `enid_snap2_${tag}`;
+    await q(`create database ${before} template ${a.database}`);
+    await driver.freezeDatabase(A);
+    snapshots.push({ id: A, backup: { id: before, takenAt: new Date() } });
+    await driver.restore(A, new Date(Date.now() + 1000));
+    await q(`drop database ${before}`);
+    assert.deepEqual(await driver.databaseLock(A), { id: A, frozen: true, writable: false }, "a restore keeps the freeze");
+    assert.equal(await write(), "42501");
     assert.deepEqual(await driver.unfreezeDatabase(A), { id: A, frozen: false, writable: true });
     assert.equal(await write(), "written", "unfrozen, it writes again");
     await refuses(driver.freezeDatabase("nosuch-site"), "not_found");
     ok(
-      "freeze: the login connects and reads, PostgreSQL refuses its writes and SET ROLE; open sessions end; provisioning keeps it; unfreeze restores it",
+      "freeze: the app connects and reads (as enid_app too), PostgreSQL refuses every write, large objects included; open sessions end; provisioning and restore keep it; unfreeze restores it",
     );
   }
 

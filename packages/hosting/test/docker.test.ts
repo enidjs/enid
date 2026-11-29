@@ -243,7 +243,13 @@ try {
     assert.notEqual(frozenWrite.status, 0);
     assert.match(frozenWrite.stderr, /permission denied for table orgs/, "PostgreSQL refuses the write, whatever the site says");
     assert.equal(inA(`psql "$ENID_DATABASE_URL" -Atc "select current_user"`).status, 0, "it still connects and reads");
-    assert.match(inA(`psql "$ENID_DATABASE_URL" -Atc "set role enid_app"`).stderr, /permission denied/);
+    assert.match(
+      inA(
+        `psql "$ENID_DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "set role enid_app; insert into orgs (id, name) values (gen_random_uuid(), 'y')"`,
+      ).stderr,
+      /permission denied/,
+      "as enid_app too, the way the app runs its transactions",
+    );
     const tickState = () =>
       onServer(`docker inspect -f '{{.State.Status}}' enid-${sites.a}-tick 2>/dev/null || echo missing`).stdout.trim();
     assert.equal(tickState(), "missing", "the tick container is gone");
