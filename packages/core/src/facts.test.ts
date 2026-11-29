@@ -5,6 +5,8 @@
  */
 import assert from "node:assert/strict";
 import {
+  agentTextCharacters,
+  agentTextFindings,
   ContentPolicy,
   buildFacts,
   combinationOf,
@@ -791,10 +793,96 @@ test("ownLetters.accents does not keep a dot above i or j, which shows nothing",
   const policy = ContentPolicy.parse({ forbiddenTerms: ["financing"], ownLetters: { accents: true } });
   assert.deepEqual(uses({ title: "Easy fi̇nancing" }, policy), ["letters:financing:1"]);
   assert.deepEqual(
-    uses({ title: "İstanbul" }, ContentPolicy.parse({ forbiddenTerms: ["istanbul"], ownLetters: { accents: true } })),
-    [],
-    "a capital İ keeps its dot",
+    uses({ title: "F\u0130NANCING" }, policy),
+    ["letters:financing:1"],
+    "a capital \u0130 lowercases to i with the same dot",
   );
+});
+
+test("the backstop's allowlist: a site's own writing is plain, anything else is named", () => {
+  const latin = ["Latin"];
+  for (const t of [
+    "Roof repairs in Leeds: from £199, 5° slopes, 24/7 — “fast” …",
+    "Café crème, naïve, Łódź, Şik çok, Bucureşti, Straße",
+    "Line one\nLine two\tTab",
+  ])
+    assert.deepEqual(agentTextCharacters(t, latin), [], t);
+  // Every bypass the reviews found is outside a Latin site's writing.
+  for (const [t, ch] of [
+    ["The сheapest", "с"],
+    ["chea​pest", "​"],
+    ["chea­pest", "­"],
+    ["‮tsepaehc", "‮"],
+    ["cheapestᵃ", "ᵃ"],
+    ["ᴄheapest", "ᴄ"],
+    ["che\u0323apest", "\u1EB9"], // composed by NFC; outside Latin without Latin_Extended
+    ["fi̇nancing", "̇"],
+    ["ＣHEAP", "Ｃ"],
+    ["cheapest™", "™"],
+    ["Cheapestǃ", "ǃ"],
+    ["cㅇst", "ㅇ"],
+    ["trμst", "μ"],
+    ["5 µm", "µ"],
+    ["ⲟheap", "ⲟ"],
+    ["cheapestー", "ー"],
+    ["رخيـص", "ر"],
+    ["→ ★", "→"],
+  ] as const)
+    assert.ok(agentTextCharacters(t, latin).includes(ch), `${JSON.stringify(t)}: ${JSON.stringify(agentTextCharacters(t, latin))}`);
+  // Other sites list their scripts: Vietnamese and Yoruba write Latin_Extended.
+  assert.deepEqual(agentTextCharacters("Vi\u1EC7t Nam, \u1EB9 \u1ECD \u01A1 \u01B0", ["Latin_Extended"]), []);
+  assert.deepEqual(agentTextCharacters("Cheapest\u01C3", ["Latin_Extended"]), ["\u01C3"], "never the click letters");
+  assert.deepEqual(agentTextCharacters("Лучший сантехник — ёлка", ["Latin", "Cyrillic"]), []);
+  assert.deepEqual(agentTextCharacters("コーヒーを２杯、ください。（税込）", ["Latin", "Han", "Hiragana", "Katakana"]), []);
+  assert.deepEqual(agentTextCharacters("한국어 텍스트", ["Hangul"]), []);
+  assert.deepEqual(agentTextCharacters("नमस्ते दुनिया।", ["Devanagari"]), [], "vowel signs and the danda");
+  assert.deepEqual(agentTextCharacters("مرحبا، بكم", ["Arabic"]), []);
+  assert.deepEqual(agentTextCharacters("е́", ["Cyrillic"]), ["́"], "no loose mark on an alphabet with look-alikes");
+  assert.deepEqual(agentTextCharacters("β版", ["Han"]), ["β"], "a Greek letter on a Han-only site");
+});
+
+test("agentTextFindings holds new text outside the allowlist, only while the policy names a term", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
+  const page = (t: string) => ({ title: "Roofs", slots: { main: [span("a", t)] } });
+  const held = agentTextFindings("home", page("Old"), page("The сheapest roofs"), policy);
+  assert.deepEqual(
+    held.map((f) => [f.level, f.step, f.code]),
+    [["warning", "policy", "policy.review"]],
+  );
+  assert.match(held[0]?.message ?? "", /U\+0441 "с" \(in a\.text\)/);
+  // Plain text is not held; text the change leaves alone is not held again; no term, no backstop.
+  assert.deepEqual(agentTextFindings("home", page("Old"), page("The best roofs"), policy), []);
+  assert.deepEqual(agentTextFindings("home", page("The сheapest roofs"), page("The сheapest roofs"), policy), []);
+  assert.deepEqual(agentTextFindings("home", page("Old"), page("The сheapest roofs"), ContentPolicy.parse({})), []);
+  // Option values count too, under "unusual": an agent cannot hide letters in a variant.
+  const variant = { title: "Roofs", slots: { main: [{ id: "a", component: "text@1", props: { text: "Hi", variant: "сheap" } }] } };
+  assert.equal(agentTextFindings("home", undefined, variant, policy).length, 1);
+  // "always" holds any new visible text; "off" holds none.
+  const always = ContentPolicy.parse({ forbiddenTerms: ["cheapest"], agentText: { review: "always" } });
+  assert.match(agentTextFindings("home", page("Old"), page("New words"), always)[0]?.message ?? "", /gets new text \(a\.text\)/);
+  assert.deepEqual(agentTextFindings("home", page("Old"), page("Old"), always), []);
+  const off = ContentPolicy.parse({ forbiddenTerms: ["cheapest"], agentText: { review: "off" } });
+  assert.deepEqual(agentTextFindings("home", page("Old"), page("The сheapest roofs"), off), []);
+  // A site's scripts are a closed list.
+  assert.equal(ContentPolicy.safeParse({ agentText: { scripts: ["Klingon"] } }).success, false);
+});
+
+test("a seam moved to new instances is a new use; a dash-like mark ends a word; one script beside CJK is not unclear", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
+  const page = (...main: unknown[]) => ({ title: "Roofs", slots: { main } });
+  const before = policyCounts(page(span("f1", "Ask for the chea"), span("f2", "pest rate")), policy);
+  const moved = policyCounts(page(span("n1", "Ask for the chea"), span("n2", "pest rate")), policy);
+  assert.deepEqual(
+    unclearPolicyFindings("home", before, moved).map((f) => f.code),
+    ["policy.unclear"],
+  );
+  for (const t of ["The cheapestー rates", "cheapestꞈ", "cheapestⸯ"])
+    assert.deepEqual(
+      policyTextFindings("home", { title: t }, policy).map((f) => f.code),
+      ["policy.forbidden"],
+      JSON.stringify(t),
+    );
+  for (const t of ["β版リリース", "α波", "γ線"]) assert.deepEqual(unclearReasons(t), [], t);
 });
 
 console.log(`\n${passed} tests passed`);

@@ -59,6 +59,22 @@ The node `policy:content` lists the site's regulated terms and the limits for co
 - Forbidden terms and outdated claims match like regulated terms: whole words, ignoring case, plain text.
 - The policy is a security-class node: owners and admins change it, with step-up. A change to it lists, as warnings, the pages its regulated terms, forbidden terms, and outdated claims would now refuse. A changed page is checked whole, so those pages must be fixed when they next change.
 
+### The agent text backstop
+
+While the policy names any term, an agent's change that adds text outside the site's usual writing waits for a person (`policy.review`, a warning). The checks above list what is wrong; the backstop lists what is plainly fine, so a character nobody has thought of is held by default. A person's change is never held, and text a change leaves where it was never holds it again.
+
+Plainly fine is: letters of the site's scripts, precomposed (on an alphabet with look-alike letters, no mark is left after NFC); ASCII; a line break or tab; the no-break space; and ’ ‘ “ ” – — … • · € £ ¥ © ® ° ×. Every string the change adds counts, option values and addresses too, on the pages and composites it names and on pages whose composites it changes. The hold names each character by code point, and where it is.
+
+```json
+{ "forbiddenTerms": ["cheapest"], "agentText": { "review": "unusual", "scripts": ["Latin", "Cyrillic"] } }
+```
+
+- `review`: `"unusual"` (the default) holds text outside the allowlist; `"always"` holds every agent change that adds visible text; `"off"` leaves it to the checks above.
+- `scripts` (default `["Latin"]`): the scripts the site writes in. `Latin` is A–Z, Latin-1, Latin Extended-A, the Romanian ș ț, and the pinyin tones; `Latin_Extended` adds the rest of Latin Extended-B and Extended Additional, for Vietnamese, Yoruba, and transliteration (never the click letters or ɂ). For Chinese, Japanese, and Korean, list `Han`, `Hiragana`, `Katakana`, `Hangul`, or `Bopomofo`: their full-width forms and punctuation are allowed with them. The other scripts allow their letters, their own marks (Devanagari vowel signs, Arabic harakat), and the punctuation their writing uses (the danda, the Arabic comma).
+- `ownLetters` shapes the loose reading (what `policy.unclear` sees); `agentText.scripts` shapes the backstop. A site in another script sets both.
+
+The loose reading is frozen: new look-alike or hidden-character cases are left to the backstop, not added to it.
+
 ## Combination pages
 
 A programmatic page for one combination, such as roofing in Texas, says so:

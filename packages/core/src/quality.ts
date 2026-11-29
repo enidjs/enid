@@ -313,7 +313,12 @@ export function pageQualityFindings(nodeId: Id, data: unknown, policy: QualityPo
     for (const [key, v] of Object.entries(o)) {
       // Text that reads more than one way (bidi controls, words in two scripts) waits for a person:
       // a string, or each string in a list.
-      const strings = typeof v === "string" ? [v] : Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+      const strings =
+        typeof v === "string"
+          ? [v]
+          : Array.isArray(v)
+            ? (v.flat(Infinity) as unknown[]).filter((x): x is string => typeof x === "string")
+            : [];
       for (const unclear of strings.flatMap(unclearReasons))
         once(
           warn(

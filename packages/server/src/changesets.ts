@@ -31,6 +31,7 @@ import {
   pageQualityFindings,
   expandPage,
   addedUses,
+  agentTextFindings,
   describeUse,
   policyCounts,
   unclearPolicyFindings,
@@ -658,6 +659,8 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
             : undefined;
       holds.push(
         ...unclearPolicyFindings(id, was === undefined ? undefined : policyCounts(was, facts.policy), policyCounts(shown, facts.policy)),
+        // The backstop: new text outside the site's usual writing waits for a person.
+        ...agentTextFindings(id, was, shown, facts.policy),
       );
     }
     // A fact that changes (retired, deleted, re-keyed, expired) re-checks the pages that show it.
@@ -710,7 +713,8 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           if (now.problem) errors.push(tooLargeToCheck(pg.id, now.problem));
           else {
             const through = `Through the change to ${[...changedRefs].sort().join(", ")}: `;
-            const was = policyCounts(expandPage(data, resolveBefore).data, facts.policy);
+            const wasData = expandPage(data, resolveBefore).data;
+            const was = policyCounts(wasData, facts.policy);
             const is = policyCounts(now.data, facts.policy);
             if (is.tooLarge) errors.push(...policyTextFindings(pg.id, now.data as Record<string, unknown>, facts.policy));
             for (const u of addedUses(was, is))
@@ -722,7 +726,10 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
                   nodeId: pg.id,
                   message: `${through}${describeUse(pg.id, u)} Fix it in the composite.`,
                 });
-            holds.push(...unclearPolicyFindings(pg.id, was, is, through));
+            holds.push(
+              ...unclearPolicyFindings(pg.id, was, is, through),
+              ...agentTextFindings(pg.id, wasData, now.data, facts.policy, through),
+            );
           }
         }
         if (policyTouched && warnings.length < 20) {

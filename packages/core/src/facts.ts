@@ -90,6 +90,53 @@ export const FactData = z
   });
 export type FactData = z.infer<typeof FactData>;
 
+/** The scripts a site may say it writes in (agentText.scripts). */
+export const AGENT_SCRIPTS = [
+  "Latin",
+  "Latin_Extended",
+  "Han",
+  "Hiragana",
+  "Katakana",
+  "Hangul",
+  "Bopomofo",
+  "Cyrillic",
+  "Greek",
+  "Armenian",
+  "Georgian",
+  "Arabic",
+  "Hebrew",
+  "Syriac",
+  "Thaana",
+  "Devanagari",
+  "Bengali",
+  "Gurmukhi",
+  "Gujarati",
+  "Oriya",
+  "Tamil",
+  "Telugu",
+  "Kannada",
+  "Malayalam",
+  "Sinhala",
+  "Thai",
+  "Lao",
+  "Tibetan",
+  "Myanmar",
+  "Khmer",
+  "Ethiopic",
+  "Mongolian",
+  "Cherokee",
+  "Canadian_Aboriginal",
+  "Tifinagh",
+  "Nko",
+  "Javanese",
+  "Balinese",
+  "Sundanese",
+  "Ol_Chiki",
+  "Vai",
+  "Yi",
+  "Adlam",
+] as const;
+
 export const ContentPolicy = z
   .object({
     /** Words or phrases that only an approved fact may state. */
@@ -121,6 +168,19 @@ export const ContentPolicy = z
           .array(z.enum(["Cyrillic", "Greek", "Armenian", "Cherokee", "Lisu"]))
           .max(5)
           .optional(),
+      })
+      .strict()
+      .optional(),
+    /**
+     * The agent text backstop (M4-4): while the policy names a term, an agent's change that adds text
+     * outside the site's usual writing waits for a person. `review`: "unusual" (the default) holds text
+     * with any character outside the allowlist (agentTextCharacters); "always" holds any new visible
+     * text; "off" leaves it to the checks. `scripts`: the scripts the site writes in (default Latin).
+     */
+    agentText: z
+      .object({
+        review: z.enum(["unusual", "always", "off"]).optional(),
+        scripts: z.array(z.enum(AGENT_SCRIPTS)).min(1).max(12).optional(),
       })
       .strict()
       .optional(),
@@ -530,7 +590,7 @@ const BIDI_CONTROLS = new RegExp(BIDI_CONTROL.source, "g");
  * stops (ʔ ɂ), the saltillo (ꞌ Ꞌ), the sinological dot (ꞏ), and the spacing modifier letters (ʹ ʻ ʼ
  * ˈ and the rest of U+02B9–U+02FF, U+A700–U+A71F).
  */
-export const PUNCT_LETTERS = /[ǀ-ǃʔɂꞋꞌꞏʹ-˿꜀-ꜟ]/g;
+const PUNCT_LETTERS = /[ǀ-ǃʔɂꞋꞌꞏʹ-˿꜀-ꜟ]/g;
 /** Half-width katakana marks: NFKC makes them the full-width marks inside their word, not a new word. */
 const KANA_MARKS = /[ｰﾞﾟ]/;
 /**
@@ -540,10 +600,14 @@ const KANA_MARKS = /[ｰﾞﾟ]/;
  * digits (full-width ones too) are left to NFKC.
  */
 const spaceSymbol = (ch: string) => {
-  if (KANA_MARKS.test(ch)) return ch;
+  if (KANA_MARKS.test(ch) || KANA_KEEP.test(ch)) return ch;
   const k = ch.normalize("NFKC");
-  return k !== ch && /[\p{L}\p{N}]/u.test(k) ? ` ${ch} ` : ch;
+  if (k !== ch && /[\p{L}\p{N}]/u.test(k)) return ` ${ch} `;
+  // A modifier letter of no one script (ꞈ ⸯ) shows as a mark between words, not inside one.
+  return /\p{Lm}/u.test(ch) && /[\p{Script=Common}\p{Script=Inherited}]/u.test(ch) ? " " : ch;
 };
+/** Kana repeat and long-vowel marks: modifier letters that belong inside a Japanese word. */
+const KANA_KEEP = /[\u3031-\u3035\u309D\u309E\u30FC-\u30FE]/u;
 const SYMBOL_OR_SMALL_LETTER = /[^\p{L}\p{Nd}\p{White_Space}]|[\p{Lm}ªº]/gu;
 /** The Arabic tatweel stretches a word and shows no letter. */
 const TATWEEL = /ـ/g;
@@ -597,6 +661,8 @@ const ownScript = (scripts: readonly string[] | undefined): RegExp | undefined =
  * Devanagari vowel signs and Japanese dakuten still tell words apart. The site's own letters
  * (ownLetters) read as written: accented Latin letters, and words wholly in its own scripts.
  */
+// Frozen (2026-11-28): new look-alike or hidden-character cases are not added here. The agent text
+// backstop (agentTextFindings) holds every character outside the site's usual writing instead.
 export function readLoose(text: string, own: OwnLetters = {}): string {
   const keep = ownScript(own.scripts);
   let out = "";
@@ -617,7 +683,7 @@ export function readLoose(text: string, own: OwnLetters = {}): string {
         continue;
       }
       const latin = FOLD.get(ch);
-      dotted = ch === "i" || ch === "j";
+      dotted = ch === "i" || ch === "j" || ch === "I" || ch === "J";
       latinBase = latin === undefined && /\p{Script=Latin}/u.test(ch);
       dropMarks = latin !== undefined || latinBase;
       out += latin ?? ch;
@@ -697,7 +763,7 @@ const scriptOf = (ch: string): string | undefined => {
   if (scriptCache.size < 10_000) scriptCache.set(ch, out);
   return out;
 };
-/** Whether a word's letters are in more than one script, Latin with CJK aside. */
+/** Whether a word's letters are in more than one script; one script beside CJK ("iPhoneの", "β版") is one way of writing. */
 const mixedScripts = (word: string) => {
   if (/^[\p{Script=Latin}\p{M}]+$/u.test(word)) return false;
   const seen = new Set<string>();
@@ -705,7 +771,7 @@ const mixedScripts = (word: string) => {
     const sc = /\p{L}/u.test(ch) ? scriptOf(ch) : undefined;
     if (sc) seen.add(sc);
   }
-  return seen.size > 1 && !(seen.size === 2 && seen.has("Latin") && seen.has("CJK"));
+  return seen.size > 1 && !(seen.size === 2 && seen.has("CJK"));
 };
 
 /**
@@ -727,7 +793,8 @@ export function unclearReasons(text: string): string[] {
 }
 
 /** Scripts written without spaces between words: a term in them needs no word boundary. */
-const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const NO_SPACES =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\u30FC\uFF70]/u;
 const charBefore = (s: string, at: number): string | undefined => {
   if (at <= 0) return undefined;
   const c = s.charCodeAt(at - 1);
@@ -879,7 +946,7 @@ const childAt = (id: string | undefined, at: string, k: string) =>
   id !== undefined ? (k === "props" ? `${id}.` : id) : at === "" || at.endsWith(".") ? at + k : `${at}.${k}`;
 const instanceId = (o: Record<string, unknown>) => (typeof o.id === "string" && typeof o.component === "string" ? o.id : undefined);
 
-export function visibleText(data: unknown): { texts: string[]; where: string[]; tooLarge: boolean } {
+export function visibleText(data: unknown, opts: { everyString?: boolean } = {}): { texts: string[]; where: string[]; tooLarge: boolean } {
   const texts: string[] = [];
   const where: string[] = [];
   // Each value with where its words are: a page field ("title", "seo"), or "<instance id>.<prop>".
@@ -911,8 +978,14 @@ export function visibleText(data: unknown): { texts: string[]; where: string[]; 
       // "$" keys are bindings and the checks' own marks; a composite's expanded tree is read.
       if (k.startsWith("$") && k !== EXPANDED_SLOT) continue;
       // A key that names an address, id, or option is skipped only for a value shaped like one (no
-      // spaces): words under such a name ("type": "The cheapest, guaranteed") are still read.
-      if (NON_TEXT_KEYS.has(k) && typeof x === "string" && !/\s/.test(x)) continue;
+      // spaces): words under such a name ("type": "The cheapest, guaranteed") are still read. With
+      // everyString (the backstop), only an instance's own id and component are left out.
+      if (
+        opts.everyString
+          ? (k === "id" || k === "component") && id !== undefined
+          : NON_TEXT_KEYS.has(k) && typeof x === "string" && !/\s/.test(x)
+      )
+        continue;
       const here = childAt(id, at, k);
       if (typeof x === "string") {
         texts.push(x);
@@ -1209,6 +1282,133 @@ export function unclearPolicyFindings(nodeId: Id, before: PolicyCounts | undefin
   return addedUses(before, after)
     .filter((u) => u.how !== "plain")
     .map((u) => ({ ...finding(nodeId, "policy.unclear", `${prefix}${describeUse(nodeId, u)}`), level: "warning" as const }));
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The agent text backstop                                                                    */
+/* ------------------------------------------------------------------------------------------ */
+
+/** Plain text in any script: ASCII, a line break or tab, the no-break space, and a short typographic list. */
+const PLAIN_CHAR = /^[\x20-\x7E\n\r\t\u00A0\u2018\u2019\u201C\u201D\u2013\u2014\u2026\u2022\u00B7\u20AC\u00A3\u00A5\u00A9\u00AE\u00B0\u00D7]$/u;
+/**
+ * Latin letters as most languages write them: A–Z, Latin-1, Extended-A, and from Extended-B the
+ * Romanian comma letters (ș ț) and the pinyin tones (ǎ ǐ ǒ ǔ ǖ). "Latin_Extended" adds the rest of
+ * Extended-B and Extended Additional, for Vietnamese, Yoruba, and transliteration (ạ ẹ ọ ơ ư ḍ ṭ),
+ * but never the click letters (ǀ ǁ ǂ ǃ) or the glottal stop (ɂ).
+ */
+const LATIN_LETTER = /^[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u017F\u01CD-\u01DC\u0218-\u021B]$/u;
+const LATIN_EXTENDED = /^[\u0180-\u01BF\u01C4-\u0241\u0243-\u024F\u1E00-\u1EFF]$/u;
+/** The scripts of Chinese, Japanese, and Korean, and the full-width forms and ideographic space they use. */
+const CJK_SCRIPTS: ReadonlySet<string> = new Set(["Han", "Hiragana", "Katakana", "Hangul", "Bopomofo"]);
+const CJK_EXTRA = /^[\u3000\uFF01-\uFF5E\uFF61-\uFF65]$/u;
+/** Alphabets with look-alike letters: no combining mark is allowed on them after NFC. */
+const NO_MARKS: ReadonlySet<string> = new Set(["Latin", "Greek", "Cyrillic", "Armenian", "Cherokee"]);
+const scriptRes = new Map<string, { own: RegExp; ext: RegExp }>();
+const scriptRe = (x: string) => {
+  let r = scriptRes.get(x);
+  if (!r) scriptRes.set(x, (r = { own: new RegExp(`^\\p{Script=${x}}$`, "u"), ext: new RegExp(`^\\p{Script_Extensions=${x}}$`, "u") }));
+  return r;
+};
+
+/** Whether one character (after NFC) is plainly the site's own writing. */
+function plainChar(ch: string, scripts: readonly string[]): boolean {
+  if (PLAIN_CHAR.test(ch)) return true;
+  for (const x of scripts) {
+    if (x === "Latin" || x === "Latin_Extended") {
+      if (LATIN_LETTER.test(ch) || (x === "Latin_Extended" && LATIN_EXTENDED.test(ch))) return true;
+      continue;
+    }
+    if (CJK_SCRIPTS.has(x) && CJK_EXTRA.test(ch)) return true;
+    const { own, ext } = scriptRe(x);
+    if (own.test(ch)) {
+      if (CJK_SCRIPTS.has(x)) return true;
+      if (/\p{M}/u.test(ch)) {
+        if (!NO_MARKS.has(x)) return true;
+        continue;
+      }
+      if (ch.normalize("NFKC") === ch) return true;
+      continue;
+    }
+    // A mark of punctuation or a sign the script's writing uses (the danda, the Arabic comma, ー).
+    if (
+      ext.test(ch) &&
+      /[\p{P}\p{S}\p{Lm}\p{Zs}\p{Nd}\p{Mn}]/u.test(ch) &&
+      ch.normalize("NFKC") === ch &&
+      !/\p{Script=Inherited}/u.test(ch)
+    )
+      return true;
+  }
+  return false;
+}
+
+/**
+ * The characters of a text that are not plainly the site's own writing (M4-4), each once, in order:
+ * anything but letters of its scripts (precomposed: no mark left after NFC on an alphabet with
+ * look-alikes), ASCII, a line break, the no-break space, and ’ ‘ “ ” – — … • · € £ ¥ © ® ° ×. An
+ * allowlist, so a character nobody has thought of is outside it.
+ */
+export function agentTextCharacters(text: string, scripts: readonly string[] = ["Latin"]): string[] {
+  const out = new Set<string>();
+  for (const ch of text.normalize("NFC")) if (!plainChar(ch, scripts)) out.add(ch);
+  return [...out];
+}
+
+const codePoint = (ch: string) => {
+  const hex = `U+${(ch.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, "0")}`;
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(ch) ? `${hex} "${ch}"` : hex;
+};
+const namesTerm = (policy: ContentPolicy) => !!(policy.regulatedTerms?.length || policy.forbiddenTerms?.length || policy.claims?.length);
+
+/**
+ * The agent text backstop (M4-4): while the content policy names a term, a page or composite that a
+ * change gives new text outside the site's usual writing (or, with review "always", any new visible
+ * text) gets a warning, policy.review, so an agent's change waits for a person. Text is new when a
+ * (place, text) pair is there more times after than before: text a change leaves alone never holds.
+ * `before` is the node as it was (undefined when new), both expanded as they render.
+ */
+export function agentTextFindings(nodeId: Id, before: unknown, after: unknown, policy: ContentPolicy, prefix = ""): Finding[] {
+  if (!namesTerm(policy)) return [];
+  const review = policy.agentText?.review ?? "unusual";
+  if (review === "off") return [];
+  const scripts = policy.agentText?.scripts ?? ["Latin"];
+  const everyString = review === "unusual";
+  const added = (): { where: string; text: string }[] => {
+    const had = new Map<string, number>();
+    if (before !== undefined) {
+      const b = visibleText(before, { everyString });
+      b.texts.forEach((t, i) => had.set(`${b.where[i]}\u0000${t}`, (had.get(`${b.where[i]}\u0000${t}`) ?? 0) + 1));
+    }
+    const a = visibleText(after, { everyString });
+    const out: { where: string; text: string }[] = [];
+    a.texts.forEach((text, i) => {
+      const key = `${a.where[i]}\u0000${text}`;
+      const n = had.get(key) ?? 0;
+      if (n > 0) had.set(key, n - 1);
+      else if (text.trim()) out.push({ where: a.where[i] as string, text });
+    });
+    return out;
+  };
+  const warning = (message: string): Finding => ({ ...finding(nodeId, "policy.review", `${prefix}${message}`), level: "warning" });
+  const places = (list: readonly { where: string }[]) => {
+    const names = [...new Set(list.map((x) => x.where || "the page"))];
+    return names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
+  };
+  const fresh = added();
+  if (!fresh.length) return [];
+  if (review === "always")
+    return [
+      warning(
+        `"${nodeId}" gets new text (${places(fresh)}), and the content policy has a person read an agent's new text before it is published.`,
+      ),
+    ];
+  const odd = fresh.map((t) => ({ where: t.where, chars: agentTextCharacters(t.text, scripts) })).filter((t) => t.chars.length);
+  if (!odd.length) return [];
+  const chars = [...new Set(odd.flatMap((t) => t.chars))];
+  return [
+    warning(
+      `"${nodeId}" gets text with characters outside the site's usual writing: ${chars.slice(0, 8).map(codePoint).join(", ")}${chars.length > 8 ? `, and ${chars.length - 8} more` : ""} (in ${places(odd)}). A person reads it before it is published. Write it in the site's own letters, or list the site's scripts in the content policy's agentText.`,
+    ),
+  ];
 }
 
 /* ------------------------------------------------------------------------------------------ */
