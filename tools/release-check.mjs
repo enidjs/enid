@@ -135,8 +135,13 @@ if (publish) {
   const security = read("SECURITY.md");
   assert.doesNotMatch(security, /\*\*Stub\.\*\*|<disclosure address>/, "SECURITY.md is still a stub. Fill in the disclosure address.");
   assert.match(security, /mailto:[^\s)]+@[^\s)]+/, "SECURITY.md: give a disclosure address as a mailto: link.");
+  assert.doesNotMatch(
+    read("CODE_OF_CONDUCT.md"),
+    /<conduct address>/,
+    "CODE_OF_CONDUCT.md: replace <conduct address> with the address that receives conduct reports (a mailto: link).",
+  );
   const line = `${major}.${minor}.x`;
   assert.ok(security.includes(line), `SECURITY.md: list ${line} under supported versions.`);
-  ok(`ready to publish ${version}: O1 closed, tag, repository, access, and SECURITY.md all agree`);
+  ok(`ready to publish ${version}: O1 closed, tag, repository, access, and SECURITY.md all agree, and CODE_OF_CONDUCT.md has its address`);
 }
 console.log(`\n${passed} checks passed${publish ? " (publish)" : ""}`);

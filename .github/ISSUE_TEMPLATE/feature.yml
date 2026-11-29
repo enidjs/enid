@@ -1,0 +1,46 @@
+name: Feature request
+description: Propose something Enid should do that it does not do yet.
+title: "feature: "
+labels: ["enhancement", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Enid is built milestone by milestone ([BUILD_PLAN.md](https://github.com/enidjs/enid/blob/main/BUILD_PLAN.md)), and nothing is built that the current milestone does not need. A request may be accepted and still wait for its milestone.
+
+        A feature must keep every rule in [AGENTS.md](https://github.com/enidjs/enid/blob/main/AGENTS.md): every write is a change set, authorization goes through `decide()`, deny by default, untrusted content is data, secrets are references.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: How it would work for the person or agent using it. An example of the CLI command, API call, or graph change helps.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and permissions
+      description: Who may use it (which role or capability), what it writes, and whether it reads untrusted content (lead text, imported pages, other agents' messages, model output). New actions are private and new capabilities are granted to nothing by default.
+    validations:
+      required: true
+  - type: dropdown
+    id: contribute
+    attributes:
+      label: Would you build it?
+      options:
+        - Yes, with some guidance
+        - Maybe
+        - "No"
+    validations:
+      required: true

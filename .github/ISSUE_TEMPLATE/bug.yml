@@ -1,0 +1,79 @@
+name: Bug report
+description: Something in Enid does not work as the docs or SPEC.md say it should.
+title: "bug: "
+labels: ["bug", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **If this is a security problem, stop here** and follow [SECURITY.md](https://github.com/enidjs/enid/blob/main/SECURITY.md) instead: one tenant reaching another's data, a write that is not a change set, an authorization decision made outside `decide()`, untrusted content reaching an instruction position, a secret reaching a log or a model, or graph data rendering as HTML or script.
+
+        Do not paste secrets, tokens, `.env` files, or personal data from your site into this issue.
+  - type: checkboxes
+    id: not-security
+    attributes:
+      label: Not a security report
+      options:
+        - label: This is not a security vulnerability (those go to SECURITY.md, privately).
+          required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      description: Where you saw the problem. Pick "not sure" if you do not know.
+      options:
+        - "@enidjs/core"
+        - "@enidjs/react"
+        - "@enidjs/server"
+        - "@enidjs/postgres"
+        - "@enidjs/next"
+        - "@enidjs/cli"
+        - "@enidjs/agents"
+        - "@enidjs/hosting"
+        - "@enidjs/testing"
+        - create-enid-app
+        - the marketing starter
+        - the docs site (apps/docs)
+        - not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: "`npm ls @enidjs/next`, or the commit SHA if you built from source."
+      placeholder: "0.1.0, or 9b92b1b"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of steps, from a fresh `npx create-enid-app` if you can.
+      placeholder: |
+        1. npx create-enid-app my-site
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Include the full error message. Enid's errors say what was expected and what to change; paste all of it.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Node.js version, package manager, operating system, PostgreSQL version (if any), and the Next.js version.
+      placeholder: "Node 24.3, pnpm 11.1, macOS 16, PostgreSQL 17, Next.js 16.4"
+    validations:
+      required: true

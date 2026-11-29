@@ -1,0 +1,98 @@
+# The repository's labels (launch automation §3). Not applied yet: the owner creates them when the
+# repository goes public (AU2), for example with a label-sync tool reading this file. Every label an
+# issue form, the pull-request template, or renovate.json uses is listed here
+# (tools/repo-files.test.mjs checks this).
+
+# Kind
+- name: bug
+  color: d73a4a
+  description: Something does not work as the docs or SPEC.md say
+- name: enhancement
+  color: a2eeef
+  description: A new feature or a change in behavior
+- name: documentation
+  color: 0075ca
+  description: The docs, READMEs, or code comments
+- name: question
+  color: d876e3
+  description: Asking how something works
+
+# Triage
+- name: needs triage
+  color: ededed
+  description: Not yet read by a maintainer
+- name: good first issue
+  color: 7057ff
+  description: Well scoped, no security-critical code, a good first contribution
+- name: help wanted
+  color: "008672"
+  description: Maintainers would welcome a contribution
+- name: blocked
+  color: b60205
+  description: Waits on a decision, a milestone, or another change
+- name: duplicate
+  color: cfd3d7
+  description: Already reported
+- name: wontfix
+  color: ffffff
+  description: Will not be worked on, with the reason in a comment
+
+# Risk
+- name: security-critical
+  color: b60205
+  description: Touches a path listed under "Security-critical" in AGENTS.md; needs tests and the owner's review
+- name: security
+  color: ee0701
+  description: A security hardening or a fixed advisory (vulnerabilities are reported privately, per SECURITY.md)
+
+# Automation
+- name: dependencies
+  color: "0366d6"
+  description: A dependency update (Renovate)
+- name: major
+  color: fbca04
+  description: A major version update, reviewed on its own
+- name: ci
+  color: "000000"
+  description: GitHub Actions workflows and CI
+
+# Package (one per workspace package; tools/repo-files.test.mjs checks they match packages/ and apps/)
+- name: "pkg: core"
+  color: c5def5
+  description: "@enidjs/core"
+- name: "pkg: react"
+  color: c5def5
+  description: "@enidjs/react"
+- name: "pkg: server"
+  color: c5def5
+  description: "@enidjs/server"
+- name: "pkg: postgres"
+  color: c5def5
+  description: "@enidjs/postgres"
+- name: "pkg: next"
+  color: c5def5
+  description: "@enidjs/next, and the bundled docs"
+- name: "pkg: cli"
+  color: c5def5
+  description: "@enidjs/cli"
+- name: "pkg: agents"
+  color: c5def5
+  description: "@enidjs/agents"
+- name: "pkg: hosting"
+  color: c5def5
+  description: "@enidjs/hosting"
+- name: "pkg: testing"
+  color: c5def5
+  description: "@enidjs/testing: evals and the injection corpus"
+- name: "pkg: create-enid-app"
+  color: c5def5
+  description: create-enid-app
+- name: "pkg: starter-marketing"
+  color: c5def5
+  description: The marketing starter
+- name: "app: docs"
+  color: bfdadc
+  description: The docs site (apps/docs)
+- name: "app: example-marketing"
+  color: bfdadc
+  description: The reference marketing site (apps/example-marketing)

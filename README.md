@@ -35,7 +35,7 @@ Production needs PostgreSQL and your own sign-in.
 The docs ship inside `@enidjs/next`, matched to the installed version, at
 `node_modules/@enidjs/next/docs/` (start with `llms.txt`; `npx enid docs` prints the path). The
 same pages are in [packages/next/docs](packages/next/docs), and `apps/docs` builds them into a
-site.
+site, which will deploy itself to `enidjs.org` from `main` once that domain is set up.
 
 ## Packages
 
@@ -51,9 +51,14 @@ site.
 
 ## Contributing and security
 
-[CONTRIBUTING.md](CONTRIBUTING.md) has the setup and the checks. [SPEC.md](SPEC.md) describes
-the framework, [SECURITY-MODEL.md](SECURITY-MODEL.md) the threats and the rules that answer
-them, and [SECURITY.md](SECURITY.md) how to report a vulnerability.
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the checks, how
+pull requests are tested, and where to find a first issue; [AGENTS.md](AGENTS.md) has the rules
+every change keeps, for people and coding agents alike. Everyone taking part follows the
+[Code of Conduct](CODE_OF_CONDUCT.md).
+
+[SPEC.md](SPEC.md) describes the framework, [SECURITY-MODEL.md](SECURITY-MODEL.md) the threats
+and the rules that answer them, and [SECURITY.md](SECURITY.md) how to report a vulnerability
+privately. Do not open a public issue for one.
 
 ## License
 

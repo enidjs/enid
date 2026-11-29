@@ -10,6 +10,21 @@ Enid is pre-release. Read these before changing anything:
 
 Report security problems privately, as [`SECURITY.md`](SECURITY.md) describes, not in an issue.
 
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Finding something to work on
+
+- Issues labelled `good first issue` are well scoped and touch no security-critical code;
+  `help wanted` ones are larger. The first batch is drafted in
+  [`docs/contributing/starter-issues.md`](docs/contributing/starter-issues.md), each with its
+  files and its acceptance test.
+- Open an issue with one of the forms (bug, feature, documentation) before a large change, so
+  it can be agreed first. Work that belongs to a later milestone in `BUILD_PLAN.md` may be
+  accepted and still wait.
+- Labels are defined in [`.github/labels.yml`](.github/labels.yml): a kind (`bug`,
+  `enhancement`, `documentation`), a package (`pkg: core`, `app: docs`, ...), and
+  `security-critical` for anything on the list in `AGENTS.md`.
+
 ## Setup
 
 You need Node.js 24 and pnpm 11 (`corepack enable` installs the version in `package.json`).
@@ -36,14 +51,37 @@ pnpm test        # unit tests, schema invariants on embedded PostgreSQL, lint-ru
 ```
 
 ```bash
+pnpm format:check   # Prettier; pnpm format fixes it
+```
+
+```bash
 pnpm test:pg     # the database tests on real PostgreSQL 14+
+```
+
+```bash
+pnpm test:security   # authorization matrix, cross-tenant, XSS, SSRF, injection corpora
 ```
 
 `pnpm test:pg` starts a private PostgreSQL server in a temp folder (no TCP port) and deletes it
 afterwards. Set `DATABASE_URL` to use an existing server instead, or `PG_BIN` if `initdb` is not
 on your `PATH`. CI runs it against PostgreSQL 14 and 17.
 
+Run `pnpm typecheck`, `pnpm lint`, `pnpm test`, and `pnpm format:check` before you open a pull
+request; CI runs the same and more.
+
 ## Pull requests
+
+Fork the repository, push a branch to your fork, and open a pull request against `main`. The
+pull-request template asks for the checks below.
+
+**What CI does with your pull request.** Pull requests run every test in `ci.yml` on the
+`pull_request` event: with no secrets and a read-only token, whether the branch is in a fork or
+not. Nothing that calls a paid API, deploys, or publishes runs on a pull request: the agents
+smoke test, the docs eval, the docs deploy, and the release run only on `main`, on a schedule,
+or by a maintainer. `tools/workflows.test.mjs` (part of `pnpm test`) fails if a workflow breaks
+these rules, so a change to `.github/workflows/` that would expose a secret to a pull request
+cannot pass. A maintainer may need to approve the first CI run of a new contributor. Nothing is
+merged automatically: every pull request gets a maintainer's review.
 
 A change is done when it meets the definition of done in `BUILD_PLAN.md` §1:
 
@@ -66,6 +104,36 @@ checksum changed.
 
 **Dependencies.** Do not add one to `core`. Elsewhere, prefer the standard library, and explain
 any new dependency in the pull request.
+
+**Dependency updates** come from [Renovate](https://docs.renovatebot.com), configured in
+[`renovate.json`](renovate.json):
+
+- Once a week (Monday, before 06:00 UTC), in grouped pull requests: one for every npm minor and
+  patch update, one for the GitHub Actions, one for the container images, and one per major
+  npm update, so each breaking change is reviewed on its own. Lock-file maintenance runs on the
+  same schedule; a security advisory's fix comes at once.
+- A release must be 14 days old first, the same rule as for pinning an action by hand.
+- GitHub Actions stay pinned to a full commit SHA with the release tag in a comment, and
+  container images stay pinned by digest (threat T-26).
+- `packages/core` gets no updates: it must not gain dependencies (`AGENTS.md`), and its one
+  dependency is updated by hand, with the owner's review.
+- PostgreSQL and Node.js majors are never proposed: they are chosen, not updated.
+- Every update goes through CI and a maintainer's review. None is merged automatically.
+
+## Secret scanning
+
+CI scans every commit for secrets with gitleaks (`.github/workflows/ci.yml`, job `secret scan`).
+Before the repository is published, and whenever in doubt, a maintainer scans the whole
+history, every commit on every branch and tag:
+
+```bash
+pnpm scan:history
+```
+
+It also fails if a file in [`tools/never-publish.txt`](tools/never-publish.txt) was ever
+committed or is staged, or if any commit added a `.env` file. `pnpm test:secrets` proves the
+scanners catch each of these in throwaway repositories. Reviewed false positives go in
+`.gitleaksignore`, one exact finding per line, with the reason.
 
 ## Releases
 

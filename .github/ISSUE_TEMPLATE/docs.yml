@@ -1,0 +1,42 @@
+name: Documentation
+description: Something in the docs is wrong, missing, or hard to follow.
+title: "docs: "
+labels: ["documentation", "needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The docs live in [`packages/next/docs`](https://github.com/enidjs/enid/tree/main/packages/next/docs) and ship inside `@enidjs/next`, matched to each release. Coding agents read the same pages, so a wrong sentence misleads them too.
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      description: The file or the URL of the page.
+      placeholder: packages/next/docs/quickstart.md
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong
+      options:
+        - It is incorrect (the code does something else)
+        - Something is missing
+        - It is unclear or hard to follow
+        - A command or example does not work
+        - A broken link
+    validations:
+      required: true
+  - type: textarea
+    id: detail
+    attributes:
+      label: Details
+      description: Quote the sentence or example, and say what it should say instead if you know.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The `@enidjs/next` version whose bundled docs you read, or "main".
+      placeholder: "0.1.0"

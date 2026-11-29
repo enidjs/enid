@@ -1,0 +1,9 @@
+# Issue forms (launch automation §3). Blank issues are off so every report lands in a form.
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability (privately)
+    url: https://github.com/enidjs/enid/blob/main/SECURITY.md
+    about: Do not open a public issue for a security problem. SECURITY.md says how to report it privately.
+  - name: Read the docs
+    url: https://github.com/enidjs/enid/tree/main/packages/next/docs
+    about: The documentation that ships with @enidjs/next, matched to each release.

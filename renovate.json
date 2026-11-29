@@ -1,0 +1,68 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Dependency updates, weekly and grouped, gated by CI, never merged automatically. packages/core gets none (AGENTS.md: core gains no dependency). CONTRIBUTING.md explains each rule.",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", ":disableDependencyDashboard"],
+  "timezone": "Etc/UTC",
+  "schedule": ["before 6am on monday"],
+  "minimumReleaseAge": "14 days",
+  "internalChecksFilter": "strict",
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 0,
+  "labels": ["dependencies"],
+  "automerge": false,
+  "platformAutomerge": false,
+  "rangeStrategy": "bump",
+  "ignorePaths": ["**/node_modules/**", "packages/core/**"],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on monday"]
+  },
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": ["dependencies", "security"],
+    "minimumReleaseAge": null,
+    "schedule": ["at any time"]
+  },
+  "packageRules": [
+    {
+      "description": "One pull request a week for every minor and patch update of the npm packages.",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "npm minor and patch",
+      "groupSlug": "npm-minor-patch"
+    },
+    {
+      "description": "Major npm updates: one pull request per package, so each breaking change is reviewed on its own.",
+      "matchManagers": ["npm"],
+      "matchUpdateTypes": ["major"],
+      "addLabels": ["major"]
+    },
+    {
+      "description": "GitHub Actions stay pinned to a full commit SHA with the release tag in a comment (T-26, tools/supply-chain.test.mjs), in one weekly pull request.",
+      "matchManagers": ["github-actions"],
+      "pinDigests": true,
+      "groupName": "GitHub Actions",
+      "groupSlug": "github-actions",
+      "addLabels": ["ci"]
+    },
+    {
+      "description": "Container images stay pinned by digest (the hosting drivers refuse an unpinned image), in one weekly pull request.",
+      "matchManagers": ["dockerfile", "docker-compose"],
+      "pinDigests": true,
+      "groupName": "container images",
+      "groupSlug": "container-images"
+    },
+    {
+      "description": "PostgreSQL majors are chosen, not updated: CI tests the oldest and newest supported (SPEC §14), and the backup image must match the site databases.",
+      "matchDepNames": ["postgres"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "description": "The Node.js major is pinned on purpose (engines, setup-node, @types/node); move it by hand, in one change.",
+      "matchDepNames": ["node", "@types/node"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    }
+  ]
+}
