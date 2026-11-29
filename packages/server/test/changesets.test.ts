@@ -1749,4 +1749,14 @@ await test("the backstop through a composite: new odd text it puts on a page nob
   );
 });
 
+await test("the backstop's skeleton: allowed letters and signs that spell a term hold an agent, end to end", async () => {
+  const w = await world();
+  await publishAll(w, [forbid("cheapest", "exclusive")]);
+  for (const t of ["The cħeapest plumber", "The chea·pest plumber", "An e×clusive deal"]) {
+    const r = await propose(w, w.agentL3, [setProp("cta", "label", t)]);
+    assert.deepEqual([r.status, r.findings.map((f) => f.code)], ["awaiting_approval", ["policy.review"]], t);
+  }
+  assert.equal((await propose(w, w.owner, [setProp("cta", "label", "The cħeapest plumber")])).status, "approved", "a person is not held");
+});
+
 console.log(`\n${passed} tests passed`);

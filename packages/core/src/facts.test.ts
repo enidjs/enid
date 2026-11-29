@@ -818,7 +818,6 @@ test("the backstop's allowlist: a site's own writing is plain, anything else is 
     ["che\u0323apest", "\u1EB9"], // composed by NFC; outside Latin without Latin_Extended
     ["fi̇nancing", "̇"],
     ["ＣHEAP", "Ｃ"],
-    ["cheapest™", "™"],
     ["Cheapestǃ", "ǃ"],
     ["cㅇst", "ㅇ"],
     ["trμst", "μ"],
@@ -826,7 +825,7 @@ test("the backstop's allowlist: a site's own writing is plain, anything else is 
     ["ⲟheap", "ⲟ"],
     ["cheapestー", "ー"],
     ["رخيـص", "ر"],
-    ["→ ★", "→"],
+    ["→ ★", "★"],
   ] as const)
     assert.ok(agentTextCharacters(t, latin).includes(ch), `${JSON.stringify(t)}: ${JSON.stringify(agentTextCharacters(t, latin))}`);
   // Other sites list their scripts: Vietnamese and Yoruba write Latin_Extended.
@@ -883,6 +882,74 @@ test("a seam moved to new instances is a new use; a dash-like mark ends a word; 
       JSON.stringify(t),
     );
   for (const t of ["β版リリース", "α波", "γ線"]) assert.deepEqual(unclearReasons(t), [], t);
+});
+
+test("the backstop holds what the allowlist lets in but a skeleton reads as a term", () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest", "exclusive", "loan"] });
+  const page = (t: string) => ({ title: "Roofs", slots: { main: [span("a", t)] } });
+  for (const t of [
+    "The cħeapest plumber",
+    "The chea·pest plumber",
+    "An e×clusive deal",
+    "cheapeŧt",
+    "łoan",
+    "ŀoan",
+    "©heapest",
+    "€xclusive",
+    "chea’pest",
+    "chea–pest",
+    "che@pest",
+    "c.h.e.a.p.e.s.t",
+    "c h e a p e s t",
+    "cheaʼpest",
+    "chea‌pest",
+  ])
+    assert.deepEqual(
+      agentTextFindings("home", page("Old"), page(t), policy).map((f) => f.code),
+      ["policy.review"],
+      JSON.stringify(t),
+    );
+  // Ordinary words with the same letters are not held: "best, in town", a loan officer's ł in Łódź.
+  for (const t of ["The cheap estate", "Exclusively ours", "Loans from Łódź", "Call: 0113 496 0000"])
+    assert.deepEqual(agentTextFindings("home", page("Old"), page(t), policy), [], t);
+});
+
+test("the backstop's allowlist across scripts: invisible fillers, radicals, and the tatweel hold; marks and joiners a script writes do not", () => {
+  const korean = ["Hangul"];
+  assert.deepEqual(agentTextCharacters("최저ᅟ가 보장", korean), ["ᅟ"]);
+  assert.deepEqual(agentTextCharacters("低い⾦利です", ["Han", "Hiragana"]), ["⾦"], "a Kangxi radical");
+  assert.deepEqual(agentTextCharacters("رخيـص", ["Arabic"]), ["ـ"], "the tatweel");
+  assert.deepEqual(agentTextCharacters("مُحَمَّد «نعم»", ["Arabic"]), [], "harakat and guillemets");
+  assert.deepEqual(agentTextCharacters("می‌خواهم", ["Arabic"]), [], "a Persian non-joiner between letters");
+  assert.deepEqual(agentTextCharacters("ශ්‍රී ලංකා", ["Sinhala"]), [], "a Sinhala joiner");
+  assert.deepEqual(agentTextCharacters("‌م", ["Arabic"]), ["‌"], "a joiner not between two letters");
+  assert.deepEqual(agentTextCharacters("￥1,000 ※ 〒100-0001 ♪ ① 【新】", ["Han", "Hiragana", "Katakana"]), []);
+  assert.deepEqual(agentTextCharacters("₩10,000 ※", korean), []);
+});
+
+test("the backstop's allowlist: ordinary punctuation and signs are plain", () => {
+  for (const t of [
+    "¡Hola! ¿Qué tal? «Bonjour !» „Hallo“ ‚ja‘",
+    "1º and 2ª — Brand™ § 4 ½ price ± 5 → Book now ✓",
+    "₺100, ₹500, ₽900, № 5, Hawaiʻi, bizaadʼ",
+  ])
+    assert.deepEqual(agentTextCharacters(t, ["Latin"]), [], t);
+  assert.deepEqual(agentTextCharacters("«Да» № 5", ["Cyrillic"]), []);
+  assert.deepEqual(agentTextCharacters("«Ναι»", ["Greek"]), []);
+});
+
+test('the backstop holds a node too large to read whole, and "always" reads every string', () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
+  const links = {
+    title: "x",
+    slots: {
+      main: Array.from({ length: MAX_TEXT_PIECES + 10 }, (_, i) => ({ id: `l${i}`, component: "link@1", props: { href: `/p${i}` } })),
+    },
+  };
+  assert.match(agentTextFindings("home", undefined, links, policy)[0]?.message ?? "", /more text than the backstop reads whole/);
+  const always = ContentPolicy.parse({ forbiddenTerms: ["cheapest"], agentText: { review: "always" } });
+  const box = (tone: string) => ({ title: "x", slots: { main: [{ id: "b", component: "core.box@1", props: { tone } }] } });
+  assert.equal(agentTextFindings("home", box("warm"), box("Cħeapest"), always).length, 1);
 });
 
 console.log(`\n${passed} tests passed`);
