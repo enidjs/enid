@@ -1,0 +1,5 @@
+# Files that must never be committed, pushed, or published (launch automation §3).
+# One path per line, relative to the repository root. tools/history-scan.mjs fails if any commit
+# on any branch or tag contains one, or if one is staged. Keep them untracked; never `git add` them.
+docs/proposals/2026-11-25-machine-readable-site.md
+docs/proposals/2026-11-26-openui.md

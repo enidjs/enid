@@ -228,3 +228,7 @@ jobs:
       # Proves the scanner catches a planted secret before trusting it on this repository.
       - run: node tools/secret-scan.test.mjs
       - run: gitleaks git --redact --no-banner --exit-code 1 .
+      # Every commit on every branch and tag, the never-publish files (tools/never-publish.txt), and
+      # committed .env files; the test first proves it finds each in a throwaway repository.
+      - run: node tools/history-scan.test.mjs
+      - run: node tools/history-scan.mjs

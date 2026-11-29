@@ -1,0 +1,68 @@
+name: docs-deploy
+
+# Deploys the docs site (apps/docs, built from the docs bundled in @enidjs/next) to GitHub Pages on
+# every push to main, at enidjs.org (launch automation §3).
+#
+# DISABLED until a target exists: enidjs.org is not bought yet, and GitHub Pages is not turned on
+# (a private repository on the free plan cannot use it). Until then every run skips the deploy job.
+# To turn it on, the owner:
+#   1. buys enidjs.org and points it at GitHub Pages (A records, or an ALIAS, for the apex),
+#   2. once the repository is public, sets Settings > Pages > Source to "GitHub Actions" and the
+#      custom domain to enidjs.org, with "Enforce HTTPS",
+#   3. limits the github-pages environment to the main branch, and
+#   4. adds the repository variable ENID_DOCS_DEPLOY with the value "enabled".
+#
+# Maintainer-only: pull requests never start it (tools/workflows.test.mjs checks this). It uses no
+# secrets; GitHub Pages authenticates the deploy with a short-lived OIDC token.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-deploy
+  cancel-in-progress: false
+
+# T-26: every action is pinned to a commit SHA, as in ci.yml (tools/supply-chain.test.mjs checks this).
+
+jobs:
+  build:
+    name: build the docs site
+    if: vars.ENID_DOCS_DEPLOY == 'enabled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter docs-site test
+      - run: pnpm --filter docs-site build
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: apps/docs/dist
+
+  deploy:
+    name: deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Limit this environment to the main branch in the repository settings.
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write # publish the Pages site
+      id-token: write # the OIDC token GitHub Pages checks
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
