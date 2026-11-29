@@ -5,8 +5,9 @@
  *   2. a warm-up Lighthouse run lists every same-site request each page makes; each response
  *      (the HTML with its nonce, and the headers, CSP included) is saved;
  *   3. a static server replays the saved responses, gzipped as next start sends them;
- *   4. Lighthouse (mobile, simulated throttling) runs three times per page on each server,
- *      alternating, and the medians are compared:
+ *   4. Lighthouse (mobile, simulated throttling) runs five times per page on each server,
+ *      alternating, and the medians are compared (with three, one fast outlier on either side
+ *      moved a median by hundreds of milliseconds on unchanged code):
  *      live LCP <= static LCP x 1.1 + 100 ms, live TBT <= static TBT x 1.1 + 50 ms, CLS <= 0.1 on both.
  * Needs Chrome (chrome-launcher finds it; CHROME_PATH to choose one) and ENID_TEST_DB=postgres.
  * Run: ENID_TEST_DB=postgres node test/cwv.test.mjs
@@ -21,7 +22,7 @@ import { startProduction } from "./production.mjs";
 
 const { fetch } = globalThis;
 const PAGES = ["/", "/services/water-heaters", "/plumbing/texas"];
-const RUNS = 3;
+const RUNS = 5;
 // Not replayed: they describe the original transfer, not the content.
 const DROP = new Set(["content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive", "date", "set-cookie"]);
 const COMPRESSIBLE = /^(text\/|application\/(javascript|json|xml)|image\/svg)/;
@@ -121,6 +122,8 @@ try {
       const leaked = run.requests.filter((u) => u.startsWith(site.base));
       assert.deepEqual(leaked, [], `${path}: the static copy requested the live server`);
     }
+    const each = (runs) => runs.map((r) => `${r.lcp.toFixed(0)}/${r.tbt.toFixed(0)}`).join(" ");
+    console.log(`${path}: each run, LCP/TBT ms: live ${each(live)}; static ${each(fixed)}`);
     const m = (runs, k) => median(runs.map((r) => r[k]));
     rows.push({
       path,
