@@ -1,0 +1,68 @@
+/**
+ * The driver interfaces (hosting design, "The pieces"). The control plane reaches machines only
+ * through these, so a provider can change without the platform changing. Every implementation
+ * parses its input with the schemas in schemas.ts, is idempotent (a step that failed can be run
+ * again), and throws HostingError with a fix instruction.
+ */
+import type { ConnectionConfig } from "@enidjs/postgres";
+import type {
+  Backup,
+  DomainStatus,
+  LogsOptions,
+  RestoreResult,
+  SiteChange,
+  SiteDatabase,
+  DatabaseSpec,
+  SiteHandle,
+  SiteId,
+  SiteSpec,
+  SiteStatus,
+} from "./schemas";
+
+export interface ComputeDriver {
+  /** The site's machine, its secrets, and its platform hostname. Running it again for the same spec changes nothing. */
+  createSite(site: SiteSpec): Promise<SiteHandle>;
+  /** A new release, or new settings, secrets, or resources. */
+  updateSite(id: SiteId, change: SiteChange): Promise<void>;
+  /** Stops the site; its hostnames answer "paused". Its secrets and data are kept. */
+  suspendSite(id: SiteId): Promise<void>;
+  resumeSite(id: SiteId): Promise<void>;
+  /** Removes its routing, machine, secrets, and user. Deleting a site that is gone does nothing. */
+  deleteSite(id: SiteId): Promise<void>;
+  /** Approves a custom hostname for the site: its certificate is requested on the first visit. */
+  addDomain(id: SiteId, hostname: string): Promise<DomainStatus>;
+  domainStatus(id: SiteId, hostname: string): Promise<DomainStatus>;
+  status(id: SiteId): Promise<SiteStatus>;
+  /** The newest log lines, with every one of the site's secret values replaced by [secret]. */
+  logs(id: SiteId, options?: LogsOptions): Promise<string[]>;
+}
+
+export interface DatabaseDriver {
+  /**
+   * The site's own database and login, then provisionDatabase (migrations, the login, the
+   * organization and project) with an admin connection that exists only while it runs. Running it
+   * again provisions again: a new release's migrations, or a new password for the login.
+   */
+  createDatabase(spec: DatabaseSpec): Promise<SiteDatabase>;
+  /** Removes the database, every copy kept by a restore, the login, and the owner role. */
+  deleteDatabase(id: SiteId): Promise<void>;
+  /** Restores the newest backup at or before `at`, keeping the database it replaces. */
+  restore(id: SiteId, at: Date): Promise<RestoreResult>;
+}
+
+/** Where the database to restore into is: a new, empty database, reached with the platform's admin login. */
+export interface RestoreTarget {
+  database: string;
+  /** The admin connection to that database. Held by the control plane only. */
+  connection: ConnectionConfig;
+  /** The role the restored objects must belong to (SET ROLE, or pg_restore --role). */
+  owner: string;
+}
+
+/** The backups a restore reads (the nightly dumps and the write-ahead log are A5.1's work). */
+export interface BackupSource {
+  /** The newest backup of the site's database taken at or before `at`, if any. */
+  latest(id: SiteId, at: Date): Promise<Backup | undefined>;
+  /** Loads the backup into the target, as the target's owner. */
+  load(backup: Backup, target: RestoreTarget): Promise<void>;
+}

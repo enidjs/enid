@@ -20,7 +20,19 @@ import { fileURLToPath } from "node:url";
 const { fetch, setTimeout } = globalThis;
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const keep = process.argv.includes("--keep");
-const PACKAGES = ["core", "react", "server", "agents", "next", "testing", "cli", "postgres", "starter-marketing", "create-enid-app"];
+const PACKAGES = [
+  "core",
+  "react",
+  "server",
+  "agents",
+  "next",
+  "testing",
+  "cli",
+  "postgres",
+  "hosting",
+  "starter-marketing",
+  "create-enid-app",
+];
 const port = 40000 + Math.floor(Math.random() * 10000);
 const base = `http://127.0.0.1:${port}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

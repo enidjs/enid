@@ -8,7 +8,7 @@
   },
   "scripts": {
     "typecheck": "turbo run typecheck",
-    "test": "turbo run test && pnpm test:lint-rules && pnpm test:repo && pnpm test:supply-chain && pnpm test:release",
+    "test": "turbo run test && pnpm test:lint-rules && pnpm test:repo && pnpm test:supply-chain && pnpm test:release && pnpm test:ops",
     "test:release": "node tools/release-check.mjs",
     "test:pack": "node tools/pack-install.test.mjs",
     "test:security": "turbo run test:security",
@@ -16,10 +16,12 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test:pg": "turbo run test:pg",
+    "test:docker": "pnpm --filter @enidjs/hosting test:docker",
     "test:lint-rules": "node tools/lint-rules.test.mjs",
     "test:repo": "node tools/repo-files.test.mjs",
     "test:supply-chain": "node tools/supply-chain.test.mjs",
-    "test:secrets": "node tools/secret-scan.test.mjs"
+    "test:secrets": "node tools/secret-scan.test.mjs",
+    "test:ops": "node ops/runbooks.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

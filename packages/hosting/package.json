@@ -1,0 +1,35 @@
+{
+  "name": "@enidjs/hosting",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "files": [
+    "src",
+    "!src/**/*.test.*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./fakes": "./src/fakes.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "test": "tsx test/schemas.test.ts && tsx test/env.test.ts && tsx test/caddy.test.ts && tsx test/remote.test.ts && tsx test/server-driver.test.ts && tsx test/fakes.test.ts && tsx test/smoke.test.ts",
+    "test:security": "tsx test/schemas.test.ts && tsx test/env.test.ts && tsx test/caddy.test.ts && tsx test/remote.test.ts && tsx test/server-driver.test.ts",
+    "test:pg": "tsx test/postgres.pg.test.ts",
+    "test:docker": "tsx test/docker.test.ts",
+    "test:smoke": "tsx test/smoke.test.ts"
+  },
+  "dependencies": {
+    "@enidjs/core": "workspace:*",
+    "@enidjs/postgres": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "pg": "8.23.1",
+    "@types/pg": "8.23.1"
+  }
+}

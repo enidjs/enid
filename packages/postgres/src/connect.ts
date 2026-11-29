@@ -227,6 +227,28 @@ export async function withAdmin<T>(config: ConnectionConfig, fn: (tx: AdminTx) =
   }
 }
 
+/**
+ * Runs fn on one admin session outside a transaction, for statements that cannot run in one
+ * (CREATE DATABASE, DROP DATABASE): the hosting database driver's cluster administration. Each
+ * statement commits on its own. Never the app's connection.
+ */
+export async function withAdminSession<T>(config: ConnectionConfig, fn: (session: AdminTx) => Promise<T>): Promise<T> {
+  const client = new pg.Client(poolConfig(config));
+  await client.connect();
+  try {
+    return await fn({
+      query: async <R extends Row = Row>(sql: string, params?: readonly unknown[]) => {
+        const r = await client.query<R>(sql, params ? [...params] : undefined);
+        return { rows: r.rows, rowCount: r.rowCount ?? 0 };
+      },
+      identifier: (name) => client.escapeIdentifier(name),
+      literal: (value) => client.escapeLiteral(value),
+    });
+  } finally {
+    await client.end();
+  }
+}
+
 /** Applies pending migrations. Connect as the migration role (the schema owner), never as enid_app. */
 export async function migrateDatabase(
   config: ConnectionConfig,

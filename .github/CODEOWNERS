@@ -18,6 +18,10 @@
 /packages/postgres/src/audit.ts      @AntonioKOD
 /packages/postgres/src/adapter.ts    @AntonioKOD
 
+# Hosting: provisioning, secrets, the Caddy ask endpoint, and the database grants
+/packages/hosting/src/               @AntonioKOD
+/packages/hosting/test/docker/       @AntonioKOD
+
 # The publish algorithm (SPEC §5.4), security-critical in AGENTS.md
 /packages/server/src/changesets.ts   @AntonioKOD
 

@@ -1,0 +1,267 @@
+/**
+ * Both drivers against a real server, on local Docker (security-critical: the cross-site attack).
+ *
+ * The server is a container (test/docker/server): Docker in Docker, OpenSSH, Caddy, and PostgreSQL
+ * on its host network. The drivers reach it the way the control plane reaches a Hetzner server:
+ * the server driver over SSH with a pinned host key, the database driver through an SSH tunnel.
+ * Two sites run on it from a stand-in image (test/docker/site), each with its own database, and
+ * attack each other: by database, by file, by process, and by network. Then the ask endpoint end
+ * to end, with certificates from Caddy's own CA, and the contract suite.
+ *
+ * Run: pnpm --filter @enidjs/hosting test:docker (Docker must be running; it needs --privileged).
+ */
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomBytes, randomUUID } from "node:crypto";
+import { postgresDriver, serverDriver, sshRemote, sshTunnel, type SshOptions } from "../src/index";
+import { computeContract } from "./contract";
+import { done, memoryBroker, ok } from "./helpers";
+
+const here = new URL(".", import.meta.url).pathname;
+const docker = (...args: string[]) =>
+  execFileSync("docker", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 }).trim();
+const tag = randomBytes(3).toString("hex");
+const SERVER_IMAGE = "enid-hosting-test-server:1";
+const SITE_IMAGE = "enid-hosting-test-site:1";
+const name = `enid-hosting-test-${tag}`;
+const work = mkdtempSync(join(tmpdir(), "enid-hosting-docker-"));
+
+/** A command on the server as root, outside the drivers: the test's own eyes on the server. */
+const onServer = (script: string, ...args: string[]) =>
+  spawnSync("docker", ["exec", name, "sh", "-c", script, "sh", ...args], { encoding: "utf8" });
+const until = async (what: string, test: () => boolean, ms = 90_000) => {
+  const end = Date.now() + ms;
+  while (!test()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+};
+
+console.log("building the test server image (first run pulls Docker in Docker and Alpine packages)...");
+docker("build", "-q", "-t", SERVER_IMAGE, join(here, "docker/server"));
+execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "enid-hosting-test", "-f", join(work, "key")]);
+const publicKey = readFileSync(join(work, "key.pub"), "utf8").trim();
+docker("run", "-d", "--privileged", "--name", name, "-p", "127.0.0.1::22", "-e", `AUTHORIZED_KEY=${publicKey}`, SERVER_IMAGE);
+
+try {
+  await until("Docker on the test server", () => onServer("docker info >/dev/null 2>&1").status === 0);
+  const sshPort = Number(docker("port", name, "22/tcp").split("\n")[0]?.split(":").pop());
+  const hostKey = onServer("cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub").stdout.trim();
+
+  // The images the server needs, from this machine's Docker (no registry inside the test server).
+  docker("pull", "-q", "postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73");
+  execFileSync("sh", ["-c", `docker save postgres:17-alpine | docker exec -i ${name} docker load -q`], { stdio: "ignore" });
+  docker("cp", join(here, "docker/site"), `${name}:/site`);
+  assert.equal(onServer(`docker build -q -t ${SITE_IMAGE} /site`).status, 0, "the site image builds on the server");
+  const pgPassword = randomBytes(18).toString("hex");
+  assert.equal(
+    onServer(`docker run -d --name pg --network host -e POSTGRES_PASSWORD=${pgPassword} postgres:17-alpine -c listen_addresses='*'`).status,
+    0,
+  );
+  await until("PostgreSQL on the test server", () => onServer("docker exec pg pg_isready -U postgres -h 127.0.0.1").status === 0);
+  console.log("the test server is up");
+
+  const secrets = memoryBroker({ "ops/ssh-key": readFileSync(join(work, "key"), "utf8") });
+  const ssh: SshOptions = { host: "127.0.0.1", port: sshPort, hostKey, keyRef: "ops/ssh-key", secrets };
+
+  /* ---------- the host key is pinned ---------- */
+  const wrongKey = { ...ssh, hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" };
+  await assert.rejects(
+    sshRemote(wrongKey).run({ argv: ["true"] }),
+    /Could not reach the server over SSH: .*(Host key verification failed|REMOTE HOST IDENTIFICATION)/s,
+  );
+  assert.equal((await sshRemote(ssh).run({ argv: ["id", "-u"] })).stdout.trim(), "0");
+  ok("ssh reaches the server as root with its pinned host key, and refuses a server with any other key");
+
+  /* ---------- the databases, through the tunnel ---------- */
+  const tunnel = await sshTunnel(ssh, 5432);
+  try {
+    const db = postgresDriver({ admin: `postgres://postgres:${pgPassword}@127.0.0.1:${tunnel.port}/postgres`, secrets });
+    const sites = { a: `sa${tag}`, b: `sb${tag}` };
+    const ids = { a: { org: randomUUID(), project: randomUUID() }, b: { org: randomUUID(), project: randomUUID() } };
+    const urls: Record<string, string> = {};
+    for (const k of ["a", "b"] as const) {
+      const id = sites[k];
+      const password = randomBytes(24).toString("base64url");
+      secrets.set(`site/${id}/db-password`, password);
+      const made = await db.createDatabase({ id, orgId: ids[k].org, projectId: ids[k].project, passwordRef: `site/${id}/db-password` });
+      urls[k] = `postgres://${made.login}:${password}@db:5432/${made.database}`;
+      secrets.set(`site/${id}/database-url`, urls[k] ?? "");
+      secrets.set(`site/${id}/owner`, `owner-${k}-${randomBytes(24).toString("hex")}`);
+      secrets.set(`site/${id}/tick`, `tick-${k}-${randomBytes(24).toString("hex")}`);
+    }
+    ok("the database driver provisions both sites' databases on the server's PostgreSQL, through the SSH tunnel");
+
+    /* ---------- the sites ---------- */
+    const driver = serverDriver({
+      remote: sshRemote(ssh),
+      secrets,
+      platformDomain: "sites.test",
+      allowImageTags: true,
+      caddy: { internalCa: true },
+      caddyDataPath: "/root/.local/share/caddy",
+      writablePaths: ["/tmp"],
+    });
+    const refs = (id: string) => ({
+      ENID_DATABASE_URL: `site/${id}/database-url`,
+      ENID_OWNER_SECRET: `site/${id}/owner`,
+      ENID_TICK_SECRET: `site/${id}/tick`,
+    });
+    const ha = await driver.createSite({ id: sites.a, image: SITE_IMAGE, settings: { ENID_ORG_ID: ids.a.org }, secrets: refs(sites.a) });
+    const hb = await driver.createSite({ id: sites.b, image: SITE_IMAGE, settings: { ENID_ORG_ID: ids.b.org }, secrets: refs(sites.b) });
+    await until(
+      "both sites to answer",
+      () => onServer(`curl -sf http://127.0.0.1:${ha.port}/ && curl -sf http://127.0.0.1:${hb.port}/`).status === 0,
+      30_000,
+    );
+    const sa = await driver.status(sites.a);
+    assert.equal(sa.state, "running");
+    assert.equal(sa.answered, 200);
+    ok("the server driver runs both sites on the server: web and tick containers, answering on loopback");
+
+    const webA = `enid-${sites.a}-web`;
+    const webB = `enid-${sites.b}-web`;
+    const inA = (script: string) => onServer('docker exec "$1" sh -c "$2"', webA, script);
+    const valueB = (ref: string) => secrets.use(`site/${sites.b}/${ref}`, async (v) => v);
+
+    /* ---------- the cross-site attack: the database ---------- */
+    const own = inA('psql "$ENID_DATABASE_URL" -Atc "select current_user"');
+    assert.equal(own.status, 0, own.stderr);
+    assert.equal(own.stdout.trim(), `enid_s_${sites.a}`);
+    const intoB = inA(`psql "\${ENID_DATABASE_URL%/*}/enid_s_${sites.b}" -Atc "select count(*) from projects"`);
+    assert.notEqual(intoB.status, 0);
+    assert.match(intoB.stderr, /permission denied for database/);
+    for (const other of ["postgres", "template1"])
+      assert.match(inA(`psql "\${ENID_DATABASE_URL%/*}/${other}" -Atc "select 1"`).stderr, /permission denied for database/);
+    const rows = inA(
+      `psql "$ENID_DATABASE_URL" -Atc "select set_config('enid.org_id', '${ids.b.org}', false); select count(*) from projects"`,
+    );
+    assert.equal(rows.stdout.trim().split("\n").at(-1), "0", "with B's organization id, A's database has none of B's rows");
+    ok(
+      "from inside A's container, with A's credentials: B's database, postgres, and template1 refuse the connection, and B's rows cannot be read",
+    );
+
+    /* ---------- the cross-site attack: secrets ---------- */
+    const seen = inA(
+      "env; cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n'; ls -la / /tmp; cat /srv/enid/sites/*/env 2>&1; ls /var/run/docker.sock 2>&1",
+    ).stdout;
+    for (const ref of ["owner", "tick", "database-url"])
+      assert.ok(!seen.includes(await valueB(ref)), `B's ${ref} is nowhere inside A's container`);
+    assert.ok(
+      seen.includes(await secrets.use(`site/${sites.a}/owner`, async (v) => v)),
+      "A's own secret is there (the check would see B's)",
+    );
+    assert.match(seen, /No such file or directory/, "no site directory and no Docker socket inside the container");
+    ok("inside A's container, B's secret values appear nowhere: not in its environment, its processes, or its files");
+
+    const pidB = onServer(`docker inspect -f '{{.State.Pid}}' ${webB}`).stdout.trim();
+    const asA = (script: string) => onServer('su -s /bin/sh "$1" -c "$2"', `enid-${sites.a}`, script);
+    const asB = (script: string) => onServer('su -s /bin/sh "$1" -c "$2"', `enid-${sites.b}`, script);
+    assert.match(asA(`cat /srv/enid/sites/${sites.b}/env`).stderr, /Permission denied/);
+    assert.match(asA(`cat /proc/${pidB}/environ`).stderr, /Permission denied/);
+    assert.ok(
+      asB(`cat /proc/${pidB}/environ`).stdout.includes(await valueB("owner")),
+      "B's own user can read it: the refusal is the user, not chance",
+    );
+    const mode = onServer(`stat -c '%a %U' /srv/enid/sites/${sites.b} /srv/enid/sites/${sites.b}/env`).stdout.trim().split("\n");
+    assert.deepEqual(mode, ["700 root", "600 root"]);
+    ok("on the server, as A's Linux user: B's environment file and B's process environment are refused");
+
+    /* ---------- the cross-site attack: the network ---------- */
+    const ipB = onServer(`docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' ${webB}`).stdout.trim();
+    for (const target of [
+      `http://${ipB}:3000/`,
+      `http://db:${hb.port}/`,
+      "http://db:5555/ask?domain=x.sites.test",
+      "http://db:2019/config/",
+    ])
+      assert.notEqual(inA(`wget -q -T 3 -O- ${target}`).status, 0, `A cannot reach ${target}`);
+    assert.equal(inA("wget -q -T 3 -O- http://localhost:3000/").status, 0, "A reaches itself (the check can succeed)");
+    ok("from A's container: B's container, B's port, the ask endpoint, and Caddy's admin API are out of reach");
+
+    /* ---------- the ask endpoint, end to end ---------- */
+    const ask = (domain: string) => onServer(`curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5555/ask?domain=$1"`, domain).stdout;
+    const custom = `www.${sites.a}-owner.example`;
+    await driver.addDomain(sites.a, custom);
+    assert.equal(ask(ha.hostname), "200");
+    assert.equal(ask(custom), "200");
+    for (const d of [
+      "evil.example",
+      `x${ha.hostname}`,
+      `${ha.hostname}.evil.example`,
+      `${ha.hostname}%0A`,
+      "",
+      `${ha.hostname}&domain=evil.example`,
+    ])
+      assert.equal(ask(d), "404", `the ask endpoint refuses "${d}"`);
+    const tls = (host: string) => onServer(`curl -sk --max-time 10 --resolve "$1:443:127.0.0.1" "https://$1/"`, host);
+    const viaTls = tls(custom);
+    assert.equal(viaTls.status, 0, viaTls.stderr);
+    assert.equal(viaTls.stdout, `ok ${webA}`, "the custom domain reaches A's container over TLS");
+    assert.equal(tls(hb.hostname).stdout, `ok ${webB}`);
+    const refused = tls("evil.example");
+    assert.notEqual(refused.status, 0, "an unapproved hostname gets no certificate: the handshake fails");
+    assert.match(onServer("ls /root/.local/share/caddy/certificates/*/").stdout, new RegExp(custom.replace(/\./g, "\\.")));
+    assert.equal((await driver.domainStatus(sites.a, custom)).certificate, true);
+    ok(
+      "the ask endpoint approves exactly the sites' hostnames; an approved one gets a certificate and reaches its site; any other fails the handshake",
+    );
+
+    /* ---------- suspend, logs, delete ---------- */
+    await driver.suspendSite(sites.a);
+    assert.equal(tls(custom).stdout, "This site is paused.");
+    assert.equal((await driver.status(sites.a)).state, "suspended");
+    await driver.resumeSite(sites.a);
+    await until("A to answer again", () => tls(custom).stdout === `ok ${webA}`, 30_000);
+    onServer(`docker exec ${webA} sh -c 'echo "leak $ENID_OWNER_SECRET" > /proc/1/fd/1'`);
+    const logs = await driver.logs(sites.a);
+    assert.ok(
+      logs.some((l) => l.endsWith("leak [secret]")),
+      "the leaked secret comes back redacted",
+    );
+    ok("suspend answers paused, resume brings the site back, and logs come back with its secrets redacted");
+
+    await driver.deleteSite(sites.a);
+    await db.deleteDatabase(sites.a);
+    assert.equal(ask(custom), "404", "a deleted site's hostname is no longer approved");
+    assert.equal(ask(ha.hostname), "404");
+    const left = onServer(
+      `docker ps -a --format '{{.Names}}' | grep ${sites.a}; ls /srv/enid/sites/${sites.a} 2>&1; getent passwd enid-${sites.a}; docker network ls --format '{{.Name}}' | grep ${sites.a}`,
+    ).stdout;
+    assert.match(left, /No such file or directory/);
+    assert.doesNotMatch(left, new RegExp(`enid-${sites.a}(-web|-tick)?\\b`));
+    assert.equal(tls(hb.hostname).stdout, `ok ${webB}`, "B still answers");
+    ok("delete removes A's approval, containers, network, secrets, user, and database; B still answers");
+
+    await driver.deleteSite(sites.b);
+    await db.deleteDatabase(sites.b);
+
+    /* ---------- the contract, on the real server ---------- */
+    secrets.set("site/contract/owner", `owner-${randomBytes(24).toString("hex")}`);
+    const approved = async () => {
+      const file = (await sshRemote(ssh).run({ argv: ["cat", "/etc/caddy/Caddyfile"] })).stdout;
+      const map = /map \{query\.domain\} \{enid_approved\} \{\n([\s\S]*?)\t\}/.exec(file)?.[1] ?? "";
+      return [...map.matchAll(/^\t\t(\S+) yes$/gm)].map((m) => m[1] ?? "");
+    };
+    await computeContract(
+      {
+        driver,
+        platformDomain: "sites.test",
+        image: SITE_IMAGE,
+        secrets: { ENID_OWNER_SECRET: "site/contract/owner" },
+        approved,
+        label: "server driver (Docker)",
+      },
+      [`ca${tag}`, `cb${tag}`],
+    );
+  } finally {
+    await tunnel.close();
+  }
+} finally {
+  spawnSync("docker", ["rm", "-f", "-v", name], { stdio: "ignore" });
+  rmSync(work, { recursive: true, force: true });
+}
+done("docker.test.ts");

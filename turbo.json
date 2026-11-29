@@ -12,6 +12,11 @@
       "cache": false,
       "passThroughEnv": ["DATABASE_URL", "PG_BIN"]
     },
+    "@enidjs/hosting#test:pg": {
+      "cache": false,
+      "passThroughEnv": ["DATABASE_URL", "PG_BIN"],
+      "dependsOn": ["@enidjs/postgres#test:pg"]
+    },
     "docs-site#test": {
       "dependsOn": ["^typecheck"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/next/docs/**"]

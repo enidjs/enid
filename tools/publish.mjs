@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const dryRun = ["1", "true"].includes(process.env.DRY_RUN ?? "");
 // Dependencies before dependents, so nothing is ever published that points at a missing version.
-const ORDER = ["core", "react", "server", "agents", "postgres", "next", "testing", "cli", "create-enid-app"];
+const ORDER = ["core", "react", "server", "agents", "postgres", "hosting", "next", "testing", "cli", "create-enid-app"];
 const out = mkdtempSync(join(tmpdir(), "enid-publish-"));
 
 const sh = (cmd, args, cwd = repo) => {

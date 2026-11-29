@@ -1,4 +1,15 @@
-export { connectAsApp, migrateDatabase, ConnectionRefusedError, type ConnectionConfig, type Row, type Storage, type Tx } from "./connect";
+export {
+  connectAsApp,
+  migrateDatabase,
+  withAdmin,
+  withAdminSession,
+  ConnectionRefusedError,
+  type AdminTx,
+  type ConnectionConfig,
+  type Row,
+  type Storage,
+  type Tx,
+} from "./connect";
 export { TenantStatementError } from "./guard";
 export {
   checksum,
@@ -37,4 +48,4 @@ export {
 } from "./audit";
 export { postgresAdapter, CommitRefusedError, StorageError, type PostgresStorageAdapter } from "./adapter";
 export { RecordStorageError } from "./records";
-export { provisionDatabase, ProvisionError, type ProvisionOptions, type ProvisionResult } from "./provision";
+export { provisionDatabase, scramVerifier, ProvisionError, type ProvisionOptions, type ProvisionResult } from "./provision";

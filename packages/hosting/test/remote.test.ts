@@ -1,0 +1,133 @@
+/**
+ * The SSH runner (security-critical): quoting, the ssh options, the key file's life, and errors.
+ * A stand-in ssh binary records what it was given; the real ssh is exercised by test:docker.
+ */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { check, commandLine, shellQuote, sshArgs, sshRemote, type SshOptions } from "../src/index";
+import { done, memoryBroker, ok, refuses } from "./helpers";
+
+/* ---------- quoting ---------- */
+const samples = [
+  "plain",
+  "",
+  "it's",
+  "a b",
+  "$HOME",
+  "`id`",
+  "$(id)",
+  "\\",
+  "a\nb",
+  '"x"',
+  "; rm -rf /",
+  "*",
+  "~",
+  "-n",
+  "é漢字",
+  "'\"'\"'",
+];
+const echoed = spawnSync("sh", ["-c", `printf '%s\\0' ${samples.map(shellQuote).join(" ")}`], { encoding: "utf8" })
+  .stdout.split("\0")
+  .slice(0, -1);
+assert.deepEqual(echoed, samples);
+assert.equal(commandLine(["docker", "logs", "a b"]), "'docker' 'logs' 'a b'");
+await refuses(() => shellQuote("a\0b"), "invalid_input", /NUL/);
+ok("every argument reaches the remote shell literally: quotes, $, backticks, newlines, and options included");
+
+/* ---------- ssh options ---------- */
+const broker = memoryBroker({ "ssh/key": "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----" });
+const base: SshOptions = {
+  host: "127.0.0.1",
+  port: 2222,
+  hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+  keyRef: "ssh/key",
+  secrets: broker,
+};
+const args = sshArgs(base, { knownHosts: "/k", key: "/i" });
+for (const want of [
+  "BatchMode=yes",
+  "StrictHostKeyChecking=yes",
+  "UserKnownHostsFile=/k",
+  "GlobalKnownHostsFile=/dev/null",
+  "IdentitiesOnly=yes",
+  "IdentityAgent=none",
+  "IdentityFile=/i",
+  "PasswordAuthentication=no",
+  "ForwardAgent=no",
+  "UpdateHostKeys=no",
+])
+  assert.ok(args.includes(want), `ssh is given ${want}`);
+assert.deepEqual(args.slice(0, 2), ["-F", "/dev/null"], "the user's ssh configuration is ignored");
+assert.deepEqual(args.slice(-2), ["--", "127.0.0.1"], "the host comes after --");
+for (const bad of [
+  { host: "-oProxyCommand=x" },
+  { host: "a b" },
+  { user: "root;x" },
+  { hostKey: "ssh-ed25519" },
+  { hostKey: "ssh-ed25519 AAAA\nevil" },
+  { port: 0 },
+])
+  await refuses(() => sshArgs({ ...base, ...bad }, { knownHosts: "/k", key: "/i" }), "invalid_input");
+ok("ssh ignores the user's configuration and any agent, pins the host key, and refuses an address or login that could be an option");
+
+/* ---------- a stand-in ssh ---------- */
+const dir = mkdtempSync(join(tmpdir(), "enid-ssh-test-"));
+const fake = join(dir, "ssh");
+const record = (exit: number, stderr = "") =>
+  writeFileSync(
+    fake,
+    `#!/bin/sh
+out=${shellQuote(dir)}
+printf '%s\\n' "$@" > "$out/args"
+cat > "$out/stdin"
+for a in "$@"; do case "$a" in IdentityFile=*) f="\${a#IdentityFile=}"; stat -c %a "$f" 2>/dev/null > "$out/keymode" || stat -f %Lp "$f" > "$out/keymode"; cp "$f" "$out/keyseen"; echo "$f" > "$out/keypath";; UserKnownHostsFile=*) cp "\${a#UserKnownHostsFile=}" "$out/known";; esac; done
+printf 'remote out'
+printf '%s' ${shellQuote(stderr)} >&2
+exit ${exit}
+`,
+    { mode: 0o755 },
+  );
+const read = (f: string) => readFileSync(join(dir, f), "utf8");
+
+record(0);
+const remote = sshRemote({ ...base, ssh: fake });
+const result = await remote.run({ argv: ["docker", "logs", "it's me"], stdin: "THE-SECRET" });
+assert.deepEqual(result, { code: 0, stdout: "remote out", stderr: "" });
+const given = read("args").trimEnd().split("\n");
+assert.equal(given.at(-1), "'docker' 'logs' 'it'\\''s me'", "the command is one quoted line");
+assert.ok(given.includes("-T"));
+assert.equal(read("stdin"), "THE-SECRET", "standard input reaches the command");
+assert.match(read("keyseen"), /BEGIN OPENSSH PRIVATE KEY[\s\S]*\n$/, "the key is written for the command, ending in a newline");
+assert.equal(read("keymode").trim(), "600");
+assert.equal(read("known"), "[127.0.0.1]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n");
+assert.equal(existsSync(read("keypath").trim()), false, "the key file is gone after the command");
+ok("the key exists, mode 0600, only while the command runs; the host key is pinned for host and port; stdin carries the secret");
+
+record(3, "permission denied");
+const failed = await remote.run({ argv: ["true"], stdin: "THE-SECRET" });
+const e = await refuses(
+  () => check(failed, "Writing the environment"),
+  "server",
+  /Writing the environment failed on the server \(exit 3\): permission denied/,
+);
+assert.ok(!e.message.includes("THE-SECRET"));
+assert.equal(existsSync(read("keypath").trim()), false, "the key file is gone after a failure too");
+record(255, "Host key verification failed.");
+const unreachable = await refuses(
+  remote.run({ argv: ["true"], stdin: "THE-SECRET" }),
+  "server",
+  /Could not reach the server over SSH: Host key verification failed/,
+);
+assert.ok(!unreachable.message.includes("THE-SECRET"));
+await refuses(sshRemote({ ...base, ssh: join(dir, "missing") }).run({ argv: ["true"] }), "unsupported", /ssh client/);
+ok("errors carry the exit code and the server's message, never standard input; a changed host key is a refusal");
+
+record(0);
+await sshRemote({ ...base, user: "deploy", ssh: fake }).run({ argv: ["docker", "ps"] });
+assert.equal(read("args").trimEnd().split("\n").at(-1), "'sudo' '-n' '--' 'docker' 'ps'");
+ok("a login other than root runs each command through sudo -n");
+
+done("remote.test.ts");
