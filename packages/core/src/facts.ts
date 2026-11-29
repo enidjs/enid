@@ -1289,7 +1289,8 @@ export function unclearPolicyFindings(nodeId: Id, before: PolicyCounts | undefin
 /* ------------------------------------------------------------------------------------------ */
 
 /** Plain text in any script: ASCII, a line break or tab, the no-break space, and a short typographic list. */
-const PLAIN_CHAR = /^[\x20-\x7E\n\r\t\u00A0\u2018\u2019\u201C\u201D\u2013\u2014\u2026\u2022\u00B7\u20AC\u00A3\u00A5\u00A9\u00AE\u00B0\u00D7]$/u;
+const PLAIN_CHAR =
+  /^[\x20-\x7E\n\r\t\u00A0\u2018\u2019\u201C\u201D\u2013\u2014\u2026\u2022\u00B7\u20AC\u00A3\u00A5\u00A9\u00AE\u00B0\u00D7]$/u;
 /**
  * Latin letters as most languages write them: A–Z, Latin-1, Extended-A, and from Extended-B the
  * Romanian comma letters (ș ț) and the pinyin tones (ǎ ǐ ǒ ǔ ǖ). "Latin_Extended" adds the rest of
