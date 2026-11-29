@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# enid-backup: the server's PostgreSQL backups (ops/backup/README.md). Runs inside the database
+# container, as postgres:
+#
+#   docker exec -u postgres <db container> enid-backup <command>
+#
+#   init                 create the pgBackRest stanza in object storage, then check archiving
+#   nightly              the nightly job: a physical backup (full on Sundays, UTC, or when none
+#                        exists; differential otherwise), the logical dumps, then dump expiry
+#   physical full|diff   one physical backup now (pgBackRest expires old ones after it)
+#   dumps                one encrypted logical dump of every site database, and of the roles
+#   expire-dumps         delete dumps older than ENID_BACKUP_DUMP_RETENTION_DAYS (default 35)
+#   check                exit 1 unless WAL archiving works and the last backup and dumps are fresh
+#   info                 pgBackRest's list of backups, and the dumps kept per database
+#   list-dumps <db>      the stored dumps of one database, oldest first
+#   get-dump <db> [name] write one stored dump (default: the newest), still encrypted, to stdout
+#
+# Settings come from the environment (backup.env.example). No secret is ever printed: pgBackRest
+# reads its keys from the environment, and rclone from RCLONE_CONFIG_* built below.
+# Exit codes: 0 done; 1 a backup, dump, or check failed; 2 a usage or configuration error.
+set -euo pipefail
+umask 077
+
+STANZA=enid
+REMOTE=enidbackup
+
+say() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
+fail() {
+  printf 'enid-backup: %s\n' "$*" >&2
+  exit 1
+}
+usage() {
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+need() {
+  local name=$1 how=$2
+  if [ -z "${!name:-}" ]; then
+    printf 'enid-backup: %s is not set. %s\n' "$name" "$how" >&2
+    exit 2
+  fi
+}
+
+[ "$(id -un)" = postgres ] || {
+  printf 'enid-backup: run it as postgres: docker exec -u postgres <db container> enid-backup %s\n' "${1:-}" >&2
+  exit 2
+}
+
+config() {
+  need PGBACKREST_REPO1_S3_ENDPOINT "Set it to the object storage host, e.g. fsn1.your-objectstorage.com or s3.eu-central-003.backblazeb2.com."
+  need PGBACKREST_REPO1_S3_BUCKET "Set it to the bucket the backups go to."
+  need PGBACKREST_REPO1_S3_REGION "Set it to the bucket's region, e.g. fsn1 or eu-central-003."
+  need PGBACKREST_REPO1_S3_KEY "Set it to the access key id for the bucket."
+  need PGBACKREST_REPO1_S3_KEY_SECRET "Set it to the access key's secret."
+  need PGBACKREST_REPO1_PATH "Set it to this server's folder in the bucket, e.g. /enid/hel1-1."
+  need PGBACKREST_REPO1_CIPHER_PASS "Set it to the repository passphrase: openssl rand -base64 48, kept in the password manager."
+  # rclone, for the dumps, uses the same bucket and key as pgBackRest.
+  local port=${PGBACKREST_REPO1_STORAGE_PORT:-443}
+  export RCLONE_CONFIG_ENIDBACKUP_TYPE=s3
+  export RCLONE_CONFIG_ENIDBACKUP_PROVIDER=Other
+  export RCLONE_CONFIG_ENIDBACKUP_ENDPOINT="https://${PGBACKREST_REPO1_S3_ENDPOINT}:${port}"
+  export RCLONE_CONFIG_ENIDBACKUP_REGION="$PGBACKREST_REPO1_S3_REGION"
+  export RCLONE_CONFIG_ENIDBACKUP_ACCESS_KEY_ID="$PGBACKREST_REPO1_S3_KEY"
+  export RCLONE_CONFIG_ENIDBACKUP_SECRET_ACCESS_KEY="$PGBACKREST_REPO1_S3_KEY_SECRET"
+  export RCLONE_CONFIG_ENIDBACKUP_NO_CHECK_BUCKET=true
+  if [ "${PGBACKREST_REPO1_S3_URI_STYLE:-host}" = path ]; then export RCLONE_CONFIG_ENIDBACKUP_FORCE_PATH_STYLE=true; fi
+  if [ -n "${PGBACKREST_REPO1_STORAGE_CA_FILE:-}" ]; then export RCLONE_CA_CERT="$PGBACKREST_REPO1_STORAGE_CA_FILE"; fi
+  export RCLONE_STATS=0 RCLONE_LOG_LEVEL=ERROR
+  DUMPS="${REMOTE}:${PGBACKREST_REPO1_S3_BUCKET}/${PGBACKREST_REPO1_PATH#/}/dumps"
+}
+
+# The databases dumped: every one that accepts connections, except postgres and the templates.
+site_databases() {
+  psql -X -At -v ON_ERROR_STOP=1 -d postgres -c \
+    "select datname from pg_database where datallowconn and not datistemplate and datname <> 'postgres' order by datname"
+}
+
+valid_db() { [[ $1 =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || {
+  printf 'enid-backup: "%s" is not a database name Enid uses (lowercase letters, digits, and _).\n' "$1" >&2
+  exit 2
+}; }
+
+recipients() {
+  need ENID_BACKUP_AGE_RECIPIENTS "Set it to the age public keys the dumps are encrypted to (age1..., space-separated); the private keys stay off the server."
+  local r args=()
+  for r in $ENID_BACKUP_AGE_RECIPIENTS; do
+    [[ $r =~ ^age1[0-9a-z]{58}$ ]] || fail "ENID_BACKUP_AGE_RECIPIENTS holds \"$r\", which is not an age public key (age1 and 58 more characters)."
+    args+=(-r "$r")
+  done
+  [ ${#args[@]} -gt 0 ] || fail "ENID_BACKUP_AGE_RECIPIENTS is empty."
+  printf '%s\n' "${args[@]}"
+}
+
+# upload NAME CMD...: CMD's output, encrypted, stored as NAME. It is written as NAME.partial and
+# renamed only when every step of the pipe succeeded, so a failed dump never looks like a good one.
+upload() {
+  local name=$1
+  shift
+  local -a rcpt
+  mapfile -t rcpt < <(recipients)
+  if "$@" | age "${rcpt[@]}" | rclone rcat "${name}.partial"; then
+    rclone moveto "${name}.partial" "$name"
+  else
+    rclone deletefile "${name}.partial" >/dev/null 2>&1 || true
+    return 1
+  fi
+}
+
+physical() {
+  local type=$1
+  case "$type" in full | diff) ;; *) usage ;; esac
+  say "physical $type backup: starting"
+  # Called as `physical ... || status=1`, where set -e is off: every failure must return.
+  pgbackrest --stanza=$STANZA --type="$type" backup || {
+    say "physical $type backup: FAILED (pgBackRest's message is above)"
+    return 1
+  }
+  say "physical $type backup: done"
+}
+
+dumps() {
+  local stamp failed=0 db
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  say "dumps $stamp: starting"
+  # The roles, without passwords: each site's login gets its password again from its own secret
+  # (enid-postgres setup) when a server is rebuilt from dumps alone.
+  if upload "$DUMPS/_globals/${stamp}.sql.age" pg_dumpall --globals-only --no-role-passwords; then
+    say "dump _globals: done"
+  else
+    say "dump _globals: FAILED"
+    failed=1
+  fi
+  while read -r db; do
+    [ -n "$db" ] || continue
+    valid_db "$db"
+    if upload "$DUMPS/${db}/${stamp}.dump.age" pg_dump --format=custom --compress=zstd:3 --no-password -d "$db"; then
+      say "dump $db: done"
+    else
+      say "dump $db: FAILED"
+      failed=1
+    fi
+  done < <(site_databases)
+  if [ "$failed" != 0 ]; then
+    say "dumps $stamp: one or more FAILED (above). Fix the cause, then run: enid-backup dumps"
+    return 1
+  fi
+  say "dumps $stamp: done"
+}
+
+expire_dumps() {
+  local days=${ENID_BACKUP_DUMP_RETENTION_DAYS:-35}
+  [[ $days =~ ^[0-9]+$ ]] && [ "$days" -ge 7 ] || fail "ENID_BACKUP_DUMP_RETENTION_DAYS must be a whole number of days, 7 or more."
+  rclone delete --min-age "${days}d" --include "*.age" "$DUMPS"
+  rclone delete --min-age 1d --include "*.partial" "$DUMPS"
+  say "dumps older than $days days: expired"
+}
+
+# The newest stored dump of a database, by name (the names sort by time).
+newest_dump() { rclone lsf --files-only --include "*.age" "$DUMPS/$1" 2>/dev/null | sort | tail -n 1; }
+
+check() {
+  local problems=0 now stop newest age_h
+  if pgbackrest --stanza=$STANZA check >/dev/null 2>&1; then
+    say "archiving: ok (a WAL segment was switched and reached object storage)"
+  else
+    say "archiving: FAILED. Run pgbackrest --stanza=$STANZA check for the reason (README, When archiving fails)."
+    problems=1
+  fi
+  now=$(date -u +%s)
+  if ! stop=$(pgbackrest --stanza=$STANZA info --output=json 2>/dev/null | jq -r '[.[0].backup[]?.timestamp.stop] | max // empty'); then
+    say "backups: pgbackrest info failed. Run pgbackrest --stanza=$STANZA info for the reason."
+    problems=1
+  elif [ -z "$stop" ]; then
+    say "backups: none. Run enid-backup physical full."
+    problems=1
+  else
+    age_h=$(((now - stop) / 3600))
+    if [ "$age_h" -ge 26 ]; then
+      say "backups: the newest is ${age_h} hours old (more than 26)"
+      problems=1
+    else say "backups: the newest is ${age_h} hours old"; fi
+  fi
+  while read -r db; do
+    [ -n "$db" ] || continue
+    if ! rclone lsf --max-depth 1 "$DUMPS" >/dev/null 2>&1; then
+      say "dumps: object storage cannot be listed. Run rclone lsf \"$DUMPS\" for the reason."
+      problems=1
+      break
+    fi
+    newest=$(newest_dump "$db")
+    if [ -z "$newest" ]; then
+      say "dump $db: none yet"
+      problems=1
+      continue
+    fi
+    # NAME is <YYYYmmddTHHMMSSZ>.dump.age
+    age_h=$(((now - $(date -u -d "$(sed -E 's/^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z.*/\1-\2-\3 \4:\5:\6/' <<<"$newest")" +%s)) / 3600))
+    if [ "$age_h" -ge 26 ]; then
+      say "dump $db: the newest is ${age_h} hours old (more than 26)"
+      problems=1
+    else say "dump $db: the newest is ${age_h} hours old"; fi
+  done < <(site_databases)
+  [ "$problems" = 0 ] || exit 1
+}
+
+info() {
+  pgbackrest --stanza=$STANZA info
+  echo
+  local db
+  while read -r db; do
+    [ -n "$db" ] || continue
+    printf 'dumps of %s: %s kept, newest %s\n' "$db" "$(rclone lsf --files-only --include '*.age' "$DUMPS/$db" 2>/dev/null | wc -l)" "$(newest_dump "$db")"
+  done < <(site_databases)
+}
+
+command=${1:-}
+[ -n "$command" ] || usage
+shift
+config
+case "$command" in
+  init)
+    pgbackrest --stanza=$STANZA stanza-create
+    pgbackrest --stanza=$STANZA check
+    say "stanza $STANZA: ready, and archiving works"
+    ;;
+  nightly)
+    exec 9>/var/lib/pgbackrest/enid-backup.lock
+    flock -n 9 || fail "another enid-backup nightly is running."
+    type=diff
+    if [ "$(date -u +%u)" = 7 ] || ! pgbackrest --stanza=$STANZA info --output=json | jq -e '[.[0].backup[]? | select(.type == "full")] | length > 0' >/dev/null; then
+      type=full
+    fi
+    status=0
+    physical "$type" || status=1
+    dumps || status=1
+    [ "$status" = 0 ] || say "nightly: FAILED (above)"
+    if [ "$status" = 0 ]; then expire_dumps; else say "dump expiry skipped: this run did not finish cleanly"; fi
+    exit "$status"
+    ;;
+  physical) physical "${1:-}" || exit 1 ;;
+  dumps) dumps || exit 1 ;;
+  expire-dumps) expire_dumps ;;
+  check) check ;;
+  info) info ;;
+  list-dumps)
+    [ -n "${1:-}" ] || usage
+    valid_db "$1"
+    rclone lsf --files-only --include "*.age" "$DUMPS/$1" | sort
+    ;;
+  get-dump)
+    [ -n "${1:-}" ] || usage
+    [ "$1" = _globals ] || valid_db "$1"
+    name=${2:-$(newest_dump "$1")}
+    [ -n "$name" ] || fail "no dump of $1 is stored."
+    [[ $name =~ ^[0-9]{8}T[0-9]{6}Z\.(dump|sql)\.age$ ]] || fail "\"$name\" is not a dump name (see enid-backup list-dumps $1)."
+    [ -t 1 ] && fail "get-dump writes the encrypted dump to stdout: redirect it to a file."
+    rclone cat "$DUMPS/$1/$name"
+    ;;
+  *) usage ;;
+esac

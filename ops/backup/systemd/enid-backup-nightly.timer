@@ -1,0 +1,11 @@
+# 02:30 UTC every night; a run missed while the server was off runs when it starts.
+[Unit]
+Description=Enid: nightly PostgreSQL backup and dumps
+
+[Timer]
+OnCalendar=*-*-* 02:30:00 UTC
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

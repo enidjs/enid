@@ -1,0 +1,16 @@
+# The nightly backup (ops/backup/README.md): a physical backup, then the logical dumps.
+# Install: cp ops/backup/systemd/* /etc/systemd/system/ && systemctl daemon-reload
+#          systemctl enable --now enid-backup-nightly.timer enid-backup-check.timer
+# The database container's name comes from ENID_DB_CONTAINER (default enid-postgres); set it in
+# /etc/enid/backup-host.env if the server names it otherwise.
+[Unit]
+Description=Enid: nightly PostgreSQL backup and dumps
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=ENID_DB_CONTAINER=enid-postgres
+EnvironmentFile=-/etc/enid/backup-host.env
+ExecStart=/usr/bin/docker exec -u postgres ${ENID_DB_CONTAINER} enid-backup nightly
+TimeoutStartSec=4h

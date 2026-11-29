@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+# The restore drill, run locally with Docker (BUILD_PLAN M5-2, acceptance A5.1). It builds the
+# server's PostgreSQL image (ops/backup/Dockerfile), stands up S3-compatible object storage over
+# TLS (SeaweedFS, with a throwaway certificate authority), and a "server" PostgreSQL holding two
+# sites, each with its own database and login, as the hosting layer makes them. Then:
+#
+#   1. writers keep both sites busy (ops/backup/drill/writer.ts, appending audit entries);
+#   2. enid-backup init, then enid-backup nightly: a full backup and the encrypted dumps;
+#   3. a point in time T is noted, with site_a's row counts at T; later site_a's data is damaged
+#      by mistake; restore-drill brings site_a back to T in a scratch server and checks the counts
+#      exactly, and swap-in puts it in place of the damaged one on the server;
+#   4. the server is lost: killed mid-write and its disk deleted; restore-drill rebuilds every
+#      database from object storage alone and measures how much of site_b was lost;
+#   5. restore-drill restores site_b from its nightly dump instead.
+#
+#   ops/backup/drill/run-local [--report <file>] [--keep]
+#
+# Every key, password, and certificate is made for the run and deleted after it. Needs Docker,
+# openssl, perl, and this checkout's dependencies (pnpm install).
+set -euo pipefail
+umask 077
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+backup=$repo/ops/backup
+report_out="" keep=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --report) report_out=${2:-}; shift 2 ;;
+    --keep) keep=1; shift ;;
+    *) printf 'usage: ops/backup/drill/run-local [--report <file>] [--keep]\n' >&2; exit 2 ;;
+  esac
+done
+
+SEAWEED=chrislusf/seaweedfs:3.97@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e
+IMAGE=enid-postgres-backup:17
+id=$(openssl rand -hex 3)
+net=enid-drill-$id
+s3=enid-drill-s3-$id
+src=enid-drill-db-$id
+srcvol=enid-drill-db-$id
+work=$(mktemp -d)
+chmod 700 "$work"
+writers=()
+
+say() { printf '\n== %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+cleanup() {
+  local p
+  for p in ${writers[@]+"${writers[@]}"}; do kill "$p" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  if [ "$keep" = 1 ]; then
+    printf 'kept: %s (network %s, containers %s %s)\n' "$work" "$net" "$s3" "$src" >&2
+    return
+  fi
+  docker rm -f "$src" "$s3" >/dev/null 2>&1 || true
+  docker volume rm "$srcvol" >/dev/null 2>&1 || true
+  docker network rm "$net" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+say "building $IMAGE from ops/backup/Dockerfile"
+docker build -q -t "$IMAGE" "$backup" >/dev/null
+
+say "object storage: SeaweedFS over TLS, with a certificate authority made for this run"
+(
+  cd "$work"
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 1 -subj "/CN=enid drill CA" 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes -keyout s3.key -out s3.csr -subj "/CN=s3" 2>/dev/null
+  printf 'subjectAltName=DNS:s3\n' >ext
+  openssl x509 -req -in s3.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out s3.crt -days 1 -extfile ext 2>/dev/null
+  rm -f ca.key s3.csr ext ca.srl
+)
+key=$(openssl rand -hex 10)
+secret=$(openssl rand -hex 20)
+mkdir "$work/s3"
+printf '{"identities":[{"name":"drill","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
+  "$key" "$secret" >"$work/s3/s3.json"
+cp "$work/s3.crt" "$work/s3.key" "$work/s3/"
+chmod 755 "$work/s3" && chmod 644 "$work/s3/"* "$work/ca.crt"
+docker network create "$net" >/dev/null
+docker run -d --name "$s3" --network "$net" --network-alias s3 -v "$work/s3:/etc/s3:ro" "$SEAWEED" \
+  server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/s3/s3.json -s3.cert.file=/etc/s3/s3.crt -s3.key.file=/etc/s3/s3.key \
+  -master.volumeSizeLimitMB=64 >/dev/null
+
+# The age key pair the dumps are encrypted to. On the server only the public key is present.
+docker run --rm --entrypoint age-keygen "$IMAGE" >"$work/age.key" 2>/dev/null
+chmod 644 "$work/age.key"
+recipient=$(docker run --rm -i --entrypoint age-keygen "$IMAGE" -y <"$work/age.key")
+
+cat >"$work/backup.env" <<EOF
+PGBACKREST_REPO1_S3_ENDPOINT=s3
+PGBACKREST_REPO1_STORAGE_PORT=8333
+PGBACKREST_REPO1_S3_URI_STYLE=path
+PGBACKREST_REPO1_STORAGE_CA_FILE=/etc/enid/s3-ca.crt
+PGBACKREST_REPO1_S3_REGION=us-east-1
+PGBACKREST_REPO1_S3_BUCKET=enid-drill
+PGBACKREST_REPO1_PATH=/enid/drill-1
+PGBACKREST_REPO1_S3_KEY=$key
+PGBACKREST_REPO1_S3_KEY_SECRET=$secret
+PGBACKREST_REPO1_CIPHER_PASS=$(openssl rand -base64 48 | tr -d '\n')
+ENID_BACKUP_AGE_RECIPIENTS=$recipient
+EOF
+dockargs="--network $net -v $work/ca.crt:/etc/enid/s3-ca.crt:ro"
+read -r -a extra <<<"$dockargs"
+
+# The bucket, made with rclone; its key goes in through a file, never on a command line.
+printf 'RCLONE_S3_PROVIDER=Other\nRCLONE_S3_ENDPOINT=https://s3:8333\nRCLONE_S3_ACCESS_KEY_ID=%s\nRCLONE_S3_SECRET_ACCESS_KEY=%s\nRCLONE_S3_FORCE_PATH_STYLE=true\nRCLONE_CA_CERT=/etc/enid/s3-ca.crt\nRCLONE_LOG_LEVEL=ERROR\n' \
+  "$key" "$secret" >"$work/rclone.env"
+for i in $(seq 1 60); do
+  if docker run --rm "${extra[@]}" --env-file "$work/rclone.env" --entrypoint rclone "$IMAGE" mkdir :s3:enid-drill >/dev/null 2>&1; then break; fi
+  [ "$i" -lt 60 ] || { docker logs --tail 30 "$s3" >&2; exit 1; }
+  sleep 1
+done
+
+say "the server's PostgreSQL ($IMAGE), archiving to object storage"
+admin_pw=$(openssl rand -hex 24)
+docker volume create "$srcvol" >/dev/null
+POSTGRES_PASSWORD=$admin_pw docker run -d --name "$src" "${extra[@]}" --env-file "$work/backup.env" -e POSTGRES_PASSWORD \
+  -v "$srcvol:/var/lib/postgresql/data" -p 127.0.0.1::5432 "$IMAGE" >/dev/null
+for i in $(seq 1 90); do
+  docker exec -u postgres "$src" psql -X -At -h 127.0.0.1 -d postgres -c "select 1" >/dev/null 2>&1 && break
+  [ "$i" -lt 90 ] || { docker logs --tail 30 "$src" >&2; exit 1; }
+  sleep 1
+done
+port=$(docker port "$src" 5432/tcp | head -n 1 | sed 's/.*://')
+sql() { docker exec -i -u postgres "$src" psql -X -At -v ON_ERROR_STOP=1 "$@"; }
+docker exec -u postgres "$src" enid-backup init
+
+say "two sites, each with its own database and login (PUBLIC's CONNECT revoked)"
+# Per site: org_<site>, project_<site>, pw_<site>, writer_<site> (plain variables: bash 3.2 has no maps).
+get() { eval "printf %s \"\${$1_$2}\""; }
+for site in site_a site_b; do
+  eval "org_$site=$(uuidgen | tr 'A-Z' 'a-z') project_$site=$(uuidgen | tr 'A-Z' 'a-z') pw_$site=$(openssl rand -hex 24)"
+  sql -d postgres -c "create database $site" -c "revoke connect on database $site from public" >/dev/null
+  ENID_DATABASE_ADMIN_URL="postgres://postgres:$admin_pw@127.0.0.1:$port/$site" \
+    ENID_DATABASE_URL="postgres://${site}_web:$(get pw $site)@127.0.0.1:$port/$site" \
+    ENID_ORG_ID=$(get org $site) ENID_PROJECT_ID=$(get project $site) \
+    node "$repo/packages/postgres/bin/enid-postgres.mjs" setup
+  sql -d postgres -c "grant connect on database $site to ${site}_web" >/dev/null
+done
+
+writer() { # site: starts its writer in the background
+  local site=$1
+  (
+    cd "$repo/packages/postgres"
+    DATABASE_URL="postgres://${site}_web:$(get pw $site)@127.0.0.1:$port/$site" ENID_ORG_ID=$(get org $site) ENID_PROJECT_ID=$(get project $site) \
+      exec node_modules/.bin/tsx ../../ops/backup/drill/writer.ts
+  ) >>"$work/writer-$site.log" 2>&1 &
+  eval "writer_$site=$!"
+  writers+=($!)
+}
+stop_writer() { # site
+  local p
+  p=$(get writer "$1")
+  kill -TERM "$p" 2>/dev/null || true
+  wait "$p" 2>/dev/null || true
+}
+writer site_a
+writer site_b
+sleep 10
+
+say "the nightly backup: enid-backup nightly"
+night_start=$(date +%s)
+docker exec -u postgres "$src" enid-backup nightly
+night_secs=$(($(date +%s) - night_start))
+sleep 20
+
+counts() { # db: "<schema.table> <count>" lines, as restore-drill writes them
+  sql -d "$1" <<'SQL' | sort
+\set QUIET on
+\pset tuples_only on
+\pset format unaligned
+\pset fieldsep ' '
+select format('select %L, count(*) from %I.%I', table_schema || '.' || table_name, table_schema, table_name)
+  from information_schema.tables
+ where table_type = 'BASE TABLE' and table_schema not in ('pg_catalog', 'information_schema')
+ order by 1 \gexec
+SQL
+}
+clock() { sql -d postgres -c "select to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US+00')"; }
+
+say "a point in time T for site_a, with its row counts at T"
+stop_writer site_a
+target=$(clock)
+counts site_a >"$work/expect-site_a.txt"
+sleep 2
+writer site_a
+sleep 20
+say "the mistake: site_a's data is damaged after T"
+original_name=$(sql -d site_a -c "select name from orgs")
+sql -d site_a -c "update orgs set name = 'damaged by mistake'" >/dev/null
+# The segment holding T reaches object storage within archive_timeout (60 s); check forces it now.
+docker exec -u postgres "$src" pgbackrest --stanza=enid check >/dev/null
+
+export ENID_BACKUP_ENV_FILE=$work/backup.env ENID_BACKUP_IMAGE=$IMAGE ENID_BACKUP_DOCKER_ARGS=$dockargs
+report=$work/report.md
+: >"$report"
+status=0
+say "restore 1: site_a to T ($target), from the physical backup and the archived WAL"
+scratch=enid-drill-restore-$id
+"$backup/restore-drill" --db site_a --at "$target" --expect "$work/expect-site_a.txt" --report "$report" --keep --name "$scratch" || status=1
+say "restore 1, continued: swap the restored site_a into the server (ops/backup/swap-in)"
+stop_writer site_a
+swap_start=$(date +%s)
+"$backup/swap-in" --from "$scratch" --db site_a --login site_a_web --into "$src" || status=1
+swap_secs=$(($(date +%s) - swap_start))
+docker rm -f "$scratch" >/dev/null && docker volume rm "$scratch" >/dev/null
+swap_problems=""
+[ "$(counts site_a)" = "$(cat "$work/expect-site_a.txt")" ] || swap_problems="$swap_problems; the live row counts are not T's"
+[ "$(sql -d site_a -c "select name from orgs")" = "$original_name" ] || swap_problems="$swap_problems; the damage is still there"
+[ "$(sql -d postgres -c "select count(*) from pg_database where datname like 'site\_a\_k%'")" = 1 ] ||
+  swap_problems="$swap_problems; no damaged copy was kept aside"
+(cd "$repo/packages/postgres" && DATABASE_URL="postgres://site_a_web:$(get pw site_a)@127.0.0.1:$port/site_a" pnpm --silent run audit verify "$(get org site_a)") >"$work/swap-audit.txt" 2>&1 ||
+  swap_problems="$swap_problems; site_a's login could not verify its audit chain: $(tr '\n' ' ' <"$work/swap-audit.txt")"
+cross=$(PGPASSWORD=$(get pw site_b) docker exec -e PGPASSWORD "$src" psql -X -h 127.0.0.1 -U site_b_web -d site_a -c "select 1" 2>&1 || true)
+case "$cross" in *"permission denied for database"*) ;; *) swap_problems="$swap_problems; site_b's login was not refused: $cross" ;; esac
+if [ -z "$swap_problems" ]; then
+  swap_line="Swapped in by ops/backup/swap-in in ${swap_secs} s: the live site_a has T's row counts exactly and its original data, the damaged copy is kept aside, site_a's own login reads it and its audit chain verifies ($(grep -o 'ok .*entries' "$work/swap-audit.txt" | sed -E 's/[0-9a-f-]{36}/<org>/')), and site_b's login is refused (permission denied for database)."
+else
+  status=1
+  swap_line="Swap-in FAILED${swap_problems}"
+fi
+printf '%s\n\n' "$swap_line" >>"$report"
+
+say "the server is lost: killed while site_b is being written, and its disk deleted"
+sleep 45
+lost_at=$(clock)
+docker kill "$src" >/dev/null
+stop_writer site_b
+docker rm -f "$src" >/dev/null
+docker volume rm "$srcvol" >/dev/null
+say "restore 2: every database, from object storage alone, then site_b checked"
+lost=enid-drill-lost-$id
+"$backup/restore-drill" --db site_b --latest --whole --lost-at "$lost_at" --report "$report" --keep --name "$lost" || status=1
+# The rebuilt server goes live in server-loss.md: every site's login must keep its own password.
+lost_port=$(docker port "$lost" 5432/tcp | head -n 1 | sed 's/.*://')
+if (cd "$repo/packages/postgres" && DATABASE_URL="postgres://site_b_web:$(get pw site_b)@127.0.0.1:$lost_port/site_b" pnpm --silent run audit verify "$(get org site_b)") >/dev/null 2>&1; then
+  printf '%s\n\n' "After the check, site_b's login still signs in with its own password on the rebuilt server (restore-drill puts the stored verifier back)." >>"$report"
+else
+  status=1
+  printf '%s\n\n' "FAILED: after the check, site_b's own password no longer signs in on the rebuilt server." >>"$report"
+fi
+docker rm -f "$lost" >/dev/null && docker volume rm "$lost" >/dev/null
+
+say "restore 3: site_b from its nightly dump"
+ENID_BACKUP_AGE_IDENTITY=$work/age.key "$backup/restore-drill" --db site_b --from dump --lost-at "$lost_at" --report "$report" || status=1
+
+{
+  echo "Nightly backup (a full backup, and dumps of the roles and both databases) took ${night_secs} s."
+  echo "Writers: $(grep -h '^writer:' "$work"/writer-*.log | tr '\n' ' ')"
+  echo
+  cat "$report"
+} >"$work/summary.md"
+say "results"
+cat "$work/summary.md"
+[ -z "$report_out" ] || cp "$work/summary.md" "$report_out"
+exit "$status"

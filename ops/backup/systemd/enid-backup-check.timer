@@ -1,0 +1,10 @@
+[Unit]
+Description=Enid: hourly check of PostgreSQL archiving and backups
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+RandomizedDelaySec=5m
+
+[Install]
+WantedBy=timers.target

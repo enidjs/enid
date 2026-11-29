@@ -1,0 +1,14 @@
+# The hourly check (ops/backup/README.md): archiving works, and the newest backup and dumps are
+# under 26 hours old. A failure leaves the unit failed, which the server's alerts watch
+# (systemctl --failed); it never repairs anything itself.
+[Unit]
+Description=Enid: check PostgreSQL archiving and backups
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=ENID_DB_CONTAINER=enid-postgres
+EnvironmentFile=-/etc/enid/backup-host.env
+ExecStart=/usr/bin/docker exec -u postgres ${ENID_DB_CONTAINER} enid-backup check
+TimeoutStartSec=10m

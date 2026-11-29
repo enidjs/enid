@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# swap-in: puts a database restored by restore-drill (--keep) in place of a site's live one
+# (docs/runbooks/database-restore.md). Run on the server, with the site's containers stopped.
+#
+#   ops/backup/swap-in --from <restored container> --db <database> --login <site login> [--into <container>]
+#
+#   --from     the container restore-drill --keep left running (restore-drill prints its name)
+#   --db       the site's database
+#   --login    the site's database login: the only one given CONNECT on the swapped-in database
+#   --into     the live PostgreSQL's container (default enid-postgres)
+#
+# The same swap as the hosting database driver's restore (packages/hosting, postgres-driver.ts),
+# with the same names, so the driver still recognises the site's database afterwards:
+# 1. Copies the restored database into the live server as <database>_r<stamp>, made from
+#    template0 and owned by the site's owner role, closed to PUBLIC and to enid_app.
+# 2. Takes CONNECT from the site's login and PUBLIC on the live database, ends its sessions, and
+#    renames it to <database>_k<stamp>, kept for the investigation (deleteDatabase removes it).
+# 3. Renames the new database into place, and grants CONNECT to the site's login only.
+# Nothing is dropped. If the copy fails, the live database is untouched and the new one removed;
+# if the rename fails, the site's login gets CONNECT back on the database it had.
+# Exit codes: 0 swapped in; 1 failed; 2 usage.
+set -euo pipefail
+
+from="" db="" login="" into=enid-postgres
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --from) from=${2:-}; shift 2 ;;
+    --db) db=${2:-}; shift 2 ;;
+    --login) login=${2:-}; shift 2 ;;
+    --into) into=${2:-}; shift 2 ;;
+    *) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  esac
+done
+die() {
+  printf 'swap-in: %s\n' "$*" >&2
+  exit 2
+}
+[[ $db =~ ^[a-z_][a-z0-9_]{0,51}$ ]] || die "--db must name the site's database (lowercase letters, digits, and _, at most 52)."
+[[ $login =~ ^[a-z_][a-z0-9_]{2,62}$ ]] || die "--login must name the site's database login."
+[[ $from =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] || die "--from must name the container restore-drill --keep left running."
+[[ $into =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] || die "--into must name the live PostgreSQL's container."
+[ "$from" != "$into" ] || die "--from and --into are the same container."
+
+live() { docker exec -i -u postgres "$into" psql -X -At -v ON_ERROR_STOP=1 -d postgres "$@"; }
+say() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+
+[ "$(docker exec -u postgres "$from" psql -X -At -d postgres -c "select count(*) from pg_database where datname = '$db'")" = 1 ] ||
+  die "$from has no database $db."
+[ "$(live -c "select count(*) from pg_roles where rolname = '$login' and rolcanlogin and not rolsuper")" = 1 ] ||
+  die "$into has no login $login that can log in and is not a superuser."
+if [ -n "$(live -c "select 1 from pg_stat_activity where datname = '$db' and usename = '$login' limit 1")" ]; then
+  die "the site's login still has sessions on $db: stop the site's containers first (docker stop enid-<id>-web enid-<id>-tick)."
+fi
+
+# The live database's owner (on a hosted server, the site's owner role); on a rebuilt server where
+# it is missing, the owner the restored copy has.
+owner=$(live -c "select pg_get_userbyid(datdba) from pg_database where datname = '$db'")
+[ -n "$owner" ] || owner=$(docker exec -u postgres "$from" psql -X -At -d postgres -c "select pg_get_userbyid(datdba) from pg_database where datname = '$db'")
+[[ $owner =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "the database's owner \"$owner\" is not a role name this script expects."
+[ "$(live -c "select count(*) from pg_roles where rolname = '$owner'")" = 1 ] || die "$into has no role $owner to own the database."
+
+stamp=$(perl -e 'my ($n, $s) = (int(time * 1000), ""); do { $s = (0..9, "a".."z")[$n % 36] . $s; $n = int($n / 36) } while $n; print $s')
+new=${db}_r$stamp
+aside=${db}_k$stamp
+say "copying $db from $from into $into as $new (owner $owner)"
+live -c "create database \"$new\" owner \"$owner\" template template0" \
+  -c "revoke all on database \"$new\" from public" -c "revoke connect, temporary on database \"$new\" from enid_app" >/dev/null
+if ! docker exec -u postgres "$from" pg_dump --format=custom -d "$db" |
+  docker exec -i -u postgres "$into" pg_restore --exit-on-error -d "$new"; then
+  live -c "drop database \"$new\" with (force)" >/dev/null || true
+  printf 'swap-in: the copy failed (above); the live database is untouched.\n' >&2
+  exit 1
+fi
+
+if [ "$(live -c "select count(*) from pg_database where datname = '$db'")" = 1 ]; then
+  say "closing $db and keeping it as $aside"
+  live -c "revoke connect on database \"$db\" from public, \"$login\"" >/dev/null
+  renamed=0
+  for attempt in 1 2 3 4 5; do
+    # pg_terminate_backend waits up to 5 s for each session to end, so the rename finds none.
+    live -c "select count(pg_terminate_backend(pid, 5000)) from pg_stat_activity where datname = '$db' and pid <> pg_backend_pid()" >/dev/null || true
+    if live -c "alter database \"$db\" rename to \"$aside\"" >/dev/null 2>&1; then
+      renamed=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$renamed" = 0 ]; then
+    live -c "grant connect on database \"$db\" to \"$login\"" >/dev/null || true
+    printf 'swap-in: %s still had sessions after 5 tries, so it was not renamed. %s has CONNECT on it again; the restored copy is %s. Stop whatever connects to it, then run swap-in again.\n' "$db" "$login" "$new" >&2
+    exit 1
+  fi
+else
+  aside=""
+fi
+live -c "alter database \"$new\" rename to \"$db\"" -c "grant connect on database \"$db\" to \"$login\"" >/dev/null
+say "$db swapped in; only $login may connect to it.${aside:+ The previous copy is kept as $aside: drop it when the write-up is done.}"
+say "next: start the site's containers, then check it (docs/runbooks/database-restore.md, step 5)."

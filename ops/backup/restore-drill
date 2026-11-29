@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# restore-drill: the timed restore (BUILD_PLAN M5-2, acceptance A5.1: a restore meets a one-hour
+# recovery point and a four-hour recovery time). Restores one site's database from object storage
+# into a fresh PostgreSQL, times it, checks the data, prints a report, and removes what it made.
+# It never touches the live database or writes into the live archive.
+#
+#   ops/backup/restore-drill --db <database> [--at <time> | --latest] [options]
+#
+#   --db <name>        the site's database
+#   --at <time>        restore to this moment, e.g. "2026-11-29 14:05:00+00" (point in time)
+#   --latest           restore everything archived (the default): what a lost server gives back
+#   --from physical    from the physical backups and archived WAL (the default)
+#   --from dump        from a nightly logical dump instead (needs ENID_BACKUP_AGE_IDENTITY)
+#   --dump <name>      with --from dump: which dump (enid-backup list-dumps <db>); default the newest
+#   --whole            restore every database, as after a lost server, and check this one
+#   --lost-at <time>   when the data was lost: the recovery point is measured from it
+#   --expect <file>    row counts the restore must match exactly, one "<table> <count>" a line
+#   --login <role>     the site's database login, when more than one login can reach the database
+#   --report <file>    also append the report, as Markdown, to this file
+#   --keep             leave the restored PostgreSQL running (its name is printed)
+#   --name <name>      the restored PostgreSQL's container name (default enid-restore-<random>)
+#   --volume <name>    the volume to restore into (default the container's name); it must not exist
+#
+# Environment:
+#   ENID_BACKUP_ENV_FILE      the backup settings (default /etc/enid/backup.env, backup.env.example)
+#   ENID_BACKUP_IMAGE         the database image (default enid-postgres-backup:17, ops/backup/Dockerfile)
+#   ENID_BACKUP_DOCKER_ARGS   extra arguments for the restore containers (a network, a CA file mount)
+#   ENID_BACKUP_AGE_IDENTITY  with --from dump: the file holding an age private key for the dumps.
+#                             Keep it off the server; bring it for the drill and remove it after.
+#   ENID_AUDIT_VERIFY         how to run audit verify: "repo" (this checkout, the default) or
+#                             "image:<site image>" (the site's image, which ships @enidjs/postgres)
+#   ENID_RESTORE_TIMEOUT      seconds to wait for recovery (default 14400, the four-hour budget)
+#
+# Exit codes: 0 the restore met its targets and every check passed; 1 it did not; 2 usage.
+set -euo pipefail
+umask 077
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+env_file=${ENID_BACKUP_ENV_FILE:-/etc/enid/backup.env}
+image=${ENID_BACKUP_IMAGE:-enid-postgres-backup:17}
+extra=()
+[ -z "${ENID_BACKUP_DOCKER_ARGS:-}" ] || read -r -a extra <<<"$ENID_BACKUP_DOCKER_ARGS"
+timeout=${ENID_RESTORE_TIMEOUT:-14400}
+verify_with=${ENID_AUDIT_VERIFY:-repo}
+
+usage() {
+  sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//' >&2
+  exit 2
+}
+die() {
+  printf 'restore-drill: %s\n' "$*" >&2
+  exit 2
+}
+
+db="" at="" from=physical dump="" whole=0 lost_at="" expect="" login="" report="" keep=0 name="" volume=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --db) db=${2:-}; shift 2 ;;
+    --at) at=${2:-}; shift 2 ;;
+    --latest) at=""; shift ;;
+    --from) from=${2:-}; shift 2 ;;
+    --dump) dump=${2:-}; shift 2 ;;
+    --whole) whole=1; shift ;;
+    --lost-at) lost_at=${2:-}; shift 2 ;;
+    --expect) expect=${2:-}; shift 2 ;;
+    --login) login=${2:-}; shift 2 ;;
+    --report) report=${2:-}; shift 2 ;;
+    --keep) keep=1; shift ;;
+    --name) name=${2:-}; shift 2 ;;
+    --volume) volume=${2:-}; shift 2 ;;
+    -h | --help) usage ;;
+    *) die "unknown option $1 (see --help)" ;;
+  esac
+done
+[[ $db =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || die "--db must name the site's database (lowercase letters, digits, and _)."
+[ "$from" = physical ] || [ "$from" = dump ] || die "--from is physical or dump."
+[ -r "$env_file" ] || die "cannot read $env_file. Set ENID_BACKUP_ENV_FILE to the backup settings (ops/backup/backup.env.example)."
+[ -z "$expect" ] || [ -r "$expect" ] || die "cannot read --expect $expect."
+[ -z "$login" ] || [[ $login =~ ^[a-z_][a-z0-9_]{2,62}$ ]] || die "--login must be a role name."
+time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9:.]+([+-][0-9:]+|Z)$'
+[ -z "$at" ] || [[ $at =~ $time_re ]] || die "--at must be a time with its zone, e.g. \"2026-11-29 14:05:00+00\"."
+[ -z "$lost_at" ] || [[ $lost_at =~ $time_re ]] || die "--lost-at must be a time with its zone, e.g. \"2026-11-29 14:05:00+00\"."
+if [ "$from" = dump ]; then
+  [ -z "$at" ] || die "--at needs --from physical: a dump restores to the moment it was taken."
+  [ "$whole" = 0 ] || die "--whole needs --from physical."
+  [ -n "${ENID_BACKUP_AGE_IDENTITY:-}" ] && [ -r "$ENID_BACKUP_AGE_IDENTITY" ] ||
+    die "--from dump needs ENID_BACKUP_AGE_IDENTITY: a readable file with the age private key the dumps are encrypted to."
+  # docker -v takes a relative path as a volume's name: make it absolute.
+  ENID_BACKUP_AGE_IDENTITY=$(cd "$(dirname "$ENID_BACKUP_AGE_IDENTITY")" && pwd)/$(basename "$ENID_BACKUP_AGE_IDENTITY")
+fi
+case "$verify_with" in repo | image:?*) ;; *) die "ENID_AUDIT_VERIFY is \"repo\" or \"image:<site image>\"." ;; esac
+command -v docker >/dev/null || die "docker is not installed."
+docker image inspect "$image" >/dev/null 2>&1 || die "no image $image. Build it: docker build -t $image ops/backup"
+
+now() { perl -MTime::HiRes=time -e 'printf "%.3f\n", time'; }
+secs() { perl -e 'printf "%.1f", $ARGV[1] - $ARGV[0]' "$1" "$2"; }
+epoch_of() { # a PostgreSQL-style time, read by the restored server's clock rules
+  docker exec -u postgres "$name" psql -X -At -v ON_ERROR_STOP=1 -d postgres -c "select extract(epoch from '$1'::timestamptz)"
+}
+psql_in() { docker exec -i -u postgres "$name" psql -X -At -v ON_ERROR_STOP=1 "$@"; }
+
+id=$(openssl rand -hex 4)
+name=${name:-enid-restore-$id}
+volume=${volume:-$name}
+[[ $name =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] && [[ $volume =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] || die "--name and --volume take a container or volume name."
+! docker container inspect "$name" >/dev/null 2>&1 || die "a container $name exists already. Pick another --name, or remove it."
+! docker volume inspect "$volume" >/dev/null 2>&1 || die "a volume $volume exists already. Pick another --volume: a restore never writes into one that holds data."
+work=$(mktemp -d)
+cleanup() {
+  rm -rf "$work"
+  if [ "$keep" = 1 ]; then
+    printf 'restore-drill: kept %s (volume %s). Remove both with: docker rm -f %s && docker volume rm %s\n' "$name" "$volume" "$name" "$volume" >&2
+  else
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker volume rm "$volume" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+say() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
+started=$(now)
+say "restore of $db (from $from${at:+, to $at}): starting in $name"
+docker volume create "$volume" >/dev/null
+
+# wait_ready [tcp]: until the server accepts connections and has left recovery. A restored
+# server is asked over its socket (its own pg_hba may not trust TCP); a new one over TCP, since
+# while the image first initializes a database its temporary server listens on the socket only.
+wait_ready() {
+  local deadline=$(($(date +%s) + timeout)) state host=()
+  [ "${1:-}" != tcp ] || host=(-h 127.0.0.1)
+  while :; do
+    if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" != true ]; then
+      docker logs --tail 40 "$name" >&2 || true
+      printf 'restore-drill: the restored PostgreSQL stopped (its log is above).\n' >&2
+      exit 1
+    fi
+    state=$(docker exec -u postgres "$name" psql -X -At ${host[@]+"${host[@]}"} -d postgres -c "select pg_is_in_recovery()" 2>/dev/null || true)
+    [ "$state" = f ] && return 0
+    [ "$(date +%s)" -lt "$deadline" ] || {
+      printf 'restore-drill: recovery did not finish in %s seconds.\n' "$timeout" >&2
+      exit 1
+    }
+    sleep 1
+  done
+}
+
+if [ "$from" = physical ]; then
+  restore=(pgbackrest --stanza=enid restore --pg1-path=/var/lib/postgresql/data)
+  [ "$whole" = 1 ] || restore+=("--db-include=$db")
+  [ -z "$at" ] || restore+=(--type=time "--target=$at" --target-action=promote)
+  docker run --rm --user postgres --env-file "$env_file" ${extra[@]+"${extra[@]}"} -v "$volume:/var/lib/postgresql/data" "$image" "${restore[@]}" >"$work/restore.log" 2>&1 || {
+    tail -n 40 "$work/restore.log" >&2
+    printf 'restore-drill: pgbackrest restore failed (its output is above).\n' >&2
+    exit 1
+  }
+  fetched=$(now)
+  say "files restored from object storage in $(secs "$started" "$fetched") s; replaying WAL"
+  # archive_mode=off: the restored server must never archive into the live repository.
+  docker run -d --name "$name" --env-file "$env_file" ${extra[@]+"${extra[@]}"} -v "$volume:/var/lib/postgresql/data" -p 127.0.0.1::5432 "$image" \
+    postgres -c archive_mode=off >/dev/null
+  wait_ready
+  ready=$(now)
+  recovered_to=$(psql_in -d postgres -c "select coalesce(to_char(pg_last_xact_replay_timestamp() at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS+00'), '')")
+  source_point=$recovered_to
+else
+  admin_pw=$(openssl rand -hex 24)
+  POSTGRES_PASSWORD=$admin_pw docker run -d --name "$name" -e POSTGRES_PASSWORD ${extra[@]+"${extra[@]}"} -v "$volume:/var/lib/postgresql/data" -p 127.0.0.1::5432 "$image" \
+    postgres -c archive_mode=off >/dev/null
+  get() { docker run --rm --user postgres --env-file "$env_file" ${extra[@]+"${extra[@]}"} "$image" enid-backup get-dump "$@"; }
+  if [ -z "$dump" ]; then
+    dump=$(docker run --rm --user postgres --env-file "$env_file" ${extra[@]+"${extra[@]}"} "$image" enid-backup list-dumps "$db" | tail -n 1)
+    [ -n "$dump" ] || { printf 'restore-drill: no dump of %s is stored.\n' "$db" >&2; exit 1; }
+  fi
+  stamp=${dump%%.*}
+  get "$db" "$dump" >"$work/db.age"
+  get _globals "$stamp.sql.age" >"$work/globals.age"
+  decrypt() { docker run --rm -i -v "$ENID_BACKUP_AGE_IDENTITY:/run/identity:ro" --entrypoint age "$image" -d -i /run/identity; }
+  decrypt <"$work/globals.age" >"$work/globals.sql"
+  fetched=$(now)
+  say "dump $dump fetched and decrypted in $(secs "$started" "$fetched") s; loading"
+  wait_ready tcp
+  # The roles first (without passwords; "postgres" already exists), then the database.
+  grep -v -E '^(CREATE|ALTER) ROLE postgres( |;)' "$work/globals.sql" | psql_in -q -d postgres >/dev/null
+  # --create makes the database as it was dumped, with its settings and CONNECT grants (the
+  # site's login only; PUBLIC revoked), so the restored database is as closed as the original.
+  decrypt <"$work/db.age" | docker exec -i -u postgres "$name" pg_restore --exit-on-error --create -d postgres || {
+    printf 'restore-drill: pg_restore failed.\n' >&2
+    exit 1
+  }
+  ready=$(now)
+  recovered_to=""
+  source_point="$(sed -E 's/^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$/\1-\2-\3 \4:\5:\6+00/' <<<"$stamp") (when the dump was taken)"
+fi
+say "PostgreSQL ready in $(secs "$started" "$ready") s; checking $db"
+
+# ---------- the checks ----------
+failed=0
+problems=()
+fail_check() {
+  failed=1
+  problems+=("$*")
+}
+
+exists=$(psql_in -d postgres -c "select count(*) from pg_database where datname = '$db' and datallowconn")
+[ "$exists" = 1 ] || { printf 'restore-drill: the restore has no database %s.\n' "$db" >&2; exit 1; }
+
+# Row counts of every table, in one snapshot.
+psql_in -d "$db" >"$work/counts.txt" <<'SQL'
+\set QUIET on
+\pset tuples_only on
+\pset format unaligned
+\pset fieldsep ' '
+select format('select %L, count(*) from %I.%I', table_schema || '.' || table_name, table_schema, table_name)
+  from information_schema.tables
+ where table_type = 'BASE TABLE' and table_schema not in ('pg_catalog', 'information_schema')
+ order by 1 \gexec
+SQL
+sort -o "$work/counts.txt" "$work/counts.txt"
+if [ -n "$expect" ]; then
+  if diff <(sort "$expect") "$work/counts.txt" >"$work/counts.diff"; then
+    counts_check="match the $(wc -l <"$expect" | tr -d ' ') expected counts exactly"
+  else
+    counts_check="DIFFER from the expected counts"
+    fail_check "row counts differ from $expect: $(tr '\n' ' ' <"$work/counts.diff")"
+  fi
+else
+  counts_check="recorded (no --expect file to compare)"
+fi
+
+newest=$(psql_in -d "$db" -c "select coalesce(to_char(max(at) at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS+00'), '') from audit_log")
+if [ -n "$at" ] && [ -n "$newest" ]; then
+  if perl -e 'exit !($ARGV[0] <= $ARGV[1])' "$(epoch_of "$newest")" "$(epoch_of "$at")"; then :; else
+    fail_check "the restore holds an audit entry from $newest, after the target $at"
+  fi
+fi
+
+# audit verify, as the site's own login. Its login gets a throwaway password for the check, and
+# then its own password back (the stored SCRAM verifier, copied before and restored after), so a
+# restored server that goes live (server-loss.md) keeps every site's login as it was. The site's
+# real password is never needed.
+if [ -z "$login" ]; then
+  logins=()
+  while IFS= read -r l; do [ -z "$l" ] || logins+=("$l"); done < <(psql_in -d postgres -c "select r.rolname from pg_roles r join pg_auth_members m on m.member = r.oid join pg_roles g on g.oid = m.roleid where g.rolname = 'enid_app' and r.rolcanlogin and not r.rolsuper and has_database_privilege(r.oid, '$db', 'CONNECT') order by 1")
+  [ ${#logins[@]} -eq 1 ] || { printf 'restore-drill: %s logins can reach %s (%s). Name the site'"'"'s with --login.\n' "${#logins[@]}" "$db" "${logins[*]+${logins[*]}}" >&2; exit 1; }
+  login=${logins[0]}
+fi
+orgs=()
+while IFS= read -r o; do [ -z "$o" ] || orgs+=("$o"); done < <(psql_in -d "$db" -c "select id from orgs order by id")
+[ ${#orgs[@]} -gt 0 ] || fail_check "the restored database has no organization"
+temp_pw=$(openssl rand -hex 24)
+saved_pw=$(psql_in -d postgres -c "select coalesce(rolpassword, '') from pg_authid where rolname = '$login'")
+[[ -z $saved_pw || $saved_pw =~ ^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$ || $saved_pw =~ ^md5[0-9a-f]{32}$ ]] ||
+  { printf 'restore-drill: the login %s has a password this script cannot put back. Nothing was changed.\n' "$login" >&2; exit 1; }
+put_back() {
+  if [ -n "$saved_pw" ]; then
+    psql_in -q -d postgres -c "alter role \"$login\" password '$saved_pw'" >/dev/null
+  else
+    psql_in -q -d postgres -c "alter role \"$login\" password null" >/dev/null
+  fi
+}
+psql_in -q -d postgres >/dev/null <<SQL
+alter role "$login" password '$temp_pw';
+SQL
+# The repository's audit verify runs on this machine and reaches the scratch server through the
+# port it publishes on 127.0.0.1 only; a site image joins the scratch server's network instead.
+port=$(docker port "$name" 5432/tcp | head -n 1 | sed 's/.*://')
+verify_cmd() {
+  if [ "$verify_with" = repo ]; then
+    DATABASE_URL="postgres://$login:$temp_pw@127.0.0.1:$port/$db" pnpm --silent --dir "$repo/packages/postgres" run audit verify "${orgs[@]}"
+  else
+    # Through the scratch server's own network address, which a pg_hba that admits only the Docker
+    # networks lets in (127.0.0.1 may not be).
+    ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$name" | awk '{print $1}')
+    DATABASE_URL="postgres://$login:$temp_pw@$ip:5432/$db" docker run --rm --network "container:$name" -e DATABASE_URL \
+      --entrypoint node "${verify_with#image:}" node_modules/.bin/tsx node_modules/@enidjs/postgres/src/audit-cli.ts verify "${orgs[@]}"
+  fi
+}
+audit_out=""
+if [ ${#orgs[@]} -gt 0 ]; then
+  if audit_out=$(verify_cmd 2>&1); then audit_check="intact"; else
+    audit_check="FAILED"
+    fail_check "audit verify: $(tr '\n' ' ' <<<"$audit_out")"
+  fi
+fi
+put_back
+verified=$(now)
+
+# ---------- the report ----------
+total=$(secs "$started" "$verified")
+rto_ok=$(perl -e 'print $ARGV[0] <= 4 * 3600 ? "met" : "MISSED"' "$total")
+[ "$rto_ok" = met ] || fail_check "the database restore took $total s, more than four hours"
+rpo_line="not measured (give --lost-at to measure it)"
+if [ -n "$lost_at" ]; then
+  point=${recovered_to:-${source_point%% (*}}
+  [ -n "$newest" ] && point=$newest
+  rpo=$(perl -e 'printf "%.1f", $ARGV[0] - $ARGV[1]' "$(epoch_of "$lost_at")" "$(epoch_of "$point")")
+  # A5.1's one hour is the physical backups' target; a nightly dump is the fallback, at most a day old.
+  limit=$([ "$from" = physical ] && echo 3600 || echo $((26 * 3600)))
+  if perl -e 'exit !($ARGV[0] <= $ARGV[1])' "$rpo" "$limit"; then rpo_line="$rpo s of writes lost (target: at most $limit s): met"; else
+    rpo_line="$rpo s of writes lost (target: at most $limit s): MISSED"
+    fail_check "the recovery point is $rpo s before the loss, more than $limit s"
+  fi
+fi
+result=$([ "$failed" = 0 ] && echo PASSED || echo FAILED)
+{
+  echo "### Restore drill: $db, $result"
+  echo
+  echo "| | |"
+  echo "|---|---|"
+  echo "| Run | $(date -u +%Y-%m-%dT%H:%M:%SZ) in \`$name\` |"
+  echo "| From | $([ "$from" = physical ] && echo "physical backup and archived WAL$([ "$whole" = 1 ] && echo ", every database")" || echo "logical dump \`$dump\`") |"
+  echo "| Target | ${at:-$([ "$from" = physical ] && echo "everything archived" || echo "the dump")} |"
+  [ -z "$recovered_to" ] || echo "| Last transaction replayed | $recovered_to |"
+  echo "| Newest audit entry restored | ${newest:-none} |"
+  [ -z "$lost_at" ] || echo "| Data lost at | $lost_at |"
+  echo "| Recovery point | $rpo_line |"
+  echo "| Recovery time (the database, restored and checked) | $total s in all: $(secs "$started" "$fetched") s to fetch, $(secs "$fetched" "$ready") s to $([ "$from" = physical ] && echo replay || echo load), $(secs "$ready" "$verified") s to check (target: at most 14400 s): $rto_ok |"
+  echo "| Row counts | $(wc -l <"$work/counts.txt" | tr -d ' ') tables, $(awk '{n += $2} END {print n + 0}' "$work/counts.txt") rows; $counts_check |"
+  echo "| Audit chain | ${audit_check:-not checked}$( [ -z "$audit_out" ] || printf ' (%s)' "$(grep -E '^(ok|FAIL)' <<<"$audit_out" | sed -E 's/ +/ /g' | tr '\n' ';' | sed 's/;$//')") |"
+  for p in ${problems[@]+"${problems[@]}"}; do echo "| Problem | $p |"; done
+  echo
+} | tee -a "${report:-/dev/null}"
+[ "$failed" = 0 ]
