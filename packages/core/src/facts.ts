@@ -173,9 +173,10 @@ export const ContentPolicy = z
       .optional(),
     /**
      * The agent text backstop (M4-4): while the policy names a term, an agent's change that adds text
-     * outside the site's usual writing waits for a person. `review`: "unusual" (the default) holds text
-     * with any character outside the allowlist (agentTextCharacters); "always" holds any new visible
-     * text; "off" leaves it to the checks. `scripts`: the scripts the site writes in (default Latin).
+     * waits for a person. `review`: "always" (the default) holds any new string; "unusual" holds text
+     * with a character outside the allowlist (agentTextCharacters) or whose skeleton reads as a term
+     * (skeletons); "off" leaves it to the checks. `scripts`: the scripts the site writes in (default
+     * Latin), for "unusual".
      */
     agentText: z
       .object({
@@ -1090,12 +1091,17 @@ const place = (s: string, at: number, len: number, lo = 0, hi = s.length) =>
  * seam is the last `window` characters before it and the first after it, in the loose reading, with
  * where it falls.
  */
-function seams(data: unknown, window: number, own: OwnLetters): { text: string; at: number; where: string }[] {
+function seams(
+  data: unknown,
+  window: number,
+  own: OwnLetters,
+  read: (raw: string) => string = (raw) => readLoose(raw, own),
+): { text: string; at: number; where: string }[] {
   const out: { text: string; at: number; where: string }[] = [];
   type Flat = { head: string; tail: string; len: number; first: string; last: string };
   const NONE: Flat = { head: "", tail: "", len: 0, first: "", last: "" };
   const leaf = (raw: string, at: string): Flat => {
-    const s = readLoose(raw, own);
+    const s = read(raw);
     return { head: s.slice(0, window), tail: s.slice(-window), len: s.length, first: at, last: at };
   };
   // A space at the end of one piece and the start of the next shows as one.
@@ -1289,36 +1295,52 @@ export function unclearPolicyFindings(nodeId: Id, before: PolicyCounts | undefin
 /* ------------------------------------------------------------------------------------------ */
 
 /**
- * Plain text in any script: ASCII, a line break or tab, the no-break and narrow no-break spaces, and
- * the punctuation and signs ordinary copy uses: quotes (’ ‘ “ ” „ ‚ « » ‹ ›), ¡ ¿, dashes, … • · §,
- * № ™ © ®, ° ± × ½ ¼ ¾ ¹ ² ³, the currency signs (¢ £ ¥ € and U+20A0–U+20BF), and the arrows and
- * check marks of buttons (← ↑ → ↓ ✓ ✔).
+ * Plain text in any script: ASCII, a line break or tab, the no-break, narrow no-break, and thin
+ * spaces, the soft hyphen, and the punctuation and signs ordinary copy uses: quotes (’ ‘ “ ” „ ‚ « » ‹
+ * ›), ¡ ¿, hyphens and dashes (‐ ‑ – — −), … • · § № ™ © ®, ° ± × ÷ ½ ¼ ¾ ¹ ² ³ ′ ″ ‰ ≤ ≥ µ, the
+ * currency signs (¢ £ ¥ and U+20A0–U+20BF), arrows and check marks (← ↑ → ↓ ✓ ✔), review stars (★ ☆),
+ * and the emoji presentation selector.
  */
 const PLAIN_CHAR =
-  /^[\x20-\x7E\n\r\t\u00A0\u202F\u2018\u2019\u201A\u201C\u201D\u201E\u00AB\u00BB\u2039\u203A\u00A1\u00BF\u2013\u2014\u2026\u2022\u00B7\u00A7\u2116\u2122\u00A9\u00AE\u00B0\u00B1\u00D7\u00BD\u00BC\u00BE\u00B9\u00B2\u00B3\u00A2\u00A3\u00A5\u20A0-\u20BF\u2190-\u2193\u2713\u2714]$/u;
-/** The accents Latin letters are written with (as ownLetters.accents keeps them), and the dot below for Latin_Extended. */
-const LATIN_ACCENTS = /^[̀-̄̆-̛̦̌-̨]*$/u;
-const LATIN_EXTENDED_ACCENTS = /^[̀-̄̆-̛̣̌-̨̱]*$/u;
-/**
- * Latin letters with no base in A–Z that languages write: ß æ œ ø ł đ ð þ ı ħ ŋ, and the ordinals ª º,
- * the ʻokina and the modifier apostrophe. The skeleton match reads each as the letter it looks like.
- */
-const LATIN_OTHER = /^[ßæÆœŒøØłŁđĐðÐþÞıħĦŋŊªºʻʼ]$/u;
-/** A Latin letter is A–Z with the usual accents (precomposed), or one of LATIN_OTHER; Latin_Extended adds the dot below and line below. */
-const latinLetter = (ch: string, extended: boolean) => {
-  if (LATIN_OTHER.test(ch)) return true;
-  const d = ch.normalize("NFD");
-  return /^[A-Za-z]/.test(d) && (extended ? LATIN_EXTENDED_ACCENTS : LATIN_ACCENTS).test(d.slice(1));
+  /^[\x20-\x7E\n\r\t\u00A0\u202F\u2009\u00AD\u2018\u2019\u201A\u201C\u201D\u201E\u00AB\u00BB\u2039\u203A\u00A1\u00BF\u2010\u2011\u2013\u2014\u2212\u2026\u2022\u00B7\u00A7\u2116\u2122\u00A9\u00AE\u00B0\u00B1\u00D7\u00F7\u00BD\u00BC\u00BE\u00B9\u00B2\u00B3\u2032\u2033\u2030\u2264\u2265\u00B5\u00A2\u00A3\u00A5\u20A0-\u20BF\u2190-\u2193\u2713\u2714\u2605\u2606]$|^\uFE0F$/u;
+/** Emoji: any pictograph or skin-tone modifier, but not the enclosed letters and regional indicators (🅰, flags). */
+const EMOJI = /^(?![\u{1F100}-\u{1F1FF}])[\p{Extended_Pictographic}\p{Emoji_Modifier}]$/u;
+/** The accents Latin letters are written with; Latin_Extended adds the dot below, line below, and the tone marks over them. */
+const LATIN_ACCENTS = /^[\u0300-\u0304\u0306-\u030C\u031B\u0326-\u0328]*$/u;
+const LATIN_EXTENDED_ACCENTS = /^[\u0300-\u0304\u0306-\u030C\u031B\u0323-\u0328\u0331]*$/u;
+/** Latin letters with no base in A–Z that languages write: ß æ œ ø ł đ ð þ ı ħ ŋ, the ordinals ª º, the ʻokina and the modifier apostrophe. */
+const LATIN_OTHER =
+  /^[\u00DF\u00E6\u00C6\u0153\u0152\u00F8\u00D8\u0142\u0141\u0111\u0110\u00F0\u00D0\u00FE\u00DE\u0131\u0127\u0126\u014B\u014A\u00AA\u00BA\u02BB\u02BC]$/u;
+/** Latin_Extended's further letters, of African and other alphabets: ɓ ɗ ɛ ɔ ə ƙ ƴ ʋ ɣ ɖ ƒ ɲ ɠ ʃ ʒ, both cases. */
+const LATIN_AFRICAN =
+  /^[\u0253\u0181\u0257\u018A\u025B\u0190\u0254\u0186\u0259\u018F\u0199\u0198\u01B4\u01B3\u028B\u01B2\u0263\u0194\u0256\u0189\u0192\u0191\u0272\u019D\u0260\u0193\u0283\u01A9\u0292\u01B7]$/u;
+/** A Latin letter with its marks (one cluster): A–Z with the usual accents, or a named letter; Latin_Extended adds more letters and marks. */
+const latinCluster = (cluster: string, extended: boolean) => {
+  if (LATIN_OTHER.test(cluster) || (extended && LATIN_AFRICAN.test(cluster))) return true;
+  const d = cluster.normalize("NFD");
+  const base = [...d][0] as string;
+  const okBase = /^[A-Za-z]$/.test(base) || (extended && (LATIN_AFRICAN.test(base) || LATIN_OTHER.test(base)));
+  const marks = d.slice(base.length);
+  // A dot above i or j shows nothing; no mark may repeat.
+  if (/^[ij]$/.test(base) && marks.includes("\u0307")) return false;
+  if (new Set(marks).size !== [...marks].length) return false;
+  return okBase && (extended ? LATIN_EXTENDED_ACCENTS : LATIN_ACCENTS).test(marks);
 };
 /** The scripts of Chinese, Japanese, and Korean. */
 const CJK_SCRIPTS: ReadonlySet<string> = new Set(["Han", "Hiragana", "Katakana", "Hangul", "Bopomofo"]);
-/** Forms CJK writing uses: CJK symbols and punctuation (、。「」〒〜), ※ ♪, circled numbers, full-width ASCII and currency, half-width punctuation and katakana. */
-const CJK_FORMS = /^[\u3000-\u303F\u203B\u266A\u2460-\u2473\uFF01-\uFF5E\uFF61-\uFF9F\uFFE0-\uFFE6]$/u;
+/**
+ * Forms CJK writing uses: CJK symbols and punctuation (、。「」〒〜, but not the letter-numbers 〇 and
+ * 〡–〩), ※ ♪, circled numbers, full-width ASCII and currency, half-width punctuation and katakana.
+ */
+const CJK_FORMS =
+  /^[\u3000-\u3006\u3008-\u3020\u3030-\u3037\u303B-\u303F\u203B\u266A\u2460-\u2473\uFF01-\uFF5E\uFF61-\uFF9F\uFFE0-\uFFE6]$/u;
 /** Modifier letters a script's writing uses, by name: the long-vowel mark of kana. */
-const NAMED_MODIFIERS: Readonly<Record<string, RegExp>> = { Hiragana: /^[ーｰ]$/u, Katakana: /^[ーｰ]$/u };
+const NAMED_MODIFIERS: Readonly<Record<string, RegExp>> = { Hiragana: /^[\u30FC\uFF70]$/u, Katakana: /^[\u30FC\uFF70]$/u };
 /** Alphabets with look-alike letters: no combining mark is allowed on them after NFC. */
 const NO_MARKS: ReadonlySet<string> = new Set(["Latin", "Latin_Extended", "Greek", "Cyrillic", "Armenian", "Cherokee"]);
-const JOINERS = /^[‌‍]$/u;
+/** Scripts written without spaces, where a zero-width space marks a word break. */
+const ZWSP_SCRIPTS: ReadonlySet<string> = new Set(["Thai", "Lao", "Khmer", "Myanmar"]);
+const JOINERS = /^[\u200B\u200C\u200D]$/u;
 const scriptRes = new Map<string, { own: RegExp; ext: RegExp }>();
 const scriptRe = (x: string) => {
   let r = scriptRes.get(x);
@@ -1326,14 +1348,14 @@ const scriptRe = (x: string) => {
   return r;
 };
 
-/** Whether one character (after NFC) is plainly the site's own writing; joiners are judged with their neighbours. */
+/** Whether one character (after NFC) is plainly the site's own writing, outside Latin clusters and joiners. */
 function plainChar(ch: string, scripts: readonly string[]): boolean {
-  if (PLAIN_CHAR.test(ch)) return true;
+  if (PLAIN_CHAR.test(ch) || EMOJI.test(ch)) return true;
   // Nothing that shows nothing: zero-width characters, fillers, bidi controls (joiners are judged apart).
   if (/\p{Default_Ignorable_Code_Point}/u.test(ch)) return false;
   for (const x of scripts) {
     if (x === "Latin" || x === "Latin_Extended") {
-      if (latinLetter(ch, x === "Latin_Extended")) return true;
+      if (latinCluster(ch, x === "Latin_Extended")) return true;
       continue;
     }
     if (CJK_SCRIPTS.has(x) && CJK_FORMS.test(ch)) return true;
@@ -1350,90 +1372,162 @@ function plainChar(ch: string, scripts: readonly string[]): boolean {
   return false;
 }
 
+/** Whether a joiner stands where a script writes one: ZWJ/ZWNJ between two letters of a listed script written with them, ZWSP in Thai, Lao, Khmer, Myanmar, ZWJ inside an emoji. */
+function joinerFits(j: string, before: string | undefined, after: string | undefined, scripts: readonly string[]) {
+  if (before === undefined || after === undefined) return false;
+  const pict = (c: string) => EMOJI.test(c) || c === "\uFE0F";
+  if (j === "\u200D" && pict(before) && pict(after)) return true;
+  return scripts.some((x) => {
+    if (NO_MARKS.has(x) || CJK_SCRIPTS.has(x)) return false;
+    if (j === "\u200B" && !ZWSP_SCRIPTS.has(x)) return false;
+    const { own } = scriptRe(x);
+    return own.test(before) && own.test(after);
+  });
+}
+
 /**
  * The characters of a text that are not plainly the site's own writing (M4-4), each once, in order.
- * An allowlist: letters of its scripts (Latin as A–Z with the usual accents and a few named letters;
- * other scripts unchanged by NFKC, with their own marks; no modifier letters but named ones), ASCII,
- * and the punctuation and signs of PLAIN_CHAR. A zero-width joiner or non-joiner is allowed only
- * between two letters of one listed script that is written with them (Persian, Sinhala, Indic).
+ * An allowlist: letters of its scripts (Latin as A–Z with the usual accents and a few named letters,
+ * read with their marks as one cluster; other scripts unchanged by NFKC, with their own marks; no
+ * modifier letters but named ones), ASCII, emoji, and the punctuation and signs of PLAIN_CHAR. A
+ * joiner is allowed only where a script writes one (joinerFits).
  */
 export function agentTextCharacters(text: string, scripts: readonly string[] = ["Latin"]): string[] {
   const out = new Set<string>();
-  const chars = [...text.normalize("NFC")];
-  chars.forEach((ch, i) => {
-    if (JOINERS.test(ch)) {
-      const [a, b] = [chars[i - 1], chars[i + 1]];
-      const between = scripts.some(
-        (x) =>
-          !NO_MARKS.has(x) &&
-          !CJK_SCRIPTS.has(x) &&
-          a !== undefined &&
-          b !== undefined &&
-          scriptRe(x).own.test(a) &&
-          scriptRe(x).own.test(b),
-      );
-      if (!between) out.add(ch);
+  const clusters = text.normalize("NFC").match(/\P{M}\p{M}*|\p{M}+/gu) ?? [];
+  // The base letter a joiner sits after, skipping marks (a haraka before a non-joiner).
+  const baseOf = (c: string | undefined) => (c === undefined ? undefined : ([...c][0] as string));
+  clusters.forEach((c, i) => {
+    if (JOINERS.test(c)) {
+      if (!joinerFits(c, baseOf(clusters[i - 1]), baseOf(clusters[i + 1]), scripts)) out.add(c);
       return;
     }
-    if (!plainChar(ch, scripts)) out.add(ch);
+    if (scripts.some((x) => (x === "Latin" || x === "Latin_Extended") && latinCluster(c, x === "Latin_Extended"))) return;
+    for (const ch of c) if (!plainChar(ch, scripts)) out.add(ch);
   });
   return [...out];
 }
 
-/** Allowed letters and signs, as the letter they look like, for the skeleton match. */
+/** Allowed letters and signs, as the letter they look like, for the skeleton. */
 const SKELETON_LETTERS: Readonly<Record<string, string>> = {
-  ß: "ss",
-  æ: "ae",
-  Æ: "ae",
-  œ: "oe",
-  Œ: "oe",
-  ø: "o",
-  Ø: "o",
-  ł: "l",
-  Ł: "l",
-  đ: "d",
-  Đ: "d",
-  ð: "d",
-  Ð: "d",
-  þ: "p",
-  Þ: "p",
-  ı: "i",
-  ħ: "h",
-  Ħ: "h",
-  ŋ: "n",
-  Ŋ: "n",
-  ª: "a",
-  º: "o",
-  "×": "x",
-  "©": "c",
-  "®": "r",
-  "€": "e",
-  "£": "l",
-  "¥": "y",
-  "°": "o",
-  "™": "tm",
-  "¢": "c",
+  "\u00DF": "ss",
+  "\u00E6": "ae",
+  "\u00C6": "ae",
+  "\u0153": "oe",
+  "\u0152": "oe",
+  "\u00F8": "o",
+  "\u00D8": "o",
+  "\u0142": "l",
+  "\u0141": "l",
+  "\u0111": "d",
+  "\u0110": "d",
+  "\u00F0": "d",
+  "\u00D0": "d",
+  "\u00FE": "p",
+  "\u00DE": "p",
+  "\u0131": "i",
+  "\u0127": "h",
+  "\u0126": "h",
+  "\u014B": "n",
+  "\u014A": "n",
+  "\u00AA": "a",
+  "\u00BA": "o",
+  "\u0253": "b",
+  "\u0181": "b",
+  "\u0257": "d",
+  "\u018A": "d",
+  "\u025B": "e",
+  "\u0190": "e",
+  "\u0254": "c",
+  "\u0186": "c",
+  "\u0259": "e",
+  "\u018F": "e",
+  "\u0199": "k",
+  "\u0198": "k",
+  "\u01B4": "y",
+  "\u01B3": "y",
+  "\u028B": "v",
+  "\u01B2": "v",
+  "\u0263": "y",
+  "\u0194": "y",
+  "\u0256": "d",
+  "\u0189": "d",
+  "\u0192": "f",
+  "\u0191": "f",
+  "\u0272": "n",
+  "\u019D": "n",
+  "\u0260": "g",
+  "\u0193": "g",
+  "\u00D7": "x",
+  "\u00A9": "c",
+  "\u00AE": "r",
+  "\u20AC": "e",
+  "\u00A3": "l",
+  "\u00A5": "y",
+  "\u00B0": "o",
+  "\u2122": "tm",
+  "\u00A2": "c",
+  "\u00A1": "i",
+  "\u00A7": "s",
+  "\u00B5": "u",
+  "\u00F7": "",
+  "\u20B5": "c",
+  "\u20A1": "c",
+  "\u20B1": "p",
+  "\u20BD": "p",
+  "\u20AE": "t",
+  "\u20B8": "t",
+  "\u20B3": "a",
+  "\u20B2": "g",
+  "\u20AD": "k",
+  "\u20A6": "n",
+  "\u20BF": "b",
+  "\u20AB": "d",
+  "\u20A9": "w",
+  "\u20B9": "r",
+  "\u20BA": "t",
+  "\u20B4": "s",
+  "\u20AA": "n",
   "@": "a",
   $: "s",
+  "\u3007": "o",
+  "\u3021": "l",
+  "\u3024": "x",
 };
-/** Digits written for letters inside a word ("ch3ap3st"): 0 o, 3 e, 4 a, 5 s, 7 t. */
+/** Digits written for letters at the start, middle, or end of a word ("3xclusive", "ch3ap", "be5t"): 0 o, 3 e, 4 a, 5 s, 7 t. */
 const DIGIT_LETTERS: Readonly<Record<string, string>> = { "0": "o", "3": "e", "4": "a", "5": "s", "7": "t" };
+/** Plain letters and marks read as others they look like: I as l, rn as m, 1 | ! as i or l. Each makes one more skeleton. */
+const ASCII_LOOKALIKES: readonly [RegExp, string][] = [
+  [/I/g, "l"],
+  [/rn/g, "m"],
+  [/[1|!]/g, "i"],
+  [/[1|!]/g, "l"],
+];
+
 /**
- * A text's skeleton (M4-4), for the backstop only: its allowed look-alike letters and signs read as
- * the letters they look like (ħ → h, × → x, € → e), the loose reading's folds, every other sign and
- * punctuation mark inside a word removed ("che@pest", "chea·pest", "cheaʼpest"), and letters spelled
- * out one by one joined ("c h e a p e s t"). A term found in the skeleton holds an agent's change.
+ * A text's skeleton (M4-4), for the backstop's "unusual" mode: digits written for letters read as
+ * letters, allowed look-alike letters and signs read as the letters they look like (ħ h, ł l, × x, ©
+ * c, € e, ₵ c, ¡ i, @ a, $ s), every other sign, punctuation mark, or narrow space inside a word
+ * removed ("che@pest", "chea·pest", "risk-free"), the loose reading's folds (with no ownLetters: a
+ * site's own letters are not trusted here), and letters spelled out one by one joined ("c h e a p").
  */
-export function skeleton(text: string, own: OwnLetters = {}): string {
-  const mapped = [...text.normalize("NFC")]
-    .map((ch) => SKELETON_LETTERS[ch] ?? ch)
-    .join("")
-    .replace(/(?<=\p{L})[03457]+(?=\p{L})|(?<=\p{L})[03457]+(?![\p{L}\p{N}])/gu, (d) => [...d].map((x) => DIGIT_LETTERS[x] ?? x).join(""));
-  // Signs, punctuation, and punctuation-like letters between two letters or digits go.
-  const glued = mapped.replace(/(?<=[\p{L}\p{N}])[\p{P}\p{S}ʹ-˿꜀-ꜟǀ-ǃʔɂꞋꞌꞏ]+(?=[\p{L}\p{N}])/gu, "");
-  const loose = readLoose(glued, own);
-  // Three or more single letters in a row, apart by spaces or signs, read as one word.
+export function skeleton(text: string): string {
+  const digits = text
+    .normalize("NFC")
+    .replace(/(?<=\p{L})[03457]+|[03457]+(?=\p{L})/gu, (d) => [...d].map((x) => DIGIT_LETTERS[x] ?? x).join(""));
+  const mapped = [...digits].map((ch) => SKELETON_LETTERS[ch] ?? ch).join("");
+  const glued = mapped.replace(
+    /(?<=[\p{L}\p{N}])[\p{P}\p{S}\u202F\u02B9-\u02FF\uA700-\uA71F\u01C0-\u01C3\u0294\u0242\uA78B\uA78C\uA78F]+(?=[\p{L}\p{N}])/gu,
+    "",
+  );
+  const loose = readLoose(glued, {});
   return loose.replace(/(?<![\p{L}\p{N}])\p{L}(?:[\s\p{P}\p{S}]+\p{L}(?![\p{L}\p{N}])){2,}/gu, (run) => run.replace(/[^\p{L}]/gu, ""));
+}
+/** A text's skeletons: its skeleton, and one more for each plain-letter look-alike it has (I for l, rn for m, 1 for i or l). */
+export function skeletons(text: string): string[] {
+  const out = new Set([skeleton(text)]);
+  for (const [re, to] of ASCII_LOOKALIKES) if (re.test(text)) out.add(skeleton(text.replace(re, to)));
+  return [...out];
 }
 
 const codePoint = (ch: string) => {
@@ -1441,24 +1535,54 @@ const codePoint = (ch: string) => {
   return /[\p{L}\p{N}\p{P}\p{S}]/u.test(ch) ? `${hex} "${ch}"` : hex;
 };
 const namesTerm = (policy: ContentPolicy) => !!(policy.regulatedTerms?.length || policy.forbiddenTerms?.length || policy.claims?.length);
-/** The terms to look for in a skeleton: those written in letters, digits, and spaces ("% off" is left to the readings). */
+/** Every term the policy names, with its skeleton. */
 const skeletonTerms = (policy: ContentPolicy) =>
   [...(policy.regulatedTerms ?? []), ...(policy.forbiddenTerms ?? []), ...(policy.claims ?? []).flatMap((c) => c.outdated)]
-    .filter((t) => /^[\p{L}\p{N}\s]+$/u.test(t))
-    .map((t) => ({ term: t, skel: skeleton(t, policy.ownLetters ?? {}) }));
+    .map((term) => ({ term, skel: skeleton(term) }))
+    .filter((t) => t.skel.trim().length > 0);
+
+/** Each use of a term's skeleton that crosses a seam, by term and place, counted (only terms that can split there are tried). */
+function seamSkeletonUses(data: unknown, terms: readonly { term: string; skel: string }[]): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!terms.length) return out;
+  const window = Math.max(...terms.map((t) => t.skel.length));
+  const bySplit = new Map<string, { i: number; k: number }[]>();
+  terms.forEach((t, i) => {
+    for (let k = 1; k < t.skel.length; k++) {
+      const pair = t.skel.slice(k - 1, k + 1);
+      const list = bySplit.get(pair);
+      if (list) list.push({ i, k });
+      else bySplit.set(pair, [{ i, k }]);
+    }
+  });
+  const ends = terms.map((t) => termEnds(t.skel));
+  // A sign at the edge of a piece, beside a letter, goes too: "chea·" beside "pest" reads "cheapest".
+  const edgeless = (raw: string) => skeleton(raw).replace(/(?<=\p{L})[\p{P}\p{S}]+$|^[\p{P}\p{S}]+(?=\p{L})/gu, "");
+  for (const j of seams(data, window, {}, edgeless))
+    for (const { i, k } of bySplit.get(j.text.slice(j.at - 1, j.at + 1)) ?? []) {
+      const t = terms[i] as { term: string; skel: string };
+      const start = j.at - k;
+      if (start >= 0 && j.text.startsWith(t.skel, start) && wholeAt(j.text, t.skel, start, ends[i] as ReturnType<typeof termEnds>)) {
+        const key = `${t.term}\u0000${j.where}\u0000${place(j.text, start, t.skel.length)}`;
+        out.set(key, (out.get(key) ?? 0) + 1);
+      }
+    }
+  return out;
+}
 
 /**
  * The agent text backstop (M4-4): while the content policy names a term, a page or composite that a
- * change gives new text gets a warning, policy.review, so an agent's change waits for a person, when
- * the new text has a character outside the site's usual writing, or reads as a policy term in its
- * skeleton, or (with review "always") at all. Text is new when a (place, text) pair is there more
- * times after than before: text a change leaves alone never holds. Every string is read, option
- * values and addresses too; a node too large to read whole holds. `before` is the node as it was
- * (undefined when new), both expanded as they render.
+ * change gives new text gets a warning, policy.review, so an agent's change waits for a person. With
+ * review "always" (the default), any new string holds. With "unusual", new text holds when it has a
+ * character outside the site's usual writing, or when its skeleton reads as a policy term (in one
+ * text, or where two pieces meet). Text is new when a (place, text) pair is there more times after
+ * than before: text a change leaves alone never holds. Every string is read, option values and
+ * addresses too; a node too large to read whole holds. `before` is the node as it was (undefined when
+ * new), both expanded as they render.
  */
 export function agentTextFindings(nodeId: Id, before: unknown, after: unknown, policy: ContentPolicy, prefix = ""): Finding[] {
   if (!namesTerm(policy)) return [];
-  const review = policy.agentText?.review ?? "unusual";
+  const review = policy.agentText?.review ?? "always";
   if (review === "off") return [];
   const scripts = policy.agentText?.scripts ?? ["Latin"];
   const warning = (message: string): Finding => ({ ...finding(nodeId, "policy.review", `${prefix}${message}`), level: "warning" });
@@ -1479,20 +1603,21 @@ export function agentTextFindings(nodeId: Id, before: unknown, after: unknown, p
     if (n > 0) had.set(key, n - 1);
     else if (text.trim()) fresh.push({ where: a.where[i] as string, text });
   });
-  if (!fresh.length) return [];
   const places = (list: readonly { where: string }[]) => {
     const names = [...new Set(list.map((x) => x.where || "the page"))];
     return names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
   };
   const waits = "An agent's change with it waits for a person.";
   if (review === "always")
-    return [
-      warning(
-        `"${nodeId}" gets new text (${places(fresh)}), and the content policy has a person read an agent's new text before it is published.`,
-      ),
-    ];
+    return fresh.length
+      ? [
+          warning(
+            `"${nodeId}" gets new text (${places(fresh)}), and the content policy has a person read an agent's new text before it is published.`,
+          ),
+        ]
+      : [];
   const out: Finding[] = [];
-  const odd = fresh.map((t) => ({ where: t.where, chars: agentTextCharacters(t.text, scripts) })).filter((t) => t.chars.length);
+  const odd = fresh.map((t, n) => ({ n, where: t.where, chars: agentTextCharacters(t.text, scripts) })).filter((t) => t.chars.length);
   if (odd.length) {
     const chars = [...new Set(odd.flatMap((t) => t.chars))];
     out.push(
@@ -1503,22 +1628,28 @@ export function agentTextFindings(nodeId: Id, before: unknown, after: unknown, p
   }
   const terms = skeletonTerms(policy);
   if (terms.length) {
-    const own = policy.ownLetters ?? {};
     const hits = new Map<string, { where: string }[]>();
+    const hit = (term: string, where: string) => hits.set(term, [...(hits.get(term) ?? []), { where }]);
     // A text already held for its characters needs no second hold.
-    const named = new Set(odd.map((t) => t.where));
-    for (const t of fresh) {
-      if (named.has(t.where)) continue;
-      const skel = skeleton(t.text, own);
+    const named = new Set(odd.map((t) => t.n));
+    fresh.forEach((t, n) => {
+      if (named.has(n)) return;
       const plain = readAs(t.text);
+      const skels = skeletons(t.text);
       for (const term of terms)
-        if (matchesAt(skel, term.skel).length && !matchesAt(plain, readAs(term.term)).length)
-          hits.set(term.term, [...(hits.get(term.term) ?? []), { where: t.where }]);
-    }
+        if (skels.some((sk) => matchesAt(sk, term.skel).length) && !matchesAt(plain, readAs(term.term)).length) hit(term.term, t.where);
+    });
+    // Where two pieces meet: each crossing use the change adds.
+    const wasSeams = before === undefined ? new Map<string, number>() : seamSkeletonUses(before, terms);
+    for (const [key, n] of seamSkeletonUses(after, terms))
+      if (n > (wasSeams.get(key) ?? 0)) {
+        const [term, where] = key.split("\u0000") as [string, string];
+        hit(term, where.replace("~", " and "));
+      }
     for (const [term, where] of hits)
       out.push(
         warning(
-          `"${nodeId}" gets text that could read as "${term}", a term the content policy names, with signs or look-alike letters inside it (in ${places(where)}). ${waits} Write it plainly.`,
+          `"${nodeId}" gets text that could read as "${term}", a term the content policy names, with signs, look-alike letters, or pieces of text side by side (in ${places(where)}). ${waits} Write it plainly.`,
         ),
       );
   }

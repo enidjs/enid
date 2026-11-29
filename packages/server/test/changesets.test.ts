@@ -1578,11 +1578,12 @@ const placeNote = (note: string): Operation => ({
   index: 0,
   instance: { id: "n1", component: "site.note@1", props: { note } },
 });
+/** A content policy forbidding terms; the backstop in "unusual" mode, which these tests exercise (the default is "always"). */
 const forbid = (...terms: string[]): Operation => ({
   op: "createNode",
   nodeId: "policy:content",
   type: "policy",
-  data: { forbiddenTerms: terms },
+  data: { forbiddenTerms: terms, agentText: { review: "unusual" } },
 });
 const publishAll = async (w: World, ...batches: Operation[][]) => {
   for (const ops of batches) {
@@ -1655,7 +1656,10 @@ await test("text that only reads as a refused term holds an agent: split across 
   assert.deepEqual([split.status, split.reason], ["awaiting_approval", "warnings"]);
   assert.deepEqual(
     split.findings.map((f) => [f.level, f.step, f.code]),
-    [["warning", "policy", "policy.unclear"]],
+    [
+      ["warning", "policy", "policy.unclear"],
+      ["warning", "policy", "policy.review"],
+    ],
   );
   assert.match(split.findings[0]?.message ?? "", /could read as "cheapest" where two pieces of text meet/);
   // A Cyrillic с: the term only in the loose reading, and a word in two scripts.
@@ -1682,10 +1686,16 @@ await test("a site in another script names its letters: ownLetters for the loose
   await publishAll(w, [{ op: "setField", nodeId: "policy:content", path: ["ownLetters"], value: { scripts: ["Cyrillic"] } }]);
   const loose = await propose(w, w.agentL3, [setProp("cta", "label", russian)]);
   assert.deepEqual([loose.status, loose.findings.map((f) => f.code)], ["awaiting_approval", ["policy.review"]]);
-  // With its scripts in agentText too, the site's own words publish.
-  await publishAll(w, [{ op: "setField", nodeId: "policy:content", path: ["agentText"], value: { scripts: ["Latin", "Cyrillic"] } }]);
-  const own = await propose(w, w.agentL3, [setProp("cta", "label", russian)]);
+  // With its scripts in agentText too, the site's own words publish; a word that reads as a Latin term still waits.
+  await publishAll(w, [
+    { op: "setField", nodeId: "policy:content", path: ["agentText"], value: { review: "unusual", scripts: ["Latin", "Cyrillic"] } },
+  ]);
+  const own = await propose(w, w.agentL3, [
+    setProp("cta", "label", "\u041B\u0443\u0447\u0448\u0438\u0439 \u0441\u0430\u043D\u0442\u0435\u0445\u043D\u0438\u043A"),
+  ]);
   assert.deepEqual([own.status, own.findings], ["approved", []]);
+  const looks = await propose(w, w.agentL3, [setProp("cta", "label", russian)]);
+  assert.deepEqual([looks.status, looks.findings.map((f) => f.code)], ["awaiting_approval", ["policy.review"]]);
 });
 
 await test("a word in two scripts holds an agent, on a site with ownLetters too", async () => {
@@ -1710,17 +1720,17 @@ await test("a word in two scripts holds an agent, on a site with ownLetters too"
 await test("the backstop: an agent's new text outside the site's writing waits; plain text, old text, and people do not", async () => {
   const w = await world();
   await publishAll(w, [forbid("cheapest")]);
-  const odd = await propose(w, w.agentL3, [setProp("cta", "label", "Only 5 \u00B5m thick")]);
+  const odd = await propose(w, w.agentL3, [setProp("cta", "label", "Only 5 \u03BCm thick")]);
   assert.deepEqual([odd.status, odd.reason], ["awaiting_approval", "warnings"]);
   assert.deepEqual(
     odd.findings.map((f) => f.code),
     ["policy.review"],
   );
-  assert.match(odd.findings[0]?.message ?? "", /U\+00B5 "\u00B5" \(in cta\.label\)/);
+  assert.match(odd.findings[0]?.message ?? "", /U\+03BC "\u03BC" \(in cta\.label\)/);
   const plain = await propose(w, w.agentL3, [setProp("cta", "label", "Caf\u00E9 roofs from \u00A3199 \u2014 fast")]);
   assert.deepEqual([plain.status, plain.findings], ["approved", []]);
   // A person is not held, and the text a person published does not hold the next agent change.
-  const person = await propose(w, w.owner, [setProp("cta", "label", "Only 5 \u00B5m thick")]);
+  const person = await propose(w, w.owner, [setProp("cta", "label", "Only 5 \u03BCm thick")]);
   assert.equal((await w.svc.publish(P, person.id, "production")).status, "published");
   const next = await propose(w, w.agentL3, [setProp("hero", "label", "Roofs")]);
   assert.deepEqual([next.status, next.findings], ["approved", []]);
@@ -1729,12 +1739,12 @@ await test("the backstop: an agent's new text outside the site's writing waits; 
   const always = await propose(w, w.agentL3, [setProp("hero", "label", "New roofs")]);
   assert.deepEqual([always.status, always.findings.map((f) => f.code)], ["awaiting_approval", ["policy.review"]]);
   await publishAll(w, [{ op: "setField", nodeId: "policy:content", path: ["agentText"], value: { review: "off" } }]);
-  assert.equal((await propose(w, w.agentL3, [setProp("cta", "label", "Only 9 \u00B5m")])).status, "approved");
+  assert.equal((await propose(w, w.agentL3, [setProp("cta", "label", "Only 9 \u03BCm")])).status, "approved");
 });
 
 await test("the backstop through a composite: new odd text it puts on a page nobody edits waits", async () => {
   const w = await world();
-  await publishAll(w, [noteComposite()], [placeNote("Tiny: 5 \u00B5m")], [forbid("cheapest")]);
+  await publishAll(w, [noteComposite()], [placeNote("Tiny: 5 \u03BCm")], [forbid("cheapest")]);
   const design = w.dir.add(
     { type: "agent", id: "core.design" },
     { granted: ["components.write", "pages.write", "publish"], autonomy: "L3" },
@@ -1757,6 +1767,19 @@ await test("the backstop's skeleton: allowed letters and signs that spell a term
     assert.deepEqual([r.status, r.findings.map((f) => f.code)], ["awaiting_approval", ["policy.review"]], t);
   }
   assert.equal((await propose(w, w.owner, [setProp("cta", "label", "The cħeapest plumber")])).status, "approved", "a person is not held");
+});
+
+await test('the backstop by default ("always"): any new text an agent writes under a content policy waits for a person', async () => {
+  const w = await world();
+  await publishAll(w, [{ op: "createNode", nodeId: "policy:content", type: "policy", data: { forbiddenTerms: ["cheapest"] } }]);
+  const r = await propose(w, w.agentL3, [setProp("cta", "label", "Get a quote")]);
+  assert.deepEqual([r.status, r.reason, r.findings.map((f) => f.code)], ["awaiting_approval", "warnings", ["policy.review"]]);
+  assert.equal((await propose(w, w.owner, [setProp("cta", "label", "Get a quote")])).status, "approved", "a person is not held");
+  // A change with no new text (a reorder) is not held.
+  const moved = await propose(w, w.agentL3, [
+    { op: "moveInstance", nodeId: "home", instanceId: "cta", parentId: null, slot: "main", index: 0 },
+  ]);
+  assert.ok(!moved.findings.some((f) => f.code === "policy.review"), JSON.stringify(moved.findings));
 });
 
 console.log(`\n${passed} tests passed`);
