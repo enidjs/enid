@@ -52,7 +52,10 @@ try {
   const hostKey = onServer("cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub").stdout.trim();
 
   // The images the server needs, from this machine's Docker (no registry inside the test server).
-  docker("pull", "-q", "postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73");
+  // A pull by digest leaves the image untagged, so tag it: `docker save` and the server's `docker run` use the tag.
+  const pg = "postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73";
+  docker("pull", "-q", pg);
+  docker("tag", pg, "postgres:17-alpine");
   execFileSync("sh", ["-c", `docker save postgres:17-alpine | docker exec -i ${name} docker load -q`], { stdio: "ignore" });
   docker("cp", join(here, "docker/site"), `${name}:/site`);
   assert.equal(onServer(`docker build -q -t ${SITE_IMAGE} /site`).status, 0, "the site image builds on the server");
