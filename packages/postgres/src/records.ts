@@ -353,8 +353,9 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
           (
             await tx.query<JobRow & Record<string, unknown>>(
               `select ${jobColumns("o")} from outbox o where o.project_id = $1 and ($2::text is null or o.status = $2)
+                  and ($4::text is null or o.kind = $4)
                 order by o.created_at desc, o.id desc limit $3`,
-              [p, query.status ?? null, n],
+              [p, query.status ?? null, n, query.kind ?? null],
             )
           ).rows,
       );

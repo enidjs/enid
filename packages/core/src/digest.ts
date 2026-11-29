@@ -12,6 +12,7 @@
  *   removed from it, and an intent from a tainted run is marked as such.
  */
 import type { Id } from "./contracts";
+import { utf8Length } from "./graph";
 
 export const DIGEST_JOB = "enid.digest";
 export const URGENT_JOB = "enid.urgent";
@@ -22,8 +23,12 @@ export type UrgentKind = "rollback" | "security_waiting" | "budget_stopped";
 export interface UrgentNotice {
   kind: UrgentKind;
   at: string;
-  /** What it is about, in one line, with no personal data. */
+  /** What it is about, in one line, built from ids: no free text. */
   summary: string;
+  /** The change's intent, when there is one: free text an author wrote, so contacts are removed and a tainted one is marked. */
+  intent?: string;
+  /** The intent came from a tainted run, or from outside (an external agent, a linked app). */
+  tainted?: boolean;
   changeSetId?: Id;
   runId?: Id;
   agent?: Id;
@@ -61,13 +66,21 @@ export interface Digest {
   /** Open change sets beyond the ones listed. */
   openMore: number;
   urgent: UrgentNotice[];
+  /** Urgent notices since the last digest beyond the ones listed (the payload's size cap). */
+  urgentMore: number;
   levels: LevelChange[];
 }
 
 const EMAIL = /[^\s@<>()[\]]+@[^\s@<>()[\]]+\.[^\s@<>()[\]]{2,}/g;
-const PHONE = /\+?\d[\d\s().-]{6,}\d/g;
-/** Free text with anything shaped like an email address or a phone number removed. */
-export const withoutContacts = (text: string): string => text.replace(EMAIL, "[removed]").replace(PHONE, "[removed]");
+// A run of digits, spaces, and phone punctuation, standing alone (not inside an id).
+const PHONE = /(?<![\w.:/(-])(?:\+|\()?\d[\d\s().-]{5,}\d(?![\w:/-])/g;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/**
+ * Free text with anything shaped like an email address or a phone number (seven digits or more)
+ * removed. Dates and ids are kept: a run of digits inside a word, a UUID, or a path is not a phone.
+ */
+export const withoutContacts = (text: string): string =>
+  text.replace(EMAIL, "[removed]").replace(PHONE, (m) => (DATE.test(m.trim()) || (m.match(/\d/g) ?? []).length < 7 ? m : "[removed]"));
 
 /** An intent as a payload carries it: contacts removed, and a tainted one marked. */
 export const payloadIntent = (intent: string, tainted: boolean): string =>
@@ -77,8 +90,9 @@ export const payloadIntent = (intent: string, tainted: boolean): string =>
 export function digestText(d: Digest): string {
   const lines = [`Enid daily digest for ${d.day} (${d.timeZone})`, ""];
   if (d.urgent.length) {
-    lines.push(`Urgent since the last digest (${d.urgent.length}):`);
-    for (const u of d.urgent) lines.push(`- ${u.kind}: ${u.summary}${u.link ? ` (${u.link})` : ""}`);
+    lines.push(`Urgent since the last digest (${d.urgent.length + d.urgentMore}):`);
+    for (const u of d.urgent) lines.push(`- ${u.kind}: ${u.summary}${u.intent ? ` "${u.intent}"` : ""}${u.link ? ` (${u.link})` : ""}`);
+    if (d.urgentMore) lines.push(`- and ${d.urgentMore} more (GET /_enid/api/digests/${d.day})`);
     lines.push("");
   }
   if (d.levels.length) {
@@ -98,10 +112,34 @@ export function digestText(d: Digest): string {
 /** An outbox job's payload for a digest: its day, its text, and its JSON. */
 export const digestPayload = (d: Digest): Record<string, string> => ({ day: d.day, text: digestText(d), json: JSON.stringify(d) });
 
+/** The most a digest's payload may be, in bytes: under the outbox's 64 KB cap. */
+export const DIGEST_PAYLOAD_MAX = 60_000;
+
+/**
+ * The digest cut to fit one outbox job: the oldest waiting change sets, then the oldest urgent
+ * notices, are left out (and counted in openMore and urgentMore) until its payload fits.
+ */
+export function fitDigest(d: Digest, max = DIGEST_PAYLOAD_MAX): Digest {
+  const out: Digest = { ...d, open: [...d.open], urgent: [...d.urgent] };
+  while (utf8Length(JSON.stringify(digestPayload(out))) > max && (out.open.length || out.urgent.length)) {
+    // Drop a tenth at a time, so a full digest fits in a few passes.
+    if (out.open.length >= out.urgent.length) {
+      const n = Math.max(1, Math.ceil(out.open.length / 10));
+      out.open.splice(out.open.length - n, n);
+      out.openMore += n;
+    } else {
+      const n = Math.max(1, Math.ceil(out.urgent.length / 10));
+      out.urgent.splice(0, n);
+      out.urgentMore += n;
+    }
+  }
+  return out;
+}
+
 /** An outbox job's payload for an urgent notice. */
 export const urgentPayload = (n: UrgentNotice): Record<string, string> => ({
   kind: n.kind,
-  text: `Urgent (${n.kind}): ${n.summary}${n.link ? ` ${n.link}` : ""}`,
+  text: `Urgent (${n.kind}): ${n.summary}${n.intent ? ` "${n.intent}"` : ""}${n.link ? ` ${n.link}` : ""}`,
   json: JSON.stringify(n),
 });
 

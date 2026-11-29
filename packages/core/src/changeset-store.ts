@@ -133,7 +133,21 @@ export function decodeCursor(cursor: string): { createdAt: string; id: Id } | nu
   if (bar < 1) return null;
   const createdAt = raw.slice(0, bar);
   const id = raw.slice(bar + 1);
-  return /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(createdAt) && id ? { createdAt, id } : null;
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(createdAt) && realInstant(createdAt) && id ? { createdAt, id } : null;
+}
+
+/** Whether "YYYY-MM-DDTHH:MM:SS..." names a real moment (no month 13, no February 30, no year 0). */
+function realInstant(iso: string): boolean {
+  const [y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0] = iso.slice(0, 19).split(/[-T:]/).map(Number);
+  const t = new Date(Date.UTC(y, mo - 1, d, h, mi, se));
+  return (
+    t.getUTCFullYear() === y &&
+    t.getUTCMonth() === mo - 1 &&
+    t.getUTCDate() === d &&
+    t.getUTCHours() === h &&
+    t.getUTCMinutes() === mi &&
+    t.getUTCSeconds() === se
+  );
 }
 
 /** Everything decide() needs about an actor, as of now. */

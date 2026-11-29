@@ -48,7 +48,7 @@ const params = (path: string[]) => ({ params: Promise.resolve({ path }) });
 const get = (who: string | null, headers: Record<string, string> = {}) =>
   app.GET(
     new Request(`${ORIGIN}/_enid/approvals`, {
-      headers: { ...(who ? { cookie: `enid_dev_user=${who}; __Host-enid-csrf=${TOKEN}` } : {}), ...headers },
+      headers: { ...(who ? { cookie: `enid_dev_user=${who}; __Host-enid-approvals=${TOKEN}` } : {}), ...headers },
     }),
     params(["approvals"]),
   );
@@ -57,7 +57,7 @@ const post = (id: string, verb: string, form: Record<string, string>, who = "own
     new Request(`${ORIGIN}/_enid/approvals/${id}/${verb}`, {
       method: "POST",
       headers: {
-        cookie: `enid_dev_user=${who}; __Host-enid-csrf=${TOKEN}`,
+        cookie: `enid_dev_user=${who}; __Host-enid-approvals=${TOKEN}`,
         origin: ORIGIN,
         "sec-fetch-site": "same-origin",
         "content-type": "application/x-www-form-urlencoded",
@@ -130,6 +130,46 @@ await test("a tainted change shows its banner, and a person (an editor) may appr
   assert.match(body, /Proposed by a run that read untrusted content/);
   assert.equal((await post(t, "approve", { csrf: TOKEN }, "editor")).status, 303);
   assert.equal((await store.getChangeSet(P, t))?.status, "approved");
+});
+
+await test("review of 31e1b6e: the page sets its own Lax cookie, never the site's script cookie", async () => {
+  const r = await app.GET(new Request(`${ORIGIN}/_enid/approvals`, { headers: { cookie: "enid_dev_user=owner" } }), params(["approvals"]));
+  assert.equal(r.status, 200);
+  const set = r.headers.get("set-cookie") ?? "";
+  assert.match(set, /^__Host-enid-approvals=[A-Za-z0-9_-]{43}; Path=\/; Secure; HttpOnly; SameSite=Lax$/);
+  assert.ok(!set.includes("__Host-enid-csrf"), "the shared CSRF cookie is left alone");
+  const kept = await get("owner");
+  assert.equal(kept.headers.get("set-cookie"), null, "a page opened with the cookie keeps it");
+});
+
+await test("review of 31e1b6e: posts with no browser signals, from nobody signed in, or with extra fields are refused", async () => {
+  const id = await waiting("Hold me");
+  const bare = await app.POST(
+    new Request(`${ORIGIN}/_enid/approvals/${id}/approve`, {
+      method: "POST",
+      headers: { cookie: `enid_dev_user=owner; __Host-enid-approvals=${TOKEN}`, "content-type": "application/x-www-form-urlencoded" },
+      body: `csrf=${TOKEN}`,
+    }),
+    params(["approvals", id, "approve"]),
+  );
+  assert.equal(bare.status, 403, "no Origin and no Sec-Fetch-Site");
+  const nobody = await app.POST(
+    new Request(`${ORIGIN}/_enid/approvals/${id}/approve`, {
+      method: "POST",
+      headers: {
+        cookie: `__Host-enid-approvals=${TOKEN}`,
+        origin: ORIGIN,
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: `csrf=${TOKEN}`,
+    }),
+    params(["approvals", id, "approve"]),
+  );
+  assert.equal(nobody.status, 401, "nobody signed in");
+  assert.equal((await post(id, "approve", { csrf: TOKEN, kind: "wrong" })).status, 400, "a field approve does not send");
+  assert.equal((await post(id, "reject", { csrf: TOKEN, reason: "  ", kind: "wrong" })).status, 400, "an empty reason");
+  assert.equal((await store.getChangeSet(P, id))?.status, "awaiting_approval", "nothing changed");
 });
 
 console.log(`\n${passed} tests passed`);

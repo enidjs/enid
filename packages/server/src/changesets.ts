@@ -1248,7 +1248,10 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         await deps
           .notify({
             kind: "security_waiting",
-            summary: `A security change waits for a person: ${intent}`,
+            summary: `Security change ${id}, proposed by ${by.type} ${by.id}, waits for a person.`,
+            // The author's words travel apart from the summary, so the digest can remove contacts and mark taint.
+            intent,
+            tainted,
             changeSetId: id,
             link: "/_enid/approvals",
           })
@@ -1323,6 +1326,15 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       }
       const v = await validate(projectId, cs.baseVersion, cs.ops);
       if (!v.ok) {
+        // Only someone who may decide this change may mark it invalid: decided with its stored
+        // classification, as reject() does, before anything changes.
+        const c: Classification = { ...cs.classification, routing: true };
+        const ctx = await policy.policyContext(projectId, by, c);
+        const d = decideFor(ctx, "publish", c, cs.tainted);
+        if (d.decision !== "allow") {
+          await audit(projectId, ctx, by, "change.approve", { decision: "deny", reason: d.reason }, { changeSetId: id });
+          throw new PolicyDeniedError(d.reason);
+        }
         await changeSets.transitionChangeSet(projectId, id, ["awaiting_approval"], "invalid", { findings: v.findings });
         return { status: "invalid" };
       }
@@ -1370,6 +1382,24 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         throw e;
       }
       return { items: page.items.map(summarize), next: page.next };
+    },
+
+    /**
+     * Which of the listed change sets this caller may approve or reject, decided as approve() would
+     * with each one's stored classification, taint, and warnings. For the approvals page's buttons
+     * only: every action is decided again when it is taken.
+     */
+    async mayDecide(projectId: Id, by: ActorRef, items: readonly ChangeSetSummary[]): Promise<Set<Id>> {
+      const out = new Set<Id>();
+      for (const item of items) {
+        const c: Classification = { ...item.classification, routing: false };
+        const ctx = await policy.policyContext(projectId, by, c);
+        const warnings: Finding[] = item.findings.items
+          .filter((f) => f.level === "warning")
+          .map((f) => ({ level: "warning", step: "quality", code: f.code, message: f.message }));
+        if (decideFor(ctx, "publish", c, item.tainted, warnings).decision === "allow") out.add(item.id);
+      }
+      return out;
     },
 
     async reject(projectId: Id, id: Id, by: ActorRef, input: RejectInput): Promise<{ status: ChangeSetStatus }> {

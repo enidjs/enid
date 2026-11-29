@@ -128,7 +128,8 @@ function deepFreeze<T>(v: T): T {
   return v;
 }
 
-function utf8Length(s: string): number {
+/** A string's length in UTF-8 bytes. */
+export function utf8Length(s: string): number {
   let n = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);

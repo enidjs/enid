@@ -551,7 +551,7 @@ export interface OutboxStore {
   /** Records a failed attempt: failed, due again at nextAttemptAt, or dead. False if the claim is stale. */
   failJob(projectId: Id, id: string, attempt: number, outcome: { dead: boolean; nextAttemptAt: Date; error: string }): Promise<boolean>;
   /** Jobs, newest first, optionally of one status. */
-  listJobs(projectId: Id, query: { status?: JobStatus; limit: number }): Promise<OutboxJob[]>;
+  listJobs(projectId: Id, query: { status?: JobStatus; kind?: string; limit: number }): Promise<OutboxJob[]>;
   /** Puts a dead job back to pending, due now; attempts start again from 0. False if it is not dead. */
   retryJob(projectId: Id, id: string): Promise<boolean>;
 }

@@ -717,10 +717,13 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           changes: string[];
         };
         const items = (r.items as Row[] | undefined) ?? [];
+        // Change text is an author's words: control and direction characters could rewrite the
+        // terminal (erase the TAINTED line above it), so each is shown as "?".
+        const shown = (t: unknown) => String(t).replace(/[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "?");
         const lines = items.length ? [] : ["Nothing is waiting."];
         for (const x of items)
           lines.push(
-            `${x.id}  ${x.actor.type}:${x.actor.id}${x.tainted ? "  TAINTED (only a person may approve)" : ""}\n    ${x.intent}\n    ${x.changes.slice(0, 3).join("; ")}${x.changes.length > 3 ? `; and ${x.changes.length - 3} more` : ""}\n    ${x.findings.warnings} warning(s), ${x.findings.errors} error(s)`,
+            `${shown(x.id)}  ${shown(x.actor.type)}:${shown(x.actor.id)}${x.tainted ? "  TAINTED (only a person may approve)" : ""}\n    ${shown(x.intent)}\n    ${shown(x.changes.slice(0, 3).join("; "))}${x.changes.length > 3 ? `; and ${x.changes.length - 3} more` : ""}\n    ${x.findings.warnings} warning(s), ${x.findings.errors} error(s)`,
           );
         if (typeof r.next === "string") lines.push(`More: enid approvals --cursor ${r.next}`);
         print(lines.join("\n"), r);

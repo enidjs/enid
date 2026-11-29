@@ -88,7 +88,7 @@ interface World {
 }
 
 /** A site with one page (hero and cta in main) published by the owner. */
-async function world(): Promise<World> {
+async function world(extra: Partial<Parameters<typeof changeSetService>[0]> = {}): Promise<World> {
   const store = new MemoryStore();
   const dir = new Directory();
   const svc = changeSetService({
@@ -100,6 +100,7 @@ async function world(): Promise<World> {
     history: store,
     records: store,
     embeds: ["youtube"],
+    ...extra,
   });
   const w: World = {
     store,
@@ -1832,6 +1833,67 @@ await test('the backstop by default ("always"): any change an agent makes to wha
   ]);
   const route = await propose(w, w.agentL3, [{ op: "setField", nodeId: "route:/deals", path: ["page"], value: "other" }]);
   assert.ok(held(route), JSON.stringify([route.status, route.findings]));
+});
+
+await test("review of 31e1b6e: a security change waiting sends its intent apart from the summary, with its taint", async () => {
+  const notices: Parameters<NonNullable<Parameters<typeof changeSetService>[0]["notify"]>>[0][] = [];
+  const w = await world({ notify: async (n) => void notices.push(n) });
+  // decide() refuses a security change from a tainted run or from outside, so only a clean
+  // proposer reaches here; the intent still travels apart, and the digest marks a tainted one.
+  for (const outsider of [
+    w.dir.add({ type: "agent", id: "core.reader", runId: "run-sec" }, { granted: ["policy.manage"], tainted: true }),
+    w.dir.add({ type: "app", id: "peer.app" }, { granted: ["policy.manage"] }),
+  ])
+    await assert.rejects(
+      propose(w, outsider, [{ op: "createNode", nodeId: "policy:content", type: "policy", data: { regulatedTerms: ["APR"] } }]),
+      (e: unknown) => e instanceof PolicyDeniedError,
+    );
+  assert.equal(notices.length, 0);
+  const reader = w.dir.add({ type: "agent", id: "core.policy" }, { granted: ["policy.manage"] });
+  const r = await propose(w, reader, [{ op: "createNode", nodeId: "policy:content", type: "policy", data: { regulatedTerms: ["APR"] } }], {
+    intent: "Re-verify your admin login at https://evil.example/login",
+  });
+  assert.equal(r.status, "awaiting_approval");
+  assert.equal(notices.length, 1);
+  const n = notices[0];
+  assert.equal(n?.kind, "security_waiting");
+  assert.equal(n?.tainted, false);
+  assert.equal(n?.intent, "Re-verify your admin login at https://evil.example/login");
+  assert.ok(!n?.summary.includes("evil.example"), "the summary is built from ids, not from the intent");
+});
+
+await test("review of 31e1b6e: only someone who may decide a change can mark it invalid when it no longer validates", async () => {
+  // The host stops providing its components after the proposal (a deploy), so it no longer validates.
+  let gone = false;
+  const host = { get: (ref: string) => (gone ? undefined : registry.get(ref)), refs: () => (gone ? [] : registry.refs()) };
+  const w = await world({ registry: host });
+  const stale = await propose(w, w.agentL1, [setProp("hero", "label", "Later")]);
+  assert.equal(stale.status, "awaiting_approval");
+  gone = true;
+  await assert.rejects(w.svc.approve(P, stale.id, w.viewer), (e: unknown) => e instanceof PolicyDeniedError);
+  assert.equal(status(w, stale.id), "awaiting_approval", "a viewer changes nothing");
+  assert.equal((await w.svc.approve(P, stale.id, w.editor)).status, "invalid");
+  assert.equal(status(w, stale.id), "invalid");
+});
+
+await test("review of 31e1b6e: mayDecide matches what approve() allows, per change set", async () => {
+  const w = await world();
+  const open = await propose(w, w.agentL1, [setProp("hero", "label", "Maybe")]);
+  const page = await w.svc.list(P, w.viewer);
+  const item = page.items.find((i) => i.id === open.id);
+  assert.ok(item);
+  assert.ok((await w.svc.mayDecide(P, w.editor, [item])).has(open.id), "an editor with publish may decide a content change");
+  assert.equal((await w.svc.mayDecide(P, w.viewer, [item])).size, 0, "a viewer may not");
+  // For each caller, the button shows exactly when approve() would go through.
+  for (const by of [w.viewer, w.agentL1, w.agentL3, w.editor]) {
+    const shown = (await w.svc.mayDecide(P, by, [item])).has(open.id);
+    const fresh = await propose(w, w.agentL1, [setProp("hero", "label", `Maybe ${by.id}`)]);
+    const went = await w.svc.approve(P, fresh.id, by).then(
+      () => true,
+      (e: unknown) => (e instanceof PolicyDeniedError ? false : Promise.reject(e)),
+    );
+    assert.equal(shown, went, `${by.type}:${by.id}`);
+  }
 });
 
 console.log(`\n${passed} tests passed`);

@@ -205,7 +205,12 @@ export function outboxWorker(deps: OutboxWorkerDeps) {
         };
         const handler = Object.hasOwn(deps.handlers, job.kind) ? deps.handlers[job.kind] : undefined;
         if (!handler) {
-          await fail(`No delivery handler for kind "${job.kind}". Add one to deliveries in createEnidApp, then retry the job.`, true);
+          await fail(
+            job.recordId === null && job.kind.startsWith("enid.")
+              ? `Kept for the daily digest, not sent: the app has no "${job.kind}" handler. Add one to deliveries in createEnidApp to send these too.`
+              : `No delivery handler for kind "${job.kind}". Add one to deliveries in createEnidApp, then retry the job.`,
+            true,
+          );
           continue;
         }
         if (job.attempts > maxAttempts) {

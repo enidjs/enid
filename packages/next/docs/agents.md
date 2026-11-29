@@ -58,7 +58,7 @@ Every change an agent proposes is validated like a person's (structure, then qua
 
 ## Approvals and the daily digest
 
-What waits for a person is listed at `/_enid/approvals`, a page for a signed-in owner, admin, or editor (a viewer may look, with no buttons), at `GET /_enid/api/change-sets?status=awaiting_approval`, and by `enid approvals`. Each row shows what changes, the intent, who proposed it, whether a tainted run proposed it, and its findings, with buttons to approve, to reject as wrong, to reject as not now, and to preview. The buttons go through the same service and `decide()` as the API. A rejection keeps its reason and its kind: only "wrong" counts against the agent.
+What waits for a person is listed at `/_enid/approvals`, a page for anyone signed in who may read the site (each change shows its buttons only to someone `decide()` lets approve it), at `GET /_enid/api/change-sets?status=awaiting_approval`, and by `enid approvals`. Each row shows what changes, the intent, who proposed it, whether a tainted run proposed it, and its findings, with buttons to approve, to reject as wrong, to reject as not now, and to preview. The buttons go through the same service and `decide()` as the API. A rejection keeps its reason and its kind: only "wrong" counts against the agent.
 
 Every day at 08:00 in the site's time zone (`createEnidApp({ timeZone })`, default UTC), a digest is built and stored: what waits, and the urgent notices since the last one. Read it at `GET /_enid/api/digests`. It is sent as an outbox job of kind `enid.digest`, and three urgent things go out at once as `enid.urgent`: a security change waiting, a run stopped by its budget, and (with the watch) an automatic rollback. Handle them like any delivery, with no collections:
 
@@ -69,7 +69,7 @@ deliveries: {
 }
 ```
 
-With no `enid.digest` handler the digest is only stored, and the approvals page says so. A payload holds ids, intents, summaries, and links: anything in an intent shaped like an email address or a phone number is removed, and an intent from a tainted run is marked.
+With no `enid.digest` handler the digest is only stored, and the approvals page says so; urgent notices are still kept for the next digest (`enid jobs` shows them as kept, not sent). A payload holds ids, intents, summaries, and links: anything in an intent shaped like an email address or a phone number (seven digits or more, standing alone) is removed, and an intent from a tainted run, or from outside, is marked. A digest fits one outbox job: on a busy day the oldest items are left out and counted ("and 12 more"). If its job could not be written, the next hourly tick writes it.
 
 ## Running
 

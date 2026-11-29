@@ -917,10 +917,10 @@ export class DevStore
     return true;
   }
 
-  async listJobs(project: Id, query: { status?: JobStatus; limit: number }) {
+  async listJobs(project: Id, query: { status?: JobStatus; kind?: string; limit: number }) {
     return structuredClone(
       this.outbox
-        .filter((j) => j.projectId === project && (!query.status || j.status === query.status))
+        .filter((j) => j.projectId === project && (!query.status || j.status === query.status) && (!query.kind || j.kind === query.kind))
         .reverse()
         .slice(0, query.limit),
     );

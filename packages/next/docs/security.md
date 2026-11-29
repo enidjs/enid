@@ -68,7 +68,7 @@ A warning never stops a person. It stops an agent from publishing on its own, at
 
 ## The approvals page
 
-`/_enid/approvals` is for a person signed in to the site: a request with an `Authorization` header (an agent's or the CLI's token) is refused, and anyone not signed in is sent to sign in. Every string from a change set is rendered as text, and the page sends `Content-Security-Policy: default-src 'none'` (no script at all), `X-Frame-Options: DENY`, and `Cache-Control: no-store`. Its buttons are plain form posts: each carries the per-session token in a hidden field, which must match the `__Host-enid-csrf` cookie, and the post must come from this site (Origin and `Sec-Fetch-Site`). What a button may do is decided by `decide()`, as for the API.
+`/_enid/approvals` is for a person signed in to the site: a request with an `Authorization` header (an agent's or the CLI's token) is refused, and anyone not signed in is sent to sign in. Every string from a change set is rendered as text, and the page sends `Content-Security-Policy: default-src 'none'` (no script at all), `X-Frame-Options: DENY`, and `Cache-Control: no-store`. Its buttons are plain form posts: each carries the page's token in a hidden field, which must match the page's own `__Host-enid-approvals` cookie (`HttpOnly`, `SameSite=Lax`, so the page works when opened from the digest's link in mail or chat), and the post must come from this site (an `Origin`, and `Sec-Fetch-Site` when the browser sends it). A post with no browser signals, or with a field its button does not send, is refused. Who sees which buttons, and what a button may do, is decided by `decide()`, as for the API; a change that no longer validates is marked invalid only by someone who may decide it.
 
 ## Tainted change sets
 

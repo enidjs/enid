@@ -18,6 +18,13 @@
 import { readCookie } from "./auth";
 
 export const CSRF_COOKIE = "__Host-enid-csrf";
+/**
+ * The approvals page's own form token (M4-5). SameSite=Lax, so it is sent when a person opens the
+ * page from the digest's link in their mail or chat (a top-level navigation from another site),
+ * and not on a post from another site. HttpOnly: only the page's forms carry it, in a hidden field.
+ * It is apart from __Host-enid-csrf, which the site's own script must be able to read.
+ */
+export const APPROVALS_COOKIE = "__Host-enid-approvals";
 export const CSRF_HEADER = "x-enid-csrf";
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
@@ -138,7 +145,7 @@ export function checkFormPost(request: Request, options: CrossSiteOptions = {}):
 /**
  * Whether a plain HTML form post from a signed-in person may change the site (the approvals page,
  * M4-5): everything checkFormPost asks, and the per-session token too, sent in a hidden form field
- * (a form cannot set a header) and compared with the __Host-enid-csrf cookie. A cross-site page can
+ * (a form cannot set a header) and compared with the __Host-enid-approvals cookie. A cross-site page can
  * neither read the cookie nor guess the token. Unlike checkFormPost, a post with no browser signals
  * is refused: this route is only for a person's own browser.
  */
@@ -152,7 +159,7 @@ export function checkFormToken(request: Request, field: string | null, options: 
     };
   const posted = checkFormPost(request, options);
   if (!posted.ok) return posted;
-  const cookie = readCookie(request, CSRF_COOKIE) ?? "";
+  const cookie = readCookie(request, APPROVALS_COOKIE) ?? "";
   if (!TOKEN.test(cookie) || field === null || !sameToken(cookie, field))
     return {
       ok: false,

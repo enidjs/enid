@@ -41,9 +41,10 @@ export function html(strings: TemplateStringsArray, ...values: unknown[]): Html 
 }
 
 export interface ApprovalsModel {
-  /** The signed-in person, as "type:id", and whether they may act (owner, admin, editor). */
+  /** The signed-in person. */
   who: string;
-  mayAct: boolean;
+  /** The change sets this person may approve or reject, as decide() decides (the page shows their buttons only). */
+  mayAct: ReadonlySet<string>;
   items: readonly ChangeSetSummary[];
   /** The next page's cursor, if any. */
   next: string | null;
@@ -68,7 +69,7 @@ form{display:inline-block;margin:4px 8px 0 0}input[type=text]{width:220px;max-wi
 function row(cs: ChangeSetSummary, model: ApprovalsModel): Html {
   const id = encodeURIComponent(cs.id);
   const token = html`<input type="hidden" name="csrf" value="${model.csrf}" />`;
-  const buttons = model.mayAct
+  const buttons = model.mayAct.has(cs.id)
     ? html`<form method="post" action="/_enid/approvals/${id}/approve">${token}<button type="submit">Approve</button></form>
         <form method="post" action="/_enid/approvals/${id}/reject">
           ${token}<input type="text" name="reason" required maxlength="500" placeholder="Why" /><input
@@ -85,7 +86,7 @@ function row(cs: ChangeSetSummary, model: ApprovalsModel): Html {
           /><button type="submit">Reject as not now</button>
         </form>
         <form method="post" action="/_enid/approvals/${id}/preview">${token}<button type="submit">Preview</button></form>`
-    : html`<p class="meta">You may look; approving needs an owner, admin, or editor.</p>`;
+    : html`<p class="meta">You may look; approving needs an owner, admin, or editor allowed to publish this change.</p>`;
   return html`<section class="row">
     <p class="intent">${cs.intent}</p>
     <p class="meta">

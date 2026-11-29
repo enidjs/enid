@@ -14,7 +14,9 @@ import {
   decide,
   DIGEST_JOB,
   digestPayload,
+  fitDigest,
   payloadIntent,
+  withoutContacts,
   URGENT_JOB,
   urgentPayload,
   type ActorRef,
@@ -39,6 +41,11 @@ export interface DigestDeps {
   timeZone?: string;
   /** The local hour the digest goes out. Default 8. */
   hour?: number;
+  /**
+   * Whether the app delivers digests (it has an enid.digest handler). When false, the digest is
+   * only stored, to read at GET /_enid/api/digests and on the approvals page. Default true.
+   */
+  deliver?: boolean;
   now?: () => Date;
 }
 
@@ -74,7 +81,7 @@ export function digestService(deps: DigestDeps) {
 
   /** Urgent notices since a time, from the outbox's enid.urgent jobs. */
   async function urgentSince(since: string | null): Promise<UrgentNotice[]> {
-    const jobs = await deps.outbox.listJobs(P, { limit: 500 });
+    const jobs = await deps.outbox.listJobs(P, { kind: URGENT_JOB, limit: 500 });
     return jobs
       .filter((j) => j.kind === URGENT_JOB && (!since || j.createdAt > since))
       .map((j) => {
@@ -95,21 +102,30 @@ export function digestService(deps: DigestDeps) {
       intent: payloadIntent(cs.intent, cs.tainted),
       tainted: cs.tainted,
       actor: `${cs.actor.type}:${cs.actor.id}`,
-      changes: cs.ops.slice(0, 5).map(describeOp),
+      changes: cs.ops.slice(0, 5).map((op) => withoutContacts(describeOp(op))),
       warnings: cs.findings.filter((f) => f.level === "warning").length,
       link: "/_enid/approvals",
     }));
     const last = (await deps.digests.listDigests(P, 1))[0];
-    return {
+    // Cut to fit one outbox job, so a busy day's digest is still sent.
+    return fitDigest({
       day,
       timeZone,
       generatedAt: now().toISOString(),
       open,
       openMore: page.items.length - open.length + (page.next ? 1 : 0),
       urgent: await urgentSince(last?.generatedAt ?? null),
+      urgentMore: 0,
       levels: [],
-    };
+    });
   }
+
+  const deliver = deps.deliver !== false;
+  /** Whether the day's digest already has its outbox job. */
+  const queued = async (day: string) =>
+    (await deps.outbox.listJobs(P, { kind: DIGEST_JOB, limit: 50 })).some((j) => j.kind === DIGEST_JOB && j.payload.day === day);
+  /** A stored digest whose job was never written (the enqueue failed) is sent again this long after it was built. */
+  const RESEND_AFTER_MS = 10 * 60_000;
 
   return {
     timeZone,
@@ -117,18 +133,34 @@ export function digestService(deps: DigestDeps) {
     /** Builds, stores, and sends the day's digest once the site's clock reaches the hour. */
     async tick(): Promise<{ day: string; sent: boolean }> {
       const t = localTime(now(), timeZone);
-      if (t.hour < hour || (await deps.digests.getDigest(P, t.day))) return { day: t.day, sent: false };
+      if (t.hour < hour) return { day: t.day, sent: false };
+      const stored = await deps.digests.getDigest(P, t.day);
+      if (stored) {
+        // Stored but never queued (its enqueue failed): queue it now, once it is old enough that
+        // the tick that stored it is not still queuing it.
+        if (!deliver || now().getTime() - Date.parse(stored.generatedAt) < RESEND_AFTER_MS || (await queued(t.day)))
+          return { day: t.day, sent: false };
+        await deps.outbox.enqueue(P, DIGEST_JOB, digestPayload(fitDigest({ ...stored, urgentMore: stored.urgentMore ?? 0 })));
+        return { day: t.day, sent: true };
+      }
       const digest = await build(t.day);
-      if (!(await deps.digests.saveDigest(P, digest))) return { day: t.day, sent: false };
+      if (!(await deps.digests.saveDigest(P, digest)) || !deliver) return { day: t.day, sent: false };
       await deps.outbox.enqueue(P, DIGEST_JOB, digestPayload(digest));
       return { day: t.day, sent: true };
     },
     /** Sends an urgent notice now. */
     async urgent(notice: Omit<UrgentNotice, "at">): Promise<void> {
+      const { intent, tainted, ...rest } = notice;
       await deps.outbox.enqueue(
         P,
         URGENT_JOB,
-        urgentPayload({ ...notice, summary: payloadIntent(notice.summary, false), at: now().toISOString() }),
+        urgentPayload({
+          ...rest,
+          summary: withoutContacts(notice.summary).slice(0, 300),
+          // The intent is an author's words: contacts removed, and marked when a tainted run or an outsider wrote it.
+          ...(intent !== undefined ? { intent: payloadIntent(intent, tainted === true), tainted: tainted === true } : {}),
+          at: now().toISOString(),
+        }),
       );
     },
   };

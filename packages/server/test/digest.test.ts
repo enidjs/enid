@@ -5,7 +5,7 @@
  * Run: tsx test/digest.test.ts
  */
 import assert from "node:assert/strict";
-import { DIGEST_JOB, URGENT_JOB, type Digest } from "@enidjs/core";
+import { DIGEST_JOB, DIGEST_PAYLOAD_MAX, URGENT_JOB, withoutContacts, type Digest } from "@enidjs/core";
 import { digestReader, digestService, localTime, PolicyDeniedError } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
@@ -125,6 +125,84 @@ await test("reading digests needs graph.read, decided by decide()", async () => 
     () => digestService({ projectId: P, changeSets: w.store, digests: w.store, outbox: w.store, timeZone: "Mars/Olympus" }),
     /time zone/,
   );
+});
+
+await test("review of 31e1b6e: an urgent notice's intent is marked when tainted, with contacts removed; its summary keeps ids", async () => {
+  const w = await world("2026-11-29T12:00:00Z");
+  const runId = "3f2a1b7c-1234-4abc-8def-123456789abc";
+  await w.digest.urgent({
+    kind: "security_waiting",
+    summary: `Security change ${runId} waits.`,
+    intent: `Write to ${EMAIL}`,
+    tainted: true,
+  });
+  const n = JSON.parse(jobs(w.store, URGENT_JOB)[0]?.payload.json ?? "{}") as { summary: string; intent: string; tainted: boolean };
+  assert.equal(n.summary, `Security change ${runId} waits.`, "an id is not taken for a phone number");
+  assert.match(n.intent, /^\[written by a run that read untrusted content\] Write to \[removed\]$/);
+  assert.equal(n.tainted, true);
+  assert.match(jobs(w.store, URGENT_JOB)[0]?.payload.text ?? "", /\[written by a run that read untrusted content\]/);
+  // Dates and ids stay; numbers that stand alone like a phone go.
+  assert.equal(withoutContacts("Open late on 2026-12-24, see /blog/2026/12/24"), "Open late on 2026-12-24, see /blog/2026/12/24");
+  assert.equal(withoutContacts(`Call (0113) 496 0000 or ${PHONE}`), "Call [removed] or [removed]");
+});
+
+await test("review of 31e1b6e: a busy day's digest is cut to fit one outbox job, and says how many more there are", async () => {
+  const w = await world("2026-11-29T23:00:00Z");
+  for (let i = 0; i < 60; i++) await w.open(`${"A long intent about the roofing page. ".repeat(12)}${i}`);
+  for (let i = 0; i < 300; i++)
+    await w.digest.urgent({ kind: "budget_stopped", summary: `Run r${i} was stopped by its budget. ${"x".repeat(200)}` });
+  assert.equal((await w.digest.tick()).sent, true);
+  const job = jobs(w.store, DIGEST_JOB)[0];
+  assert.ok(job, "the job was written");
+  assert.ok(new TextEncoder().encode(JSON.stringify(job.payload)).length <= DIGEST_PAYLOAD_MAX);
+  const d = JSON.parse(job.payload.json ?? "{}") as Digest;
+  assert.equal(d.open.length + d.openMore, 60, "every waiting change set is counted");
+  assert.equal(d.urgent.length + d.urgentMore, 300, "every urgent notice is counted");
+});
+
+await test("review of 31e1b6e: a digest stored but never queued is queued by a later tick, once", async () => {
+  const w = await world("2026-11-29T23:00:00Z");
+  await w.open("A change");
+  const real = w.store.enqueue.bind(w.store);
+  let fail = true;
+  const outbox = {
+    listJobs: w.store.listJobs.bind(w.store),
+    enqueue: (...a: Parameters<typeof real>) => (fail ? Promise.reject(new Error("down")) : real(...a)),
+  };
+  let now = Date.parse("2026-11-29T23:00:00Z");
+  const digest = digestService({
+    projectId: P,
+    changeSets: w.store,
+    digests: w.store,
+    outbox,
+    timeZone: "Asia/Tokyo",
+    now: () => new Date(now),
+  });
+  await assert.rejects(digest.tick(), /down/);
+  fail = false;
+  now += 5 * 60_000;
+  assert.equal((await digest.tick()).sent, false, "too soon: the tick that stored it may still be queuing it");
+  now += 10 * 60_000;
+  assert.equal((await digest.tick()).sent, true, "queued again");
+  now += 60 * 60_000;
+  assert.equal((await digest.tick()).sent, false);
+  assert.equal(jobs(w.store, DIGEST_JOB).length, 1);
+});
+
+await test("review of 31e1b6e: with no enid.digest handler, the digest is stored and not queued", async () => {
+  const w = await world("2026-11-29T23:00:00Z");
+  const digest = digestService({
+    projectId: P,
+    changeSets: w.store,
+    digests: w.store,
+    outbox: w.store,
+    timeZone: "Asia/Tokyo",
+    deliver: false,
+    now: () => new Date("2026-11-29T23:00:00Z"),
+  });
+  assert.equal((await digest.tick()).sent, false);
+  assert.ok(await w.store.getDigest(P, "2026-11-30"), "stored, to read on the page and the API");
+  assert.equal(jobs(w.store, DIGEST_JOB).length, 0);
 });
 
 console.log(`\n${passed} tests passed`);

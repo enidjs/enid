@@ -3,7 +3,7 @@
  * Run: tsx test/csrf.test.ts
  */
 import assert from "node:assert/strict";
-import { checkCrossSite, checkFormPost, CSRF_COOKIE, CSRF_HEADER, newCsrfToken } from "../src/index";
+import { APPROVALS_COOKIE, checkCrossSite, checkFormPost, checkFormToken, CSRF_COOKIE, CSRF_HEADER, newCsrfToken } from "../src/index";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -114,6 +114,29 @@ test("plain HTML forms (M3-2): no header token, but only from this site's own pa
   assert.equal(form({ cookie }), "origin_missing");
   assert.equal(form({ cookie, "sec-fetch-site": "same-site", origin: "https://blog.site.example" }), "cross_site");
   assert.equal(form({}), "ok", "no browser signals at all");
+});
+
+test("the approvals page's forms (M4-5): its own cookie and the field must match, from this site, in a browser", () => {
+  const t = newCsrfToken();
+  const check = (h: Record<string, string>, field: string | null = t) => {
+    const r = checkFormToken(req(h, "POST", `${SITE}/_enid/approvals/x/approve`), field);
+    return r.ok ? "ok" : r.reason;
+  };
+  const cookie = `session=abc; ${APPROVALS_COOKIE}=${t}`;
+  const browser = { cookie, origin: SITE, "sec-fetch-site": "same-origin" };
+  assert.equal(check(browser), "ok");
+  assert.equal(check({ cookie }), "origin_missing", "a post with no browser signals is refused here, unlike checkFormPost");
+  assert.equal(check({ cookie, "sec-fetch-site": "same-origin" }), "origin_missing", "Sec-Fetch-Site without an Origin");
+  assert.equal(check({ ...browser, origin: "null" }), "origin_mismatch");
+  assert.equal(check({ ...browser, origin: "https://evil.example", "sec-fetch-site": "cross-site" }), "cross_site");
+  assert.equal(check(browser, null), "csrf_token", "no field");
+  assert.equal(check(browser, newCsrfToken()), "csrf_token", "a field that is not the cookie's");
+  assert.equal(
+    check({ ...browser, cookie: `${CSRF_COOKIE}=${t}` }),
+    "csrf_token",
+    "the shared script cookie does not stand in for the page's",
+  );
+  assert.equal(check({ ...browser, cookie: `${APPROVALS_COOKIE}=short` }, "short"), "csrf_token", "a cookie that is not a token");
 });
 
 console.log(`\n${passed} tests passed`);

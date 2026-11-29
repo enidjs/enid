@@ -772,6 +772,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     changeSets: readyStorage,
     digests: digestStore,
     outbox,
+    // With no enid.digest handler the digest is only stored, to read on the page and the API.
+    deliver: Boolean(deliveries[DIGEST_JOB]),
     ...(options.timeZone ? { timeZone: options.timeZone } : {}),
     ...(options.clock ? { now: options.clock } : {}),
   });

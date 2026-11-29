@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { classify, conflicts, type Instance, type NodeType, type Operation } from "@enidjs/core";
+import { classify, conflicts, encodeCursor, type Instance, type NodeType, type Operation } from "@enidjs/core";
 import type { NewJob, OutboxJob } from "@enidjs/core";
 import { CommitRefusedError, connectAsApp, migrate, postgresAdapter, RecordStorageError, StorageError, verifyAudit } from "../src/index";
 import { openTestDb } from "./harness.mjs";
@@ -187,6 +187,12 @@ try {
     );
     assert.equal(page2.next, null, "no cursor past the end");
     await assert.rejects(store.listOpen(pA, { status: "awaiting_approval", limit: 2, cursor: "not-a-cursor" }), /cursor/);
+    // A cursor that decodes but names no real moment is refused as a cursor, never sent to the database.
+    for (const at of ["2026-13-45T99:99:99Z", "2026-02-30T00:00:00Z"])
+      await assert.rejects(
+        store.listOpen(pA, { status: "awaiting_approval", limit: 2, cursor: encodeCursor(at, "00000000-0000-4000-8000-000000000000") }),
+        (e: Error) => /cursor/.test(e.message) && !/out of range/.test(e.message),
+      );
     assert.ok(
       await store.transitionChangeSet(pA, ids[0] as string, ["awaiting_approval"], "rejected", {
         decidedBy: "user:owner",

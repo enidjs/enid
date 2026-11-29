@@ -286,7 +286,8 @@ await test("approvals (M4-5): enid approvals lists what waits; enid reject needs
         items: [
           {
             id: "cs1",
-            intent: "Fix the title",
+            // A control sequence that would erase the TAINTED line above it on a terminal.
+            intent: "Fix the title\u001b[1A\u001b[2K\u202e",
             actor: { type: "agent", id: "core.copy" },
             tainted: true,
             findings: { errors: 0, warnings: 1 },
@@ -302,6 +303,8 @@ await test("approvals (M4-5): enid approvals lists what waits; enid reject needs
   assert.equal(list.code, 0);
   assert.match(list.out, /cs1 {2}agent:core\.copy {2}TAINTED/);
   assert.match(list.out, /1 warning\(s\)/);
+  assert.ok(!list.out.includes("\u001b") && !list.out.includes("\u202e"), "control and direction characters are not printed");
+  assert.match(list.out, /Fix the title\?\[1A\?\[2K\?/);
   assert.match(list.out, /enid approvals --cursor abc/);
   assert.equal((await run(["reject", "cs1", "--reason", "off brand"], fetchFn)).code, 2, "a kind is required");
   assert.equal((await run(["reject", "cs1", "--reason", "x", "--wrong", "--not-now"], fetchFn)).code, 2, "only one kind");

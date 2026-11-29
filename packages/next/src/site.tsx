@@ -130,7 +130,7 @@ import {
   checkCrossSite,
   checkFormPost,
   checkFormToken,
-  CSRF_COOKIE,
+  APPROVALS_COOKIE,
   newCsrfToken,
   readCookie,
   mcpServer,
@@ -655,7 +655,7 @@ export function createEnidSite(config: EnidSiteConfig) {
    * The signed-in person for the approvals page: a session only, never a token (agents and the CLI
    * use the API), with a role. Anyone not signed in is sent to sign in.
    */
-  const approvalsPerson = async (request: Request): Promise<{ by: ActorRef; who: string; mayAct: boolean } | { response: Response }> => {
+  const approvalsPerson = async (request: Request): Promise<{ by: ActorRef; who: string } | { response: Response }> => {
     if (!config.changeSets || !config.auth)
       return { response: json(404, { error: "No Enid handler here. The approvals page needs change sets and sign-in." }) };
     if (request.headers.get("authorization") !== null)
@@ -671,21 +671,29 @@ export function createEnidSite(config: EnidSiteConfig) {
           : textPage(401, "Sign in to this site to see what waits for approval, then open this page again."),
       };
     }
+    // Who may read, and who may act on each change, is decided by the service through decide().
     const role = session.actor.role;
-    if (role !== "owner" && role !== "admin" && role !== "editor" && role !== "viewer")
-      return { response: textPage(403, "The approvals page is for an owner, admin, editor, or viewer of this site.") };
-    return { by: { type: session.actor.type, id: session.actor.id }, who: `${role} ${session.actor.id}`, mayAct: role !== "viewer" };
+    return { by: { type: session.actor.type, id: session.actor.id }, who: `${role ?? "person"} ${session.actor.id}` };
   };
-  /** The page's token for its forms: the session's __Host-enid-csrf cookie, set here if missing. */
+  /**
+   * The page's token for its forms: its own __Host-enid-approvals cookie (SameSite=Lax, so it is
+   * sent when the page is opened from the digest's link), set here if missing.
+   */
   const formToken = (request: Request): { token: string; setCookie?: string } => {
-    const have = readCookie(request, CSRF_COOKIE);
+    const have = readCookie(request, APPROVALS_COOKIE);
     if (have && /^[A-Za-z0-9_-]{43}$/.test(have)) return { token: have };
     const token = newCsrfToken();
-    return { token, setCookie: `${CSRF_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict` };
+    return { token, setCookie: `${APPROVALS_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax` };
+  };
+  /** A refusal as a sentence, with where to confirm it is you when that is what is missing. */
+  const refusal = (request: Request, e: PolicyDeniedError) => {
+    const stepUp = e.reason === "step_up_required" ? config.auth?.stepUpUrl?.(request) : null;
+    return `That was refused: ${e.reason}. ${e.message}${stepUp ? ` Confirm it is you at ${stepUp}, then try again.` : ""}`;
   };
   const DONE: Readonly<Record<string, string>> = {
     approved: "Approved. It publishes when you publish it, or on its own where the policy allows.",
     rejected: "Rejected.",
+    invalid: "It no longer validates against the site as it is now, so it was marked invalid. Ask for it to be proposed again.",
   };
   const doneNotice = (code: string | null) => (code && DONE[code] ? ({ kind: "done", text: DONE[code] } as const) : undefined);
 
@@ -711,9 +719,10 @@ export function createEnidSite(config: EnidSiteConfig) {
       if (e instanceof ChangeSetError) return textPage(400, e.message);
       throw e;
     }
+    const mayAct = await (config.changeSets as ChangeSetService).mayDecide(config.projectId, person.by, page.items);
     const body = renderApprovals({
       who: person.who,
-      mayAct: person.mayAct,
+      mayAct,
       items: page.items,
       next: page.next,
       csrf: token,
@@ -733,12 +742,20 @@ export function createEnidSite(config: EnidSiteConfig) {
     const form = new URLSearchParams(new TextDecoder().decode(raw));
     const checked = checkFormToken(request, form.get("csrf"), { allowedOrigins: config.allowedOrigins ?? [] });
     if (!checked.ok) return textPage(403, checked.message);
+    // Strict: each button sends exactly its fields, once (rule 6).
+    const allowed = verb === "reject" ? ["csrf", "reason", "kind"] : ["csrf"];
+    const keys = [...form.keys()];
+    if (keys.some((k) => !allowed.includes(k)) || new Set(keys).size !== keys.length)
+      return textPage(400, `This form sends ${allowed.join(", ")} and nothing else. Use the buttons on /_enid/approvals.`);
     const person = await approvalsPerson(request);
     if ("response" in person) return person.response;
     const cs = config.changeSets as ChangeSetService;
+    let done = verb === "approve" ? "approved" : "rejected";
     try {
-      if (verb === "approve") await cs.approve(config.projectId, id, person.by);
-      else if (verb === "reject") {
+      if (verb === "approve") {
+        const r = await cs.approve(config.projectId, id, person.by);
+        if (r.status === "invalid") done = "invalid";
+      } else if (verb === "reject") {
         const kind = form.get("kind");
         const reason = form.get("reason") ?? "";
         if (kind !== "wrong" && kind !== "not_now")
@@ -752,16 +769,17 @@ export function createEnidSite(config: EnidSiteConfig) {
         });
       }
     } catch (e) {
-      if (e instanceof PolicyDeniedError)
-        return approvalsPage(request, null, { kind: "error", text: `That was refused: ${e.reason}. ${e.message}` }, 403);
+      if (e instanceof PolicyDeniedError) return approvalsPage(request, null, { kind: "error", text: refusal(request, e) }, 403);
       if (e instanceof ChangeSetError)
-        return approvalsPage(request, null, { kind: "error", text: e.message }, e.code === "changeset.missing" ? 404 : 409);
+        return approvalsPage(
+          request,
+          null,
+          { kind: "error", text: e.message },
+          e.code === "changeset.missing" ? 404 : e.code === "changeset.reject" ? 400 : 409,
+        );
       throw e;
     }
-    return new Response(null, {
-      status: 303,
-      headers: { Location: `/_enid/approvals?done=${verb === "approve" ? "approved" : "rejected"}`, "Cache-Control": "no-store" },
-    });
+    return new Response(null, { status: 303, headers: { Location: `/_enid/approvals?done=${done}`, "Cache-Control": "no-store" } });
   }
 
   /** POST /_enid/tick (M3-8): runs the project's due work once. */
