@@ -60,6 +60,23 @@ export async function computeContract(s: ContractSetup, ids: [string, string]): 
   assert.equal((await d.status(a)).state, "running");
   ok(`${s.label}: suspend and resume`);
 
+  // Agents stopped by the platform stay stopped through a resume and an update, until started.
+  await d.stopAgents(a);
+  const stopped = await d.status(a);
+  assert.equal(stopped.agentsStopped, true);
+  assert.notEqual(stopped.tick.state, "running", "the tick does not run");
+  assert.equal(stopped.state, "running", "a site with its agents stopped is not failing");
+  await d.suspendSite(a);
+  await d.resumeSite(a);
+  assert.notEqual((await d.status(a)).tick.state, "running", "a resume does not start the tick");
+  await d.updateSite(a, { settings: { ENID_RESOURCE: `https://${a}.${s.platformDomain}`, ENID_X: "1" } });
+  assert.notEqual((await d.status(a)).tick.state, "running", "an update does not start it either");
+  await d.startAgents(a);
+  const started = await d.status(a);
+  assert.equal(started.agentsStopped, false);
+  if ("ENID_TICK_SECRET" in s.secrets) assert.equal(started.tick.state, "running", "startAgents starts the tick again");
+  ok(`${s.label}: stopAgents keeps the tick stopped through resume and update, until startAgents`);
+
   await d.updateSite(a, { settings: { ENID_RESOURCE: `https://${custom}` } });
   assert.equal((await d.status(a)).state, "running");
   await refuses(d.updateSite(a, {}), "invalid_input", /at least one/);

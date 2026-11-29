@@ -31,6 +31,8 @@ export const SiteRecord = z
     /** The platform hostname first, then custom domains in the order they were added. */
     hostnames: z.array(Hostname).min(1).max(MAX_HOSTNAMES),
     suspended: z.boolean(),
+    /** Its agents are stopped by the platform: the tick container is not started. */
+    agentsStopped: z.boolean().default(false),
   })
   .strict();
 export type SiteRecord = z.infer<typeof SiteRecord>;

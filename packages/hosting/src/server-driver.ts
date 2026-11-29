@@ -272,7 +272,7 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
     const n = names(r.id);
     await run(`Removing the old containers of ${r.id}`, SCRIPTS.remove, [n.web, n.tick]);
     check(await exec(containerArgs(r, "web")), `Starting the web container of ${r.id}`);
-    if (hasTick(r)) check(await exec(containerArgs(r, "tick")), `Starting the tick container of ${r.id}`);
+    if (hasTick(r) && !r.agentsStopped) check(await exec(containerArgs(r, "tick")), `Starting the tick container of ${r.id}`);
   }
 
   async function writeCaddy(records: readonly SiteRecord[]): Promise<void> {
@@ -343,6 +343,7 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
           resources: spec.resources,
           hostnames: [platformHostname(spec.id, platformDomain)],
           suspended: false,
+          agentsStopped: false,
         };
         await provision(record, records);
         return parse(SiteHandle, { id: record.id, hostname: record.hostnames[0], uid: uidOf(record), port: portOf(record) }, "site handle");
@@ -425,7 +426,7 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
           await run(`Asking ${id} for ${healthPath}`, SCRIPTS.answer, [`http://127.0.0.1:${portOf(site)}${healthPath}`])
         ).stdout.trim();
         const answered = /^[1-5]\d\d$/.test(code) ? Number(code) : null;
-        const down = web.state !== "running" || (hasTick(site) && tick.state !== "running");
+        const down = web.state !== "running" || (hasTick(site) && !site.agentsStopped && tick.state !== "running");
         return parse(
           SiteStatus,
           {
@@ -436,9 +437,30 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
             web,
             tick,
             answered,
+            agentsStopped: site.agentsStopped,
           },
           "site status",
         );
+      }),
+
+    stopAgents: (id) =>
+      serial(async () => {
+        parse(SiteId, id, "site id");
+        const { site } = await find(id);
+        // The state first, so nothing that recreates the containers starts the tick again.
+        await writeRecord({ ...site, agentsStopped: true });
+        await run(`Stopping the agents of ${id}`, SCRIPTS.remove, [names(id).tick]);
+      }),
+
+    startAgents: (id) =>
+      serial(async () => {
+        parse(SiteId, id, "site id");
+        const { site } = await find(id);
+        const next = { ...site, agentsStopped: false };
+        await writeRecord(next);
+        if (next.suspended || !hasTick(next)) return;
+        await run(`Removing the old tick of ${id}`, SCRIPTS.remove, [names(id).tick]);
+        check(await exec(containerArgs(next, "tick")), `Starting the tick container of ${id}`);
       }),
 
     logs: (id, input) =>

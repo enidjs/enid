@@ -179,6 +179,8 @@ export const SiteStatus = z
     tick: ContainerStatus,
     /** The HTTP status the site answered with on the server, or null if it did not answer. */
     answered: z.number().int().min(100).max(599).nullable(),
+    /** Whether its agents are stopped by the platform (stopAgents): the tick does not run. */
+    agentsStopped: z.boolean(),
   })
   .strict();
 export type SiteStatus = z.infer<typeof SiteStatus>;
@@ -233,6 +235,18 @@ export const SiteDatabase = z
   })
   .strict();
 export type SiteDatabase = z.infer<typeof SiteDatabase>;
+
+/** A site's database lock, as the catalog shows it, from outside the site. */
+export const DatabaseLock = z
+  .object({
+    id: SiteId,
+    /** The login is frozen: it keeps no write rights and cannot SET ROLE to get them. */
+    frozen: z.boolean(),
+    /** The login could write to some table in its database (insert, update, or delete). */
+    writable: z.boolean(),
+  })
+  .strict();
+export type DatabaseLock = z.infer<typeof DatabaseLock>;
 
 export const Backup = z.object({ id: z.string().min(1).max(256), takenAt: z.date() }).strict();
 export type Backup = z.infer<typeof Backup>;

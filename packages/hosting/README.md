@@ -52,6 +52,12 @@ an argument, and are never logged or returned (`logs` redacts them).
   `no-new-privileges`, a read-only root filesystem, and memory, CPU, and process limits. Each has
   its own network, and its port is published on `127.0.0.1` only. Environment files are 0600
   root, in 0700 directories. The tick container holds only `ENID_TICK_SECRET`.
+- **The platform's freeze:** `stopAgents` stops a site's tick container and keeps it stopped
+  through restarts, updates, and resumes, until `startAgents`. `freezeDatabase` makes the site's
+  database read-only from outside the site. Its login keeps its `enid_app` membership with no
+  rights and no `SET ROLE`, and reads through a role that has only `SELECT`. So the app still
+  connects and reads, and PostgreSQL refuses every write, whatever the site says.
+  `databaseLock` reads the result from the catalog. Provisioning again keeps the site frozen.
 - **Caddy:** the driver writes the whole Caddyfile from the sites' state, validates it, reloads
   it, and puts the old one back if the reload fails. Certificates are on demand. The `ask`
   endpoint, on `127.0.0.1:5555`, approves exactly the hostnames sites hold. Hostnames under the

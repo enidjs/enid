@@ -11,6 +11,7 @@ import { databaseNames } from "./postgres-driver";
 import { freeSlot, mayAddHostname, platformHostname, portOf, SiteRecord, uidOf } from "./rules";
 import {
   Backup,
+  DatabaseLock,
   DatabaseSpec,
   DomainStatus,
   HostingError,
@@ -68,7 +69,12 @@ export function fakeComputeDriver(options: {
   const status = (r: SiteRecord) => {
     const up = { state: "running" as const, restarts: 0, startedAt: "2026-01-01T00:00:00Z" };
     const down = { state: "exited" as const, restarts: 0, startedAt: null };
-    const tick = "ENID_TICK_SECRET" in r.secrets ? (r.suspended ? down : up) : { state: "missing" as const, restarts: 0, startedAt: null };
+    const tick =
+      "ENID_TICK_SECRET" in r.secrets && !r.agentsStopped
+        ? r.suspended
+          ? down
+          : up
+        : { state: "missing" as const, restarts: 0, startedAt: null };
     return { web: r.suspended ? down : up, tick };
   };
   const domain = (id: string, input: string) => {
@@ -106,6 +112,7 @@ export function fakeComputeDriver(options: {
         resources: spec.resources,
         hostnames: [platformHostname(spec.id, options.platformDomain)],
         suspended: false,
+        agentsStopped: false,
       };
       await writeEnv(record);
       commit(record);
@@ -164,9 +171,16 @@ export function fakeComputeDriver(options: {
           web,
           tick,
           answered: site.suspended ? null : 200,
+          agentsStopped: site.agentsStopped,
         },
         "site status",
       );
+    },
+    async stopAgents(id) {
+      commit({ ...find(id), agentsStopped: true });
+    },
+    async startAgents(id) {
+      commit({ ...find(id), agentsStopped: false });
     },
     async logs(id, input) {
       const o = parse(LogsOptions, input ?? {}, "logs options");
@@ -182,13 +196,36 @@ export interface FakeDatabaseDriver extends DatabaseDriver {
   readonly databases: ReadonlyMap<string, { database: string; login: string; orgId: string; projectId: string; kept: string[] }>;
   /** Adds a backup restore can find. */
   addBackup(id: string, backup: Backup): void;
+  /** The sites whose databases are frozen. */
+  readonly frozen: ReadonlySet<string>;
 }
 
 export function fakeDatabaseDriver(options: { secrets: SecretBroker }): FakeDatabaseDriver {
   const databases = new Map<string, { database: string; login: string; orgId: string; projectId: string; kept: string[] }>();
   const backups = new Map<string, Backup[]>();
+  const frozen = new Set<string>();
+  const lock = (id: string) => {
+    parse(SiteId, id, "site id");
+    if (!databases.has(id))
+      throw new HostingError("not_found", `Site ${id} has no database on this server. Create it with createDatabase first.`);
+    return parse(DatabaseLock, { id, frozen: frozen.has(id), writable: !frozen.has(id) }, "database lock");
+  };
   return {
     databases,
+    frozen,
+    async freezeDatabase(id) {
+      lock(id);
+      frozen.add(id);
+      return lock(id);
+    },
+    async unfreezeDatabase(id) {
+      lock(id);
+      frozen.delete(id);
+      return lock(id);
+    },
+    async databaseLock(id) {
+      return lock(id);
+    },
     addBackup: (id, backup) => backups.set(parse(SiteId, id, "site id"), [...(backups.get(id) ?? []), parse(Backup, backup, "backup")]),
     async createDatabase(input) {
       const spec = parse(DatabaseSpec, input, "database");
@@ -222,6 +259,7 @@ export function fakeDatabaseDriver(options: { secrets: SecretBroker }): FakeData
     async deleteDatabase(id) {
       parse(SiteId, id, "site id");
       databases.delete(id);
+      frozen.delete(id);
     },
     async restore(id, at) {
       parse(SiteId, id, "site id");

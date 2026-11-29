@@ -7,6 +7,7 @@
 import type { ConnectionConfig } from "@enidjs/postgres";
 import type {
   Backup,
+  DatabaseLock,
   DomainStatus,
   LogsOptions,
   RestoreResult,
@@ -35,6 +36,12 @@ export interface ComputeDriver {
   status(id: SiteId): Promise<SiteStatus>;
   /** The newest log lines, with every one of the site's secret values replaced by [secret]. */
   logs(id: SiteId, options?: LogsOptions): Promise<string[]>;
+  /**
+   * Stops the site's agents from outside the site: its tick container is stopped and stays stopped
+   * (a restart, an update, or a resume does not start it) until startAgents. status reports it.
+   */
+  stopAgents(id: SiteId): Promise<void>;
+  startAgents(id: SiteId): Promise<void>;
 }
 
 export interface DatabaseDriver {
@@ -48,6 +55,14 @@ export interface DatabaseDriver {
   deleteDatabase(id: SiteId): Promise<void>;
   /** Restores the newest backup at or before `at`, keeping the database it replaces. */
   restore(id: SiteId, at: Date): Promise<RestoreResult>;
+  /**
+   * Freezes the site's database from outside the site: its login keeps connecting and reading, and
+   * PostgreSQL refuses every write. It stays frozen through provisioning again, until unfreeze.
+   */
+  freezeDatabase(id: SiteId): Promise<DatabaseLock>;
+  unfreezeDatabase(id: SiteId): Promise<DatabaseLock>;
+  /** What the catalog says: whether the login is frozen, and whether it can write anywhere. */
+  databaseLock(id: SiteId): Promise<DatabaseLock>;
 }
 
 /** Where the database to restore into is: a new, empty database, reached with the platform's admin login. */

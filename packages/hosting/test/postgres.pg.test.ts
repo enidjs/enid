@@ -282,6 +282,58 @@ try {
   assert.deepEqual(await q("select rolname from pg_roles where rolname = $1", [`${a.database}__restore`]), [], "which is gone after");
   ok("restore loads the newest backup before the time, keeps the old database closed, and leaves B untouched");
 
+  /* ---------- the platform's freeze: the site reads, PostgreSQL refuses its writes ---------- */
+  {
+    const pw = must(passwords[`site/${A}/db-2`]);
+    const asA = async () => {
+      const c = new pg.Client({ connectionString: asLogin(a.login, pw, a.database) });
+      await c.connect();
+      await c.query("select set_config('enid.org_id', $1, false)", [specA.orgId]);
+      return c;
+    };
+    const write = async () => {
+      const c = await asA();
+      try {
+        await c.query("insert into orgs (id, name) values ($1, 'x') on conflict do nothing", [specA.orgId]);
+        return "written";
+      } catch (e) {
+        return (e as { code?: string }).code ?? String(e);
+      } finally {
+        await c.end();
+      }
+    };
+    assert.equal(await write(), "written", "before the freeze, the site writes");
+    const held = new pg.Client({ connectionString: asLogin(a.login, pw, a.database) });
+    await held.connect();
+    held.on("error", () => undefined);
+    await held.query("begin");
+    const lock = await driver.freezeDatabase(A);
+    assert.deepEqual(lock, { id: A, frozen: true, writable: false });
+    await assert.rejects(held.query("select 1"), "a session open across the freeze is ended");
+    await held.end().catch(() => undefined);
+    assert.equal(await write(), "42501", "every write is refused by PostgreSQL");
+    const c = await asA();
+    try {
+      assert.equal((await c.query<{ n: number }>("select count(*)::int as n from projects")).rows[0]?.n, 1, "reads work");
+      await assert.rejects(c.query("set role enid_app"), /permission denied/, "and SET ROLE cannot get the rights back");
+      await assert.rejects(c.query(`set role ${a.reader}`), /permission denied/);
+    } finally {
+      await c.end();
+    }
+    const app = await connectAsApp(asLogin(a.login, pw, a.database));
+    await app.close();
+    await driver.createDatabase({ ...specA, passwordRef: `site/${A}/db-2` });
+    assert.deepEqual(await driver.databaseLock(A), { id: A, frozen: true, writable: false }, "provisioning again keeps it frozen");
+    assert.equal(await write(), "42501");
+    assert.deepEqual(await driver.databaseLock(B), { id: B, frozen: false, writable: true }, "B is not touched");
+    assert.deepEqual(await driver.unfreezeDatabase(A), { id: A, frozen: false, writable: true });
+    assert.equal(await write(), "written", "unfrozen, it writes again");
+    await refuses(driver.freezeDatabase("nosuch-site"), "not_found");
+    ok(
+      "freeze: the login connects and reads, PostgreSQL refuses its writes and SET ROLE; open sessions end; provisioning keeps it; unfreeze restores it",
+    );
+  }
+
   /* ---------- ids that are prefixes of each other (fixes from the review) ---------- */
   const P = `tp${tag}`;
   const relatives = [`${P}-admin`, `${P}-owner`, `${P}-kitchen`, `${P}-r1`];

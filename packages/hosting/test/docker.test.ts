@@ -229,6 +229,35 @@ try {
       "the ask endpoint approves exactly the sites' hostnames; an approved one gets a certificate and reaches its site; any other fails the handshake",
     );
 
+    /* ---------- the platform's freeze, on a site that ignores its own kill switch ---------- */
+    const writeInA = () =>
+      inA(
+        `psql "$ENID_DATABASE_URL" -v ON_ERROR_STOP=1 -Atc "select set_config('enid.org_id', '${ids.a.org}', false); insert into orgs (id, name) values ('${ids.a.org}', 'x') on conflict do nothing"`,
+      );
+    assert.equal(writeInA().status, 0, "before the freeze, A writes");
+    // The stand-in answers "ok" to anything, its kill switch included, and does nothing.
+    assert.match(onServer(`curl -s -X POST http://127.0.0.1:${ha.port}/_enid/api/freeze`).stdout, /^ok /);
+    await driver.stopAgents(sites.a);
+    assert.deepEqual(await db.freezeDatabase(sites.a), { id: sites.a, frozen: true, writable: false });
+    const frozenWrite = writeInA();
+    assert.notEqual(frozenWrite.status, 0);
+    assert.match(frozenWrite.stderr, /permission denied for table orgs/, "PostgreSQL refuses the write, whatever the site says");
+    assert.equal(inA(`psql "$ENID_DATABASE_URL" -Atc "select current_user"`).status, 0, "it still connects and reads");
+    assert.match(inA(`psql "$ENID_DATABASE_URL" -Atc "set role enid_app"`).stderr, /permission denied/);
+    const tickState = () =>
+      onServer(`docker inspect -f '{{.State.Status}}' enid-${sites.a}-tick 2>/dev/null || echo missing`).stdout.trim();
+    assert.equal(tickState(), "missing", "the tick container is gone");
+    assert.equal((await driver.status(sites.a)).agentsStopped, true);
+    await driver.resumeSite(sites.a);
+    await until("A to answer after its restart", () => onServer(`curl -sf http://127.0.0.1:${ha.port}/`).status === 0, 30_000);
+    assert.equal(tickState(), "missing", "a restart does not bring the tick back");
+    assert.notEqual(writeInA().status, 0, "nor the writes");
+    assert.deepEqual(await db.unfreezeDatabase(sites.a), { id: sites.a, frozen: false, writable: true });
+    await driver.startAgents(sites.a);
+    assert.equal(writeInA().status, 0, "unfrozen, A writes again");
+    assert.equal(tickState(), "running", "and its tick runs");
+    ok("the platform's freeze: a site that answers ok to its kill switch still cannot write, and its tick stays stopped through a restart");
+
     /* ---------- suspend, logs, delete ---------- */
     await driver.suspendSite(sites.a);
     assert.equal(tls(custom).stdout, "This site is paused.");
