@@ -623,6 +623,9 @@ export function createEnidSite(config: EnidSiteConfig) {
     }
     if (bearerOnly) return { ref: null };
     const session = await config.auth?.authenticate(request);
+    // No request is ever the system: the system actors are in-process only (the watch, the setup).
+    if (session?.actor.type === "system")
+      return { response: json(403, { error: "A request cannot act as the system. Sign in as a person.", reason: "system_session" }) };
     return { ref: session ? { type: session.actor.type, id: session.actor.id } : null };
   };
   /** The signed-in caller for an operator route, or the response that refuses the request. */
@@ -675,6 +678,7 @@ export function createEnidSite(config: EnidSiteConfig) {
           : textPage(401, "Sign in to this site to see what waits for approval, then open this page again."),
       };
     }
+    if (session.actor.type === "system") return { response: textPage(403, "A request cannot act as the system. Sign in as a person.") };
     // Who may read, and who may act on each change, is decided by the service through decide().
     const role = session.actor.role;
     return { by: { type: session.actor.type, id: session.actor.id }, who: `${role ?? "person"} ${session.actor.id}` };

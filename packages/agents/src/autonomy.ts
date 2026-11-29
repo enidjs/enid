@@ -100,9 +100,13 @@ export function classAutonomy(deps: ClassAutonomyDeps) {
   return {
     /** A person approved this agent change, and its watch kept it. Returns the class's row, or null if it does not count. */
     async kept(projectId: Id, cs: ChangeSetRecord): Promise<ClassAutonomy | null> {
-      const approvedByPerson = cs.decidedBy?.startsWith("user:") === true;
+      // A signed-in person's approval: not one made through an operator token ("user:<id>#<token>"),
+      // which automation holds.
+      const approvedByPerson = /^user:[^#]+$/.test(cs.decidedBy ?? "");
       const clean = !cs.tainted && !cs.findings.some((f) => f.level === "warning" || f.level === "error");
-      if (!approvedByPerson || !clean) return null;
+      // Still live, and kept: never a change rolled back, rejected, or superseded.
+      const kept = cs.status === "published" && cs.outcome?.kind === "kept";
+      if (!approvedByPerson || !clean || !kept) return null;
       const found = await installOf(projectId, cs);
       if (!found) return null;
       const cap = lowestLevel(found.install.autonomy, found.manifest.autonomy.max);
@@ -162,20 +166,14 @@ export function classAutonomy(deps: ClassAutonomyDeps) {
 
     /** Level moves since a time, for the daily digest. */
     async changesSince(projectId: Id, since: string | null): Promise<LevelChange[]> {
-      return (await deps.store.listClassAutonomy(projectId)).flatMap((r) =>
-        r.lastChange && (!since || r.lastChange.at > since)
-          ? [
-              {
-                agent: r.agentNode,
-                changeClass: r.changeClass,
-                from: r.lastChange.from,
-                to: r.lastChange.to,
-                why: r.lastChange.why,
-                at: r.lastChange.at,
-              },
-            ]
-          : [],
-      );
+      // Every move since then, oldest first: a promotion and a demotion on one day are both listed.
+      return (await deps.store.listClassAutonomy(projectId))
+        .flatMap((r) =>
+          (r.moves ?? [])
+            .filter((m) => !since || m.at > since)
+            .map((m) => ({ agent: r.agentNode, changeClass: r.changeClass, from: m.from, to: m.to, why: m.why, at: m.at })),
+        )
+        .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
     },
   };
 }

@@ -4,7 +4,7 @@
 -- 1. autonomy_levels is replaced. The 0001 table was never read or written, and it keyed rows by
 --    an agent_installs table nothing uses. An install is an agent node of the published graph, so
 --    the new table is keyed by (project_id, agent_node, change_class). It keeps the level, the
---    streak of kept approvals (0 to 20), the pin, and the last move for the digest. The level a
+--    streak of kept approvals (0 to 20), the pin, and the last 20 moves for the digest. The level a
 --    run gets is the lowest of this level, the install's, and the manifest's max: that is computed
 --    in the policy context, never stored.
 -- 2. change_sets keeps low_risk, the part of its classification the change class needs
@@ -26,6 +26,7 @@ create table autonomy_levels (
   pinned        boolean not null default false,
   updated_at    timestamptz not null default now(),
   last_change   jsonb check (last_change is null or (jsonb_typeof(last_change) = 'object' and octet_length(last_change::text) <= 1024)),
+  moves         jsonb not null default '[]' check (jsonb_typeof(moves) = 'array' and jsonb_array_length(moves) <= 20 and octet_length(moves::text) <= 8192),
   primary key (project_id, agent_node, change_class),
   foreign key (project_id, org_id) references projects (id, org_id)
 );
@@ -34,7 +35,7 @@ alter table autonomy_levels enable row level security;
 alter table autonomy_levels force row level security;
 create policy org_isolation on autonomy_levels using (org_id = enid.current_org()) with check (org_id = enid.current_org());
 grant select, insert on autonomy_levels to enid_app;
-grant update (level, clean_streak, pinned, updated_at, last_change) on autonomy_levels to enid_app;
+grant update (level, clean_streak, pinned, updated_at, last_change, moves) on autonomy_levels to enid_app;
 
 alter table change_sets add column low_risk boolean not null default false;
 

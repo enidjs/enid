@@ -62,7 +62,7 @@ An install's `autonomy` is a ceiling, not the level it starts at. Each kind of c
 
 - **A change class** is the change's risk class and rung, plus `.meta` when it is low risk: `content.r0.meta` (a title or alt text), `content.r1`, `structure.r1`. It is computed from the change, never sent.
 - **It starts** at the manifest's `start` (usually L1).
-- **It rises** one level after 20 of the agent's changes in that class in a row were approved by a person and kept through the watch, with no warning, and not from a tainted run. It never rises past the install's level or the manifest's `max`. A change counts once, when its watch keeps it.
+- **It rises** one level after 20 of the agent's changes in that class in a row were approved by a person (signed in, not through an operator token) and kept through the watch, with no warning, and not from a tainted run. It never rises past the install's level or the manifest's `max`. A change counts once, when its watch keeps it.
 - **It falls** to L1 at once, and its streak restarts, when one of its changes is rolled back or a person rejects one as wrong. A rejection as "not now" changes nothing.
 - **An owner can pin** a class at a level (`POST /_enid/api/autonomy/pin`); a pinned class never moves. `GET /_enid/api/autonomy` lists every class.
 - Every move is audited and listed in the next daily digest under "Autonomy changes".
@@ -71,13 +71,13 @@ An install's `autonomy` is a ceiling, not the level it starts at. Each kind of c
 
 Every publish of an agent's change is watched for 15 minutes, at no token cost (`enid.watch`, every minute):
 
-- **What it probes:** the pages the change touched, the pages on a route it touched or that show a form it touched, and those forms (a dry run that submits nothing). A change to a component or the theme probes every page. Each probe is first run on the version before the publish.
+- **What it probes:** the pages the change touched, the routes pointing at them, the pages on a route it touched or that show a form or an image it touched, those forms (a dry run that submits nothing), and the redirects it touched. A change to a component or the theme probes every page. At each check every probe runs on the published version and, at the same moment, on the version before it.
 - **When:** 1, 5, and 15 minutes after the publish.
-- **What breaks it:** a probe that passed before the publish (or is new) and fails now; a page that renders in more than twice its time before, and 200 ms more; or actions failing at more than twice the rate of the hour before, with at least 5 errors. A probe that was already failing does not count.
+- **What breaks it:** a probe that passes on the version before and fails on the new one (or is new and fails); a page that renders in more than twice the time of the version before, and 200 ms more; or, on production, actions failing at more than twice the rate of the hour before, with at least 5 errors. Something that fails on both versions, such as a freeze, is the site's state and does not count.
 - **On a breach,** the change is rolled back to the version before it, and to no other (if something else was published since, nothing is rolled back). The change set becomes `rolled_back`, its class falls to L1, and an urgent notice goes out.
 - **A clean 15 minutes** keeps it, and the change set's outcome says so.
 - **A person's publish** is watched only with `createEnidApp({ watchPeople: true })`. It is never rolled back automatically: you are told of a breach at once instead.
-- **A later publish** over a watched one stops its watch without a rollback, and you are told.
+- **A later publish, or a rollback by a person,** stops the watch without a rollback, and you are told. If the watch cannot start, or its rollback fails, you are told at once, and a failed rollback still demotes the class.
 
 Each change set keeps its history: what prompted it (`evidence`: a monitor run, a scanner finding, a watch, a metric, or your request), what checked it (its findings by step, and the watch's probes), what the proposing run cost, and how it ended (kept, rolled back, rejected, or superseded). The weekly report lists each agent change with them.
 

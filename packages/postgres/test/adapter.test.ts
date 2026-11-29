@@ -342,6 +342,32 @@ try {
       /change_class/,
       "a class the platform cannot compute is refused",
     );
+    assert.deepEqual(
+      (await store.getClassAutonomy(pA, "agent:copy", "content.r0.meta"))?.moves.map((m) => [m.from, m.to, m.why]),
+      [["L1", "L2", "promoted"]],
+      "each move is kept for the digest",
+    );
+    // A watch names only its own project's change set and versions (composite keys; the 2c939d3 review).
+    const pA2 = (await first<{ id: string }>(`insert into projects (org_id, slug, name) values ($1, 'site-a2', 'A2') returning id`, [A]))
+      .id;
+    const a2Base = await store.bootstrap(pA2);
+    const otherProject = await store.createChangeSet({
+      projectId: pA2,
+      baseVersion: a2Base,
+      actor: { type: "agent", id: "core.copy" },
+      intent: "another project's",
+      ops: [],
+      status: "approved",
+      classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
+      findings: [],
+      tainted: false,
+    });
+    await assert.rejects(store.createWatch({ ...watch, changeSetId: otherProject }), /foreign key/, "another project's change set");
+    await assert.rejects(
+      store.createWatch({ ...watch, changeSetId: rejected, previousVersion: a2Base }),
+      /foreign key/,
+      "another project's version",
+    );
     ok("0020/0021: watches advance by compare-and-set and stay closed; outcomes and rejections are set once; class levels step atomically");
   }
 

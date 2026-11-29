@@ -7,7 +7,12 @@
  *   for an agent's change (or a person's, when the owner turned that on), it runs the baseline
  *   probes on the version before the publish and writes the watch, due 1 minute later.
  * - tick() (the enid.watch task, every minute) runs the probes of each due watch at 1, 5, and 15
- *   minutes, against the watched version, and compares them with the baseline (findBreach).
+ *   minutes, on the watched version and, at the same moment, on the version before it, and
+ *   compares the two (findBreach). So the site's own state (a freeze, a missing records key) fails
+ *   both alike and is never taken for the change's doing. The action error rate is compared with
+ *   the hour before the publish, for production only (telemetry is not kept per environment).
+ * - A watch whose check throws is audited and tried again a minute later; it never stops the
+ *   others. A rollback someone else makes stops the watches it replaced (stop()).
  * - On a breach of an agent's change, the system rolls back to the watched publish's previous
  *   version, and only from the watched version (versionService.rollback with `expect`), so a later
  *   publish is never undone. The rollback marks the change set rolled_back; the class is demoted;
@@ -47,7 +52,7 @@ import { watchTargets } from "./monitor";
 /** The in-process actor the watch rolls back as. No request authenticates as it. */
 export const WATCH_ACTOR = { type: "system" as const, id: "enid.watch" };
 
-const TARGET_TYPES: readonly NodeType[] = ["page", "route", "form", "collection", "component", "theme"];
+const TARGET_TYPES: readonly NodeType[] = ["page", "route", "redirect", "asset", "form", "collection", "component", "theme"];
 
 export interface WatchDeps {
   projectId: Id;
@@ -62,8 +67,12 @@ export interface WatchDeps {
   rollback: (env: WatchEnv, to: VersionId, options: { expect: VersionId; breach: Breach }) => Promise<{ ms: number }>;
   /** Urgent notices (the digest service's urgent()). A failure here is audited, never thrown. */
   notify?: (notice: Omit<UrgentNotice, "at">) => Promise<void>;
-  /** Told when an agent's change closes as kept (autonomy counts it). Demotion on a rollback goes through the version service's onRolledBack. */
-  autonomy?: { kept: (cs: ChangeSetRecord) => Promise<void> };
+  /**
+   * Told when an agent's change closes as kept (autonomy counts it), and when its breach could not
+   * be rolled back, or the rollback did not mark it (autonomy demotes it). A rollback that marks
+   * it demotes through the version service's onRolledBack.
+   */
+  autonomy?: { kept: (cs: ChangeSetRecord) => Promise<void>; demote?: (cs: ChangeSetRecord) => Promise<void> };
   /** Watch people's publishes too (never rolled back; the owner is told of a breach). Default false. */
   watchPeople?: boolean;
   now?: () => Date;
@@ -166,10 +175,16 @@ export function watchService(deps: WatchDeps) {
     const live = await deps.storage.getPublishedVersion(P, w.env);
     if (live !== w.version) return moved(w, live);
     const at = now();
-    const probes = (await deps.probe(w.version, w.targets)).map(keptProbe);
-    const errors = await counts(hourOf(new Date(w.startedAt)));
-    const result: WatchCheck = { at: at.toISOString(), probes, errors };
-    const breach = findBreach(w.baseline, result);
+    // The watched version and the one before it, probed now: a probe that fails on both is the
+    // site's state (a freeze, a missing key), not the change's doing.
+    const [probes, before] = await Promise.all([deps.probe(w.version, w.targets), deps.probe(w.previousVersion, w.targets)]);
+    const production = w.env === "production";
+    const errors = production ? await counts(hourOf(new Date(w.startedAt))) : { calls: 0, errors: 0 };
+    const result: WatchCheck = { at: at.toISOString(), probes: probes.map(keptProbe), errors };
+    const breach = findBreach(
+      { ...w.baseline, probes: before.map(keptProbe), ...(production ? {} : { atStart: { calls: 0, errors: 0 } }) },
+      result,
+    );
     const cs = await deps.changeSets.getChangeSet(P, w.changeSetId);
 
     if (breach && w.autoRollback) {
@@ -189,6 +204,9 @@ export function watchService(deps: WatchDeps) {
         const message = e instanceof Error ? e.message : String(e);
         if (!(await close(w, "breached", breach, result))) return "skipped";
         await audit("watch.breach", "deny", `rollback_failed: ${message}`, { changeSetId: w.changeSetId, target: w.env });
+        // It broke something and is still live: its class is demoted all the same.
+        if (cs && deps.autonomy?.demote)
+          await deps.autonomy.demote(cs).catch((err: unknown) => audit("autonomy.demote", "deny", `demote_failed: ${String(err)}`));
         await tell({
           kind: "watch_breach",
           summary: `Change set ${w.changeSetId} broke ${breach.target} on ${w.env}, and the automatic rollback failed. Roll back by hand: enid rollback.`,
@@ -205,10 +223,16 @@ export function watchService(deps: WatchDeps) {
         versionId: w.previousVersion,
       });
       // The rollback marked the change set rolled_back with this breach; the watch's checks join it.
-      if (cs)
-        await deps.changeSets.transitionChangeSet(P, cs.id, ["rolled_back"], "rolled_back", {
-          checks: checksOf(cs.findings, summaryOf(w, result)),
-        });
+      // If marking it failed, the watch marks it, and demotes it, here.
+      if (cs) {
+        const checks = checksOf(cs.findings, summaryOf(w, result));
+        const marked = await deps.changeSets.getChangeSet(P, cs.id);
+        if (marked?.status === "published") {
+          const outcome = { kind: "rolled_back" as const, at: at.toISOString(), breach };
+          if (await deps.changeSets.transitionChangeSet(P, cs.id, ["published"], "rolled_back", { outcome, checks }))
+            await deps.autonomy?.demote?.(cs).catch((err: unknown) => audit("autonomy.demote", "deny", `demote_failed: ${String(err)}`));
+        } else await deps.changeSets.transitionChangeSet(P, cs.id, ["rolled_back"], "rolled_back", { checks });
+      }
       await tell({
         kind: "rollback",
         summary: `Change set ${w.changeSetId} was rolled back on ${w.env} in ${ms} ms: ${breach.kind} at ${breach.target}.`,
@@ -252,9 +276,13 @@ export function watchService(deps: WatchDeps) {
     }
     if (!(await close(w, "kept", null, result))) return "skipped";
     if (cs) {
-      await deps.changeSets.setOutcome(P, cs.id, { kind: "kept", at: at.toISOString() }, checksOf(cs.findings, summaryOf(w, result)));
-      if (isAgent(cs) && deps.autonomy)
-        await deps.autonomy.kept(cs).catch((e: unknown) => audit("autonomy.kept", "deny", `count_failed: ${String(e)}`));
+      const summary = summaryOf(w, result);
+      const set = await deps.changeSets.setOutcome(P, cs.id, { kind: "kept", at: at.toISOString() }, checksOf(cs.findings, summary));
+      // Counted only when this watch set the outcome, on a change still live, that it probed.
+      if (set && cs.status === "published" && summary.probes > 0 && isAgent(cs) && deps.autonomy)
+        await deps.autonomy
+          .kept({ ...cs, outcome: { kind: "kept", at: at.toISOString() } })
+          .catch((e: unknown) => audit("autonomy.kept", "deny", `count_failed: ${String(e)}`));
     }
     await audit("watch.kept", "allow", `kept after ${WATCH_MINUTES.length} checks`, { changeSetId: w.changeSetId, target: w.env });
     return "kept";
@@ -304,12 +332,46 @@ export function watchService(deps: WatchDeps) {
       return id;
     },
 
+    /**
+     * A rollback someone other than the watch made (a person, or the API): every open watch on that
+     * environment stops, so a version put back live by hand is never rolled back from under them.
+     */
+    async stop(env: WatchEnv, to: VersionId): Promise<number> {
+      let n = 0;
+      for (const w of await deps.watches.openWatches(P, env)) {
+        await supersede(w, to);
+        n++;
+      }
+      return n;
+    },
+
     /** Runs every due check (the enid.watch task, every minute; scheduled ticks of a project do not overlap). */
-    async tick(): Promise<{ checked: number; rolledBack: number; kept: number; breached: number; superseded: number }> {
+    async tick(): Promise<{ checked: number; rolledBack: number; kept: number; breached: number; superseded: number; failed: number }> {
       const due = await deps.watches.dueWatches(P, now().toISOString(), 50);
-      const out = { checked: 0, rolledBack: 0, kept: 0, breached: 0, superseded: 0 };
+      const out = { checked: 0, rolledBack: 0, kept: 0, breached: 0, superseded: 0, failed: 0 };
       for (const w of due) {
-        const r = await check(w);
+        let r: CheckResult;
+        try {
+          r = await check(w);
+        } catch (e) {
+          // One watch that throws never stops the others: audited, and tried again in a minute.
+          out.failed++;
+          await audit("watch.check", "deny", `check_failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`, {
+            changeSetId: w.changeSetId,
+            target: w.env,
+          }).catch(() => undefined);
+          await deps.watches
+            .advanceWatch(P, w.id, w.checksDone, {
+              checksDone: w.checksDone,
+              nextCheckAt: new Date(now().getTime() + 60_000).toISOString(),
+              results: w.results,
+              status: "watching",
+              breach: null,
+              closedAt: null,
+            })
+            .catch(() => undefined);
+          continue;
+        }
         out.checked++;
         if (r === "rolled_back") out.rolledBack++;
         else if (r === "kept") out.kept++;

@@ -204,14 +204,16 @@ export function apiMonitor(deps: MonitorDeps) {
 /* The watch's probes (M4-6)                                                                  */
 /* ------------------------------------------------------------------------------------------ */
 
-const MAX_TARGETS = 50;
+const MAX_TARGETS = 100;
 
 /**
  * The probes a change needs (design E9): each page it touched, the pages on a route it touched or
- * that show a form it touched, and each form it touched or that such a page shows. Read from both
- * versions, so a page the change removed is still probed. A change to a component or a theme
- * reaches every page, so every page is probed (at most 50). Targets are named as the monitor names
- * its results: "render:<page>", "form:<form>", "route:<path>".
+ * that show a form or an asset it touched, each form it touched or that such a page shows, every
+ * route pointing at a page it touched (so a deleted page's route is checked), and each redirect it
+ * touched. Read from both versions, so a page the change removed is still covered. A change to a
+ * component or a theme reaches every page. Targets are named as the monitor names its results:
+ * "render:<page>", "form:<form>", "route:<path>", "redirect:<path>". At most 100: routes,
+ * redirects, and forms first, then pages.
  */
 export function watchTargets(versions: readonly (readonly ScannedNode[])[], touched: readonly string[]): string[] {
   const ids = new Set(touched.map((k) => k.split("#")[0] as string));
@@ -225,11 +227,21 @@ export function watchTargets(versions: readonly (readonly ScannedNode[])[], touc
       return t === "component" || t === "theme";
     });
     const probedPages = new Set(pages.filter((p) => everyPage || ids.has(p.id)).map((p) => p.id));
-    for (const r of nodes.filter((n) => n.type === "route" && ids.has(n.id))) {
-      out.add(`route:${routePath(r.id)}`);
+    for (const r of nodes.filter((n) => n.type === "route")) {
       const page = (r.data as { page?: unknown }).page;
+      // A route it touched, or one pointing at a page it touched (or deleted).
+      if (!ids.has(r.id) && !(typeof page === "string" && ids.has(page))) continue;
+      out.add(`route:${routePath(r.id)}`);
       if (typeof page === "string" && byId.get(page)?.type === "page") probedPages.add(page);
     }
+    for (const r of nodes.filter((n) => n.type === "redirect" && ids.has(n.id))) out.add(`redirect:${r.id.slice("redirect:".length)}`);
+    // A page that shows an asset it touched (by the asset's id in a prop).
+    const assets = new Set([...ids].filter((id) => byId.get(id)?.type === "asset"));
+    if (assets.size)
+      for (const p of pages)
+        walk(p.data, (o) => {
+          for (const v of Object.values(o)) if (typeof v === "string" && assets.has(v)) probedPages.add(p.id);
+        });
     for (const f of forms)
       if (ids.has(f) || ids.has(String((byId.get(f)?.data as { collection?: unknown })?.collection ?? ""))) out.add(`form:${f}`);
     // A page shows a form by naming its id in a prop.
@@ -243,7 +255,8 @@ export function watchTargets(versions: readonly (readonly ScannedNode[])[], touc
     }
     for (const id of probedPages) out.add(`render:${id}`);
   }
-  return [...out].sort().slice(0, MAX_TARGETS);
+  const rank = (t: string) => (t.startsWith("render:") ? 1 : 0);
+  return [...out].sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0)).slice(0, MAX_TARGETS);
 }
 
 /**
@@ -271,6 +284,18 @@ export function watchProbe(deps: Pick<MonitorDeps, "projectId" | "storage" | "fo
             : [`The route ${path} points at page "${String(page)}", which this version does not have.`],
         ),
       );
+    }
+    // A redirect leads to a route or redirect this version has, or off the site (checked when proposed).
+    for (const t of targets.filter((x) => x.startsWith("redirect:"))) {
+      const path = t.slice("redirect:".length);
+      const node = byId.get(`redirect:${path}`);
+      if (!node) continue;
+      const to = String((node.data as { to?: unknown }).to ?? "");
+      const internal = to.startsWith("/") && !to.startsWith("//");
+      const target = internal ? (to.split(/[?#]/)[0] as string) : null;
+      const lands =
+        target === null || byId.has(`route:${target}`) || (target === "/" && byId.has("route:")) || byId.has(`redirect:${target}`);
+      results.push(record("page", t, lands ? [] : [`The redirect from ${path} leads to ${to}, which this version has no page for.`]));
     }
     if (deps.forms)
       for (const t of targets.filter((x) => x.startsWith("form:"))) {

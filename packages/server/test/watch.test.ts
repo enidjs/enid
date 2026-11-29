@@ -16,6 +16,7 @@ import {
   type ChangeSetRecord,
   type Instance,
   type JsonObject,
+  type ActionMetric,
   type MonitorResult,
   type NodeType,
   type UrgentNotice,
@@ -36,7 +37,17 @@ const registry = createRegistry([
 ]);
 const box = (id: string, label: string): Instance => ({ id, component: "core.box@1", props: { label } });
 
-async function world(options: { watchPeople?: boolean } = {}) {
+async function world(
+  options: {
+    watchPeople?: boolean;
+    /** The version service does not mark rolled-back change sets (as when marking fails). */
+    noMark?: boolean;
+    /** Every rollback the watch asks for fails. */
+    rollbackFails?: boolean;
+    /** Action telemetry the watch reads. */
+    metrics?: ActionMetric[];
+  } = {},
+) {
   const store = new MemoryStore();
   const dir = new Directory();
   const owner = dir.add({ type: "user", id: "owner" }, { role: "owner", granted: ["pages.write", "publish", "rollback"], stepUp: true });
@@ -47,9 +58,13 @@ async function world(options: { watchPeople?: boolean } = {}) {
   const notices: Omit<UrgentNotice, "at">[] = [];
   const rolledBack: ChangeSetRecord[] = [];
   const kept: ChangeSetRecord[] = [];
+  const demoted: ChangeSetRecord[] = [];
+  /** Probes throw for these versions (a store that is down). */
+  const throwing = new Set<string>();
   /** The form's dry run fails on a version whose hero says "BROKEN"; or everywhere, once the site is broken. */
   let siteBroken = false;
   const probe = async (version: string): Promise<MonitorResult[]> => {
+    if (throwing.has(version) || throwing.has("*")) throw new Error("the store is down");
     const home = await store.readNode(P, version, "home");
     const broken = siteBroken || JSON.stringify(home?.data ?? {}).includes("BROKEN");
     return [
@@ -68,8 +83,10 @@ async function world(options: { watchPeople?: boolean } = {}) {
     history: store,
     policy: dir,
     registry,
-    changeSets: store,
+    ...(options.noMark ? {} : { changeSets: store }),
     onRolledBack: async (cs) => void rolledBack.push(cs),
+    // As the app wires it: a rollback by anyone but the watch stops the open watches.
+    onMoved: async ({ env, to, by }) => void (by.id === WATCH_ACTOR.id ? 0 : await watch.stop(env, to)),
     now: clock,
   });
   const watch = watchService({
@@ -78,9 +95,14 @@ async function world(options: { watchPeople?: boolean } = {}) {
     changeSets: store,
     storage: store,
     probe,
-    rollback: (env, to, o) => versions.rollback(P, env, to, WATCH_ACTOR, o),
+    rollback: options.rollbackFails
+      ? async () => {
+          throw new Error("the database is read-only");
+        }
+      : (env, to, o) => versions.rollback(P, env, to, WATCH_ACTOR, o),
     notify: async (n) => void notices.push(n),
-    autonomy: { kept: async (cs) => void kept.push(cs) },
+    autonomy: { kept: async (cs) => void kept.push(cs), demote: async (cs) => void demoted.push(cs) },
+    ...(options.metrics ? { metrics: { actionMetrics: async () => options.metrics as ActionMetric[] } } : {}),
     ...(options.watchPeople ? { watchPeople: true } : {}),
     now: clock,
   });
@@ -92,6 +114,7 @@ async function world(options: { watchPeople?: boolean } = {}) {
     registry,
     history: store,
     watch,
+    notify: async (n) => void notices.push(n),
     now: clock,
   });
   store.bootstrap(P);
@@ -128,6 +151,8 @@ async function world(options: { watchPeople?: boolean } = {}) {
     notices,
     rolledBack,
     kept,
+    demoted,
+    throwing,
     advance: (ms: number) => void (now += ms),
     breakSite: () => void (siteBroken = true),
     live: () => store.getPublishedVersion(P, "production"),
@@ -328,11 +353,176 @@ await test("the probes a change needs: its pages, the pages on its routes or sho
     { id: "leads", type: "collection" as const, data: {} },
     { id: "theme", type: "theme" as const, data: {} },
   ];
-  assert.deepEqual(watchTargets([nodes], ["home#field:title"]), ["form:form:quote", "render:home"]);
+  assert.deepEqual(watchTargets([nodes], ["home#field:title"]), ["form:form:quote", "route:/", "render:home"], "and the route to the page");
   assert.deepEqual(watchTargets([nodes], ["form:quote"]), ["form:form:quote", "render:home"], "the page that shows the form");
-  assert.deepEqual(watchTargets([nodes], ["route:/about"]), ["render:about", "route:/about"]);
+  assert.deepEqual(watchTargets([nodes], ["route:/about"]), ["route:/about", "render:about"], "routes and forms come first");
   assert.deepEqual(watchTargets([nodes], ["leads"]), ["form:form:quote", "render:home"], "a collection reaches its forms");
   assert.deepEqual(watchTargets([nodes], ["theme"]), ["form:form:quote", "render:about", "render:home"], "the theme reaches every page");
+});
+
+await test("review of 2c939d3: the site breaking after the publish (a freeze) is not the change's doing", async () => {
+  const w = await world();
+  const { id, after } = await w.agentPublishes("Fine words");
+  w.advance(4 * MINUTE);
+  // The owner freezes the project: every form's dry run now fails, on both versions alike.
+  w.breakSite();
+  for (const m of [1, 4, 10]) {
+    w.advance(m * MINUTE);
+    assert.equal((await w.watch.tick()).rolledBack, 0);
+  }
+  assert.equal(await w.live(), after);
+  assert.equal(w.rolledBack.length, 0, "nothing demoted");
+  assert.equal(watchOf(w, id)?.status, "kept");
+});
+
+await test("review of 2c939d3: a rollback to a newer version marks nothing; a rollback past several marks them all", async () => {
+  const w = await world();
+  const seed = (await w.live()) as string;
+  const y = await w.agentPublishes("First");
+  const x = await w.agentPublishes("Second");
+  await w.versions.rollback(P, "production", y.after, w.owner);
+  assert.deepEqual(
+    w.rolledBack.map((c) => c.id),
+    [x.id],
+  );
+  // Forward again to the newer version: Y is still live inside it, so it stays published.
+  await w.versions.rollback(P, "production", x.after, w.owner);
+  assert.equal((await w.store.getChangeSet(P, y.id))?.status, "published");
+  assert.equal(w.rolledBack.length, 1, "no one is demoted for a move forward");
+  // Back to the seed from Second's version: Y is undone too.
+  await w.versions.rollback(P, "production", seed, w.owner);
+  assert.equal((await w.store.getChangeSet(P, y.id))?.status, "rolled_back");
+});
+
+await test("review of 2c939d3: a person's rollback stops the open watches, so putting the version back is never undone", async () => {
+  const w = await world();
+  const { id, before, after } = await w.agentPublishes("BROKEN");
+  await w.versions.rollback(P, "production", before, w.owner);
+  assert.equal(watchOf(w, id)?.status, "superseded", "the person's rollback stopped it");
+  await w.versions.rollback(P, "production", after, w.owner);
+  w.advance(MINUTE);
+  assert.equal((await w.watch.tick()).rolledBack, 0);
+  assert.equal(await w.live(), after, "the version the person put back stays live");
+  assert.equal(w.kept.length, 0, "and it never counts as kept");
+});
+
+await test("review of 2c939d3: a watch that cannot start, or cannot roll back, says so and still demotes", async () => {
+  const w = await world();
+  w.throwing.add("*");
+  const { id } = await w.agentPublishes("Unwatched");
+  assert.equal(watchOf(w, id), undefined);
+  assert.ok(
+    w.notices.some((n) => n.kind === "watch_breach" && n.changeSetId === id && /could not start/.test(n.summary)),
+    "the owner is told at once",
+  );
+  assert.ok(w.store.audit.some((a) => a.action === "watch.start" && a.decision === "deny"));
+  const r = await world({ rollbackFails: true });
+  const broken = await r.agentPublishes("BROKEN");
+  r.advance(MINUTE);
+  assert.equal((await r.watch.tick()).breached, 1);
+  assert.deepEqual(
+    r.demoted.map((c) => c.id),
+    [broken.id],
+    "demoted although the rollback failed",
+  );
+  assert.equal(watchOf(r, broken.id)?.status, "breached");
+});
+
+await test("review of 2c939d3: when the rollback does not mark the change set, the watch marks it and demotes", async () => {
+  const w = await world({ noMark: true });
+  const { id, before } = await w.agentPublishes("BROKEN");
+  w.advance(MINUTE);
+  assert.equal((await w.watch.tick()).rolledBack, 1);
+  assert.equal(await w.live(), before);
+  const cs = await w.store.getChangeSet(P, id);
+  assert.equal(cs?.status, "rolled_back");
+  assert.equal(cs?.outcome?.kind, "rolled_back");
+  assert.deepEqual(
+    w.demoted.map((c) => c.id),
+    [id],
+  );
+});
+
+await test("review of 2c939d3: one watch that throws never stops the others", async () => {
+  const w = await world();
+  const first = await w.agentPublishes("Good words");
+  // A watch on staging whose probes throw, due first.
+  const stuck = await w.store.createWatch({
+    projectId: P,
+    changeSetId: first.id,
+    env: "staging",
+    version: "v-missing",
+    previousVersion: "v-older",
+    author: { type: "agent", id: "core.copy" },
+    autoRollback: true,
+    targets: [],
+    startedAt: "2026-11-30T09:00:00.000Z",
+    nextCheckAt: "2026-11-30T09:01:00.000Z",
+    baseline: { probes: [], before: { calls: 0, errors: 0 }, atStart: { calls: 0, errors: 0 } },
+  });
+  w.store.getPublishedVersion = ((real) => async (p: string, env: string) => {
+    if (env === "staging") throw new Error("staging is down");
+    return real(p, env as "production");
+  })(w.store.getPublishedVersion.bind(w.store));
+  w.advance(MINUTE);
+  const r = await w.watch.tick();
+  assert.deepEqual([r.failed, r.checked], [1, 1], "the production watch was still checked");
+  assert.equal(watchOf(w, first.id)?.results.length, 1);
+  const s = await w.store.getWatch(P, stuck);
+  assert.equal(s?.status, "watching", "tried again later");
+  assert.ok(w.store.audit.some((a) => a.action === "watch.check" && a.decision === "deny"));
+});
+
+await test("review of 2c939d3: the error rate is watched on production only", async () => {
+  const row = (hour: string, calls: number, errors: number): ActionMetric => ({
+    action: "leads.refer",
+    hour,
+    calls,
+    errors,
+    buckets: [],
+    totalMs: 0,
+    costUsd: 0,
+  });
+  // The hour before the publish: 1 error in 100 calls.
+  const metrics: ActionMetric[] = [row("2026-11-30T09:00:00.000Z", 100, 1)];
+  const w = await world({ metrics });
+  const { id } = await w.agentPublishes("Fine words");
+  // Since the publish: 9 errors in 10 calls.
+  metrics.push(row("2026-11-30T10:00:00.000Z", 10, 9));
+  w.advance(MINUTE);
+  assert.equal((await w.watch.tick()).rolledBack, 1);
+  assert.equal(watchOf(w, id)?.breach?.kind, "errors");
+  // The same errors do not trip a staging watch: telemetry is not kept per environment.
+  const staged = await world({ metrics: [row("2026-11-30T09:00:00.000Z", 100, 1), row("2026-11-30T10:00:00.000Z", 10, 9)] });
+  const stagingWatch = await staged.store.createWatch({
+    projectId: P,
+    changeSetId: (await staged.agentPublishes("Other words")).id,
+    env: "staging",
+    version: (await staged.store.getPublishedVersion(P, "staging")) as string,
+    previousVersion: (await staged.live()) as string,
+    author: { type: "agent", id: "core.copy" },
+    autoRollback: true,
+    targets: [],
+    startedAt: "2026-11-30T09:59:00.000Z",
+    nextCheckAt: "2026-11-30T10:00:00.000Z",
+    baseline: { probes: [], before: { calls: 100, errors: 1 }, atStart: { calls: 0, errors: 0 } },
+  });
+  staged.advance(MINUTE);
+  await staged.watch.tick();
+  assert.notEqual((await staged.store.getWatch(P, stagingWatch))?.breach?.kind, "errors");
+});
+
+await test("review of 2c939d3: a redirect's target, a route to a deleted page, and pages showing an asset are probed", async () => {
+  const nodes: { id: string; type: NodeType; data: JsonObject }[] = [
+    { id: "home", type: "page", data: { slots: { main: [{ id: "i", component: "image@1", props: { src: "asset:logo" } }] } } },
+    { id: "route:/", type: "route", data: { page: "home" } },
+    { id: "route:/gone", type: "route", data: { page: "old" } },
+    { id: "redirect:/old", type: "redirect", data: { to: "/missing" } },
+    { id: "asset:logo", type: "asset", data: {} },
+  ];
+  assert.deepEqual(watchTargets([nodes], ["old"]), ["route:/gone"], "the route pointing at a deleted page");
+  assert.deepEqual(watchTargets([nodes], ["redirect:/old"]), ["redirect:/old"]);
+  assert.deepEqual(watchTargets([nodes], ["asset:logo"]), ["render:home"]);
 });
 
 console.log(`\n${passed} tests passed`);

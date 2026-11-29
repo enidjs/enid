@@ -806,6 +806,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     provides,
     changeSets: readyStorage,
     onRolledBack: async (cs) => void (await autonomy.demote(projectId, cs, "rolled_back")),
+    // A rollback by anyone but the watch stops the watches it replaced, so a version put back
+    // live by hand is never rolled back from under them.
+    onMoved: async ({ env, to, by }) => void (by.type === WATCH_ACTOR.type && by.id === WATCH_ACTOR.id ? 0 : await watch.stop(env, to)),
   });
   // The weekly report (M3-12): built every Monday from the stores, kept as it was.
   const reportsOf = async (): Promise<ReportSources & ReportStore> => {
@@ -857,7 +860,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     metrics,
     rollback: (env, to, o) => versions.rollback(projectId, env, to, WATCH_ACTOR, o),
     notify,
-    autonomy: { kept: async (cs) => void (await autonomy.kept(projectId, cs)) },
+    autonomy: {
+      kept: async (cs) => void (await autonomy.kept(projectId, cs)),
+      demote: async (cs) => void (await autonomy.demote(projectId, cs, "rolled_back")),
+    },
     ...(options.watchPeople ? { watchPeople: true } : {}),
     ...(options.clock ? { now: options.clock } : {}),
   });

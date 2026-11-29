@@ -282,8 +282,9 @@ interface ClassLevelRow {
   pinned: boolean;
   updated_at: string;
   last_change: ClassAutonomy["lastChange"];
+  moves: ClassAutonomy["moves"];
 }
-const CLASS_LEVEL_COLUMNS = `agent_node, change_class, level, clean_streak, pinned, ${iso("updated_at")} as updated_at, last_change`;
+const CLASS_LEVEL_COLUMNS = `agent_node, change_class, level, clean_streak, pinned, ${iso("updated_at")} as updated_at, last_change, moves`;
 const toClassLevel = (r: ClassLevelRow): ClassAutonomy => ({
   agentNode: r.agent_node,
   changeClass: r.change_class,
@@ -292,6 +293,7 @@ const toClassLevel = (r: ClassLevelRow): ClassAutonomy => ({
   pinned: r.pinned,
   updatedAt: r.updated_at,
   lastChange: r.last_change,
+  moves: r.moves ?? [],
 });
 
 type RunRow = {
@@ -1450,6 +1452,22 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       return row?.ok === true;
     },
 
+    async versionEntry(projectId, version) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(version)) return null;
+      const r = (
+        await run((tx) =>
+          tx.query<{ id: string; parent: string | null; change_set_id: string | null; intent: string | null; created_at: string }>(
+            `select v.id::text, v.parent_id::text as parent, v.change_set_id::text, cs.intent, v.created_at::text
+               from versions v left join change_sets cs on cs.id = v.change_set_id
+              where v.project_id = $1 and v.id = $2`,
+            [project, version],
+          ),
+        )
+      ).rows[0];
+      return r ? { id: r.id, parent: r.parent, changeSetId: r.change_set_id, intent: r.intent, createdAt: r.created_at } : null;
+    },
+
     async listVersions(projectId, limit) {
       const project = uuid("projectId", projectId);
       const rows = await run((tx) =>
@@ -1781,7 +1799,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         const before = created.rowCount === 1 ? null : toClassLevel(locked);
         const after = applyAutonomy(before, agentNode, cls, event, at);
         await tx.query(
-          `update autonomy_levels set level = $4, clean_streak = $5, pinned = $6, updated_at = $7::timestamptz, last_change = $8::jsonb
+          `update autonomy_levels set level = $4, clean_streak = $5, pinned = $6, updated_at = $7::timestamptz, last_change = $8::jsonb,
+                  moves = $9::jsonb
             where project_id = $1 and agent_node = $2 and change_class = $3`,
           [
             project,
@@ -1792,6 +1811,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
             after.pinned,
             at,
             after.lastChange ? JSON.stringify(after.lastChange) : null,
+            JSON.stringify(after.moves ?? []),
           ],
         );
         return { before, after };

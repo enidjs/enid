@@ -45,9 +45,20 @@ export interface ClassAutonomy {
   cleanStreak: number;
   pinned: boolean;
   updatedAt: string;
-  /** The last move of the level, for the digest. */
-  lastChange: { from: AutonomyLevel; to: AutonomyLevel; why: LevelWhy; at: string } | null;
+  /** The last move of the level. */
+  lastChange: LevelMove | null;
+  /** The last moves, oldest first (at most MOVES_KEPT), for the digest: every move, not only the last. */
+  moves: LevelMove[];
 }
+
+export interface LevelMove {
+  from: AutonomyLevel;
+  to: AutonomyLevel;
+  why: LevelWhy;
+  at: string;
+}
+/** Moves kept on a class's row. */
+export const MOVES_KEPT = 20;
 
 export type AutonomyEvent =
   /** A person approved the agent's change in this class, and it was kept through its watch. `cap` is the lower of the install's level and the manifest's max. */
@@ -66,15 +77,21 @@ export function applyAutonomy(row: ClassAutonomy | null, agentNode: string, cls:
     pinned: false,
     updatedAt: at,
     lastChange: null,
+    moves: [],
   };
-  const moved = (to: AutonomyLevel, why: LevelWhy, streak: number, pinned = cur.pinned): ClassAutonomy => ({
-    ...cur,
-    level: to,
-    cleanStreak: streak,
-    pinned,
-    updatedAt: at,
-    lastChange: to === cur.level && pinned === cur.pinned ? cur.lastChange : { from: cur.level, to, why, at },
-  });
+  const moved = (to: AutonomyLevel, why: LevelWhy, streak: number, pinned = cur.pinned): ClassAutonomy => {
+    if (to === cur.level && pinned === cur.pinned) return { ...cur, cleanStreak: streak, updatedAt: at };
+    const move: LevelMove = { from: cur.level, to, why, at };
+    return {
+      ...cur,
+      level: to,
+      cleanStreak: streak,
+      pinned,
+      updatedAt: at,
+      lastChange: move,
+      moves: [...(cur.moves ?? []), move].slice(-MOVES_KEPT),
+    };
+  };
   switch (ev.kind) {
     case "kept": {
       const streak = cur.cleanStreak + 1;

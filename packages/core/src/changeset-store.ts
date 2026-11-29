@@ -210,6 +210,8 @@ export interface VersionEntry {
 export interface VersionHistory {
   /** The project's versions, newest first. */
   listVersions(projectId: Id, limit: number): Promise<VersionEntry[]>;
+  /** One version of the project, or null (M4-6: a rollback walks its parents). */
+  versionEntry(projectId: Id, version: VersionId): Promise<VersionEntry | null>;
   /**
    * Whether this version was ever published: the project's first version, or the version a change
    * set was published as. A preview of a change set awaiting approval (or one refused) never was,

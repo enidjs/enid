@@ -1128,6 +1128,18 @@ export class DevStore
     return !!cs && (cs.status === "published" || cs.status === "rolled_back") && cs.resultVersion === version;
   }
 
+  async versionEntry(project: Id, version: VersionId) {
+    const v = this.versions.get(version);
+    if (!v || v.project !== project) return null;
+    return {
+      id: version,
+      parent: v.parent ?? null,
+      changeSetId: v.changeSetId,
+      intent: v.changeSetId ? (this.sets.get(v.changeSetId)?.intent ?? null) : null,
+      createdAt: v.createdAt,
+    };
+  }
+
   async listVersions(project: Id, limit: number) {
     return [...this.versions.entries()]
       .filter(([, v]) => v.project === project)

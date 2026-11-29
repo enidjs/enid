@@ -6,8 +6,10 @@
  * caller's current grants; while a project is frozen only the system may roll back. Every
  * attempt is audited, and the time it took is returned.
  *
- * A rollback that moves the pointer off a version a change set published marks that change set
- * rolled_back, with its outcome (M4-6), and tells onRolledBack (which demotes an agent's class).
+ * A rollback to an ancestor of the live version (M4-6) marks every change set published on the
+ * way down rolled_back, with its outcome, and tells onRolledBack (which demotes an agent's class).
+ * A "rollback" to a version that is not an ancestor (back to a newer one) marks nothing. Every
+ * pointer move a rollback makes is told to onMoved (the watch stops the watches it replaced).
  * The watch's system rollback passes `expect`: it moves the pointer only from the watched version,
  * and to the version before it, so it can never undo a later publish.
  *
@@ -58,6 +60,8 @@ export interface VersionServiceDeps {
   changeSets?: Pick<ChangeSetStore, "getChangeSet" | "transitionChangeSet">;
   /** Called after a change set is marked rolled_back (the autonomy demotion). A failure is audited, never thrown. */
   onRolledBack?: (cs: ChangeSetRecord, breach: Breach | null) => Promise<void>;
+  /** Told of every pointer move a rollback makes, with who made it. A failure is audited, never thrown. */
+  onMoved?: (move: { env: Environment; from: VersionId | null; to: VersionId; by: ActorRef }) => Promise<void>;
   now?: () => Date;
 }
 
@@ -96,24 +100,45 @@ export function versionService(deps: VersionServiceDeps) {
     return checkAgainstHost(deps.registry, nodes, deps.provides);
   }
 
-  /** The change set that published `version`, if it is still marked published, becomes rolled_back. */
-  async function markRolledBack(projectId: Id, version: VersionId, breach: Breach | null) {
+  /** Versions walked from the live one down to the target, at most this many. */
+  const MAX_WALK = 1000;
+
+  /**
+   * Every change set published on the way from `from` down to its ancestor `to` becomes
+   * rolled_back. When `to` is not an ancestor of `from` (a move forward again), nothing is marked.
+   */
+  async function markRolledBack(projectId: Id, from: VersionId, to: VersionId, breach: Breach | null) {
     if (!deps.changeSets) return;
     try {
-      const entry = (await deps.history.listVersions(projectId, 200)).find((e) => e.id === version);
-      if (!entry?.changeSetId) return;
-      const cs = await deps.changeSets.getChangeSet(projectId, entry.changeSetId);
-      if (!cs || cs.status !== "published" || cs.resultVersion !== version) return;
-      const outcome = { kind: "rolled_back" as const, at: now().toISOString(), breach };
-      if (!(await deps.changeSets.transitionChangeSet(projectId, cs.id, ["published"], "rolled_back", { outcome }))) return;
-      await deps.onRolledBack?.({ ...cs, status: "rolled_back", outcome }, breach);
+      const path: { id: VersionId; changeSetId: Id | null }[] = [];
+      let at: VersionId | null = from;
+      let reached = false;
+      for (let i = 0; at && i < MAX_WALK; i++) {
+        if (at === to) {
+          reached = true;
+          break;
+        }
+        const entry = await deps.history.versionEntry(projectId, at);
+        if (!entry) break;
+        path.push({ id: entry.id, changeSetId: entry.changeSetId });
+        at = entry.parent;
+      }
+      if (!reached) return;
+      for (const step of path) {
+        if (!step.changeSetId) continue;
+        const cs = await deps.changeSets.getChangeSet(projectId, step.changeSetId);
+        if (!cs || cs.status !== "published" || cs.resultVersion !== step.id) continue;
+        const outcome = { kind: "rolled_back" as const, at: now().toISOString(), breach: step.id === from ? breach : null };
+        if (!(await deps.changeSets.transitionChangeSet(projectId, cs.id, ["published"], "rolled_back", { outcome }))) continue;
+        await deps.onRolledBack?.({ ...cs, status: "rolled_back", outcome }, outcome.breach);
+      }
     } catch (e) {
       await deps.storage.appendAudit({
         at: now().toISOString(),
         projectId,
         actor: { type: "system", id: "enid.history" },
         action: "change.rolled_back",
-        target: version,
+        target: from,
         decision: "deny",
         reason: `mark_failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`,
       });
@@ -211,7 +236,14 @@ export function versionService(deps: VersionServiceDeps) {
         }
         if (from === to || (await deps.storage.publish(projectId, env, to, from))) {
           await audit("allow", from === to ? "already_live" : "rolled_back", { versionId: to });
-          if (from && from !== to) await markRolledBack(projectId, from, options.breach ?? null);
+          if (from && from !== to) {
+            await markRolledBack(projectId, from, to, options.breach ?? null);
+            await deps
+              .onMoved?.({ env, from, to, by })
+              .catch((e: unknown) =>
+                audit("deny", `on_moved_failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`, { versionId: to }),
+              );
+          }
           return { from, to, ms: now().getTime() - started };
         }
       }

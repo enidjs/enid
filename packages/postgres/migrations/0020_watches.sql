@@ -12,15 +12,20 @@
 -- - A person's publish is never rolled back automatically: auto_rollback is false for a user.
 -- - A closed watch (kept, rolled_back, breached, superseded) stays closed, and checks only count up.
 -- - RLS forced, as on every tenant table. No delete grant.
+-- - The change set and both versions are tied to the watch's project by composite keys, so a row
+--   can never name another project's (or tenant's) change set or versions.
+
+alter table change_sets add constraint change_sets_id_project_key unique (id, project_id);
+alter table versions add constraint versions_id_project_key unique (id, project_id);
 
 create table watches (
   id                   uuid primary key default gen_random_uuid(),
   org_id               uuid not null references orgs(id),
   project_id           uuid not null,
-  change_set_id        uuid not null references change_sets(id),
+  change_set_id        uuid not null,
   env                  text not null check (env in ('production', 'staging')),
-  version_id           uuid not null references versions(id),
-  previous_version_id  uuid not null references versions(id),
+  version_id           uuid not null,
+  previous_version_id  uuid not null,
   author_type          text not null check (author_type in ('user', 'agent', 'external-agent', 'app', 'system')),
   author_id            text not null check (length(author_id) between 1 and 200),
   author_run_id        text check (author_run_id is null or length(author_run_id) between 1 and 128),
@@ -40,9 +45,12 @@ create table watches (
   constraint watches_open_shape check ((status = 'watching') = (closed_at is null) and (status <> 'watching' or next_check_at is not null)),
   constraint watches_breach_shape check ((status in ('rolled_back', 'breached')) = (breach is not null)),
   constraint watches_rollback_allowed check (status <> 'rolled_back' or auto_rollback),
-  foreign key (project_id, org_id) references projects (id, org_id)
+  foreign key (project_id, org_id) references projects (id, org_id),
+  foreign key (change_set_id, project_id) references change_sets (id, project_id),
+  foreign key (version_id, project_id) references versions (id, project_id),
+  foreign key (previous_version_id, project_id) references versions (id, project_id)
 );
-create unique index watches_change_set on watches (change_set_id);
+create unique index watches_change_set on watches (project_id, change_set_id);
 create index watches_due on watches (project_id, next_check_at) where status = 'watching';
 create index watches_open_env on watches (project_id, env) where status = 'watching';
 

@@ -172,4 +172,25 @@ await test("review of 31e1b6e: posts with no browser signals, from nobody signed
   assert.equal((await store.getChangeSet(P, id))?.status, "awaiting_approval", "nothing changed");
 });
 
+await test("review of 2c939d3: a host session that says it is the system is refused everywhere", async () => {
+  // A host sign-in that returns a system-typed actor: the in-process system actors are not reachable by any request.
+  const sysApp = createEnidApp({
+    projectId: "sys",
+    storage: await devStore(),
+    inline: false,
+    initialGraph: () => starterGraph({ demo: true }),
+    embeds: STARTER_EMBEDS,
+    auth: {
+      authenticate: async () => ({ actor: { type: "system", id: "enid.watch" } }),
+      policyContext: async () => null,
+    },
+  });
+  await sysApp.ready;
+  const page = await sysApp.GET(new Request(`${ORIGIN}/_enid/approvals`), params(["approvals"]));
+  assert.equal(page.status, 403);
+  const api = await sysApp.GET(new Request(`${ORIGIN}/_enid/api/autonomy`), params(["api", "autonomy"]));
+  assert.equal(api.status, 403);
+  assert.equal(((await api.json()) as { reason?: string }).reason, "system_session");
+});
+
 console.log(`\n${passed} tests passed`);

@@ -175,7 +175,16 @@ await test("a rollback or a rejection marked wrong demotes to L1 and restarts th
     assert.deepEqual([r?.level, r?.cleanStreak, r?.lastChange?.why], ["L1", 0, why], why);
   }
   const at0 = applyAutonomy(
-    { agentNode: "agent:x", changeClass: "content.r1", level: "L0", cleanStreak: 3, pinned: false, updatedAt: AT, lastChange: null },
+    {
+      agentNode: "agent:x",
+      changeClass: "content.r1",
+      level: "L0",
+      cleanStreak: 3,
+      pinned: false,
+      updatedAt: AT,
+      lastChange: null,
+      moves: [],
+    },
     "agent:x",
     "content.r1",
     { kind: "demote", start: "L1", why: "rolled_back" },
@@ -223,6 +232,28 @@ await test("the digest's autonomy changes: each class's last move since the last
     { agent: "agent:copy", changeClass: "content.r1", from: "L1", to: "L2", why: "promoted", at: AT },
   ]);
   assert.deepEqual(await w.svc.changesSince(P, AT), [], "nothing after the last digest");
+});
+
+await test("review of 2c939d3: an operator token's approval, or a change no longer live and kept, never counts", async () => {
+  const w = await world();
+  await w.keep(PROMOTE_AFTER, { decidedBy: "user:owner#tok-1" });
+  await w.keep(PROMOTE_AFTER, { status: "rolled_back", outcome: { kind: "rolled_back", at: AT, breach: null } });
+  await w.keep(PROMOTE_AFTER, { outcome: { kind: "superseded", at: AT, by: null } });
+  await w.keep(PROMOTE_AFTER, { outcome: null });
+  assert.equal(await w.row(), null);
+});
+
+await test("review of 2c939d3: the digest lists every move of the day, not only the last", async () => {
+  const w = await world();
+  await w.keep(PROMOTE_AFTER);
+  await w.svc.demote(P, w.change(), "rejected_wrong");
+  assert.deepEqual(
+    (await w.svc.changesSince(P, null)).map((m) => [m.from, m.to, m.why]),
+    [
+      ["L1", "L2", "promoted"],
+      ["L2", "L1", "rejected_wrong"],
+    ],
+  );
 });
 
 console.log(`\n${passed} tests passed`);

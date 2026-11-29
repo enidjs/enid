@@ -1561,18 +1561,26 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
                 baseVersion: base,
                 classification: stored(v.classification),
               };
-              await deps.watch
-                .published(live, env, version, current)
-                .catch((e: unknown) =>
-                  audit(
-                    projectId,
-                    null,
-                    principal,
-                    "watch.start",
-                    { decision: "deny", reason: `watch_failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` },
-                    { changeSetId: id, versionId: version, target: env },
-                  ),
+              await deps.watch.published(live, env, version, current).catch(async (e: unknown) => {
+                const reason = `watch_failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`;
+                await audit(
+                  projectId,
+                  null,
+                  principal,
+                  "watch.start",
+                  { decision: "deny", reason },
+                  { changeSetId: id, versionId: version, target: env },
                 );
+                // Live and unwatched: the owner hears of it at once, never only from the audit.
+                await deps
+                  .notify?.({
+                    kind: "watch_breach",
+                    summary: `Change set ${id} is live on ${env}, but its watch could not start, so nothing will roll it back. Check the site, and roll back with enid rollback if needed.`,
+                    changeSetId: id,
+                    link: "/_enid/approvals",
+                  })
+                  .catch(() => undefined);
+              });
             }
             return { status: "published", version };
           }
