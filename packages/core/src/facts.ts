@@ -947,17 +947,21 @@ const childAt = (id: string | undefined, at: string, k: string) =>
   id !== undefined ? (k === "props" ? `${id}.` : id) : at === "" || at.endsWith(".") ? at + k : `${at}.${k}`;
 const instanceId = (o: Record<string, unknown>) => (typeof o.id === "string" && typeof o.component === "string" ? o.id : undefined);
 
-export function visibleText(data: unknown, opts: { everyString?: boolean } = {}): { texts: string[]; where: string[]; tooLarge: boolean } {
+export function visibleText(
+  data: unknown,
+  opts: { everyString?: boolean; scalars?: boolean; fixed?: (component: string) => ReadonlySet<string> } = {},
+): { texts: string[]; where: string[]; tooLarge: boolean } {
   const texts: string[] = [];
   const where: string[] = [];
-  // Each value with where its words are: a page field ("title", "seo"), or "<instance id>.<prop>".
-  const stack: [unknown, string][] = [[data, ""]];
+  // Each value with where its words are: a page field ("title", "seo"), or "<instance id>.<prop>";
+  // and, for an instance's props, the props whose values the code fixes (left out with `fixed`).
+  const stack: [unknown, string, ReadonlySet<string>?][] = [[data, ""]];
   while (stack.length) {
     if (texts.length > MAX_TEXT_PIECES) return { texts, where, tooLarge: true };
-    const [v, at] = stack.pop() as [unknown, string];
-    // A string in a list (a list prop's items) is words too.
-    if (typeof v === "string") {
-      texts.push(v);
+    const [v, at, fixedKeys] = stack.pop() as [unknown, string, ReadonlySet<string>?];
+    // A string in a list (a list prop's items) is words too; with scalars, so is a number or boolean.
+    if (typeof v === "string" || (opts.scalars && (typeof v === "number" || typeof v === "boolean"))) {
+      texts.push(String(v));
       where.push(at);
       continue;
     }
@@ -983,15 +987,20 @@ export function visibleText(data: unknown, opts: { everyString?: boolean } = {})
       // everyString (the backstop), only an instance's own id and component are left out.
       if (
         opts.everyString
-          ? (k === "id" || k === "component") && id !== undefined
+          ? ((k === "id" || k === "component") && id !== undefined) ||
+            // A rich-text node's or mark's type and a heading's level show no words.
+            (id === undefined && ((k === "type" && typeof x === "string" && !/\s/.test(x)) || (k === "level" && typeof x === "number")))
           : NON_TEXT_KEYS.has(k) && typeof x === "string" && !/\s/.test(x)
       )
         continue;
+      // A prop whose values the code fixes (an enum, a literal, a boolean) shows none of the agent's words.
+      if (fixedKeys?.has(k) && (typeof x === "string" || typeof x === "boolean" || typeof x === "number")) continue;
       const here = childAt(id, at, k);
-      if (typeof x === "string") {
-        texts.push(x);
+      if (typeof x === "string" || (opts.scalars && (typeof x === "number" || typeof x === "boolean"))) {
+        texts.push(String(x));
         where.push(here);
-      } else if (x && typeof x === "object") stack.push([x, here]);
+      } else if (x && typeof x === "object")
+        stack.push([x, here, k === "props" && id !== undefined && opts.fixed ? opts.fixed(o.component as string) : undefined]);
     }
   }
   return { texts, where, tooLarge: false };
@@ -1496,13 +1505,9 @@ const SKELETON_LETTERS: Readonly<Record<string, string>> = {
 };
 /** Digits written for letters at the start, middle, or end of a word ("3xclusive", "ch3ap", "be5t"): 0 o, 3 e, 4 a, 5 s, 7 t. */
 const DIGIT_LETTERS: Readonly<Record<string, string>> = { "0": "o", "3": "e", "4": "a", "5": "s", "7": "t" };
-/** Plain letters and marks read as others they look like: I as l, rn as m, 1 | ! as i or l. Each makes one more skeleton. */
-const ASCII_LOOKALIKES: readonly [RegExp, string][] = [
-  [/I/g, "l"],
-  [/rn/g, "m"],
-  [/[1|!]/g, "i"],
-  [/[1|!]/g, "l"],
-];
+/** Plain letters and marks read as others they look like, all at once: I as l, rn as m, and 1 | ! as i (one skeleton) or as l (another). */
+const ASCII_LOOKALIKES = /I|rn|[1|!]/;
+const swapAll = (text: string, one: "i" | "l") => text.replace(/I/g, "l").replace(/rn/g, "m").replace(/[1|!]/g, one);
 
 /**
  * A text's skeleton (M4-4), for the backstop's "unusual" mode: digits written for letters read as
@@ -1523,10 +1528,10 @@ export function skeleton(text: string): string {
   const loose = readLoose(glued, {});
   return loose.replace(/(?<![\p{L}\p{N}])\p{L}(?:[\s\p{P}\p{S}]+\p{L}(?![\p{L}\p{N}])){2,}/gu, (run) => run.replace(/[^\p{L}]/gu, ""));
 }
-/** A text's skeletons: its skeleton, and one more for each plain-letter look-alike it has (I for l, rn for m, 1 for i or l). */
+/** A text's skeletons: as written, and with every plain-letter look-alike swapped at once (I for l, rn for m, 1 | ! for i, and again for l). */
 export function skeletons(text: string): string[] {
   const out = new Set([skeleton(text)]);
-  for (const [re, to] of ASCII_LOOKALIKES) if (re.test(text)) out.add(skeleton(text.replace(re, to)));
+  if (ASCII_LOOKALIKES.test(text)) for (const one of ["i", "l"] as const) out.add(skeleton(swapAll(text, one)));
   return [...out];
 }
 
@@ -1534,6 +1539,8 @@ const codePoint = (ch: string) => {
   const hex = `U+${(ch.codePointAt(0) as number).toString(16).toUpperCase().padStart(4, "0")}`;
   return /[\p{L}\p{N}\p{P}\p{S}]/u.test(ch) ? `${hex} "${ch}"` : hex;
 };
+/** Whether the backstop holds agents' changes under this policy: it names a term, and review is not "off". */
+export const backstopActive = (policy: ContentPolicy) => namesTerm(policy) && (policy.agentText?.review ?? "always") !== "off";
 const namesTerm = (policy: ContentPolicy) => !!(policy.regulatedTerms?.length || policy.forbiddenTerms?.length || policy.claims?.length);
 /** Every term the policy names, with its skeleton. */
 const skeletonTerms = (policy: ContentPolicy) =>
@@ -1573,21 +1580,32 @@ function seamSkeletonUses(data: unknown, terms: readonly { term: string; skel: s
 /**
  * The agent text backstop (M4-4): while the content policy names a term, a page or composite that a
  * change gives new text gets a warning, policy.review, so an agent's change waits for a person. With
- * review "always" (the default), any new string holds. With "unusual", new text holds when it has a
+ * review "always" (the default), any change to what it shows holds: new text, removed text, or the
+ * same text in a new order (pieces that now meet), numbers and booleans included, but not props whose
+ * values the code fixes (opts.fixed: enums, literals, booleans the registry declares). With "unusual", new text holds when it has a
  * character outside the site's usual writing, or when its skeleton reads as a policy term (in one
  * text, or where two pieces meet). Text is new when a (place, text) pair is there more times after
  * than before: text a change leaves alone never holds. Every string is read, option values and
  * addresses too; a node too large to read whole holds. `before` is the node as it was (undefined when
  * new), both expanded as they render.
  */
-export function agentTextFindings(nodeId: Id, before: unknown, after: unknown, policy: ContentPolicy, prefix = ""): Finding[] {
+export function agentTextFindings(
+  nodeId: Id,
+  before: unknown,
+  after: unknown,
+  policy: ContentPolicy,
+  prefix = "",
+  opts: { fixed?: (component: string) => ReadonlySet<string> } = {},
+): Finding[] {
   if (!namesTerm(policy)) return [];
   const review = policy.agentText?.review ?? "always";
   if (review === "off") return [];
   const scripts = policy.agentText?.scripts ?? ["Latin"];
   const warning = (message: string): Finding => ({ ...finding(nodeId, "policy.review", `${prefix}${message}`), level: "warning" });
-  const b = before === undefined ? undefined : visibleText(before, { everyString: true });
-  const a = visibleText(after, { everyString: true });
+  // Every string, number, and boolean a page could show, but the props whose values the code fixes.
+  const reading = { everyString: true, scalars: true, ...(opts.fixed ? { fixed: opts.fixed } : {}) };
+  const b = before === undefined ? undefined : visibleText(before, reading);
+  const a = visibleText(after, reading);
   if (a.tooLarge || b?.tooLarge)
     return [
       warning(
@@ -1608,14 +1626,27 @@ export function agentTextFindings(nodeId: Id, before: unknown, after: unknown, p
     return names.slice(0, 5).join(", ") + (names.length > 5 ? `, and ${names.length - 5} more` : "");
   };
   const waits = "An agent's change with it waits for a person.";
-  if (review === "always")
-    return fresh.length
-      ? [
-          warning(
-            `"${nodeId}" gets new text (${places(fresh)}), and the content policy has a person read an agent's new text before it is published.`,
-          ),
-        ]
-      : [];
+  if (review === "always") {
+    // Any change to what it shows, in order: new text, removed text, or text moved so pieces meet anew.
+    if (b ? a.texts.join(SEP) === b.texts.join(SEP) : !a.texts.some((t) => t.trim())) return [];
+    const gone: { where: string }[] = [];
+    if (b) {
+      const left = new Map<string, number>();
+      a.texts.forEach((t, i) => left.set(`${a.where[i]}\u0000${t}`, (left.get(`${a.where[i]}\u0000${t}`) ?? 0) + 1));
+      b.texts.forEach((t, i) => {
+        const key = `${b.where[i]}\u0000${t}`;
+        const n = left.get(key) ?? 0;
+        if (n > 0) left.set(key, n - 1);
+        else gone.push({ where: b.where[i] as string });
+      });
+    }
+    const what = fresh.length || gone.length ? `(${places([...fresh, ...gone])})` : "(the order of its text)";
+    return [
+      warning(
+        `"${nodeId}" shows different text ${what}, and the content policy has a person read what an agent changes before it is published.`,
+      ),
+    ];
+  }
   const out: Finding[] = [];
   const odd = fresh.map((t, n) => ({ n, where: t.where, chars: agentTextCharacters(t.text, scripts) })).filter((t) => t.chars.length);
   if (odd.length) {
@@ -1629,7 +1660,11 @@ export function agentTextFindings(nodeId: Id, before: unknown, after: unknown, p
   const terms = skeletonTerms(policy);
   if (terms.length) {
     const hits = new Map<string, { where: string }[]>();
-    const hit = (term: string, where: string) => hits.set(term, [...(hits.get(term) ?? []), { where }]);
+    const hit = (term: string, where: string) => {
+      const list = hits.get(term);
+      if (list) list.push({ where });
+      else hits.set(term, [{ where }]);
+    };
     // A text already held for its characters needs no second hold.
     const named = new Set(odd.map((t) => t.n));
     fresh.forEach((t, n) => {

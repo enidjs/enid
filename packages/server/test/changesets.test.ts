@@ -50,6 +50,13 @@ const registry = createRegistry([
     slots: ["content"],
     render: () => null,
   }),
+  // A chip whose variant and switch the code fixes (an enum and a boolean): the backstop does not read them.
+  defineComponent({
+    id: "chip",
+    version: 1,
+    props: z.object({ variant: z.enum(["plain", "bold"]).optional(), on: z.boolean().optional(), text: z.string().optional() }),
+    render: () => null,
+  }),
   // An image and a link, as the host's image@1 and link@1 are (M4-4: alt text and link targets).
   defineComponent({ id: "image", version: 1, props: z.object({ src: z.string(), alt: z.string().optional() }), render: () => null }),
   defineComponent({ id: "link", version: 1, props: z.object({ href: z.string(), text: z.string().optional() }), render: () => null }),
@@ -1769,17 +1776,53 @@ await test("the backstop's skeleton: allowed letters and signs that spell a term
   assert.equal((await propose(w, w.owner, [setProp("cta", "label", "The cħeapest plumber")])).status, "approved", "a person is not held");
 });
 
-await test('the backstop by default ("always"): any new text an agent writes under a content policy waits for a person', async () => {
+await test('the backstop by default ("always"): any change an agent makes to what a page shows waits for a person', async () => {
   const w = await world();
   await publishAll(w, [{ op: "createNode", nodeId: "policy:content", type: "policy", data: { forbiddenTerms: ["cheapest"] } }]);
-  const r = await propose(w, w.agentL3, [setProp("cta", "label", "Get a quote")]);
-  assert.deepEqual([r.status, r.reason, r.findings.map((f) => f.code)], ["awaiting_approval", "warnings", ["policy.review"]]);
+  const held = (r: { status: string; findings: readonly { code: string }[] }) =>
+    r.status === "awaiting_approval" && r.findings.some((f) => f.code === "policy.review");
+  // New text, and a number, hold an agent; a person is not held.
+  assert.ok(held(await propose(w, w.agentL3, [setProp("cta", "label", "Get a quote")])));
+  assert.ok(held(await propose(w, w.agentL3, [setProp("hero", "year", 1999)])), "a number shows as text");
   assert.equal((await propose(w, w.owner, [setProp("cta", "label", "Get a quote")])).status, "approved", "a person is not held");
-  // A change with no new text (a reorder) is not held.
-  const moved = await propose(w, w.agentL3, [
-    { op: "moveInstance", nodeId: "home", instanceId: "cta", parentId: null, slot: "main", index: 0 },
+  // Pieces a person placed: removing the one between them makes "The c\u0127ea" meet "pest plumber".
+  const add = (id: string, label: string, index: number): Operation => ({
+    op: "addInstance",
+    nodeId: "home",
+    parentId: null,
+    slot: "main",
+    index,
+    instance: { id, component: "core.box@1", props: { label } },
+  });
+  await publishAll(w, [add("a", "The c\u0127ea", 0), add("mid", "Welcome", 1), add("b", "pest plumber", 2)]);
+  assert.ok(
+    held(await propose(w, w.agentL3, [{ op: "removeInstance", nodeId: "home", instanceId: "mid" }])),
+    "a removal that joins pieces",
+  );
+  assert.ok(
+    held(await propose(w, w.agentL3, [{ op: "moveInstance", nodeId: "home", instanceId: "b", parentId: null, slot: "main", index: 1 }])),
+    "a move",
+  );
+  // Props whose values the code fixes show none of an agent's words.
+  await publishAll(w, [
+    {
+      op: "addInstance",
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 0,
+      instance: { id: "c", component: "chip@1", props: { variant: "plain" } },
+    },
   ]);
-  assert.ok(!moved.findings.some((f) => f.code === "policy.review"), JSON.stringify(moved.findings));
+  const fixed = await propose(w, w.agentL3, [setProp("c", "variant", "bold"), setProp("c", "on", true)]);
+  assert.deepEqual([fixed.status, fixed.findings], ["approved", []]);
+  // A route pointed at another page serves other words at its address.
+  await publishAll(w, [
+    { op: "createNode", nodeId: "other", type: "page", data: { title: "Other page" } },
+    { op: "createNode", nodeId: "route:/deals", type: "route", data: { page: "home" } },
+  ]);
+  const route = await propose(w, w.agentL3, [{ op: "setField", nodeId: "route:/deals", path: ["page"], value: "other" }]);
+  assert.ok(held(route), JSON.stringify([route.status, route.findings]));
 });
 
 console.log(`\n${passed} tests passed`);

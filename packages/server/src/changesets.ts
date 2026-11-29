@@ -32,6 +32,7 @@ import {
   expandPage,
   addedUses,
   agentTextFindings,
+  backstopActive,
   describeUse,
   policyCounts,
   unclearPolicyFindings,
@@ -243,8 +244,36 @@ const tooLargeToCheck = (nodeId: Id, problem: string): Finding => ({
   message: `"${nodeId}" cannot be checked: ${problem}. Use fewer or shallower composites on it.`,
 });
 
+/**
+ * The props of a coded component whose values the code fixes (z.enum, z.literal, z.boolean, through
+ * optional, default, nullable): the backstop does not read them as an agent's words.
+ */
+type ZodLike = { _zod?: { def?: { type?: string; innerType?: unknown } } };
+function fixedPropsOf(registry: ChangeSetServiceDeps["registry"]): (component: string) => ReadonlySet<string> {
+  const cache = new Map<string, ReadonlySet<string>>();
+  return (component) => {
+    const known = cache.get(component);
+    if (known) return known;
+    const out = new Set<string>();
+    const shape = (registry.get(component) as { props?: { shape?: Record<string, unknown> } } | undefined)?.props?.shape ?? {};
+    for (const [key, schema] of Object.entries(shape)) {
+      let t = schema as ZodLike | undefined;
+      for (
+        let n = 0;
+        n < 6 && t?._zod?.def && ["optional", "default", "nullable", "readonly", "prefault"].includes(t._zod.def.type ?? "");
+        n++
+      )
+        t = t._zod.def.innerType as ZodLike | undefined;
+      if (["enum", "literal", "boolean"].includes(t?._zod?.def?.type ?? "")) out.add(key);
+    }
+    cache.set(component, out);
+    return out;
+  };
+}
+
 export function changeSetService(deps: ChangeSetServiceDeps) {
   const { storage, changeSets, registry } = deps;
+  const fixedProps = fixedPropsOf(registry);
   const policy = frozenAware(deps.policy, deps.control);
   const attempts = deps.maxPublishAttempts ?? 3;
   const now = deps.now ?? (() => new Date());
@@ -594,7 +623,12 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const n = after.get(id);
       return n?.type === "page" || n?.type === "component";
     });
-    if (!touchedFacts.length && !policyTouched && !trees.length) return { errors: [], warnings: [] };
+    // A route or redirect the change points elsewhere serves other words at that address.
+    const repointed = named.filter((id) => {
+      const [b, a] = [before.get(id), after.get(id)];
+      return (b?.type === "route" || b?.type === "redirect") && a?.type === b.type && JSON.stringify(a.data) !== JSON.stringify(b.data);
+    });
+    if (!touchedFacts.length && !policyTouched && !trees.length && !repointed.length) return { errors: [], warnings: [] };
 
     const nodes = new Map((await storage.listNodes(projectId, base, ["fact", "policy"])).map((n) => [n.id, n]));
     for (const id of named) {
@@ -622,6 +656,16 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     );
 
     const holds: Finding[] = [];
+    // The backstop: a route or redirect pointed elsewhere waits for a person, as new text would.
+    if (backstopActive(facts.policy))
+      for (const id of repointed)
+        holds.push({
+          level: "warning",
+          step: "policy",
+          code: "policy.review",
+          nodeId: id,
+          message: `"${id}" now serves other words at its address, and the content policy has a person read what an agent changes before it is published.`,
+        });
     for (const id of trees) {
       const n = after.get(id) as GraphNode;
       const data = n.data as Record<string, unknown>;
@@ -659,8 +703,8 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
             : undefined;
       holds.push(
         ...unclearPolicyFindings(id, was === undefined ? undefined : policyCounts(was, facts.policy), policyCounts(shown, facts.policy)),
-        // The backstop: new text outside the site's usual writing waits for a person.
-        ...agentTextFindings(id, was, shown, facts.policy),
+        // The backstop: an agent's change to what it shows waits for a person.
+        ...agentTextFindings(id, was, shown, facts.policy, "", { fixed: fixedProps }),
       );
     }
     // A fact that changes (retired, deleted, re-keyed, expired) re-checks the pages that show it.
@@ -728,7 +772,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
                 });
             holds.push(
               ...unclearPolicyFindings(pg.id, was, is, through),
-              ...agentTextFindings(pg.id, wasData, now.data, facts.policy, through),
+              ...agentTextFindings(pg.id, wasData, now.data, facts.policy, through, { fixed: fixedProps }),
             );
           }
         }

@@ -856,7 +856,7 @@ test("agentTextFindings holds new text outside the allowlist, only while the pol
   assert.equal(agentTextFindings("home", undefined, variant, policy).length, 1);
   // "always" holds any new visible text; "off" holds none.
   const always = ContentPolicy.parse({ forbiddenTerms: ["cheapest"], agentText: { review: "always" } });
-  assert.match(agentTextFindings("home", page("Old"), page("New words"), always)[0]?.message ?? "", /gets new text \(a\.text\)/);
+  assert.match(agentTextFindings("home", page("Old"), page("New words"), always)[0]?.message ?? "", /shows different text \(a\.text\)/);
   assert.deepEqual(agentTextFindings("home", page("Old"), page("Old"), always), []);
   const off = ContentPolicy.parse({ forbiddenTerms: ["cheapest"], agentText: { review: "off" } });
   assert.deepEqual(agentTextFindings("home", page("Old"), page("The сheapest roofs"), off), []);
@@ -936,7 +936,7 @@ test("the backstop's allowlist: ordinary punctuation and signs are plain", () =>
   assert.deepEqual(agentTextCharacters("«Ναι»", ["Greek"]), []);
 });
 
-test('the backstop holds a node too large to read whole, in either reading; "always" (the default) reads every string', () => {
+test('the backstop holds a node too large to read whole, before or after, in either mode; "always" (the default) reads every string', () => {
   const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"], agentText: { review: "unusual" } });
   const links = {
     title: "x",
@@ -950,10 +950,16 @@ test('the backstop holds a node too large to read whole, in either reading; "alw
     /more text than the backstop reads whole/,
     "a too-large before",
   );
+  const always = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
+  assert.match(
+    agentTextFindings("home", undefined, links, always)[0]?.message ?? "",
+    /more text than the backstop reads whole/,
+    'under "always" too',
+  );
   // The default is "always": a harmless new option value holds an agent.
   const byDefault = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
   const box = (tone: string) => ({ title: "x", slots: { main: [{ id: "b", component: "core.box@1", props: { tone } }] } });
-  assert.match(agentTextFindings("home", box("warm"), box("cool"), byDefault)[0]?.message ?? "", /gets new text \(b\.tone\)/);
+  assert.match(agentTextFindings("home", box("warm"), box("cool"), byDefault)[0]?.message ?? "", /shows different text \(b\.tone\)/);
   assert.deepEqual(agentTextFindings("home", box("warm"), box("warm"), byDefault), []);
 });
 
@@ -1056,6 +1062,40 @@ test("Han letter-numbers read as letters in the skeleton; ordinary signs, emoji,
     "African letters and Yoruba tones",
   );
   assert.deepEqual(agentTextCharacters("\u0259", ["Latin"]), ["\u0259"], "not on a plain Latin site");
+});
+
+test('"unusual": every plain-letter swap in a word is read at once', () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["legal", "mortgage loans"], agentText: { review: "unusual" } });
+  const page = (t: string) => ({ title: "x", slots: { main: [span("a", t)] } });
+  for (const t of ["Iega1 advice", "rnortgage Ioans"])
+    assert.deepEqual(
+      agentTextFindings("home", page("Old"), page(t), policy).map((f) => f.code),
+      ["policy.review"],
+      t,
+    );
+});
+
+test('"always" holds any change to what a page shows: removals and moves that join pieces, numbers; not a same reading', () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
+  const page = (...main: unknown[]) => ({ title: "x", slots: { main } });
+  const before = page(span("a", "The c\u0127ea"), span("mid", "Welcome"), span("b", "pest plumber"));
+  assert.match(
+    agentTextFindings("home", before, page(span("a", "The c\u0127ea"), span("b", "pest plumber")), policy)[0]?.message ?? "",
+    /shows different text \(mid\.text/,
+  );
+  assert.match(
+    agentTextFindings("home", before, page(span("a", "The c\u0127ea"), span("b", "pest plumber"), span("mid", "Welcome")), policy)[0]
+      ?.message ?? "",
+    /the order of its text/,
+  );
+  const num = (n: number) => page({ id: "s", component: "stat@1", props: { value: n } });
+  assert.equal(agentTextFindings("home", num(1), num(2), policy).length, 1, "a number");
+  // The same reading, under new ids (a composite's parts renamed), holds nothing.
+  assert.deepEqual(agentTextFindings("home", page(span("a", "Hi")), page(span("z", "Hi")), policy), []);
+  // A prop the code fixes is not read.
+  const fixed = () => new Set(["variant"]);
+  const chip = (v: string) => page({ id: "c", component: "chip@1", props: { variant: v } });
+  assert.deepEqual(agentTextFindings("home", chip("plain"), chip("bold"), policy, "", { fixed }), []);
 });
 
 console.log(`\n${passed} tests passed`);

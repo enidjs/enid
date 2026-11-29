@@ -53,7 +53,7 @@ export const AssetData = z
     type: ImageType,
     width: z.number().int().min(1).max(MAX_IMAGE_SIDE),
     height: z.number().int().min(1).max(MAX_IMAGE_SIDE),
-    /** A default description for images that show it. */
+    /** A description of the image, kept with it. No primitive renders it: an image@1 instance shows its own `alt`. */
     alt: PlainText(300).optional(),
   })
   .strict();
