@@ -18,3 +18,4 @@ export {
 export { names, platformHostname, SiteRecord, MAX_HOSTNAMES, PORT_BASE, UID_BASE } from "./rules";
 export { serverDriver, SCRIPTS, type ServerDriverOptions } from "./server-driver";
 export { databaseNames, postgresDriver, type PostgresDriverOptions } from "./postgres-driver";
+export { parseUnits, serverChecks, type DrillResult, type UnitStatus } from "./server-checks";

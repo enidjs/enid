@@ -14,6 +14,8 @@ interfaces, so a provider can change without the platform changing. Part 1 of th
 - **`postgresDriver`** (`DatabaseDriver`): the server's PostgreSQL. Each site has its own database
   and login. Every other database is closed to that login, and `provisionDatabase` runs with a
   temporary admin that is dropped before `createDatabase` returns.
+- **`serverChecks`**: the server's backup units (from systemd) and the timed restore drill
+  (`ops/backup/restore-drill`), for the control plane's alerts.
 - **`fakeComputeDriver`, `fakeDatabaseDriver`** (`@enidjs/hosting/fakes`): the same rules, in
   memory, for the control plane's tests.
 
