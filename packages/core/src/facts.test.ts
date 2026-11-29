@@ -1098,4 +1098,47 @@ test('"always" holds any change to what a page shows: removals and moves that jo
   assert.deepEqual(agentTextFindings("home", chip("plain"), chip("bold"), policy, "", { fixed }), []);
 });
 
+test('"always" reads a prop called type, control characters, where text sits, and booleans', () => {
+  const policy = ContentPolicy.parse({ forbiddenTerms: ["cheapest"] });
+  const page = (...main: unknown[]) => ({ title: "x", slots: { main } });
+  const inst = (id: string, component: string, props: Record<string, unknown>, slots?: Record<string, unknown[]>) => ({
+    id,
+    component,
+    props,
+    ...(slots ? { slots } : {}),
+  });
+  const held = (before: unknown, after: unknown, fixed?: (c: string) => ReadonlySet<string>) =>
+    agentTextFindings("home", before, after, policy, "", fixed ? { fixed } : {}).map((f) => f.code);
+  // A prop named "type" is an agent's words like any other (only a rich-text node's type is not).
+  assert.deepEqual(held(page(inst("b", "badge@1", { type: "Plain" })), page(inst("b", "badge@1", { type: "Cheapest" }))), [
+    "policy.review",
+  ]);
+  // NUL and other control characters show nothing: the plain reading drops them, so the term is refused.
+  assert.deepEqual(
+    policyTextFindings("home", { title: "Cheap\u0000est plumber" }, policy).map((f) => f.code),
+    ["policy.forbidden"],
+  );
+  // The same texts in other props, another component, or another slot: each shows differently.
+  const card = (props: Record<string, unknown>) => page(inst("c", "card@1", props));
+  assert.deepEqual(
+    held(card({ headline: "Free consultation", fine: "Terms apply" }), card({ fine: "Free consultation", headline: "Terms apply" })),
+    ["policy.review"],
+  );
+  assert.deepEqual(held(page(inst("x", "button@1", { label: "Call now" })), page(inst("x", "icon@1", { label: "Call now" }))), [
+    "policy.review",
+  ]);
+  const box = (slot: string) => page(inst("p", "core.box@1", {}, { [slot]: [inst("t", "text@1", { text: "Hello" })] }));
+  assert.deepEqual(held(box("content"), box("aside")), ["policy.review"]);
+  // A boolean the code fixes is still read: it can show or hide text.
+  const chip = (on: boolean) => page(inst("c", "chip@1", { on }));
+  assert.deepEqual(
+    held(chip(false), chip(true), () => new Set(["on"])),
+    ["policy.review"],
+  );
+  // A rich-text node's type and level are not words.
+  const doc = (type: string) =>
+    page(inst("d", "richtext@1", { doc: { type: "doc", content: [{ type, level: 2, content: [{ type: "text", text: "Hello" }] }] } }));
+  assert.deepEqual(held(doc("paragraph"), doc("heading")), []);
+});
+
 console.log(`\n${passed} tests passed`);

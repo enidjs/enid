@@ -616,6 +616,8 @@ const TATWEEL = /ـ/g;
 /** What shows: fillers as spaces, compatibility forms folded, nothing for what shows nothing, one space per run. */
 const shown = (text: string) =>
   text
+    // Control characters (NUL and the rest of C0 and C1, but tab and line breaks) show nothing.
+    .replace(/(?![\t\n\r])\p{Cc}/gu, "")
     .replace(SPACE_LIKE, " ")
     .replace(PUNCT_LETTERS, " ")
     .replace(TATWEEL, "")
@@ -664,12 +666,30 @@ const ownScript = (scripts: readonly string[] | undefined): RegExp | undefined =
  */
 // Frozen (2026-11-28): new look-alike or hidden-character cases are not added here. The agent text
 // backstop (agentTextFindings) holds every character outside the site's usual writing instead.
+/** A character's kind for the loose reading, worked out once per character: an ASCII letter, a mark, another Latin letter, or other. */
+const ASCII_LETTER = 1;
+const MARK = 2;
+const LATIN = 3;
+const kinds = new Map<string, number>();
+const charKind = (ch: string): number => {
+  const c = ch.charCodeAt(0);
+  if (c < 0x80) return (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) ? ASCII_LETTER : 0;
+  let k = kinds.get(ch);
+  if (k === undefined) {
+    k = /\p{M}/u.test(ch) ? MARK : /\p{Script=Latin}/u.test(ch) ? LATIN : 0;
+    if (kinds.size < 100_000) kinds.set(ch, k);
+  }
+  return k;
+};
+
 export function readLoose(text: string, own: OwnLetters = {}): string {
+  return looseOfShown(shown(text), own);
+}
+/** The loose reading of text already put through shown(). */
+function looseOfShown(seen: string, own: OwnLetters): string {
   const keep = ownScript(own.scripts);
   let out = "";
-  for (const part of shown(text)
-    .normalize("NFD")
-    .split(/([\p{L}\p{M}]+)/u)) {
+  for (const part of seen.normalize("NFD").split(/([\p{L}\p{M}]+)/u)) {
     if (!part) continue;
     if (keep?.test(part)) {
       out += part;
@@ -679,13 +699,14 @@ export function readLoose(text: string, own: OwnLetters = {}): string {
     let latinBase = false;
     let dotted = false;
     for (const ch of part) {
-      if (/\p{M}/u.test(ch)) {
+      const kind = charKind(ch);
+      if (kind === MARK) {
         if (!dropMarks || (own.accents && latinBase && ACCENTS.test(ch) && !(dotted && ch === "\u0307"))) out += ch;
         continue;
       }
-      const latin = FOLD.get(ch);
+      const latin = kind === ASCII_LETTER ? undefined : FOLD.get(ch);
       dotted = ch === "i" || ch === "j" || ch === "I" || ch === "J";
-      latinBase = latin === undefined && /\p{Script=Latin}/u.test(ch);
+      latinBase = latin === undefined && (kind === ASCII_LETTER || kind === LATIN);
       dropMarks = latin !== undefined || latinBase;
       out += latin ?? ch;
     }
@@ -950,60 +971,83 @@ const instanceId = (o: Record<string, unknown>) => (typeof o.id === "string" && 
 export function visibleText(
   data: unknown,
   opts: { everyString?: boolean; scalars?: boolean; fixed?: (component: string) => ReadonlySet<string> } = {},
-): { texts: string[]; where: string[]; tooLarge: boolean } {
+): { texts: string[]; where: string[]; shapes: string[]; tooLarge: boolean } {
   const texts: string[] = [];
   const where: string[] = [];
+  // Where each text sits by structure, not by id: the components it is inside, their slots, and the
+  // prop path ("slots.main>core.box@1:label"), so a renamed id is the same place and a text moved to
+  // another component, prop, or slot is not.
+  const shapes: string[] = [];
+  type Item = [value: unknown, at: string, fixedKeys: ReadonlySet<string> | undefined, shape: string, inMarks: boolean];
   // Each value with where its words are: a page field ("title", "seo"), or "<instance id>.<prop>";
-  // and, for an instance's props, the props whose values the code fixes (left out with `fixed`).
-  const stack: [unknown, string, ReadonlySet<string>?][] = [[data, ""]];
+  // for an instance's props, the props whose values the code fixes (left out with `fixed`).
+  const stack: Item[] = [[data, "", undefined, "", false]];
+  const push = (text: string, at: string, shape: string) => {
+    texts.push(text);
+    where.push(at);
+    shapes.push(shape);
+  };
   while (stack.length) {
-    if (texts.length > MAX_TEXT_PIECES) return { texts, where, tooLarge: true };
-    const [v, at, fixedKeys] = stack.pop() as [unknown, string, ReadonlySet<string>?];
+    if (texts.length > MAX_TEXT_PIECES) return { texts, where, shapes, tooLarge: true };
+    const [v, at, fixedKeys, shape, inMarks] = stack.pop() as Item;
     // A string in a list (a list prop's items) is words too; with scalars, so is a number or boolean.
     if (typeof v === "string" || (opts.scalars && (typeof v === "number" || typeof v === "boolean"))) {
-      texts.push(String(v));
-      where.push(at);
+      push(String(v), at, shape);
       continue;
     }
     if (Array.isArray(v)) {
-      for (let i = v.length - 1; i >= 0; i--) stack.push([v[i], at]);
+      for (let i = v.length - 1; i >= 0; i--) stack.push([v[i], at, undefined, shape, inMarks]);
       continue;
     }
     if (!v || typeof v !== "object") continue;
     const o = v as Record<string, unknown>;
     // A rich-text block: its runs read as one text.
     if (Array.isArray(o.content) && o.content.some((r) => typeof (r as { text?: unknown } | null)?.text === "string")) {
-      texts.push(
+      push(
         o.content.map((r) => (typeof (r as { text?: unknown } | null)?.text === "string" ? (r as { text: string }).text : " ")).join(""),
+        at,
+        shape,
       );
-      where.push(at);
     }
     const id = instanceId(o);
+    // A rich-text node (it has content or text) or a mark: its type and a heading's level show no words.
+    const richNode = id === undefined && (inMarks || Array.isArray(o.content) || typeof o.text === "string");
     for (const [k, x] of Object.entries(o)) {
       // "$" keys are bindings and the checks' own marks; a composite's expanded tree is read.
       if (k.startsWith("$") && k !== EXPANDED_SLOT) continue;
       // A key that names an address, id, or option is skipped only for a value shaped like one (no
       // spaces): words under such a name ("type": "The cheapest, guaranteed") are still read. With
-      // everyString (the backstop), only an instance's own id and component are left out.
+      // everyString (the backstop), only an instance's own id and component, and a rich-text node's
+      // type and level, are left out: a prop called "type" is read like any other.
       if (
         opts.everyString
           ? ((k === "id" || k === "component") && id !== undefined) ||
-            // A rich-text node's or mark's type and a heading's level show no words.
-            (id === undefined && ((k === "type" && typeof x === "string" && !/\s/.test(x)) || (k === "level" && typeof x === "number")))
+            (richNode && ((k === "type" && typeof x === "string" && !/\s/.test(x)) || (k === "level" && typeof x === "number")))
           : NON_TEXT_KEYS.has(k) && typeof x === "string" && !/\s/.test(x)
       )
         continue;
-      // A prop whose values the code fixes (an enum, a literal, a boolean) shows none of the agent's words.
-      if (fixedKeys?.has(k) && (typeof x === "string" || typeof x === "boolean" || typeof x === "number")) continue;
+      // A prop whose values the code fixes (an enum or a literal) shows none of the agent's words. A
+      // boolean is still read: one can show or hide text.
+      if (fixedKeys?.has(k) && typeof x === "string") continue;
       const here = childAt(id, at, k);
-      if (typeof x === "string" || (opts.scalars && (typeof x === "number" || typeof x === "boolean"))) {
-        texts.push(String(x));
-        where.push(here);
-      } else if (x && typeof x === "object")
-        stack.push([x, here, k === "props" && id !== undefined && opts.fixed ? opts.fixed(o.component as string) : undefined]);
+      const shapeHere =
+        id !== undefined
+          ? `${shape}>${String(o.component)}${k === "props" ? ":" : k === "slots" || k === EXPANDED_SLOT ? "#" : `.${k}`}`
+          : shape === "" || shape.endsWith(":") || shape.endsWith("#")
+            ? shape + k
+            : `${shape}.${k}`;
+      if (typeof x === "string" || (opts.scalars && (typeof x === "number" || typeof x === "boolean"))) push(String(x), here, shapeHere);
+      else if (x && typeof x === "object")
+        stack.push([
+          x,
+          here,
+          k === "props" && id !== undefined && opts.fixed ? opts.fixed(o.component as string) : undefined,
+          shapeHere,
+          k === "marks",
+        ]);
     }
   }
-  return { texts, where, tooLarge: false };
+  return { texts, where, shapes, tooLarge: false };
 }
 
 /**
@@ -1109,7 +1153,16 @@ function seams(
   const out: { text: string; at: number; where: string }[] = [];
   type Flat = { head: string; tail: string; len: number; first: string; last: string };
   const NONE: Flat = { head: "", tail: "", len: 0, first: "", last: "" };
+  // A seam needs only the ends of a piece: a long piece is read at its two ends, with room to spare
+  // for what the reading drops or adds (marks, hidden characters, spaces around symbols).
+  const END = window * 4 + 64;
   const leaf = (raw: string, at: string): Flat => {
+    if (raw.length > END * 3) {
+      const head = read(raw.slice(0, END));
+      const tail = read(raw.slice(-END));
+      if (head.length > window + 8 && tail.length > window + 8)
+        return { head: head.slice(0, window), tail: tail.slice(-window), len: raw.length, first: at, last: at };
+    }
     const s = read(raw);
     return { head: s.slice(0, window), tail: s.slice(-window), len: s.length, first: at, last: at };
   };
@@ -1211,8 +1264,10 @@ export function policyCounts(data: unknown, policy: ContentPolicy): PolicyCounts
     else counts.set(key, { term: terms[i] as PolicyTerm, how, count: 1 });
   };
   // Each reading of the page once, its texts apart; each term scanned once over each.
-  const plainParts = texts.map(readAs);
-  const looseParts = texts.map((t) => readLoose(t, own));
+  // Each text put through shown() once, for both readings.
+  const seen = texts.map(shown);
+  const plainParts = seen.map((t) => t.toLowerCase());
+  const looseParts = seen.map((t) => looseOfShown(t, own));
   const plain = plainParts.join(SEP);
   const loose = looseParts.join(SEP);
   const plainStarts = startsOf(plainParts);
@@ -1628,7 +1683,11 @@ export function agentTextFindings(
   const waits = "An agent's change with it waits for a person.";
   if (review === "always") {
     // Any change to what it shows, in order: new text, removed text, or text moved so pieces meet anew.
-    if (b ? a.texts.join(SEP) === b.texts.join(SEP) : !a.texts.some((t) => t.trim())) return [];
+    // Element by element (no joined string an agent could forge with a separator of its own), each
+    // text with the structure it sits in, so a text moved to another component, prop, or slot shows.
+    const same =
+      b !== undefined && a.texts.length === b.texts.length && a.texts.every((t, i) => t === b.texts[i] && a.shapes[i] === b.shapes[i]);
+    if (b ? same : !a.texts.some((t) => t.trim())) return [];
     const gone: { where: string }[] = [];
     if (b) {
       const left = new Map<string, number>();

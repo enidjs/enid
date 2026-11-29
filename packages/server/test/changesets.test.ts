@@ -1803,7 +1803,7 @@ await test('the backstop by default ("always"): any change an agent makes to wha
     held(await propose(w, w.agentL3, [{ op: "moveInstance", nodeId: "home", instanceId: "b", parentId: null, slot: "main", index: 1 }])),
     "a move",
   );
-  // Props whose values the code fixes show none of an agent's words.
+  // Props whose enum or literal values the code fixes show none of an agent's words.
   await publishAll(w, [
     {
       op: "addInstance",
@@ -1814,8 +1814,10 @@ await test('the backstop by default ("always"): any change an agent makes to wha
       instance: { id: "c", component: "chip@1", props: { variant: "plain" } },
     },
   ]);
-  const fixed = await propose(w, w.agentL3, [setProp("c", "variant", "bold"), setProp("c", "on", true)]);
+  const fixed = await propose(w, w.agentL3, [setProp("c", "variant", "bold")]);
   assert.deepEqual([fixed.status, fixed.findings], ["approved", []]);
+  // A boolean is still read: one can show or hide text.
+  assert.ok(held(await propose(w, w.agentL3, [setProp("c", "on", true)])), "a boolean");
   // A route pointed at another page serves other words at its address.
   await publishAll(w, [
     { op: "createNode", nodeId: "other", type: "page", data: { title: "Other page" } },
