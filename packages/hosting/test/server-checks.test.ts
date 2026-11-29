@@ -4,14 +4,22 @@ import { parseUnits, serverChecks, type Command, type Remote } from "../src/inde
 import { done, ok, refuses } from "./helpers";
 
 const SHOW = `Id=enid-backup-nightly.service
+LoadState=loaded
 ActiveState=failed
 Result=exit-code
 ExecMainExitTimestamp=@1764383464
 
 Id=enid-backup-check.service
+LoadState=loaded
 ActiveState=inactive
 Result=success
 ExecMainExitTimestamp=@1764470000
+
+Id=enid-missing.service
+LoadState=not-found
+ActiveState=inactive
+Result=success
+ExecMainExitTimestamp=
 `;
 
 const sent: Command[] = [];
@@ -31,7 +39,7 @@ const units = await serverChecks(remote({ code: 0, stdout: SHOW })).units([
 assert.deepEqual(units, [
   { unit: "enid-backup-nightly.service", active: "failed", result: "exit-code", lastExit: new Date(1764383464 * 1000) },
   { unit: "enid-backup-check.service", active: "inactive", result: "success", lastExit: new Date(1764470000 * 1000) },
-  { unit: "enid-missing.service", active: "unknown", result: "unknown", lastExit: null },
+  { unit: "enid-missing.service", active: "not-found", result: "unknown", lastExit: null },
 ]);
 assert.deepEqual(last().slice(0, 3), ["systemctl", "show", "--timestamp=unix"]);
 assert.equal(last()[last().indexOf("--") + 1], "enid-backup-nightly.service", "the units come after --");
@@ -40,7 +48,8 @@ assert.equal(
   null,
   "never ran",
 );
-ok("units: each unit's state, last result, and when it last ended, from systemctl show");
+assert.ok(last().includes("--property=LoadState"), "a unit that is not installed is told apart from an idle one");
+ok("units: each unit's state, last result, and when it last ended, from systemctl show; a missing unit is not-found");
 
 for (const bad of ["--now", "a;b.service", "enid backup.service", "x.socket", ""])
   await refuses(serverChecks(remote({ code: 0, stdout: "" })).units([bad]), "invalid_input");

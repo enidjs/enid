@@ -12,7 +12,7 @@ import { HostingError } from "./schemas";
 
 export interface UnitStatus {
   unit: string;
-  /** systemd's ActiveState: active, inactive, failed, activating, … */
+  /** systemd's ActiveState (active, inactive, failed, …), or not-found when the unit is not installed. */
   active: string;
   /** systemd's Result of the last run: success, exit-code, timeout, … */
   result: string;
@@ -30,7 +30,8 @@ export interface DrillResult {
 const UNIT = /^[a-z0-9][a-z0-9@._-]{0,100}\.(service|timer)$/;
 const PATH = /^\/[A-Za-z0-9._/-]{1,255}$/;
 const DATABASE = /^[a-z_][a-z0-9_]{0,62}$/;
-const PROPERTIES = ["Id", "ActiveState", "Result", "ExecMainExitTimestamp"] as const;
+// LoadState too: systemctl show reports a unit that is not installed as ActiveState=inactive.
+const PROPERTIES = ["Id", "LoadState", "ActiveState", "Result", "ExecMainExitTimestamp"] as const;
 
 /** Parses `systemctl show --timestamp=unix -p ...` for several units: one block per unit. */
 export function parseUnits(text: string, units: readonly string[]): UnitStatus[] {
@@ -48,7 +49,7 @@ export function parseUnits(text: string, units: readonly string[]): UnitStatus[]
     );
   return units.map((unit) => {
     const b = blocks.find((x) => x.Id === unit);
-    if (!b) return { unit, active: "unknown", result: "unknown", lastExit: null };
+    if (!b || b.LoadState === "not-found") return { unit, active: "not-found", result: "unknown", lastExit: null };
     const ts = /^@(\d+)$/.exec(b.ExecMainExitTimestamp ?? "");
     return {
       unit,
