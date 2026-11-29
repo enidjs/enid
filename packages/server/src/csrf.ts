@@ -134,3 +134,30 @@ export function checkFormPost(request: Request, options: CrossSiteOptions = {}):
     };
   return { ok: true };
 }
+
+/**
+ * Whether a plain HTML form post from a signed-in person may change the site (the approvals page,
+ * M4-5): everything checkFormPost asks, and the per-session token too, sent in a hidden form field
+ * (a form cannot set a header) and compared with the __Host-enid-csrf cookie. A cross-site page can
+ * neither read the cookie nor guess the token. Unlike checkFormPost, a post with no browser signals
+ * is refused: this route is only for a person's own browser.
+ */
+export function checkFormToken(request: Request, field: string | null, options: CrossSiteOptions = {}): CrossSiteResult {
+  if (SAFE_METHODS.has(request.method.toUpperCase())) return { ok: true };
+  if (request.headers.get("origin") === null && request.headers.get("sec-fetch-site") === null)
+    return {
+      ok: false,
+      reason: "origin_missing",
+      message: "Approve or reject from the approvals page in your browser, or use the API with a token.",
+    };
+  const posted = checkFormPost(request, options);
+  if (!posted.ok) return posted;
+  const cookie = readCookie(request, CSRF_COOKIE) ?? "";
+  if (!TOKEN.test(cookie) || field === null || !sameToken(cookie, field))
+    return {
+      ok: false,
+      reason: "csrf_token",
+      message: "This form's session token does not match. Reload the approvals page and try again.",
+    };
+  return { ok: true };
+}

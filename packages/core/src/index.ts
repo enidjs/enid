@@ -25,3 +25,4 @@ export * from "./report";
 export * from "./frontdoor";
 export * from "./testimonials";
 export * from "./runs";
+export * from "./digest";

@@ -26,6 +26,13 @@ import {
   type ChangeSetRecord,
   type ChangeSetStore,
   type ChangeSetUpdate,
+  type ChangeSetPage,
+  type OpenStatus,
+  type Rejection,
+  type UrgentNotice,
+  type RejectionKind,
+  OPEN_STATUSES,
+  REJECTION_KINDS,
   type Classification,
   type Finding,
   pageQualityFindings,
@@ -144,6 +151,11 @@ export type PublishResult =
   | { status: "approved"; busy: true };
 
 export interface ChangeSetServiceDeps {
+  /**
+   * Urgent notices (M4-5, E8): called when a security-class change waits for a person, so the owner
+   * hears at once. A failure here never fails the proposal.
+   */
+  notify?: (notice: Omit<UrgentNotice, "at">) => Promise<void>;
   /** Versions and nodes; listNodes reads the version's composites and, when one changes, its pages. */
   storage: StorageAdapter & GraphScanner;
   changeSets: ChangeSetStore;
@@ -270,6 +282,80 @@ function fixedPropsOf(registry: ChangeSetServiceDeps["registry"]): (component: s
     return out;
   };
 }
+
+/** How a person rejects a change (M4-5, E12): why, and whether it was wrong or only not wanted now. */
+export interface RejectInput {
+  reason: string;
+  kind: RejectionKind;
+}
+function parseRejection(input: unknown): Rejection {
+  const o = input as Partial<RejectInput> | null;
+  if (!o || typeof o !== "object" || Object.keys(o).some((k) => k !== "reason" && k !== "kind"))
+    throw new ChangeSetError("changeset.reject", 'Reject with {"reason": "...", "kind": "wrong" | "not_now"} and nothing else.');
+  if (typeof o.kind !== "string" || !REJECTION_KINDS.includes(o.kind as RejectionKind))
+    throw new ChangeSetError(
+      "changeset.reject",
+      'Say whether the change was wrong or is only not wanted now: "kind": "wrong" (it demotes the agent) or "not_now" (it changes nothing else).',
+    );
+  const reason = typeof o.reason === "string" ? o.reason.trim() : "";
+  if (!reason || reason.length > 500)
+    throw new ChangeSetError("changeset.reject", 'Give a reason of 1 to 500 characters: "reason": "...".');
+  return { reason, kind: o.kind as RejectionKind };
+}
+
+/** One waiting change set, as the approvals list shows it (M4-5). */
+export interface ChangeSetSummary {
+  id: Id;
+  intent: string;
+  status: ChangeSetStatus;
+  actor: { type: ActorRef["type"]; id: Id };
+  /** Proposed by a tainted run: only a person may approve it. */
+  tainted: boolean;
+  classification: ChangeSetRecord["classification"];
+  /** What changes, one line per operation. */
+  changes: string[];
+  findings: { errors: number; warnings: number; items: { level: Finding["level"]; code: string; message: string }[] };
+  createdAt: string;
+  /** POST here to make a preview version of it. */
+  preview: string;
+}
+/** One line per operation, from the op itself (never from free text in it beyond ids and paths). */
+export const describeOp = (op: Operation): string => {
+  switch (op.op) {
+    case "createNode":
+      return `Create ${op.type} "${op.nodeId}"`;
+    case "deleteNode":
+      return `Delete "${op.nodeId}"`;
+    case "setField":
+      return `Set ${op.path.join(".")} on "${op.nodeId}"`;
+    case "setProp":
+      return `Set ${op.prop} of instance "${op.instanceId}" on "${op.nodeId}"`;
+    case "addInstance":
+      return `Add instance "${op.instance.id}" (${op.instance.component}) to "${op.nodeId}"`;
+    case "removeInstance":
+      return `Remove instance "${op.instanceId}" from "${op.nodeId}"`;
+    case "moveInstance":
+      return `Move instance "${op.instanceId}" on "${op.nodeId}"`;
+    default:
+      return `Change "${(op as { nodeId?: string }).nodeId ?? "?"}"`;
+  }
+};
+const summarize = (cs: ChangeSetRecord): ChangeSetSummary => ({
+  id: cs.id,
+  intent: cs.intent,
+  status: cs.status,
+  actor: { type: cs.actor.type, id: cs.actor.id },
+  tainted: cs.tainted,
+  classification: cs.classification,
+  changes: cs.ops.slice(0, 50).map(describeOp),
+  findings: {
+    errors: cs.findings.filter((f) => f.level === "error").length,
+    warnings: cs.findings.filter((f) => f.level === "warning").length,
+    items: cs.findings.slice(0, 20).map((f) => ({ level: f.level, code: f.code, message: f.message })),
+  },
+  createdAt: cs.createdAt,
+  preview: `/_enid/api/change-sets/${encodeURIComponent(cs.id)}/preview`,
+});
 
 export function changeSetService(deps: ChangeSetServiceDeps) {
   const { storage, changeSets, registry } = deps;
@@ -1158,6 +1244,15 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       await audit(projectId, ctx, by, "change.propose", status === "approved" ? pub : { decision: "require_approval", reason }, {
         changeSetId: id,
       });
+      if (status === "awaiting_approval" && c.riskClass === "security" && deps.notify)
+        await deps
+          .notify({
+            kind: "security_waiting",
+            summary: `A security change waits for a person: ${intent}`,
+            changeSetId: id,
+            link: "/_enid/approvals",
+          })
+          .catch(() => undefined);
       return { id, status, findings: v.warnings, reason };
     },
 
@@ -1244,7 +1339,41 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       return { status: "approved" };
     },
 
-    async reject(projectId: Id, id: Id, by: ActorRef, reason: string): Promise<{ status: ChangeSetStatus }> {
+    /**
+     * The change sets waiting in one open status, newest first, a page at a time (M4-5), for anyone
+     * who may read the graph. Each row says what changes, why, who proposed it, whether it is
+     * tainted, its findings, and where to preview it.
+     */
+    async list(
+      projectId: Id,
+      by: ActorRef,
+      query: { status?: OpenStatus; limit?: number; cursor?: string | null } = {},
+    ): Promise<{ items: ChangeSetSummary[]; next: string | null }> {
+      const ctx = await policy.policyContext(projectId, by, NO_CLASSIFICATION);
+      const d = decideFor(ctx, "graph.read", NO_CLASSIFICATION);
+      if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
+      const status = query.status ?? "awaiting_approval";
+      if (!OPEN_STATUSES.includes(status))
+        throw new ChangeSetError(
+          "changeset.list",
+          `List change sets that are ${OPEN_STATUSES.join(" or ")}; ${String(status)} is not open.`,
+        );
+      let page: ChangeSetPage;
+      try {
+        page = await changeSets.listOpen(projectId, {
+          status,
+          limit: query.limit ?? 20,
+          ...(query.cursor ? { cursor: query.cursor } : {}),
+        });
+      } catch (e) {
+        if (e instanceof Error && /cursor/.test(e.message)) throw new ChangeSetError("changeset.list", e.message);
+        throw e;
+      }
+      return { items: page.items.map(summarize), next: page.next };
+    },
+
+    async reject(projectId: Id, id: Id, by: ActorRef, input: RejectInput): Promise<{ status: ChangeSetStatus }> {
+      const rejection = parseRejection(input);
       const cs = await load(projectId, id);
       const v = await validate(projectId, cs.baseVersion, cs.ops);
       // A change that no longer validates keeps its stored classification, as publishAs does: never
@@ -1260,6 +1389,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       if (
         !(await changeSets.transitionChangeSet(projectId, id, ["awaiting_approval", "approved"], "rejected", {
           decidedBy: principalKey(by),
+          rejection,
         }))
       ) {
         throw new ChangeSetError(
@@ -1267,7 +1397,14 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           `Change set ${id} is ${cs.status}; only a change set awaiting approval or approved can be rejected.`,
         );
       }
-      await audit(projectId, ctx, by, "change.reject", { decision: "allow", reason: reason.slice(0, 500) }, { changeSetId: id });
+      await audit(
+        projectId,
+        ctx,
+        by,
+        "change.reject",
+        { decision: "allow", reason: `${rejection.kind}: ${rejection.reason}`.slice(0, 500) },
+        { changeSetId: id },
+      );
       return { status: "rejected" };
     },
 

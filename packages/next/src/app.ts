@@ -52,6 +52,10 @@ import {
   type AgentManifest,
   type AgentSwitch,
   type RunStore,
+  DIGEST_JOB,
+  URGENT_JOB,
+  type DigestStore,
+  type UrgentNotice,
 } from "@enidjs/core";
 import { PRIMITIVES, type EmbedProvider, type SitePolicy } from "@enidjs/react";
 import {
@@ -102,6 +106,8 @@ import {
   tokenService,
   versionService,
   type Environment,
+  digestReader,
+  digestService,
 } from "@enidjs/server";
 import { AgentInstall, agentRunner, runPolicy, type AgentRunner, type InstallSource, type ModelTransport } from "@enidjs/agents";
 import { nodeResolve, nodeTransport } from "./egress";
@@ -155,6 +161,12 @@ export interface EnidAppOptions {
    * the submission. Pass the job id on as an idempotency key. See Forms in the docs.
    */
   deliveries?: Readonly<Record<string, { collections: readonly string[]; deliver: DeliveryHandler }>>;
+  /**
+   * The site's time zone (IANA, e.g. "Europe/London"; default UTC, M4-5). The daily digest goes out
+   * at 08:00 here. Deliver it with deliveries: { "enid.digest": { collections: [], deliver: webhook(...) } },
+   * and urgent notices with "enid.urgent"; with no handler the digest is only stored.
+   */
+  timeZone?: string;
   /**
    * Site-wide SEO (M3-7): siteName, titleTemplate ("%s | Acme"), defaultDescription, logo, image,
    * and organization (Organization or LocalBusiness). Pages add their own under "seo". See SEO in the docs.
@@ -596,7 +608,13 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   for (const [kind, d] of Object.entries(deliveries)) {
     if (!JOB_KIND.test(kind))
       throw new Error(`Delivery kind "${kind}" is not valid: use lowercase letters, digits, ".", "_" and "-", starting with a letter.`);
-    if (!d.collections.length) throw new Error(`Delivery "${kind}" lists no collections. Name the collections whose records it delivers.`);
+    const framework = kind === DIGEST_JOB || kind === URGENT_JOB;
+    if (kind.startsWith("enid.") && !framework)
+      throw new Error(`Delivery kind "${kind}" uses the enid. prefix, which is the framework's own (enid.digest, enid.urgent). Rename it.`);
+    if (framework && d.collections.length)
+      throw new Error(`Delivery "${kind}" carries the digest or urgent notices, not records: give it collections: [].`);
+    if (!framework && !d.collections.length)
+      throw new Error(`Delivery "${kind}" lists no collections. Name the collections whose records it delivers.`);
   }
   const jobsFor = (collection: string) =>
     Object.entries(deliveries)
@@ -613,6 +631,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     failJob: async (project, id, attempt, outcome) => (await outboxOf()).failJob(project, id, attempt, outcome),
     listJobs: async (project, query) => (await outboxOf()).listJobs(project, query),
     retryJob: async (project, id) => (await outboxOf()).retryJob(project, id),
+    enqueue: async (project, kind, payload) => (await outboxOf()).enqueue(project, kind, payload),
   };
   // Outbound requests (M3-9): app code calls out only through the guard; secrets stay in the broker.
   const secrets = envSecretBroker(secretDeclarations, (name) => env()[name]);
@@ -737,6 +756,26 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     getReport: async (p, week) => (await reportsOf()).getReport(p, week),
     listReports: async (p, limit) => (await reportsOf()).listReports(p, limit),
   };
+  // The daily digest and urgent notices (M4-5): stored, and sent through the app's handlers.
+  const digestsOf = async (): Promise<DigestStore> => {
+    const s = (await raw()) as Partial<DigestStore>;
+    if (typeof s.saveDigest !== "function") throw new Error("This storage keeps no digests. Use the Postgres adapter or the dev store.");
+    return s as DigestStore;
+  };
+  const digestStore: DigestStore = {
+    saveDigest: async (p, d) => (await digestsOf()).saveDigest(p, d),
+    getDigest: async (p, day) => (await digestsOf()).getDigest(p, day),
+    listDigests: async (p, limit) => (await digestsOf()).listDigests(p, limit),
+  };
+  const digest = digestService({
+    projectId,
+    changeSets: readyStorage,
+    digests: digestStore,
+    outbox,
+    ...(options.timeZone ? { timeZone: options.timeZone } : {}),
+    ...(options.clock ? { now: options.clock } : {}),
+  });
+  const notify = (n: Omit<UrgentNotice, "at">) => digest.urgent(n);
   // The front door (M3-13): what outside agents read, and every visit, when the storage keeps them.
   const visitsOf = async (): Promise<VisitStore | null> => {
     const s = (await raw()) as Partial<VisitStore>;
@@ -807,6 +846,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       "enid.monitor": { cron: "*/15 * * * *", timeoutMs: 120_000, run: async () => void (await monitor.run()) },
       "enid.seo": { cron: "0 6 * * *", timeoutMs: 120_000, run: async () => void (await seoScan.run()) },
       "enid.report": { cron: "0 7 * * 1", timeoutMs: 120_000, run: async () => void (await reporter.buildAndStore()) },
+      // Every hour; it builds and sends once, when the site's clock reaches 08:00.
+      "enid.digest": { cron: "0 * * * *", timeoutMs: 60_000, run: async () => void (await digest.tick()) },
     },
     fetch: appFetch,
     redact: secrets.redact,
@@ -848,6 +889,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     embeds: sitePolicy.embeds ?? [],
     blobs,
     records: { getRecord: (project, id) => records.getRecord(project, id) },
+    notify,
   });
   const site = createEnidSite({
     projectId,
@@ -879,6 +921,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
     monitor: monitorService({ monitor, seo: seoScan, runs: monitorRuns, metrics, policy, audit }),
     reports: reportService({ reporter, store: reportStore, policy }),
+    digests: digestReader({ digests: digestStore, policy }),
+    digestDelivered: Boolean(deliveries[DIGEST_JOB]),
     ...(options.frontDoor === false ? {} : { frontDoor: door }),
     actions: {
       // Actions propose through the API's change-set service, as their caller (ctx.propose).
@@ -923,6 +967,13 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       actions: agentActions,
       gateway,
       budgetFor: (run, m) => meter({ projectId, scope: `agent:${m.id}`, runId: run.id, budgets, ledger, prices }),
+      onBudgetStop: (stop) =>
+        notify({
+          kind: "budget_stopped",
+          summary: `Run ${stop.runId} of ${stop.agent} was stopped by its budget.`,
+          runId: stop.runId,
+          agent: stop.agent,
+        }),
       ...(options.clock ? { now: () => (options.clock as () => Date)().getTime() } : {}),
     });
   }

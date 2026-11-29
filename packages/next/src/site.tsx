@@ -129,6 +129,10 @@ import {
   ChangeSetError,
   checkCrossSite,
   checkFormPost,
+  checkFormToken,
+  CSRF_COOKIE,
+  newCsrfToken,
+  readCookie,
   mcpServer,
   operatorTools,
   publicTools,
@@ -147,6 +151,7 @@ import {
   type ActionRunner,
   type Environment,
   type ChangeSetService,
+  type DigestReader,
   type FormService,
   type FreezeService,
   type AgentSwitchService,
@@ -159,6 +164,7 @@ import {
   type FrontDoor,
   type OwnerSignIn,
 } from "@enidjs/server";
+import { APPROVALS_HEADERS, renderApprovals, renderApprovalsMessage } from "./approvals";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
 const SLOT_ORDER = ["header", "main", "footer"];
@@ -224,6 +230,10 @@ export interface EnidSiteConfig {
    * audience is this deployment's resource URL, e.g. "https://site.example".
    */
   tokens?: TokenService;
+  /** Stored daily digests (M4-5): GET /_enid/api/digests and /_enid/api/digests/<day>. */
+  digests?: DigestReader;
+  /** Whether the daily digest is delivered (the app has an enid.digest handler); the approvals page says so (M4-5). */
+  digestDelivered?: boolean;
   /** Change sets for the operator API (/_enid/api/change-sets): propose, approve, reject, preview, publish. */
   changeSets?: ChangeSetService;
   /** Reading the graph (/_enid/api/graph): nodes, one node, diff. */
@@ -636,6 +646,124 @@ export function createEnidSite(config: EnidSiteConfig) {
     return diff === 0;
   }
 
+  /* ---------- The approvals page (M4-5, E6) ---------- */
+
+  /** A page of plain text, for the approvals route's refusals. */
+  const textPage = (status: number, text: string, headers: Record<string, string> = {}) =>
+    new Response(renderApprovalsMessage(text), { status, headers: { ...APPROVALS_HEADERS, ...headers } });
+  /**
+   * The signed-in person for the approvals page: a session only, never a token (agents and the CLI
+   * use the API), with a role. Anyone not signed in is sent to sign in.
+   */
+  const approvalsPerson = async (request: Request): Promise<{ by: ActorRef; who: string; mayAct: boolean } | { response: Response }> => {
+    if (!config.changeSets || !config.auth)
+      return { response: json(404, { error: "No Enid handler here. The approvals page needs change sets and sign-in." }) };
+    if (request.headers.get("authorization") !== null)
+      return {
+        response: textPage(403, "The approvals page is for a person signed in to this site. Agents and tokens use /_enid/api/change-sets."),
+      };
+    const session = await config.auth.authenticate(request);
+    if (!session) {
+      const to = config.auth.stepUpUrl?.(request) ?? null;
+      return {
+        response: to
+          ? new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } })
+          : textPage(401, "Sign in to this site to see what waits for approval, then open this page again."),
+      };
+    }
+    const role = session.actor.role;
+    if (role !== "owner" && role !== "admin" && role !== "editor" && role !== "viewer")
+      return { response: textPage(403, "The approvals page is for an owner, admin, editor, or viewer of this site.") };
+    return { by: { type: session.actor.type, id: session.actor.id }, who: `${role} ${session.actor.id}`, mayAct: role !== "viewer" };
+  };
+  /** The page's token for its forms: the session's __Host-enid-csrf cookie, set here if missing. */
+  const formToken = (request: Request): { token: string; setCookie?: string } => {
+    const have = readCookie(request, CSRF_COOKIE);
+    if (have && /^[A-Za-z0-9_-]{43}$/.test(have)) return { token: have };
+    const token = newCsrfToken();
+    return { token, setCookie: `${CSRF_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Strict` };
+  };
+  const DONE: Readonly<Record<string, string>> = {
+    approved: "Approved. It publishes when you publish it, or on its own where the policy allows.",
+    rejected: "Rejected.",
+  };
+  const doneNotice = (code: string | null) => (code && DONE[code] ? ({ kind: "done", text: DONE[code] } as const) : undefined);
+
+  /** GET /_enid/approvals: what waits, for a signed-in person. */
+  async function approvalsPage(
+    request: Request,
+    cursor: string | null,
+    notice?: { kind: "done" | "error"; text: string },
+    status = 200,
+  ): Promise<Response> {
+    const person = await approvalsPerson(request);
+    if ("response" in person) return person.response;
+    const { token, setCookie } = formToken(request);
+    let page;
+    try {
+      page = await (config.changeSets as ChangeSetService).list(config.projectId, person.by, {
+        status: "awaiting_approval",
+        limit: 50,
+        cursor,
+      });
+    } catch (e) {
+      if (e instanceof PolicyDeniedError) return textPage(403, `You may not read this site's change sets (${e.reason}).`);
+      if (e instanceof ChangeSetError) return textPage(400, e.message);
+      throw e;
+    }
+    const body = renderApprovals({
+      who: person.who,
+      mayAct: person.mayAct,
+      items: page.items,
+      next: page.next,
+      csrf: token,
+      ...(notice ? { notice } : {}),
+      digestDelivered: config.digestDelivered === true,
+    });
+    return new Response(body, { status, headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
+  }
+
+  /** POST /_enid/approvals/<id>/approve | reject | preview: a form post through the same service and decide() as the API. */
+  async function approvalsPost(request: Request, rest: string[]): Promise<Response> {
+    const [id, verb, ...more] = rest;
+    if (!id || !verb || more.length || !["approve", "reject", "preview"].includes(verb))
+      return textPage(404, "Use the buttons on /_enid/approvals.");
+    const raw = await readCapped(request, 8192);
+    if (!raw) return textPage(413, "That form is too large. A reason is at most 500 characters.");
+    const form = new URLSearchParams(new TextDecoder().decode(raw));
+    const checked = checkFormToken(request, form.get("csrf"), { allowedOrigins: config.allowedOrigins ?? [] });
+    if (!checked.ok) return textPage(403, checked.message);
+    const person = await approvalsPerson(request);
+    if ("response" in person) return person.response;
+    const cs = config.changeSets as ChangeSetService;
+    try {
+      if (verb === "approve") await cs.approve(config.projectId, id, person.by);
+      else if (verb === "reject") {
+        const kind = form.get("kind");
+        const reason = form.get("reason") ?? "";
+        if (kind !== "wrong" && kind !== "not_now")
+          return approvalsPage(request, null, { kind: "error", text: "Reject as wrong or as not now." }, 400);
+        await cs.reject(config.projectId, id, person.by, { reason, kind });
+      } else {
+        const { version } = await cs.preview(config.projectId, id, person.by);
+        return new Response(null, {
+          status: 303,
+          headers: { Location: `/_enid/preview?version=${encodeURIComponent(version)}&path=/`, "Cache-Control": "no-store" },
+        });
+      }
+    } catch (e) {
+      if (e instanceof PolicyDeniedError)
+        return approvalsPage(request, null, { kind: "error", text: `That was refused: ${e.reason}. ${e.message}` }, 403);
+      if (e instanceof ChangeSetError)
+        return approvalsPage(request, null, { kind: "error", text: e.message }, e.code === "changeset.missing" ? 404 : 409);
+      throw e;
+    }
+    return new Response(null, {
+      status: 303,
+      headers: { Location: `/_enid/approvals?done=${verb === "approve" ? "approved" : "rejected"}`, "Cache-Control": "no-store" },
+    });
+  }
+
   /** POST /_enid/tick (M3-8): runs the project's due work once. */
   async function tickRoute(request: Request): Promise<Response> {
     if (!config.executor || !config.tickSecret)
@@ -807,6 +935,8 @@ export function createEnidSite(config: EnidSiteConfig) {
 
     if (route.startsWith("assets/")) return assetRoute(route.slice("assets/".length));
 
+    if (route === "approvals") return approvalsPage(request, url.searchParams.get("cursor"), doneNotice(url.searchParams.get("done")));
+
     if (route === "theme.css") {
       // The version comes from the request, as for a page: the preview version in draft mode,
       // else the published one. ?v= only busts caches; it never selects an unpublished version.
@@ -977,6 +1107,42 @@ export function createEnidSite(config: EnidSiteConfig) {
         return json(200, { tokens: await config.tokens.list(config.projectId, by) });
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+
+    // The daily digests (M4-5): the newest first, or one day's.
+    if (route === "api/digests" || route.startsWith("api/digests/")) {
+      const by = await operator(request, Boolean(config.digests), "Sign in to read the daily digests.");
+      if (by instanceof Response || !config.digests) return by as Response;
+      try {
+        if (route === "api/digests") return json(200, { digests: await config.digests.list(config.projectId, by) });
+        const day = route.slice("api/digests/".length);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return json(400, { error: "Ask for a day as /_enid/api/digests/YYYY-MM-DD." });
+        const d = await config.digests.get(config.projectId, by, day);
+        return d
+          ? json(200, d)
+          : json(404, { error: `No digest is stored for ${day}. Digests are built at 08:00 in the site's time zone.` });
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+
+    // The approvals list (M4-5): change sets in one open status, newest first, a page at a time.
+    if (route === "api/change-sets") {
+      const by = await operator(request, Boolean(config.changeSets), "Sign in to list change sets.");
+      if (by instanceof Response || !config.changeSets) return by as Response;
+      const status = url.searchParams.get("status") ?? "awaiting_approval";
+      if (status !== "awaiting_approval" && status !== "approved")
+        return json(400, { error: "List by ?status=awaiting_approval (the default) or ?status=approved." });
+      const limit = Number(url.searchParams.get("limit") ?? "20");
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) return json(400, { error: "Pass ?limit= from 1 to 100." });
+      try {
+        return json(200, await config.changeSets.list(config.projectId, by, { status, limit, cursor: url.searchParams.get("cursor") }));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof ChangeSetError) return json(400, { error: e.message, code: e.code });
         throw e;
       }
     }
@@ -1197,6 +1363,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route0 === "tick" && ((await context.params).path ?? []).length === 1) return tickRoute(request);
     // Plain HTML forms cannot send the session token header; their check is checkFormPost.
     if (route0 === "forms") return formRoute(request, ((await context.params).path ?? []).slice(1).join("/") || undefined);
+    // The approvals page's forms carry the session token in a field; their check is checkFormToken.
+    if (route0 === "approvals") return approvalsPost(request, ((await context.params).path ?? []).slice(1));
     const crossSite = checkCrossSite(request, { allowedOrigins: config.allowedOrigins ?? [] });
     if (!crossSite.ok) return json(403, { error: crossSite.message, reason: crossSite.reason });
     const parts = (await context.params).path ?? [];
@@ -1259,10 +1427,18 @@ export function createEnidSite(config: EnidSiteConfig) {
         if (rest.length !== 1) return json(404, { error: "Use /_enid/api/change-sets/<id>/approve, reject, preview, or publish." });
         if (verb === "approve") return json(200, await cs.approve(config.projectId, id, by));
         if (verb === "reject") {
-          const body = await strictBody(request, ["reason"]);
-          if (typeof body?.reason !== "string" || !body.reason.trim() || body.reason.length > 500)
-            return json(400, { error: 'Send {"reason": "..."} (1 to 500 characters).' });
-          return json(200, await cs.reject(config.projectId, id, by, body.reason));
+          const body = await strictBody(request, ["reason", "kind"]);
+          if (
+            typeof body?.reason !== "string" ||
+            !body.reason.trim() ||
+            body.reason.length > 500 ||
+            (body.kind !== "wrong" && body.kind !== "not_now")
+          )
+            return json(400, {
+              error:
+                'Send {"reason": "...", "kind": "wrong" | "not_now"}: a reason of 1 to 500 characters, and whether the change was wrong or is only not wanted now.',
+            });
+          return json(200, await cs.reject(config.projectId, id, by, { reason: body.reason, kind: body.kind }));
         }
         if (verb === "preview") {
           const { version } = await cs.preview(config.projectId, id, by);

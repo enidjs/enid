@@ -263,11 +263,12 @@ await test("agents: L1 waits for approval, L3 publishes content, and design chan
 await test("a rejected change set cannot be approved or published", async () => {
   const w = await world();
   const r = await propose(w, w.agentL1, [setProp("hero", "tone", "x")]);
-  await assert.rejects(w.svc.reject(P, r.id, w.viewer, "no"), (e: Error) => e instanceof PolicyDeniedError);
-  assert.equal((await w.svc.reject(P, r.id, w.owner, "off brand")).status, "rejected");
+  await assert.rejects(w.svc.reject(P, r.id, w.viewer, { reason: "no", kind: "wrong" }), (e: Error) => e instanceof PolicyDeniedError);
+  assert.equal((await w.svc.reject(P, r.id, w.owner, { reason: "off brand", kind: "wrong" })).status, "rejected");
   await assert.rejects(w.svc.approve(P, r.id, w.owner), /only a change set awaiting approval/);
   await assert.rejects(w.svc.publish(P, r.id, "production"), /only an approved change set/);
-  assert.equal(w.store.audit.at(-1)?.reason, "off brand");
+  assert.equal(w.store.audit.at(-1)?.reason, "wrong: off brand", "the kind and the reason are audited");
+  assert.deepEqual(w.store.sets.get(r.id)?.rejection, { reason: "off brand", kind: "wrong" }, "and stored on the change set");
 });
 
 /* ---------------- publish algorithm (SPEC §5.4) ---------------- */
@@ -1358,8 +1359,11 @@ await test("reject decides like publish: an agent cannot reject a change it coul
   const held = await propose(w, w.agentL1, [setProp("cta", "label", "TODO")]);
   assert.equal(held.status, "awaiting_approval");
   // The L3 agent could not publish it (it has a warning), so it cannot reject it either.
-  await assert.rejects(w.svc.reject(P, held.id, w.agentL3, "not needed"), (e: Error) => e instanceof PolicyDeniedError);
-  assert.equal((await w.svc.reject(P, held.id, w.owner, "not needed")).status, "rejected");
+  await assert.rejects(
+    w.svc.reject(P, held.id, w.agentL3, { reason: "not needed", kind: "not_now" }),
+    (e: Error) => e instanceof PolicyDeniedError,
+  );
+  assert.equal((await w.svc.reject(P, held.id, w.owner, { reason: "not needed", kind: "not_now" })).status, "rejected");
 });
 
 await test("a new forbidden term lists, as warnings, the pages it would now refuse", async () => {
@@ -1561,8 +1565,11 @@ await test("reject of a change that no longer validates keeps its stored classif
   const stored = w.store.sets.get(held.id) as unknown as { ops: Operation[] };
   stored.ops = [{ op: "setProp", nodeId: "home", instanceId: "gone", prop: "label", value: "x" }];
   // The L3 agent may not write components: it may not reject this either.
-  await assert.rejects(w.svc.reject(P, held.id, w.agentL3, "not needed"), (e: Error) => e instanceof PolicyDeniedError);
-  assert.equal((await w.svc.reject(P, held.id, w.owner, "not needed")).status, "rejected");
+  await assert.rejects(
+    w.svc.reject(P, held.id, w.agentL3, { reason: "not needed", kind: "not_now" }),
+    (e: Error) => e instanceof PolicyDeniedError,
+  );
+  assert.equal((await w.svc.reject(P, held.id, w.owner, { reason: "not needed", kind: "not_now" })).status, "rejected");
 });
 
 /** site.note: declares a note, and shows a fixed line until a change binds it. */

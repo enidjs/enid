@@ -53,7 +53,9 @@ Change it
   propose <file.json> [--intent "..."]         file: [ops] or {"intent", "ops"}
   pull [dir] [--version <v>]                   write the graph to files (default dir: graph)
   push [dir] --intent "..."                    turn file edits into one change set
-  approve <change set>  |  reject <change set> --reason "..."
+  approvals [--status awaiting_approval|approved] [--limit n] [--cursor c]
+                                               list change sets waiting for a person
+  approve <change set>  |  reject <change set> --wrong|--not-now --reason "..."
   preview <change set>                         prints a preview link (open it signed in)
     [--visual] [--paths /,/about] [--out <dir>] [--fail-over <percent>]
                                                screenshot each page live and at the preview, and diff them
@@ -341,6 +343,9 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         live: { type: "boolean" },
         record: { type: "boolean" },
         budget: { type: "string" },
+        wrong: { type: "boolean" },
+        "not-now": { type: "boolean" },
+        cursor: { type: "string" },
       },
     });
   } catch (e) {
@@ -687,12 +692,40 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       case "approve":
         return report(await api.call("POST", `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/approve`, {}));
 
-      case "reject":
+      case "reject": {
+        // E12: say whether the change was wrong (it demotes the agent) or is only not wanted now.
+        if (o.wrong === o["not-now"])
+          throw usage(
+            "Say why with exactly one of --wrong (the change was wrong; it demotes the agent) or --not-now (not wanted now; nothing else changes).",
+          );
         return report(
           await api.call("POST", `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/reject`, {
             reason: need(o.reason, '--reason "..."'),
+            kind: o.wrong ? "wrong" : "not_now",
           }),
         );
+      }
+
+      case "approvals": {
+        const r = await api.call("GET", `change-sets${q({ status: o.status, limit: o.limit, cursor: o.cursor })}`);
+        type Row = {
+          id: string;
+          intent: string;
+          actor: { type: string; id: string };
+          tainted: boolean;
+          findings: { errors: number; warnings: number };
+          changes: string[];
+        };
+        const items = (r.items as Row[] | undefined) ?? [];
+        const lines = items.length ? [] : ["Nothing is waiting."];
+        for (const x of items)
+          lines.push(
+            `${x.id}  ${x.actor.type}:${x.actor.id}${x.tainted ? "  TAINTED (only a person may approve)" : ""}\n    ${x.intent}\n    ${x.changes.slice(0, 3).join("; ")}${x.changes.length > 3 ? `; and ${x.changes.length - 3} more` : ""}\n    ${x.findings.warnings} warning(s), ${x.findings.errors} error(s)`,
+          );
+        if (typeof r.next === "string") lines.push(`More: enid approvals --cursor ${r.next}`);
+        print(lines.join("\n"), r);
+        return 0;
+      }
 
       case "preview": {
         const id = need(args[0], "the change set id");

@@ -103,7 +103,13 @@ for (const org of [A, B])
       [org, project[org]],
     ),
   );
-assert.deepEqual((await migrate(session, all)).applied.slice(-2), ["0017_audit_call_key.sql", "0018_audit_call_key_validate.sql"]);
+// 0017 and 0018 are applied in this run, in order (later migrations may follow them).
+const applied = (await migrate(session, all)).applied;
+assert.ok(applied.includes("0017_audit_call_key.sql"), applied.join(", "));
+assert.deepEqual(applied.slice(applied.indexOf("0017_audit_call_key.sql"), applied.indexOf("0017_audit_call_key.sql") + 2), [
+  "0017_audit_call_key.sql",
+  "0018_audit_call_key_validate.sql",
+]);
 assert.deepEqual(
   await rowsOf(
     `select conname, convalidated from pg_constraint where conrelid = 'audit_log'::regclass and conname in ('audit_log_call_key_shape', 'audit_log_call_key_versioned', 'audit_log_hash_version_known') order by conname`,

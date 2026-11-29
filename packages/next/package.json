@@ -21,7 +21,7 @@
     "./internal": "./src/internal.ts"
   },
   "scripts": {
-    "test": "tsx test/docs.test.ts && tsx test/egress.test.ts && tsx test/dev-file.test.ts && tsx test/seed.test.ts && tsx test/storage-retry.test.ts && tsx test/idle-day.test.ts && tsx test/gateway-wiring.test.ts",
+    "test": "tsx test/docs.test.ts && tsx test/approvals.test.ts && tsx test/egress.test.ts && tsx test/dev-file.test.ts && tsx test/seed.test.ts && tsx test/storage-retry.test.ts && tsx test/idle-day.test.ts && tsx test/gateway-wiring.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test:e2e": "(cd test/app && node ../../../cli/bin/enid.mjs generate) && NEXT_TELEMETRY_DISABLED=1 next build test/app && node test/e2e.test.mjs",
     "test:browser": "(cd test/app && node ../../../cli/bin/enid.mjs generate) && NEXT_TELEMETRY_DISABLED=1 next build test/app && node test/browser.test.mjs",

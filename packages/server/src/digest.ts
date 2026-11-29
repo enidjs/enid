@@ -1,0 +1,159 @@
+/**
+ * The daily digest and urgent notices (BUILD_PLAN M4-5; design E7, E8).
+ *
+ * - tick(), run every hour by the enid.digest task, builds the day's digest once the site's clock
+ *   (its time zone) reaches 08:00. It stores it (one per day: a repeated tick, or a second worker,
+ *   stores nothing) and only the tick that stored it enqueues the enid.digest job.
+ * - urgent() enqueues an enid.urgent job at once: an automatic rollback, a security-class change
+ *   waiting, a run stopped by its budget. The next digest lists them too.
+ * - Payloads hold ids, intents with contacts removed (a tainted one marked), summaries, and links.
+ * - Reading digests needs graph.read, decided by decide().
+ * Zero tokens: nothing here calls a model.
+ */
+import {
+  decide,
+  DIGEST_JOB,
+  digestPayload,
+  payloadIntent,
+  URGENT_JOB,
+  urgentPayload,
+  type ActorRef,
+  type ChangeSetStore,
+  type Classification,
+  type Digest,
+  type DigestItem,
+  type DigestStore,
+  type Id,
+  type OutboxStore,
+  type PolicyContextProvider,
+  type UrgentNotice,
+} from "@enidjs/core";
+import { describeOp, PolicyDeniedError } from "./changesets";
+
+export interface DigestDeps {
+  projectId: Id;
+  changeSets: Pick<ChangeSetStore, "listOpen">;
+  digests: DigestStore;
+  outbox: Pick<OutboxStore, "enqueue" | "listJobs">;
+  /** The site's time zone (IANA, e.g. "Europe/London"). Default UTC. */
+  timeZone?: string;
+  /** The local hour the digest goes out. Default 8. */
+  hour?: number;
+  now?: () => Date;
+}
+
+/** Whether a string names a time zone this runtime knows. */
+export function validTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The local day (YYYY-MM-DD) and hour of a moment in a time zone. */
+export function localTime(at: Date, timeZone: string): { day: string; hour: number } {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" })
+      .formatToParts(at)
+      .map((p) => [p.type, p.value]),
+  );
+  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
+}
+
+const OPEN_LISTED = 50;
+
+export function digestService(deps: DigestDeps) {
+  const timeZone = deps.timeZone ?? "UTC";
+  if (!validTimeZone(timeZone))
+    throw new Error(`The time zone "${timeZone}" is not one this runtime knows. Use an IANA name, e.g. "Europe/London".`);
+  const hour = deps.hour ?? 8;
+  const now = deps.now ?? (() => new Date());
+  const P = deps.projectId;
+
+  /** Urgent notices since a time, from the outbox's enid.urgent jobs. */
+  async function urgentSince(since: string | null): Promise<UrgentNotice[]> {
+    const jobs = await deps.outbox.listJobs(P, { limit: 500 });
+    return jobs
+      .filter((j) => j.kind === URGENT_JOB && (!since || j.createdAt > since))
+      .map((j) => {
+        try {
+          return JSON.parse(j.payload.json ?? "") as UrgentNotice;
+        } catch {
+          return null;
+        }
+      })
+      .filter((n): n is UrgentNotice => n !== null)
+      .reverse();
+  }
+
+  async function build(day: string): Promise<Digest> {
+    const page = await deps.changeSets.listOpen(P, { status: "awaiting_approval", limit: 100 });
+    const open: DigestItem[] = page.items.slice(0, OPEN_LISTED).map((cs) => ({
+      id: cs.id,
+      intent: payloadIntent(cs.intent, cs.tainted),
+      tainted: cs.tainted,
+      actor: `${cs.actor.type}:${cs.actor.id}`,
+      changes: cs.ops.slice(0, 5).map(describeOp),
+      warnings: cs.findings.filter((f) => f.level === "warning").length,
+      link: "/_enid/approvals",
+    }));
+    const last = (await deps.digests.listDigests(P, 1))[0];
+    return {
+      day,
+      timeZone,
+      generatedAt: now().toISOString(),
+      open,
+      openMore: page.items.length - open.length + (page.next ? 1 : 0),
+      urgent: await urgentSince(last?.generatedAt ?? null),
+      levels: [],
+    };
+  }
+
+  return {
+    timeZone,
+    build,
+    /** Builds, stores, and sends the day's digest once the site's clock reaches the hour. */
+    async tick(): Promise<{ day: string; sent: boolean }> {
+      const t = localTime(now(), timeZone);
+      if (t.hour < hour || (await deps.digests.getDigest(P, t.day))) return { day: t.day, sent: false };
+      const digest = await build(t.day);
+      if (!(await deps.digests.saveDigest(P, digest))) return { day: t.day, sent: false };
+      await deps.outbox.enqueue(P, DIGEST_JOB, digestPayload(digest));
+      return { day: t.day, sent: true };
+    },
+    /** Sends an urgent notice now. */
+    async urgent(notice: Omit<UrgentNotice, "at">): Promise<void> {
+      await deps.outbox.enqueue(
+        P,
+        URGENT_JOB,
+        urgentPayload({ ...notice, summary: payloadIntent(notice.summary, false), at: now().toISOString() }),
+      );
+    },
+  };
+}
+
+const READ: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
+
+/** Reading stored digests, for anyone who may read the graph (GET /_enid/api/digests). */
+export function digestReader(deps: { digests: DigestStore; policy: PolicyContextProvider }) {
+  const allowed = async (projectId: Id, by: ActorRef) => {
+    const ctx = await deps.policy.policyContext(projectId, by, READ);
+    const d = ctx
+      ? decide({ ...ctx, capability: "graph.read", classification: READ })
+      : { decision: "deny" as const, reason: "unknown_actor" };
+    if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
+  };
+  return {
+    async list(projectId: Id, by: ActorRef, limit = 14): Promise<Digest[]> {
+      await allowed(projectId, by);
+      return deps.digests.listDigests(projectId, Math.min(Math.max(Math.trunc(limit), 1), 100));
+    },
+    async get(projectId: Id, by: ActorRef, day: string): Promise<Digest | null> {
+      await allowed(projectId, by);
+      return deps.digests.getDigest(projectId, day);
+    },
+  };
+}
+export type DigestReader = ReturnType<typeof digestReader>;

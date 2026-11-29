@@ -98,6 +98,8 @@ export interface RunnerDeps {
   sliceMs?: number;
   holder?: Id;
   now?: () => number;
+  /** Called when a budget stops a run (M4-5, E8: an urgent notice). A failure here never changes the run. */
+  onBudgetStop?: (stop: { runId: Id; agent: Id; error: string }) => Promise<void>;
 }
 
 export type RunOutcome = { runId: Id; status: RunStatus | "yielded" | "busy"; error?: string };
@@ -214,6 +216,8 @@ export function agentRunner(deps: RunnerDeps) {
       }
       await deps.runs.checkpointRun(P, runId, holder, { checkpoint, costUsd: cp.counters.costUsd, until: leaseFor(60_000) });
       await deps.runs.finishRun(P, runId, holder, { status, costUsd: cp.counters.costUsd, ...(error ? { error } : {}) });
+      if (status === "budget_stopped" && deps.onBudgetStop)
+        await deps.onBudgetStop({ runId, agent: run.agentNode, error: (error ?? "").slice(0, 200) }).catch(() => undefined);
       return { runId, status, ...(error ? { error } : {}) };
     };
     const stopped = () => deps.agentSwitch.agentsStopped(P);

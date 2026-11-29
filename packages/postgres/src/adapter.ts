@@ -29,6 +29,12 @@ import {
   type NodeType,
   type ChangeSetRecord,
   type ChangeSetStatus,
+  type RejectionKind,
+  type Digest,
+  type DigestStore,
+  OPEN_STATUSES,
+  decodeCursor,
+  encodeCursor,
   type ChangeSetStore,
   type ChangeSetUpdate,
   FINAL_RUN_STATUSES,
@@ -164,10 +170,15 @@ interface ChangeSetRow {
   created_at: string;
   tainted: boolean;
   actor_run_id: string | null;
+  rejection_reason: string | null;
+  rejection_kind: RejectionKind | null;
+  /** created_at as ISO 8601 with microseconds, for the page cursor. */
+  created_iso: string;
 }
 
 const CHANGE_SET_COLUMNS = `id::text, project_id::text, base_version_id::text, actor_type, actor_id, actor_token_id::text, intent, ops, status, rung,
-  risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text, tainted, actor_run_id::text`;
+  risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text, tainted, actor_run_id::text,
+  rejection_reason, rejection_kind, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_iso`;
 
 const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   id: r.id,
@@ -188,6 +199,7 @@ const toRecord = (r: ChangeSetRow): ChangeSetRecord => ({
   decidedBy: r.decided_by,
   createdAt: r.created_at,
   tainted: r.tainted,
+  rejection: r.rejection_reason !== null && r.rejection_kind !== null ? { reason: r.rejection_reason, kind: r.rejection_kind } : null,
 });
 
 type RunRow = {
@@ -266,6 +278,7 @@ export interface PostgresStorageAdapter
     MonitorStore,
     ReportSources,
     ReportStore,
+    DigestStore,
     VisitStore,
     RunStore,
     AgentSwitch {
@@ -678,6 +691,45 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         );
         return r.rows.length === 1;
       });
+    },
+
+    async saveDigest(projectId, digest: Digest) {
+      const project = uuid("projectId", projectId);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(digest.day)) throw new StorageError("saveDigest: day is YYYY-MM-DD.");
+      return run(async (tx) => {
+        const r = await tx.query(
+          `insert into digests (org_id, project_id, day, generated_at, digest) values ($1, $2, $3, $4, $5)
+           on conflict (project_id, day) do nothing returning day`,
+          [tx.orgId, project, digest.day, digest.generatedAt, JSON.stringify(digest)],
+        );
+        return r.rows.length === 1;
+      });
+    },
+
+    async getDigest(projectId, day) {
+      const project = uuid("projectId", projectId);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+      const row = await run(
+        async (tx) =>
+          (await tx.query<{ digest: Digest }>(`select digest from digests where project_id = $1 and day = $2`, [project, day])).rows[0],
+      );
+      return row?.digest ?? null;
+    },
+
+    async listDigests(projectId, limit) {
+      const project = uuid("projectId", projectId);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 200)
+        throw new StorageError("listDigests: limit is a whole number from 1 to 200.");
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<{ digest: Digest }>(`select digest from digests where project_id = $1 order by day desc limit $2`, [
+              project,
+              limit,
+            ])
+          ).rows,
+      );
+      return rows.map((r) => r.digest);
     },
 
     async getReport(projectId, week) {
@@ -1393,7 +1445,9 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
                   findings = coalesce($10::jsonb, findings),
                   result_version_id = coalesce($11::uuid, result_version_id),
                   decided_by = coalesce($12::text, decided_by),
-                  decided_at = case when $12::text is null then decided_at else now() end
+                  decided_at = case when $12::text is null then decided_at else now() end,
+                  rejection_reason = coalesce($13::text, rejection_reason),
+                  rejection_kind = coalesce($14::text, rejection_kind)
             where id = $1 and project_id = $2 and status = any($3::text[])`,
           [
             id,
@@ -1408,10 +1462,38 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
             update.findings === undefined ? null : JSON.stringify(update.findings),
             update.resultVersion === undefined ? null : uuid("resultVersion", update.resultVersion),
             update.decidedBy ?? null,
+            update.rejection?.reason ?? null,
+            update.rejection?.kind ?? null,
           ],
         ),
       );
       return r.rowCount === 1;
+    },
+
+    async listOpen(projectId, query) {
+      const project = uuid("projectId", projectId);
+      if (!OPEN_STATUSES.includes(query.status))
+        throw new StorageError(`List change sets by an open status: ${OPEN_STATUSES.join(" or ")}.`);
+      const limit = Math.min(Math.max(Math.trunc(query.limit), 1), 100);
+      const after = query.cursor ? decodeCursor(query.cursor) : null;
+      if (query.cursor && (!after || !UUID.test(after.id)))
+        throw new StorageError("That cursor is not one this list returned. Start again without it.");
+      // Newest first, by the change_sets_open index (project_id, status, created_at desc), then id.
+      const rows = (
+        await run((tx) =>
+          tx.query<ChangeSetRow & Record<string, unknown>>(
+            `select ${CHANGE_SET_COLUMNS} from change_sets
+              where project_id = $1 and status = $2
+                and ($3::timestamptz is null or (created_at, id) < ($3::timestamptz, $4::uuid))
+              order by created_at desc, id desc
+              limit $5`,
+            [project, query.status, after?.createdAt ?? null, after?.id ?? null, limit + 1],
+          ),
+        )
+      ).rows;
+      const items = rows.slice(0, limit);
+      const last = items[items.length - 1];
+      return { items: items.map(toRecord), next: rows.length > limit && last ? encodeCursor(last.created_iso, last.id) : null };
     },
   };
 }

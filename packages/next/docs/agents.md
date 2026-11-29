@@ -56,6 +56,21 @@ Every change an agent proposes is validated like a person's (structure, then qua
 - **Never on its own, at any level:** data, code, security changes (agents, policy, links), deletions, and rung 3 and above.
 - **A warning holds it.** Any warning that the change adds (any change to what a page shows while the content policy names a term, by default; see [the agent text backstop](facts.md#the-agent-text-backstop); a leftover `TODO`, an image with no alt text, a title that is too long, a bidi control, a word in two scripts, or text that only reads as a term the content policy refuses, unless it is written in the site's `ownLetters`; see [Facts](facts.md#the-content-policy)) makes it wait for a person, at every level. A person's change is never held by a warning. A problem the page already had is not reported again: findings are counted by check, place (the instance, or a composite's part), and words, so the change is held for each one more it makes.
 
+## Approvals and the daily digest
+
+What waits for a person is listed at `/_enid/approvals`, a page for a signed-in owner, admin, or editor (a viewer may look, with no buttons), at `GET /_enid/api/change-sets?status=awaiting_approval`, and by `enid approvals`. Each row shows what changes, the intent, who proposed it, whether a tainted run proposed it, and its findings, with buttons to approve, to reject as wrong, to reject as not now, and to preview. The buttons go through the same service and `decide()` as the API. A rejection keeps its reason and its kind: only "wrong" counts against the agent.
+
+Every day at 08:00 in the site's time zone (`createEnidApp({ timeZone })`, default UTC), a digest is built and stored: what waits, and the urgent notices since the last one. Read it at `GET /_enid/api/digests`. It is sent as an outbox job of kind `enid.digest`, and three urgent things go out at once as `enid.urgent`: a security change waiting, a run stopped by its budget, and (with the watch) an automatic rollback. Handle them like any delivery, with no collections:
+
+```ts
+deliveries: {
+  "enid.digest": { collections: [], deliver: webhook("https://hooks.example.com/enid") },
+  "enid.urgent": { collections: [], deliver: webhook("https://hooks.example.com/enid") },
+}
+```
+
+With no `enid.digest` handler the digest is only stored, and the approvals page says so. A payload holds ids, intents, summaries, and links: anything in an intent shaped like an email address or a phone number is removed, and an intent from a tainted run is marked.
+
 ## Running
 
 Agents run when [models](models.md) are configured (`ENID_ANTHROPIC_API_KEY`). A `schedule` trigger starts a run of every install of that agent at its slot; every tick (the inline executor, cron, or `enid worker`) runs what is due. `event` and `threshold` triggers are accepted in a manifest but do not start runs yet.

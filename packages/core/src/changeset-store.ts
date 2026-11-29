@@ -56,6 +56,26 @@ export interface ChangeSetRecord {
   createdAt: string;
   /** Proposed by a tainted run (M4-2): only a person may approve or publish it. One-way. */
   tainted: boolean;
+  /** Why it was rejected, and whether it was wrong or only not wanted now (M4-5, E12). Null until rejected. */
+  rejection: Rejection | null;
+}
+
+/** How a person rejected a change (M4-5, E12): only "wrong" demotes an agent and breaks its streak. */
+export type RejectionKind = "wrong" | "not_now";
+export const REJECTION_KINDS: readonly RejectionKind[] = ["wrong", "not_now"];
+export interface Rejection {
+  reason: string;
+  kind: RejectionKind;
+}
+
+/** The open statuses a list can ask for (M4-5). */
+export type OpenStatus = "awaiting_approval" | "approved";
+export const OPEN_STATUSES: readonly OpenStatus[] = ["awaiting_approval", "approved"];
+
+/** A page of change sets, newest first, and where the next page starts (null at the end). */
+export interface ChangeSetPage {
+  items: ChangeSetRecord[];
+  next: string | null;
 }
 
 export interface NewChangeSet {
@@ -77,6 +97,7 @@ export interface ChangeSetUpdate {
   findings?: Finding[];
   resultVersion?: VersionId;
   decidedBy?: string;
+  rejection?: Rejection;
 }
 
 export interface ChangeSetStore {
@@ -94,6 +115,25 @@ export interface ChangeSetStore {
     to: ChangeSetStatus,
     update?: ChangeSetUpdate,
   ): Promise<boolean>;
+  /**
+   * The project's change sets in one open status, newest first (created_at, then id), a page at a
+   * time (M4-5). `cursor` is the `next` of the page before; at most 100 a page. Tenant-scoped.
+   */
+  listOpen(projectId: Id, query: { status: OpenStatus; limit: number; cursor?: string | null }): Promise<ChangeSetPage>;
+}
+
+/** A page cursor: the last row's created_at and id, in hex. Opaque to callers. */
+export const encodeCursor = (createdAt: string, id: Id): string =>
+  [...`${createdAt}|${id}`].map((c) => (c.charCodeAt(0) & 0xff).toString(16).padStart(2, "0")).join("");
+/** The created_at and id a cursor names, or null if it is not one. */
+export function decodeCursor(cursor: string): { createdAt: string; id: Id } | null {
+  if (!/^(?:[0-9a-f]{2}){4,400}$/.test(cursor)) return null;
+  const raw = (cursor.match(/../g) ?? []).map((h) => String.fromCharCode(parseInt(h, 16))).join("");
+  const bar = raw.indexOf("|");
+  if (bar < 1) return null;
+  const createdAt = raw.slice(0, bar);
+  const id = raw.slice(bar + 1);
+  return /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(createdAt) && id ? { createdAt, id } : null;
 }
 
 /** Everything decide() needs about an actor, as of now. */

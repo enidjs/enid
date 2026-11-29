@@ -535,6 +535,12 @@ export interface OutboxJob {
 
 export interface OutboxStore {
   /**
+   * Writes one job that belongs to no record (M4-5): the daily digest and urgent notices. It is due
+   * now. The payload must hold no personal data; the digest's payloads hold ids, intents with
+   * contacts removed, summaries, and links. At most 64 KB of payload.
+   */
+  enqueue(projectId: Id, kind: string, payload: Record<string, string>): Promise<string>;
+  /**
    * Leases up to limit due jobs (pending or failed, next attempt at or before the store's clock),
    * oldest first. Each claimed job has attempts + 1 and its next attempt at now + leaseMs.
    * Concurrent claims never return the same job.

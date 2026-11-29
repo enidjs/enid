@@ -7,9 +7,10 @@
  */
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import type { AuditEvent } from "@enidjs/core";
+import { DIGEST_JOB, URGENT_JOB, type AuditEvent } from "@enidjs/core";
 import {
   APP_CALLER,
+  digestService,
   EgressError,
   MODEL_PROVIDER_HOSTS,
   egressGuard,
@@ -895,6 +896,65 @@ await test("webhook(): deliveries are POSTed through the guard, signed, and retr
   assert.equal((await plain.runDue(P)).failed, 1, "without a guard, nothing goes out");
   const last = (await store.listJobs(P, { limit: 50 })).find((j) => j.kind === "crm" && j.lastError);
   assert.match(last?.lastError ?? "", /Outbound requests go through the egress guard/);
+});
+
+await test("the digest and an urgent notice reach a webhook() receiver end to end, with no record and no contact", async () => {
+  const received: { kind: string; record: unknown; payload: { text: string; json: string } }[] = [];
+  const w = world({
+    routes: {
+      "hooks.example.net": (req) => {
+        if (req.path === "/enid") received.push(JSON.parse(new TextDecoder().decode(req.body ?? new Uint8Array())));
+        return reply(204);
+      },
+    },
+  });
+  const store = new MemoryStore();
+  store.bootstrap(P);
+  const base = (await store.getPublishedVersion(P, "production")) as string;
+  await store.createChangeSet({
+    projectId: P,
+    baseVersion: base,
+    actor: { type: "agent", id: "core.copy" },
+    intent: "Answer jane.canary@example.org about her roof",
+    ops: [{ op: "setField", nodeId: "home", path: ["title"], value: "Roofs" }],
+    status: "awaiting_approval",
+    classification: { rung: 0, riskClass: "content", destructive: false, touched: ["home"] },
+    findings: [],
+    tainted: true,
+  });
+  const digest = digestService({
+    projectId: P,
+    changeSets: store,
+    digests: store,
+    outbox: store,
+    now: () => new Date("2026-11-30T09:00:00Z"),
+  });
+  await digest.urgent({ kind: "budget_stopped", summary: "Run r1 was stopped by its budget.", runId: "r1" });
+  assert.equal((await digest.tick()).sent, true);
+  const hook = webhook("https://hooks.example.net/enid", { sign: "hook" });
+  const worker = outboxWorker({
+    outbox: store,
+    records: store,
+    fetch: () => w.fetch,
+    redact: w.secrets.redact,
+    handlers: { [DIGEST_JOB]: hook, [URGENT_JOB]: hook },
+  });
+  const r = await worker.runDue(P);
+  assert.deepEqual([r.sent, r.failed], [2, 0]);
+  assert.deepEqual(received.map((b) => b.kind).sort(), [DIGEST_JOB, URGENT_JOB]);
+  for (const b of received) {
+    assert.equal(b.record, null, "a job with no record");
+    assert.ok(typeof b.payload.text === "string" && typeof b.payload.json === "string", "the payload is delivered");
+    assert.ok(!JSON.stringify(b).includes("jane.canary"), "no contact reaches the receiver");
+  }
+  const d = received.find((b) => b.kind === DIGEST_JOB);
+  assert.match(d?.payload.text ?? "", /Urgent since the last digest \(1\)/);
+  assert.match(d?.payload.text ?? "", /\[written by a run that read untrusted content\]/);
+  const posted = w.sent.filter((x) => x.path === "/enid");
+  assert.ok(
+    posted.every((x) => /^t=\d+,v1=[0-9a-f]{64}$/.test(x.headers["x-enid-signature"] ?? "")),
+    "signed",
+  );
 });
 
 await test("scheduled tasks get the same guarded fetch", async () => {

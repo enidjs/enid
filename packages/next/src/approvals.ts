@@ -1,0 +1,166 @@
+/**
+ * The approvals page (BUILD_PLAN M4-5; design E6): what waits for a person, one row per change set,
+ * server-rendered at /_enid/approvals.
+ *
+ * Security (security-critical; review focus 5):
+ * - Every string from a change set (intent, ids, findings, the actor) is text: each value passes
+ *   through esc(), and the page is built only from html`` templates whose interpolations are
+ *   escaped unless they are already Html. There is no other way in (AGENTS.md rule 12).
+ * - The buttons are plain form posts, each carrying the per-session token in a hidden field; the
+ *   site checks it against the __Host-enid-csrf cookie and the Origin (checkFormToken).
+ * - Who may use it, and what each button does, is decided by the change-set service through
+ *   decide(), as for the API. The page only hides buttons from a viewer.
+ * - The response forbids framing and caching, and sets a Content-Security-Policy with no script.
+ */
+import type { ChangeSetSummary } from "@enidjs/server";
+
+/** HTML that is already safe: only html`` and esc() make one. */
+export class Html {
+  constructor(readonly value: string) {}
+  toString() {
+    return this.value;
+  }
+}
+
+const ESCAPES: Readonly<Record<string, string>> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+/** A value as text: every character that could start markup or end an attribute is escaped. */
+export const esc = (value: unknown): Html => new Html(String(value).replace(/[&<>"']/g, (c) => ESCAPES[c] as string));
+
+/** A template whose interpolations are escaped, unless they are Html (or a list of Html). */
+export function html(strings: TemplateStringsArray, ...values: unknown[]): Html {
+  let out = strings[0] ?? "";
+  values.forEach((v, i) => {
+    const part = Array.isArray(v)
+      ? v.map((x) => (x instanceof Html ? x.value : esc(x).value)).join("")
+      : v instanceof Html
+        ? v.value
+        : esc(v).value;
+    out += part + (strings[i + 1] ?? "");
+  });
+  return new Html(out);
+}
+
+export interface ApprovalsModel {
+  /** The signed-in person, as "type:id", and whether they may act (owner, admin, editor). */
+  who: string;
+  mayAct: boolean;
+  items: readonly ChangeSetSummary[];
+  /** The next page's cursor, if any. */
+  next: string | null;
+  /** The per-session token for the forms. */
+  csrf: string;
+  /** A notice to show at the top (the result of the last action), as text. */
+  notice?: { kind: "done" | "error"; text: string };
+  /** Whether the daily digest is delivered: false when the app has no enid.digest handler. */
+  digestDelivered: boolean;
+}
+
+const STYLE = `body{font:15px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
+main{max-width:960px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 0 4px}
+.who{color:#555;margin:0 0 16px}.notice{padding:10px 12px;border-radius:6px;margin:0 0 16px}
+.done{background:#e8f5e9}.error{background:#fdecea}.row{background:#fff;border:1px solid #ddd;border-radius:8px;padding:14px 16px;margin:0 0 12px}
+.intent{font-weight:600;margin:0 0 6px;overflow-wrap:anywhere}.meta{color:#555;font-size:13px;margin:0 0 8px;overflow-wrap:anywhere}
+.taint{background:#fff4e5;border-left:4px solid #e65100;padding:6px 10px;margin:0 0 8px;font-size:14px}
+ul{margin:0 0 8px;padding-left:20px}li{overflow-wrap:anywhere}.warning{color:#8a5300}.err{color:#b00020}
+form{display:inline-block;margin:4px 8px 0 0}input[type=text]{width:220px;max-width:100%}button{padding:4px 10px}
+.digest{color:#555;font-size:13px;margin:16px 0 0}`;
+
+function row(cs: ChangeSetSummary, model: ApprovalsModel): Html {
+  const id = encodeURIComponent(cs.id);
+  const token = html`<input type="hidden" name="csrf" value="${model.csrf}" />`;
+  const buttons = model.mayAct
+    ? html`<form method="post" action="/_enid/approvals/${id}/approve">${token}<button type="submit">Approve</button></form>
+        <form method="post" action="/_enid/approvals/${id}/reject">
+          ${token}<input type="text" name="reason" required maxlength="500" placeholder="Why" /><input
+            type="hidden"
+            name="kind"
+            value="wrong"
+          /><button type="submit">Reject as wrong</button>
+        </form>
+        <form method="post" action="/_enid/approvals/${id}/reject">
+          ${token}<input type="text" name="reason" required maxlength="500" placeholder="Why" /><input
+            type="hidden"
+            name="kind"
+            value="not_now"
+          /><button type="submit">Reject as not now</button>
+        </form>
+        <form method="post" action="/_enid/approvals/${id}/preview">${token}<button type="submit">Preview</button></form>`
+    : html`<p class="meta">You may look; approving needs an owner, admin, or editor.</p>`;
+  return html`<section class="row">
+    <p class="intent">${cs.intent}</p>
+    <p class="meta">
+      ${cs.id} · proposed by ${cs.actor.type} ${cs.actor.id} · ${cs.classification.riskClass}, rung
+      ${cs.classification.rung}${cs.classification.destructive ? ", destructive" : ""} · ${cs.createdAt}
+    </p>
+    ${cs.tainted ? html`<p class="taint">Proposed by a run that read untrusted content. Only a person may approve it; check every word.</p>` : html``}
+    <ul>
+      ${cs.changes.map((c) => html`<li>${c}</li>`)}
+    </ul>
+    ${
+      cs.findings.items.length
+        ? html`<ul>
+            ${cs.findings.items.map((f) => html`<li class="${f.level === "error" ? "err" : "warning"}">${f.level}: ${f.code}: ${f.message}</li>`)}
+          </ul>`
+        : html`<p class="meta">No findings.</p>`
+    }
+    ${buttons}
+  </section>`;
+}
+
+/** The whole page, as HTML text. */
+export function renderApprovals(model: ApprovalsModel): string {
+  const body = html`<!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <title>Approvals</title>
+        <style>
+          ${new Html(STYLE)}
+        </style>
+      </head>
+      <body>
+        <main>
+          <h1>Approvals</h1>
+          <p class="who">Signed in as ${model.who}.</p>
+          ${model.notice ? html`<p class="notice ${model.notice.kind}">${model.notice.text}</p>` : html``}
+          ${model.items.length ? model.items.map((cs) => row(cs, model)) : html`<p>Nothing is waiting for a person.</p>`}
+          ${model.next ? html`<p><a href="/_enid/approvals?cursor=${encodeURIComponent(model.next)}">Older</a></p>` : html``}
+          <p class="digest">
+            ${model.digestDelivered ? "The daily digest is sent through the app's enid.digest handler." : "The daily digest is stored but not sent: the app has no enid.digest handler. Read it at /_enid/api/digests."}
+          </p>
+        </main>
+      </body>
+    </html>`;
+  return body.value;
+}
+
+/** A page holding one message, as text: a refusal or a sign-in prompt. */
+export function renderApprovalsMessage(text: string): string {
+  return html`<!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <title>Approvals</title>
+        <style>
+          ${new Html(STYLE)}
+        </style>
+      </head>
+      <body>
+        <main>
+          <h1>Approvals</h1>
+          <p>${text}</p>
+        </main>
+      </body>
+    </html>`.value;
+}
+
+/** Response headers for the page: no cache, no framing, no script. */
+export const APPROVALS_HEADERS: Readonly<Record<string, string>> = {
+  "Content-Type": "text/html; charset=utf-8",
+  "Cache-Control": "no-store",
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  "Referrer-Policy": "same-origin",
+};

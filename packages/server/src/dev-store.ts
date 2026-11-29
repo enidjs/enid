@@ -18,6 +18,11 @@ import {
   type ChangeSetStatus,
   type ChangeSetStore,
   type ChangeSetUpdate,
+  type ChangeSetPage,
+  type Digest,
+  type OpenStatus,
+  decodeCursor,
+  encodeCursor,
   type CostEntry,
   type CostLedger,
   type DraftStore,
@@ -150,6 +155,7 @@ export class DevStore
    */
   readonly records: (Omit<NewRecord, "jobs"> & { id: string; createdAt: string })[] = [];
   readonly outbox: OutboxJob[] = [];
+  readonly digests = new Map<string, { projectId: Id; digest: Digest }>();
   readonly drafts = new Map<string, FormDraft>();
   /** Uploaded files (M3-6), by project and SHA-256. Saved in the snapshot, so uploads survive a restart. */
   readonly blobs = new Map<string, StoredBlob>();
@@ -739,7 +745,14 @@ export class DevStore
 
   async createChangeSet(cs: NewChangeSet) {
     const id = uuid();
-    this.sets.set(id, { ...structuredClone(cs), id, resultVersion: null, decidedBy: null, createdAt: this.clock().toISOString() });
+    this.sets.set(id, {
+      ...structuredClone(cs),
+      id,
+      resultVersion: null,
+      decidedBy: null,
+      createdAt: this.clock().toISOString(),
+      rejection: null,
+    });
     this.changed();
     return id;
   }
@@ -755,6 +768,20 @@ export class DevStore
     Object.assign(cs, structuredClone(update), { status: to });
     this.changed();
     return true;
+  }
+
+  async listOpen(project: Id, query: { status: OpenStatus; limit: number; cursor?: string | null }): Promise<ChangeSetPage> {
+    const limit = Math.min(Math.max(Math.trunc(query.limit), 1), 100);
+    const after = query.cursor ? decodeCursor(query.cursor) : null;
+    if (query.cursor && !after) throw new Error("That cursor is not one this list returned. Start again without it.");
+    // Newest first: created_at, then id, both descending, as the Postgres index pages them.
+    const rows = [...this.sets.values()]
+      .filter((cs) => cs.projectId === project && cs.status === query.status)
+      .sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : -1) : a.createdAt < b.createdAt ? 1 : -1))
+      .filter((cs) => !after || cs.createdAt < after.createdAt || (cs.createdAt === after.createdAt && cs.id < after.id));
+    const items = rows.slice(0, limit).map((cs) => structuredClone(cs));
+    const last = items[items.length - 1];
+    return { items, next: rows.length > limit && last ? encodeCursor(last.createdAt, last.id) : null };
   }
 
   async insertRecord(record: NewRecord) {
@@ -808,6 +835,49 @@ export class DevStore
   async getRecord(project: Id, id: string) {
     const r = this.records.find((x) => x.id === id && x.projectId === project);
     return r ? this.stored(r) : null;
+  }
+
+  async enqueue(project: Id, kind: string, payload: Record<string, string>) {
+    if (!/^[a-z][a-z0-9._-]{0,63}$/.test(kind)) throw new Error(`Job kind "${kind.slice(0, 64)}" is not a valid kind.`);
+    if (JSON.stringify(payload).length > 65_536) throw new Error("A job's payload is at most 64 KB.");
+    const id = uuid();
+    const at = this.clock().toISOString();
+    this.outbox.push({
+      id,
+      projectId: project,
+      recordId: null,
+      kind,
+      payload: structuredClone(payload),
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: at,
+      lastError: null,
+      createdAt: at,
+    });
+    this.changed();
+    return id;
+  }
+
+  async saveDigest(project: Id, digest: Digest) {
+    const key = `${project}:${digest.day}`;
+    if (this.digests.has(key)) return false;
+    this.digests.set(key, { projectId: project, digest: structuredClone(digest) });
+    this.changed();
+    return true;
+  }
+
+  async getDigest(project: Id, day: string): Promise<Digest | null> {
+    const d = this.digests.get(`${project}:${day}`);
+    return d ? structuredClone(d.digest) : null;
+  }
+
+  async listDigests(project: Id, limit: number): Promise<Digest[]> {
+    return [...this.digests.values()]
+      .filter((d) => d.projectId === project)
+      .map((d) => d.digest)
+      .sort((a, b) => (a.day < b.day ? 1 : -1))
+      .slice(0, limit)
+      .map((d) => structuredClone(d));
   }
 
   async claimJobs(project: Id, query: { limit: number; leaseMs: number }) {

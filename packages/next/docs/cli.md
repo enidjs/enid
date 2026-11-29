@@ -50,7 +50,8 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | `enid push [dir] --intent "..."` | Turns your edits since the pull into one change set against the pulled version. |
 | `enid propose <file.json> [--intent "..."]` | Proposes operations from a file: a JSON array of operations, or `{"intent", "ops"}`. |
 | `enid approve <change set>` | Approves a change set awaiting approval. |
-| `enid reject <change set> --reason "..."` | Rejects it. |
+| `enid approvals [--status awaiting_approval\|approved] [--limit n] [--cursor c]` | Lists the change sets waiting for a person, newest first: what changes, who proposed it, whether it is tainted, and its findings. |
+| `enid reject <change set> --wrong\|--not-now --reason "..."` | Rejects it, saying whether it was wrong (it demotes the agent's change class) or is only not wanted now (nothing else changes). |
 | `enid preview <change set>` | Commits it to an unpublished version and prints a preview link (open it signed in). |
 | `enid preview <change set> --visual` | Also screenshots every page as visitors see it now and at the preview, in a headless Chromium, and compares them. Prints the share of pixels that changed on each page and writes before, after, and diff images to `.enid/visual/<change set>/`. `--paths /,/about` limits the pages (default: every route, at most 20), `--out <dir>` moves the images, and `--fail-over <percent>` exits 1 if any page changed more. Needs Playwright in the app: `npm install --save-dev playwright`, then `npx playwright install chromium`. Run it before approving a theme or composite change; their change sets say so. |
 | `enid publish <change set> [--env production\|staging]` | Publishes an approved change set. |

@@ -939,11 +939,17 @@ export interface WebhookOptions {
 
 /**
  * A delivery handler that POSTs each delivery as JSON, { id, kind, record }, through the egress
- * guard, with the job id as Idempotency-Key. A 2xx answer delivers it; anything else is retried.
+ * guard, with the job id as Idempotency-Key. A job with no record (the daily digest, an urgent
+ * notice) sends { id, kind, record: null, payload } instead: its payload is what it delivers. A 2xx
+ * answer delivers it; anything else is retried.
  */
 export function webhook(url: string, options: WebhookOptions = {}): DeliveryHandler {
   return async (d) => {
-    const body = JSON.stringify({ id: d.idempotencyKey, kind: d.job.kind, record: d.record });
+    const body = JSON.stringify(
+      d.record
+        ? { id: d.idempotencyKey, kind: d.job.kind, record: d.record }
+        : { id: d.idempotencyKey, kind: d.job.kind, record: null, payload: d.job.payload },
+    );
     const request: EgressRequest = {
       url,
       method: "POST",

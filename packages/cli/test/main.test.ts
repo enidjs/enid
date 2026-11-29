@@ -278,4 +278,35 @@ await test("enid eval: an agent's golden tasks on a scratch site; 0 when all pas
   }
 });
 
+await test("approvals (M4-5): enid approvals lists what waits; enid reject needs --wrong or --not-now", async () => {
+  const { fetchFn, calls } = site({
+    "GET /_enid/api/change-sets": () => [
+      200,
+      {
+        items: [
+          {
+            id: "cs1",
+            intent: "Fix the title",
+            actor: { type: "agent", id: "core.copy" },
+            tainted: true,
+            findings: { errors: 0, warnings: 1 },
+            changes: ['Set title on "home"'],
+          },
+        ],
+        next: "abc",
+      },
+    ],
+    "POST /_enid/api/change-sets/cs1/reject": () => [200, { status: "rejected" }],
+  });
+  const list = await run(["approvals"], fetchFn);
+  assert.equal(list.code, 0);
+  assert.match(list.out, /cs1 {2}agent:core\.copy {2}TAINTED/);
+  assert.match(list.out, /1 warning\(s\)/);
+  assert.match(list.out, /enid approvals --cursor abc/);
+  assert.equal((await run(["reject", "cs1", "--reason", "off brand"], fetchFn)).code, 2, "a kind is required");
+  assert.equal((await run(["reject", "cs1", "--reason", "x", "--wrong", "--not-now"], fetchFn)).code, 2, "only one kind");
+  assert.equal((await run(["reject", "cs1", "--reason", "off brand", "--not-now"], fetchFn)).code, 0);
+  assert.deepEqual(calls.at(-1)?.body, { reason: "off brand", kind: "not_now" });
+});
+
 console.log(`\n${passed} tests passed`);

@@ -158,6 +158,56 @@ try {
   assert.deepEqual(await store.readNode(pA, vUndo, "home"), await store.readNode(pA, v1, "home"));
   ok("an unchanged write adds no revision, and committing the recorded inverse restores the earlier node");
 
+  /* ---------- M4-5 (0019): open change sets list newest first, a page at a time; rejections keep a kind ---------- */
+  {
+    const open = async (intent: string) =>
+      store.createChangeSet({
+        projectId: pA,
+        baseVersion: vUndo,
+        actor: { type: "agent", id: "core.copy" },
+        intent,
+        ops: [],
+        status: "awaiting_approval",
+        classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
+        findings: [],
+        tainted: false,
+      });
+    const ids = [await open("first"), await open("second"), await open("third")];
+    const page1 = await store.listOpen(pA, { status: "awaiting_approval", limit: 2 });
+    assert.deepEqual(
+      page1.items.map((c) => c.intent),
+      ["third", "second"],
+      "newest first",
+    );
+    assert.ok(page1.next, "a cursor to the next page");
+    const page2 = await store.listOpen(pA, { status: "awaiting_approval", limit: 2, cursor: page1.next });
+    assert.deepEqual(
+      page2.items.map((c) => c.intent),
+      ["first"],
+    );
+    assert.equal(page2.next, null, "no cursor past the end");
+    await assert.rejects(store.listOpen(pA, { status: "awaiting_approval", limit: 2, cursor: "not-a-cursor" }), /cursor/);
+    assert.ok(
+      await store.transitionChangeSet(pA, ids[0] as string, ["awaiting_approval"], "rejected", {
+        decidedBy: "user:owner",
+        rejection: { reason: "off brand", kind: "wrong" },
+      }),
+    );
+    assert.deepEqual((await store.getChangeSet(pA, ids[0] as string))?.rejection, { reason: "off brand", kind: "wrong" });
+    assert.equal((await store.getChangeSet(pA, ids[1] as string))?.rejection, null, "an open change set holds no rejection");
+    // The database refuses a rejection on a change set that is not rejected, or half of one.
+    await assert.rejects(
+      store.transitionChangeSet(pA, ids[1] as string, ["awaiting_approval"], "approved", { rejection: { reason: "x", kind: "not_now" } }),
+      /change_sets_rejection_whole/,
+    );
+    assert.equal(
+      (await store.listOpen(pA, { status: "awaiting_approval", limit: 10 })).items.length,
+      2,
+      "a rejected one is no longer open",
+    );
+    ok("0019: listOpen pages newest first by a cursor; a rejection's reason and kind are stored only on a rejected change set");
+  }
+
   /* ---------- M4-2 (0016): a tainted change set's revisions are marked ---------- */
   {
     const ops: Operation[] = [{ op: "setField", nodeId: "home", path: ["title"], value: "From a visitor's words" }];

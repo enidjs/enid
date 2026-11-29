@@ -325,6 +325,24 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
       return n === 1;
     },
 
+    async enqueue(projectId, kind, payload) {
+      const p = project(projectId);
+      if (!/^[a-z][a-z0-9._-]{0,63}$/.test(kind)) throw new RecordStorageError(`Job kind "${kind.slice(0, 64)}" is not a valid kind.`);
+      const body = JSON.stringify(payload);
+      if (body.length > 65_536) throw new RecordStorageError("A job's payload is at most 64 KB.");
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<{ id: string }>(
+              `insert into outbox (org_id, project_id, record_id, kind, payload) values ($1, $2, null, $3, $4) returning id::text as id`,
+              [tx.orgId, p, kind, body],
+            )
+          ).rows[0],
+      );
+      if (!row) throw new RecordStorageError("The job was not written.");
+      return row.id;
+    },
+
     async listJobs(projectId, query) {
       const p = project(projectId);
       if (query.status !== undefined && !STATUSES.includes(query.status))
