@@ -73,7 +73,17 @@ export interface ServerDriverOptions {
   healthPath?: string;
   /** Paths the image writes to, mounted as small tmpfs. Default /tmp and Next's cache. */
   writablePaths?: readonly string[];
+  /**
+   * Domains no site may add as a custom hostname, nor any name under them: the operator's own
+   * (the control plane, the marketing site, the server's name). The platform domain always is.
+   */
+  reservedDomains?: readonly string[];
 }
+
+/** Every command takes this lock on the server, so no two run at once, even from two drivers. */
+export const SERVER_LOCK = "/run/enid-hosting.lock";
+/** A command still running on the server after this many seconds is stopped there. */
+export const SERVER_TIMEOUT_SECONDS = 540;
 
 /** The scripts the driver runs, each with its values as arguments. Exported for the tests. */
 export const SCRIPTS = {
@@ -91,7 +101,7 @@ export const SCRIPTS = {
   stop: 'for c in "$@"; do if docker container inspect "$c" >/dev/null 2>&1; then docker stop -t 20 "$c" >/dev/null; fi; done',
   /** $@: container names. One line each: "<status json> <restarts> <started json>", or "missing". */
   inspect:
-    'for c in "$@"; do docker container inspect --format "{{json .State.Status}} {{.RestartCount}} {{json .State.StartedAt}}" "$c" 2>/dev/null || echo missing; done',
+    'docker version >/dev/null 2>&1 || { echo "Docker is not answering" >&2; exit 1; }; for c in "$@"; do docker container inspect --format "{{json .State.Status}} {{.RestartCount}} {{json .State.StartedAt}}" "$c" 2>/dev/null || echo missing; done',
   /** $1: the URL. Prints the HTTP status, or 000. */
   answer: 'curl -s -o /dev/null -w "%{http_code}" --max-time 5 -- "$1" || true',
   /** $1: the container, $2: lines. Standard output and error together. */
@@ -102,6 +112,8 @@ export const SCRIPTS = {
   /** $1: the Caddyfile. Standard input: the new file. Validates, swaps, reloads; restores the old file if the reload fails. */
   caddy:
     'f="$1"; umask 022; cat > "$f.new" || exit 2; if ! caddy validate --config "$f.new" --adapter caddyfile >/dev/null 2>"$f.err"; then cat "$f.err" >&2; rm -f "$f.new" "$f.err"; exit 3; fi; if [ -f "$f" ]; then cp -p "$f" "$f.prev"; fi; mv -f "$f.new" "$f"; if ! caddy reload --config "$f" --adapter caddyfile --force >/dev/null 2>"$f.err"; then cat "$f.err" >&2; if [ -f "$f.prev" ]; then mv -f "$f.prev" "$f"; caddy reload --config "$f" --adapter caddyfile --force >/dev/null 2>&1; fi; rm -f "$f.err"; exit 4; fi; rm -f "$f.err" "$f.prev"',
+  /** $1: a file. Removes it if it is there. */
+  removeFile: 'rm -f -- "$1"',
   /** $1: hostname. The addresses it resolves to, one per line; nothing when it does not resolve. */
   resolve: 'getent ahosts "$1" | while read -r a _; do echo "$a"; done | sort -u',
   /** $1: Caddy's certificates directory, $2: hostname. Prints the hostname if Caddy holds a certificate for it. */
@@ -137,7 +149,11 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
   // Caddy is configured once here, so a bad email fails when the driver is made, not mid-operation.
   caddyfile([], options.caddy);
 
-  const sh = (script: string, args: readonly string[], stdin?: string) => remote.run({ argv: ["sh", "-c", script, "sh", ...args], stdin });
+  const reserved = (options.reservedDomains ?? []).map((d) => checkPlatformDomain(d));
+  /** Every command runs under the server's lock, and is stopped on the server if it runs too long. */
+  const exec = (argv: readonly string[], stdin?: string) =>
+    remote.run({ argv: ["flock", SERVER_LOCK, "timeout", String(SERVER_TIMEOUT_SECONDS), ...argv], stdin });
+  const sh = (script: string, args: readonly string[], stdin?: string) => exec(["sh", "-c", script, "sh", ...args], stdin);
   const run = async (what: string, script: string, args: readonly string[], stdin?: string) => check(await sh(script, args, stdin), what);
 
   /* ---------- one operation at a time ---------- */
@@ -195,6 +211,8 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
           envFile({ ENID_TICK_SECRET: values.ENID_TICK_SECRET, ENID_TICK_URL: `http://${n.web}:${containerPort}/_enid/tick` }),
           "600",
         );
+      // A site whose tick secret was taken away keeps no copy of it.
+      else await run(`Removing the tick's environment of ${r.id}`, SCRIPTS.removeFile, [`${n.dir}/tick.env`]);
     });
   }
 
@@ -232,9 +250,8 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
       String(role === "web" ? r.resources.pids : 64),
       "--network",
       n.network,
-      // The server's PostgreSQL, by the name the starter image uses for it.
-      "--add-host",
-      "db:host-gateway",
+      // The server's PostgreSQL, by the name the starter image uses for it. The tick needs no database.
+      ...(role === "web" ? ["--add-host", "db:host-gateway"] : []),
       ...(role === "web" ? ["--publish", `127.0.0.1:${portOf(r)}:${containerPort}`] : []),
       "--env-file",
       `${n.dir}/${role === "web" ? "env" : "tick.env"}`,
@@ -254,8 +271,8 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
   async function startContainers(r: SiteRecord): Promise<void> {
     const n = names(r.id);
     await run(`Removing the old containers of ${r.id}`, SCRIPTS.remove, [n.web, n.tick]);
-    check(await remote.run({ argv: containerArgs(r, "web") }), `Starting the web container of ${r.id}`);
-    if (hasTick(r)) check(await remote.run({ argv: containerArgs(r, "tick") }), `Starting the tick container of ${r.id}`);
+    check(await exec(containerArgs(r, "web")), `Starting the web container of ${r.id}`);
+    if (hasTick(r)) check(await exec(containerArgs(r, "tick")), `Starting the tick container of ${r.id}`);
   }
 
   async function writeCaddy(records: readonly SiteRecord[]): Promise<void> {
@@ -354,9 +371,10 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
         parse(SiteId, id, "site id");
         const { records, site } = await find(id);
         const next = { ...site, suspended: true };
+        // Stopped first: a suspended site must not keep running even if Caddy cannot be updated.
         await writeRecord(next);
-        await writeCaddy(records.map((r) => (r.id === id ? next : r)));
         await run(`Stopping ${id}`, SCRIPTS.stop, [names(id).web, names(id).tick]);
+        await writeCaddy(records.map((r) => (r.id === id ? next : r)));
       }),
 
     resumeSite: (id) =>
@@ -372,9 +390,14 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
         const n = names(id);
         const records = await readAll();
         // Routing first, so nothing reaches a half-removed site; then its machine, secrets, and user.
-        await writeCaddy(records.filter((r) => r.id !== id));
+        // If Caddy cannot be updated, the site is still removed, and the error reported after.
+        const routing = await writeCaddy(records.filter((r) => r.id !== id)).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
         await run(`Removing the containers of ${id}`, SCRIPTS.remove, [n.web, n.tick]);
         await run(`Removing the network, secrets, and user of ${id}`, SCRIPTS.purge, [n.network, n.dir, n.user]);
+        if (routing) throw routing;
       }),
 
     addDomain: (id, input) =>
@@ -382,12 +405,12 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
         parse(SiteId, id, "site id");
         const hostname = parse(Hostname, input, "hostname");
         const records = await readAll();
-        if (mayAddHostname(records, id, hostname, platformDomain)) {
-          const site = records.filter((r) => r.id === id).map((r) => ({ ...r, hostnames: [...r.hostnames, hostname] }));
-          const next = records.filter((r) => r.id !== id).concat(site);
-          for (const r of site) await writeRecord(r);
-          await writeCaddy(next);
-        }
+        const added = mayAddHostname(records, id, hostname, platformDomain, reserved);
+        const site = records.filter((r) => r.id === id).map((r) => (added ? { ...r, hostnames: [...r.hostnames, hostname] } : r));
+        // Caddy first, then the state: a failed reload leaves nothing half-added, and adding again
+        // after any failure writes the Caddyfile again.
+        await writeCaddy(records.filter((r) => r.id !== id).concat(site));
+        if (added) for (const r of site) await writeRecord(r);
         return domainStatus(id, hostname);
       }),
 

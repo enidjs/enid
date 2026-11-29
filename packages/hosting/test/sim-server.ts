@@ -85,14 +85,22 @@ export function simServer() {
       case "resolve":
         return okr((dns.get(a0) ?? []).join("\n"));
       case "certificate":
-        return okr(certificates.has(a1) ? `${args[0]}/acme/${args[1]}\n` : "");
+        return okr(certificates.has(a1) ? `${a0}/acme/${a1}\n` : "");
+      case "removeFile":
+        files.delete(a0);
+        return okr();
     }
   }
 
   const remote: Remote = {
     async run(command) {
       commands.push(command);
-      const argv = [...command.argv];
+      assert.deepEqual(
+        command.argv.slice(0, 4),
+        ["flock", "/run/enid-hosting.lock", "timeout", "540"],
+        "every command runs under the server's lock and a timeout",
+      );
+      const argv = command.argv.slice(4);
       const at = (i: number) => argv[i] ?? "";
       if (argv[0] === "sh" && argv[1] === "-c" && argv[3] === "sh") {
         const name = scripts.get(at(2));

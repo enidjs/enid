@@ -234,6 +234,8 @@ export async function withAdmin<T>(config: ConnectionConfig, fn: (tx: AdminTx) =
  */
 export async function withAdminSession<T>(config: ConnectionConfig, fn: (session: AdminTx) => Promise<T>): Promise<T> {
   const client = new pg.Client(poolConfig(config));
+  // A dropped connection (a tunnel that closes) fails the next query instead of crashing the process.
+  client.on("error", () => undefined);
   await client.connect();
   try {
     return await fn({

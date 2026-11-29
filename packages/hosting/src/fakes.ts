@@ -36,7 +36,12 @@ export interface FakeComputeDriver extends ComputeDriver {
   print(id: string, line: string): void;
 }
 
-export function fakeComputeDriver(options: { secrets: SecretBroker; platformDomain: string; allowImageTags?: boolean }): FakeComputeDriver {
+export function fakeComputeDriver(options: {
+  secrets: SecretBroker;
+  platformDomain: string;
+  allowImageTags?: boolean;
+  reservedDomains?: readonly string[];
+}): FakeComputeDriver {
   const sites = new Map<string, SiteRecord>();
   const printed = new Map<string, string[]>();
   const records = () => [...sites.values()];
@@ -137,7 +142,7 @@ export function fakeComputeDriver(options: { secrets: SecretBroker; platformDoma
     },
     async addDomain(id, input) {
       const hostname = parse(Hostname, input, "hostname");
-      if (mayAddHostname(records(), id, hostname, options.platformDomain)) {
+      if (mayAddHostname(records(), id, hostname, options.platformDomain, options.reservedDomains)) {
         const site = find(id);
         commit({ ...site, hostnames: [...site.hostnames, hostname] });
       }
@@ -227,7 +232,7 @@ export function fakeDatabaseDriver(options: { secrets: SecretBroker }): FakeData
         .sort((a, b) => b.takenAt.getTime() - a.takenAt.getTime())[0];
       if (!backup)
         throw new HostingError("not_found", `There is no backup of ${id} taken at or before ${at.toISOString()}. Pick a later time.`);
-      const keptAs = `${databaseNames(id).keptPrefix}${db.kept.length}`;
+      const keptAs = databaseNames(id).kept(String(db.kept.length));
       db.kept.push(keptAs);
       return parse(RestoreResult, { id, backup, keptAs }, "restore result");
     },

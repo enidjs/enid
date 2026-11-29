@@ -2,10 +2,12 @@
  * The server's whole Caddyfile, written from the sites' state (security-critical: the ask endpoint).
  *
  * Certificates are on demand: each hostname's site block has `tls { on_demand }`, so Caddy asks for
- * a certificate on the first visit, after the owner has pointed DNS, and never before. Before it
- * asks a CA, Caddy calls the ask endpoint, which this file also defines: a listener on the server's
- * loopback interface that answers 200 only when `domain` is exactly a hostname a site holds, and
- * 404 for anything else. Nothing but this file decides what is approved, and the driver rewrites
+ * a certificate on the first TLS handshake for that name, not when the hostname is added (a custom
+ * domain is usually added before its DNS points here). Before it asks a CA, Caddy calls the ask
+ * endpoint, which this file also defines: a listener on the server's loopback interface that
+ * answers 200 only when `domain` is exactly a hostname a site holds, and 404 for anything else.
+ * The ask endpoint checks names, not DNS or ownership: what a site holds is what the control plane
+ * approved, so the control plane verifies the owner controls a domain before it adds it (Part 3). Nothing but this file decides what is approved, and the driver rewrites
  * it on every change, so a deleted site's hostnames stop being approved at once.
  *
  * Every hostname and id is checked again here, so nothing that reaches the file can change its

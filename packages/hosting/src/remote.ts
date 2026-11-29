@@ -64,7 +64,7 @@ export interface SshOptions {
   secrets: SecretBroker;
   /** The ssh binary. Default "ssh" on PATH. */
   ssh?: string;
-  /** Per command. Default 5 minutes (pulling an image can be slow). */
+  /** Per command. Default 10 minutes (pulling an image can be slow); the server driver stops its commands on the server first. */
   timeoutMs?: number;
 }
 
@@ -148,6 +148,12 @@ async function withFiles<T>(o: SshOptions, fn: (files: { knownHosts: string; key
   return o.secrets.use(o.keyRef, async (key) => {
     const dir = await mkdtemp(join(tmpdir(), "enid-ssh-"));
     try {
+      // ssh reads several files from one option when they are separated by spaces.
+      if (/\s/.test(dir))
+        throw new HostingError(
+          "unsupported",
+          `The temporary directory ${dir} has a space in its path, which ssh cannot use. Set TMPDIR to a path without spaces.`,
+        );
       const files = { knownHosts: join(dir, "known_hosts"), key: join(dir, "key") };
       await writeFile(files.knownHosts, knownHostsLine(o), { mode: 0o600 });
       await writeFile(files.key, key.endsWith("\n") ? key : `${key}\n`, { mode: 0o600 });
@@ -222,7 +228,7 @@ function runProcess(bin: string, args: string[], stdin: string | undefined, time
 export function sshRemote(options: SshOptions): Remote {
   const { user } = checkSsh(options);
   const bin = options.ssh ?? "ssh";
-  const timeoutMs = options.timeoutMs ?? 5 * 60_000;
+  const timeoutMs = options.timeoutMs ?? 10 * 60_000;
   return {
     run: ({ argv, stdin }) =>
       withFiles(options, (files) => {
@@ -271,6 +277,7 @@ export async function sshTunnel(options: SshOptions, remotePort: number): Promis
     const args = sshArgs(options, files, ["-N", "-o", "ExitOnForwardFailure=yes", "-L", `127.0.0.1:${port}:127.0.0.1:${remotePort}`]);
     const child = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"], env: sshEnv() });
     let stderr = "";
+    child.on("error", (e) => (stderr += `ssh could not start: ${e.message}`));
     child.stderr.on("data", (c: Buffer) => (stderr = (stderr + c.toString("utf8")).slice(-2000)));
     const end = Date.now() + 20_000;
     while (!(await answers(port))) {

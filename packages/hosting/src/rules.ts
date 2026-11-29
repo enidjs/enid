@@ -69,10 +69,17 @@ export function checkPlatformDomain(domain: string): string {
 
 /**
  * Whether the site may add this custom hostname. Refused: anything under the platform domain
- * (that is where every site's own hostname lives), and a hostname another site holds. Returns
- * false when the site already holds it.
+ * (that is where every site's own hostname lives) or a reserved domain, and a hostname another
+ * site holds. Returns false when the site already holds it. This checks names, not ownership:
+ * the control plane verifies that the owner controls the domain before it asks (Part 3).
  */
-export function mayAddHostname(records: readonly SiteRecord[], id: string, hostname: string, platformDomain: string): boolean {
+export function mayAddHostname(
+  records: readonly SiteRecord[],
+  id: string,
+  hostname: string,
+  platformDomain: string,
+  reserved: readonly string[] = [],
+): boolean {
   const site = records.find((r) => r.id === id);
   if (!site) throw new HostingError("not_found", `There is no site ${id} on this server. Create it first.`);
   if (site.hostnames.includes(hostname)) return false;
@@ -80,6 +87,12 @@ export function mayAddHostname(records: readonly SiteRecord[], id: string, hostn
     throw new HostingError(
       "invalid_input",
       `${hostname} is under the platform domain ${platformDomain}, where only each site's own hostname (<id>.${platformDomain}) lives. Add the owner's own domain instead.`,
+    );
+  const kept = reserved.find((d) => hostname === d || hostname.endsWith(`.${d}`));
+  if (kept)
+    throw new HostingError(
+      "invalid_input",
+      `${hostname} is under ${kept}, which is reserved for the platform. Add the owner's own domain instead.`,
     );
   const holder = records.find((r) => r.id !== id && r.hostnames.includes(hostname));
   if (holder)

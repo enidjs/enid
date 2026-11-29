@@ -57,8 +57,13 @@ try {
   docker("cp", join(here, "docker/site"), `${name}:/site`);
   assert.equal(onServer(`docker build -q -t ${SITE_IMAGE} /site`).status, 0, "the site image builds on the server");
   const pgPassword = randomBytes(18).toString("hex");
+  docker("cp", join(here, "docker/server/harden.sh"), `${name}:/harden.sh`);
+  const hardened = onServer("sh /harden.sh");
+  assert.equal(hardened.status, 0, hardened.stderr);
   assert.equal(
-    onServer(`docker run -d --name pg --network host -e POSTGRES_PASSWORD=${pgPassword} postgres:17-alpine -c listen_addresses='*'`).status,
+    onServer(
+      `docker run -d --name pg --network host -v /etc/enid-test/pg_hba.conf:/etc/enid-test/pg_hba.conf:ro -e POSTGRES_PASSWORD=${pgPassword} postgres:17-alpine -c listen_addresses='*' -c hba_file=/etc/enid-test/pg_hba.conf`,
+    ).status,
     0,
   );
   await until("PostgreSQL on the test server", () => onServer("docker exec pg pg_isready -U postgres -h 127.0.0.1").status === 0);
@@ -180,7 +185,18 @@ try {
     ])
       assert.notEqual(inA(`wget -q -T 3 -O- ${target}`).status, 0, `A cannot reach ${target}`);
     assert.equal(inA("wget -q -T 3 -O- http://localhost:3000/").status, 0, "A reaches itself (the check can succeed)");
-    ok("from A's container: B's container, B's port, the ask endpoint, and Caddy's admin API are out of reach");
+    assert.equal(onServer(`wget -q -T 3 -O- http://${ipB}:3000/`).status, 0, "B's container answers the server (the target is real)");
+    assert.doesNotMatch(inA("nc -w 3 db 22 </dev/null").stdout, /SSH-/, "A cannot reach the server's sshd");
+    assert.match(onServer("nc -w 3 127.0.0.1 22 </dev/null").stdout, /SSH-/, "the server's sshd answers locally (the check can succeed)");
+    const superuser = inA(`PGPASSWORD=${pgPassword} psql -h db -U postgres -d postgres -Atc "select 1"`);
+    assert.match(
+      superuser.stderr,
+      /no pg_hba\.conf entry|rejects connection/,
+      "A cannot log in as the server's superuser, even with its password",
+    );
+    ok(
+      "from A's container: B's container, B's port, the ask endpoint, Caddy's admin API, sshd, and the PostgreSQL superuser are out of reach",
+    );
 
     /* ---------- the ask endpoint, end to end ---------- */
     const ask = (domain: string) => onServer(`curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5555/ask?domain=$1"`, domain).stdout;

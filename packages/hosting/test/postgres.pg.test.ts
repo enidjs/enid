@@ -62,6 +62,7 @@ const broker = memoryBroker(passwords);
 
 /** Backups for the test: a snapshot is a template copy of the database; loading copies it into the target. */
 const snapshots: { id: string; backup: Backup }[] = [];
+const loaderSaw: unknown[] = [];
 const backups: BackupSource = {
   async latest(id, at) {
     return snapshots
@@ -69,6 +70,16 @@ const backups: BackupSource = {
       .sort((a, b) => b.backup.takenAt.getTime() - a.backup.takenAt.getTime())[0]?.backup;
   },
   async load(backup, target) {
+    // The loader is given a short-lived login with the site owner's rights, never the platform's.
+    const c = new pg.Client(typeof target.connection === "string" ? { connectionString: target.connection } : target.connection);
+    await c.connect();
+    const who = (
+      await c.query<{ user: string; superuser: boolean }>(
+        "select current_user as user, rolsuper as superuser from pg_roles where rolname = current_user",
+      )
+    ).rows[0];
+    await c.end();
+    loaderSaw.push(who);
     // Recreating the database is what a careless loader might do: the driver must close it again.
     await q(`drop database ${admin.escapeIdentifier(target.database)}`);
     await q(`create database ${admin.escapeIdentifier(target.database)} template ${admin.escapeIdentifier(backup.id)}`);
@@ -240,7 +251,7 @@ try {
   await refuses(driver.restore(A, new Date(Date.now() - 3_600_000)), "not_found", /no backup/);
   const restored = await driver.restore(A, new Date());
   assert.equal(restored.backup.id, snap, "the newest backup at or before the time asked is used");
-  assert.ok(restored.keptAs.startsWith(a.keptPrefix));
+  assert.match(restored.keptAs, new RegExp(a.copies));
   const after = await connectAsApp(asLogin(a.login, must(passwords[`site/${A}/db-2`]), a.database));
   try {
     const rows = await after.withTenant(specA.orgId, (tx) => tx.query<{ slug: string }>("select slug from projects order by slug"));
@@ -263,7 +274,33 @@ try {
   const acl = (await q<{ acl: string }>("select datacl::text as acl from pg_database where datname = $1", [a.database]))[0]?.acl ?? "";
   assert.doesNotMatch(acl, /(^|[{,])=[A-Za-z]*c/, "PUBLIC has no CONNECT on the restored database, though the loader recreated it");
   await q(`drop database ${snap}`);
+  assert.deepEqual(
+    loaderSaw,
+    [{ user: `${a.database}__restore`, superuser: false }],
+    "the loader ran as the site's short-lived restore login",
+  );
+  assert.deepEqual(await q("select rolname from pg_roles where rolname = $1", [`${a.database}__restore`]), [], "which is gone after");
   ok("restore loads the newest backup before the time, keeps the old database closed, and leaves B untouched");
+
+  /* ---------- ids that are prefixes of each other (fixes from the review) ---------- */
+  const P = `tp${tag}`;
+  const relatives = [`${P}-admin`, `${P}-owner`, `${P}-kitchen`, `${P}-r1`];
+  for (const id of [P, ...relatives]) passwords[`site/${id}/db`] = randomBytes(24).toString("base64url");
+  // Provisioned at once: the driver's lock makes them take turns.
+  await Promise.all([P, ...relatives].map((id) => driver.createDatabase(spec(id))));
+  await driver.createDatabase(spec(P)).catch(() => undefined);
+  await driver.deleteDatabase(P);
+  for (const id of relatives) {
+    const n = databaseNames(id);
+    assert.equal(
+      await tryConnect(asLogin(n.login, must(passwords[`site/${id}/db`]), n.database)),
+      "connected",
+      `${id} survives deleting ${P}`,
+    );
+    await driver.deleteDatabase(id);
+  }
+  assert.deepEqual(await q("select datname from pg_database where datname like $1", [`enid_s_tp${tag}%`]), []);
+  ok("sites whose ids extend another's (-admin, -owner, -kitchen, -r1) are provisioned together and survive the other's delete");
 
   /* ---------- delete ---------- */
   await driver.deleteDatabase(A);
@@ -285,6 +322,8 @@ try {
   await refuses(driver.createDatabase({ ...spec(A), extra: 1 } as never), "invalid_input");
   ok("the spec is parsed strictly: bad ids and unknown keys are refused");
 } finally {
+  for (const id of [`tp${tag}`, `tp${tag}-admin`, `tp${tag}-owner`, `tp${tag}-kitchen`, `tp${tag}-r1`])
+    await driver.deleteDatabase(id).catch(() => undefined);
   await driver.deleteDatabase(A).catch(() => undefined);
   await driver.deleteDatabase(B).catch(() => undefined);
   await q(`drop database if exists enid_snap_${tag}`).catch(() => undefined);

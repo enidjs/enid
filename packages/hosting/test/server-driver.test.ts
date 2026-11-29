@@ -203,7 +203,8 @@ const noSecretInArgs = (sim: ReturnType<typeof simServer>) => {
   await driver.deleteSite("site-a");
   const steps = sim.commands
     .slice(from)
-    .map((c) => (c.argv[0] === "sh" ? Object.entries(SCRIPTS_BY_TEXT).find(([t]) => t === c.argv[2])?.[1] : c.argv[1]));
+    .map((c) => c.argv.slice(4))
+    .map((argv) => (argv[0] === "sh" ? Object.entries(SCRIPTS_BY_TEXT).find(([t]) => t === argv[2])?.[1] : argv[1]));
   assert.deepEqual(
     steps,
     ["readAll", "caddy", "remove", "purge"],
@@ -214,6 +215,43 @@ const noSecretInArgs = (sim: ReturnType<typeof simServer>) => {
   assert.equal(sim.containers.size, 0);
   assert.doesNotMatch(sim.caddyfile(), /site-a/);
   ok("delete removes routing first, then the containers, then the network, secrets, and user");
+}
+
+/* ---------- failures half way (fixes from the review) ---------- */
+{
+  const { sim, driver } = make(simServer(), { reservedDomains: ["enid.example"] });
+  await driver.createSite({ id: "site-a", image: "enid/site:1", secrets: refs });
+  await refuses(driver.addDomain("site-a", "console.enid.example"), "invalid_input", /reserved/);
+  await refuses(driver.addDomain("site-a", "enid.example"), "invalid_input", /reserved/);
+  ok("a reserved domain of the operator's, and every name under it, cannot be added");
+
+  sim.failCaddyWith("Error: reload failed");
+  await refuses(driver.addDomain("site-a", "www.riverside.example"), "server", /reload failed/);
+  assert.ok(!records(sim)[0]?.hostnames.includes("www.riverside.example"), "a failed reload leaves the hostname out of the state");
+  sim.failCaddyWith(undefined);
+  await driver.addDomain("site-a", "www.riverside.example");
+  assert.ok((await approvedOn(sim)()).includes("www.riverside.example"), "adding again after the failure approves it");
+  ok("addDomain writes Caddy before the state, so a failed reload is retried, not silently skipped");
+
+  sim.failCaddyWith("Error: reload failed");
+  await refuses(driver.suspendSite("site-a"), "server");
+  assert.equal(must(sim.containers.get("enid-site-a-web")).state, "exited", "the site stopped even though Caddy could not be updated");
+  await refuses(driver.deleteSite("site-a"), "server", /reload failed/);
+  assert.equal(sim.containers.size, 0, "its containers are gone");
+  assert.equal(sim.users.has("enid-site-a"), false, "its user is gone");
+  assert.equal([...sim.files.keys()].filter((p) => p.startsWith("/srv/enid/sites/site-a")).length, 0, "its secrets are gone");
+  sim.failCaddyWith(undefined);
+  ok("a Caddy failure does not keep a suspended site running, nor stop a delete from removing the site");
+}
+{
+  const { sim, driver } = make();
+  await driver.createSite({ id: "site-a", image: "enid/site:1", secrets: refs });
+  const tick = must(sim.containers.get("enid-site-a-tick")).args;
+  assert.ok(!tick.includes("--add-host") && !tick.includes("--publish"), "the tick has no route to the database and no port");
+  await driver.updateSite("site-a", { secrets: { ENID_OWNER_SECRET: "site/owner" } });
+  assert.equal(sim.files.has("/srv/enid/sites/site-a/tick.env"), false, "the old tick secret is removed with the tick");
+  assert.equal(sim.containers.has("enid-site-a-tick"), false);
+  ok("the tick gets no database route; taking its secret away removes its environment file and container");
 }
 
 /* ---------- logs ---------- */

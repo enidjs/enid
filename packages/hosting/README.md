@@ -64,12 +64,36 @@ The operations work sets this up (this package does not install anything):
 - Linux with Docker, Caddy 2 run from `/etc/caddy/Caddyfile` with its admin API on
   `localhost:2019`, `curl`, `getent`, and `useradd`.
 - PostgreSQL 16 or later. It listens on `127.0.0.1` for the tunnel, and on the Docker bridge
-  gateway for the sites, which reach it as `db`. `pg_hba.conf` uses `scram-sha-256` and admits
-  only the Docker networks. The firewall closes 5432 to the internet.
+  gateway for the sites, which reach it as `db`. `max_connections` must cover every site's
+  connection limit (20 each by default) plus the platform's. `pg_hba.conf`, as
+  `test/docker/server/harden.sh` writes it and `pnpm test:docker` checks it:
+
+  ```
+  host all postgres,"/^enid_s_[a-z0-9_]+__(admin|restore)$" 127.0.0.1/32 scram-sha-256
+  host all +enid_app 172.16.0.0/12 scram-sha-256
+  host all all 0.0.0.0/0 reject
+  ```
+
+  The superuser and the drivers' short-lived logins connect from loopback (the tunnel) only. Sites'
+  logins connect from the Docker networks only. Nothing else is admitted.
+- A firewall: from the Docker bridges (`docker0`, `br-+`), only replies and new connections to
+  5432 reach the host (also in `harden.sh`). So a site cannot reach `sshd`, Caddy's admin API, or
+  anything else on the host. Also drop traffic from the bridges to `169.254.0.0/16` (the cloud's
+  metadata service) and to the provider's private networks, in the `DOCKER-USER` chain. Port 5432
+  is closed to the internet.
+- Docker's `default-address-pools` set to small subnets (for example `/26` from `10.200.0.0/16`) in
+  `daemon.json`. Each site has its own network, and the default pools run out after about 31.
 - `sshd` with key-only root login (or a login with `sudo -n`), and `AllowTcpForwarding local`
   with `PermitOpen 127.0.0.1:5432`, so the database driver's tunnel can open and nothing else can.
-- One control plane per server: a driver serializes its own operations, but two control planes
-  managing one server are not coordinated.
+- `flock` and `timeout` (util-linux and coreutils). Every command the server driver runs holds
+  `/run/enid-hosting.lock`, and is stopped on the server after 540 seconds. Two drivers on one
+  server take turns, but one control plane per server is still the supported setup.
+
+**Custom domains:** the drivers check names (a hostname is held by one site only, and never under
+the platform domain or a `reservedDomains` entry), not ownership. Caddy requests a certificate for
+an approved hostname on its first TLS handshake. So the control plane must verify that the owner
+controls a domain before it calls `addDomain`, and limit how many it adds (hosting Part 3). Until
+then, domains are added by an operator, by hand.
 
 ## Tests
 
