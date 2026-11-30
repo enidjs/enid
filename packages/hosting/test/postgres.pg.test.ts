@@ -2,7 +2,8 @@
  * The PostgreSQL driver on a real PostgreSQL (security-critical: provisioning and the grants).
  * Two sites on one server, attacked from each other: site A's login cannot connect to B's
  * database (or postgres, or template1), cannot read B's rows, and no admin credential outlives
- * provisioning. Then password rotation, a failed provisioning, restore, and delete.
+ * provisioning. Then password rotation, a failed provisioning, sessions the server ends mid-way,
+ * restore, and delete.
  *
  * Run: DATABASE_URL=postgres://<superuser>@localhost:5432/postgres tsx test/postgres.pg.test.ts
  * (pnpm test:pg). On PostgreSQL before 16 it checks the driver refuses, and stops there.
@@ -10,7 +11,7 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import pg from "pg";
-import { connectAsApp } from "@enidjs/postgres";
+import { connectAsApp, withAdmin, withAdminSession } from "@enidjs/postgres";
 import { databaseNames, postgresDriver, type Backup, type BackupSource } from "../src/index";
 import { done, memoryBroker, must, ok, refuses } from "./helpers";
 
@@ -38,6 +39,7 @@ const q = async <R extends pg.QueryResultRow = Record<string, unknown>>(sql: str
 /** Tries to connect; returns the error's SQLSTATE, or "connected". */
 async function tryConnect(connectionString: string): Promise<string> {
   const c = new pg.Client({ connectionString });
+  c.on("error", () => undefined); // The driver may end any session; that must not end this process.
   try {
     await c.connect();
     await c.end();
@@ -234,6 +236,59 @@ try {
   assert.equal(await tryConnect(asLogin(a.login, must(passwords[`site/${A}/db-2`]), a.database)), "connected", "the site still works");
   ok("a failed provisioning drops the temporary admin and leaves the site as it was");
 
+  /* ---------- sessions the server ends mid-way ---------- */
+  {
+    // An admin session ended while it waits between statements (no query running): pg emits the
+    // server's error on the client, which ended the whole process before. Now the next query says why.
+    for (const [name, open] of [
+      ["withAdmin", withAdmin],
+      ["withAdminSession", withAdminSession],
+    ] as const) {
+      const outcome = await open(url, async (tx) => {
+        const pid = (await tx.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]?.pid;
+        await q("select pg_terminate_backend($1)", [pid]);
+        await new Promise((r) => setTimeout(r, 300)); // Idle: the termination arrives with no query running.
+        return tx.query("select 1").then(
+          () => "answered",
+          (e: unknown) => (e as { code?: string }).code ?? String(e),
+        );
+      }).catch((e: unknown) => `threw ${(e as { code?: string }).code ?? String(e)}`);
+      assert.match(outcome, /57P01|terminat/, `${name}: the next query rejects with the server's reason (${outcome})`);
+    }
+
+    // The server ends the temporary admin's sessions again and again while provisioning runs.
+    const pw2 = must(passwords[`site/${A}/db-2`]);
+    let ended = 0;
+    const outcomes = new Set<string>();
+    for (let i = 0; i < 30 && ended === 0; i++) {
+      let running = true;
+      const killer = (async () => {
+        while (running) {
+          ended += (
+            await q<{ t: boolean }>("select pg_terminate_backend(pid) as t from pg_stat_activity where usename = $1", [a.admin])
+          ).filter((r) => r.t).length;
+          await new Promise((r) => setImmediate(r));
+        }
+      })();
+      try {
+        await driver.createDatabase({ ...specA, passwordRef: `site/${A}/db-2` });
+        outcomes.add("provisioned");
+      } catch (e) {
+        outcomes.add(`refused ${(e as { code?: string }).code ?? String(e)}`);
+      } finally {
+        running = false;
+        await killer;
+      }
+    }
+    assert.ok(ended > 0, "a session was ended mid-provisioning");
+    for (const o of outcomes) assert.match(o, /^(provisioned|refused server)$/, "provisioned, or refused as a server error, never a crash");
+    // Still here, and provisioning again puts everything right.
+    await driver.createDatabase({ ...specA, passwordRef: `site/${A}/db-2` });
+    assert.equal(await tryConnect(asLogin(a.login, pw2, a.database)), "connected");
+    assert.deepEqual(await q("select rolname from pg_roles where rolname = $1", [a.admin]), [], "no temporary admin left");
+  }
+  ok("a session the server ends mid-way is a refusal with its reason, never a crash; provisioning again puts it right");
+
   /* ---------- restore ---------- */
   await q("select pg_terminate_backend(pid) from pg_stat_activity where datname = $1", [a.database]);
   const snap = `enid_snap_${tag}`;
@@ -287,6 +342,8 @@ try {
     const pw = must(passwords[`site/${A}/db-2`]);
     const asA = async () => {
       const c = new pg.Client({ connectionString: asLogin(a.login, pw, a.database) });
+      // Provisioning ends the login's sessions while these run; an ended idle session emits 'error'.
+      c.on("error", () => undefined);
       await c.connect();
       await c.query("select set_config('enid.org_id', $1, false)", [specA.orgId]);
       return c;

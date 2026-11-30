@@ -203,21 +203,43 @@ export interface AdminTx {
   literal(value: string): string;
 }
 
+/**
+ * A short-lived admin client that a server-side end cannot crash the process with. PostgreSQL ends
+ * a session it terminates (pg_terminate_backend, DROP DATABASE ... WITH (FORCE), a shutdown) with
+ * an error, which pg emits on the client when no query is running, and an unheard 'error' event
+ * ends the process. It is kept instead, and the next query rejects with it.
+ */
+function adminClient(config: ConnectionConfig) {
+  const client = new pg.Client(poolConfig(config));
+  let ended: Error | undefined;
+  client.on("error", (e: Error) => {
+    ended ??= e;
+  });
+  const run = async <T>(query: () => Promise<T>): Promise<T> => {
+    try {
+      return await query();
+    } catch (e) {
+      throw ended ?? e;
+    }
+  };
+  return { client, run };
+}
+
 /** Runs fn in one transaction on the admin (migration) login, committing only if it returns. */
 export async function withAdmin<T>(config: ConnectionConfig, fn: (tx: AdminTx) => Promise<T>): Promise<T> {
-  const client = new pg.Client(poolConfig(config));
+  const { client, run } = adminClient(config);
   await client.connect();
   try {
-    await client.query("begin");
+    await run(() => client.query("begin"));
     const result = await fn({
       query: async <R extends Row = Row>(sql: string, params?: readonly unknown[]) => {
-        const r = await client.query<R>(sql, params ? [...params] : undefined);
+        const r = await run(() => client.query<R>(sql, params ? [...params] : undefined));
         return { rows: r.rows, rowCount: r.rowCount ?? 0 };
       },
       identifier: (name) => client.escapeIdentifier(name),
       literal: (value) => client.escapeLiteral(value),
     });
-    await client.query("commit");
+    await run(() => client.query("commit"));
     return result;
   } catch (e) {
     await client.query("rollback").catch(() => undefined);
@@ -233,14 +255,13 @@ export async function withAdmin<T>(config: ConnectionConfig, fn: (tx: AdminTx) =
  * statement commits on its own. Never the app's connection.
  */
 export async function withAdminSession<T>(config: ConnectionConfig, fn: (session: AdminTx) => Promise<T>): Promise<T> {
-  const client = new pg.Client(poolConfig(config));
   // A dropped connection (a tunnel that closes) fails the next query instead of crashing the process.
-  client.on("error", () => undefined);
+  const { client, run } = adminClient(config);
   await client.connect();
   try {
     return await fn({
       query: async <R extends Row = Row>(sql: string, params?: readonly unknown[]) => {
-        const r = await client.query<R>(sql, params ? [...params] : undefined);
+        const r = await run(() => client.query<R>(sql, params ? [...params] : undefined));
         return { rows: r.rows, rowCount: r.rowCount ?? 0 };
       },
       identifier: (name) => client.escapeIdentifier(name),
@@ -256,11 +277,12 @@ export async function migrateDatabase(
   config: ConnectionConfig,
   migrations: readonly Migration[] = loadMigrations(),
 ): Promise<MigrateResult> {
-  const client = new pg.Client(poolConfig(config));
+  const { client, run } = adminClient(config);
   await client.connect();
   const session: MigrationSession = {
-    exec: (sql) => client.query(sql),
-    query: async <R>(sql: string, params?: readonly unknown[]) => (await client.query(sql, params ? [...params] : undefined)).rows as R[],
+    exec: (sql) => run(() => client.query(sql)),
+    query: async <R>(sql: string, params?: readonly unknown[]) =>
+      (await run(() => client.query(sql, params ? [...params] : undefined))).rows as R[],
   };
   try {
     return await migrate(session, migrations);
