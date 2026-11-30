@@ -3,7 +3,7 @@
  * A stand-in ssh binary records what it was given; the real ssh is exercised by test:docker.
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -83,12 +83,15 @@ const record = (exit: number, stderr = "") =>
 out=${shellQuote(dir)}
 case " $* " in *" -O "*)
   printf '%s\\n' "$*" >> "$out/control"
+  [ -e "$out/master-wedged" ] && sleep 10
   [ -e "$out/master-gone" ] && { echo "Control socket connect: No such file or directory" >&2; exit 255; }
-  echo "Master running (pid=999999999)" >&2; exit 0;;
+  echo "Master running (pid=$(cat "$out/master-pid" 2>/dev/null || echo 999999999))" >&2; exit 0;;
 esac
 printf '%s\\n' "$@" > "$out/args"
 cat > "$out/stdin"
-for a in "$@"; do case "$a" in IdentityFile=*) f="\${a#IdentityFile=}"; stat -c %a "$f" 2>/dev/null > "$out/keymode" || stat -f %Lp "$f" > "$out/keymode"; cp "$f" "$out/keyseen"; echo "$f" > "$out/keypath";; UserKnownHostsFile=*) cp "\${a#UserKnownHostsFile=}" "$out/known";; esac; done
+for a in "$@"; do case "$a" in IdentityFile=*) f="\${a#IdentityFile=}"; stat -c %a "$f" 2>/dev/null > "$out/keymode" || stat -f %Lp "$f" > "$out/keymode"; cp "$f" "$out/keyseen"; echo "$f" > "$out/keypath";; UserKnownHostsFile=*) cp "\${a#UserKnownHostsFile=}" "$out/known";; ControlPath=*) p="\${a#ControlPath=}"; [ -e "$p" ] || : > "$p";; esac; done
+case "$*" in *"'sleep'"*) sleep 2;; esac
+case "$*" in *"'unreachable'"*) echo "ssh: connect to host: Connection reset" >&2; exit 255;; esac
 printf 'remote out'
 printf '%s' ${shellQuote(stderr)} >&2
 exit ${exit}
@@ -196,6 +199,79 @@ assert.match(controls().join("\n"), / -O check -- [\s\S]* -O exit -- /, "checked
 assert.notEqual(optionOf(lastArgs(), "ControlPath"), stale, "the command opened a new one");
 await checked.close();
 ok("a shared connection that does not answer is ended and replaced before a command uses it");
+
+// A master that is simply gone (it ends 60 seconds after its last command) is replaced, and the
+// process its earlier check named is never killed: that pid may be another process's by now.
+// One whose check times out (wedged) is killed only if that process is still this socket's master.
+const bystander = spawn("sleep", ["60"], { stdio: "ignore" });
+writeFileSync(join(dir, "master-pid"), String(bystander.pid));
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+try {
+  const idle = sshRemote({ ...base, ssh: fake });
+  await idle.run({ argv: ["true"] });
+  await idle.run({ argv: ["true"] }); // Its check names the master: here, the bystander's pid.
+  writeFileSync(join(dir, "master-gone"), "");
+  try {
+    await idle.run({ argv: ["true"] });
+  } finally {
+    rmSync(join(dir, "master-gone"));
+  }
+  assert.equal(alive(bystander.pid ?? 0), true, "a master that is gone: the pid it once had is not killed");
+  await idle.run({ argv: ["true"] });
+  writeFileSync(join(dir, "master-wedged"), "");
+  try {
+    assert.equal((await idle.run({ argv: ["true"] })).code, 0, "a wedged master is passed by");
+  } finally {
+    rmSync(join(dir, "master-wedged"));
+  }
+  assert.equal(alive(bystander.pid ?? 0), true, "and a pid that is not this socket's master is not killed");
+  await idle.close();
+} finally {
+  bystander.kill("SIGKILL");
+  rmSync(join(dir, "master-pid"));
+}
+ok("only a wedged master that is still this socket's master is killed; a stale pid never is");
+
+// The others wait until the connection is up, not until the first command ends; and one command's
+// failure does not end the connection the others share.
+const busy = sshRemote({ ...base, ssh: fake });
+const slow = busy.run({ argv: ["sleep", "2"] });
+await new Promise((r) => setTimeout(r, 100));
+const started = Date.now();
+await busy.run({ argv: ["true"] });
+assert.ok(Date.now() - started < 1500, `a second command did not queue behind the first's 2 seconds (${Date.now() - started} ms)`);
+await slow;
+const path = busy.controlPath;
+clearControls();
+await assert.rejects(busy.run({ argv: ["unreachable"] }), /Could not reach the server over SSH: ssh: connect to host: Connection reset/);
+assert.equal(busy.controlPath, path, "a command that failed, over a connection that still answers, leaves it in use");
+assert.doesNotMatch(controls().join("\n"), / -O exit /);
+await busy.close();
+ok("commands wait for the connection to be up, not for the first command; one command's failure does not end the others' connection");
+
+// close() during a command, with another waiting: the waiter is refused, and nothing is left behind.
+const closing = sshRemote({ ...base, ssh: fake });
+const running = closing.run({ argv: ["sleep", "2"] });
+const waiting = closing.run({ argv: ["true"] }).then(
+  () => "ran",
+  (e: unknown) => String(e),
+);
+while (!closing.controlPath) await new Promise((r) => setTimeout(r, 10)); // Its connection is being opened.
+const opened = closing.controlPath;
+await closing.close();
+assert.match(await waiting, /ran|was closed/);
+await running.catch(() => undefined);
+assert.equal(existsSync(dirname(opened)), false, "its directory is gone");
+await refuses(closing.run({ argv: ["true"] }), "invalid_input", /was closed/);
+assert.equal(closing.controlPath, null);
+ok("close() ends every connection the remote opened, even with commands in flight, and leaves nothing behind");
 
 // Where ssh cannot use a socket path (too long, or with %), each command connects on its own. (A space in TMPDIR is refused for the key file already.)
 const tmp = process.env.TMPDIR;

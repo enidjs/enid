@@ -10,7 +10,8 @@
  * server's host key pinned (a changed key is refused, never learned), and the private key from the
  * secret broker in a temporary 0600 file that is removed as soon as the command ends.
  */
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -262,9 +263,22 @@ interface Generation {
   opened?: () => void;
   /** Set once the connection is being ended, so it is ended once. */
   retiring?: Promise<void>;
+  /** Its last check timed out: the master is there but does not answer. */
+  wedged?: boolean;
   /** The master's process, as its own check reports it. */
   pid?: number;
 }
+
+/** Whether the process is still this socket's master: ssh names it "ssh: <socket path> [mux]". */
+const isMasterOf = (pid: number, path: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    execFile(
+      "ps",
+      ["-o", "command=", "-p", String(pid)],
+      { timeout: CHECK_LIMIT_MS, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+      (e, stdout) => resolve(!e && stdout.includes(path)),
+    );
+  });
 
 /**
  * Runs commands on the server over SSH. With multiplex (the default), the first command opens a
@@ -275,13 +289,17 @@ interface Generation {
  *   (another key, another host key) ever uses it.
  * - The host key and the login's key are checked when a connection opens, not per command, so a
  *   connection is used for at most 5 minutes (masterMaxAgeMs): a changed host key or a revoked
- *   key takes effect within that.
- * - The first command of a connection runs alone; the others wait for it, then share it.
+ *   key takes effect for new commands within that. A running command keeps its session.
+ * - The first command opens the connection; the others wait until it is up (its socket appears),
+ *   not until that command ends, then share it.
  * - Before each later command, the connection is asked whether it is there (5 seconds at most).
- *   One that does not answer (wedged, or gone) is ended and replaced; a command is never sent into
- *   it. A command that fails to reach the server (255) or times out ends the connection too, and
- *   is reported exactly as before.
- * - It ends by itself 60 seconds after its last command, and close() ends it.
+ *   One that does not answer is ended and replaced; a command is never sent into it. A master
+ *   whose check timed out (wedged) is killed, after checking that its process is still this
+ *   socket's master. One that is simply gone (it ends 60 seconds after its last command) is not.
+ * - A command that fails is reported exactly as before. Its connection is ended only if it no
+ *   longer answers, so one command's failure (its own timeout, its output limit) never ends the
+ *   others sharing it.
+ * - close() ends every connection the remote opened, and the remote then refuses commands.
  */
 export function sshRemote(options: SshOptions): SshRemote {
   const { user } = checkSsh(options);
@@ -292,9 +310,12 @@ export function sshRemote(options: SshOptions): SshRemote {
   let current: Generation | null = null;
   /** The generation being made: commands that arrive together share it. */
   let making: Promise<Generation | null> | null = null;
+  /** Every connection opened and not yet ended, for close(). */
+  const live = new Set<Generation>();
   let closed = false;
+  const refuse = () => new HostingError("invalid_input", "This SSH remote was closed. Make a new one with sshRemote.");
 
-  const control = (path: string, op: "check" | "stop" | "exit", limitMs = 10_000) =>
+  const control = (path: string, op: "check" | "stop" | "exit", limitMs = CHECK_LIMIT_MS) =>
     runProcess(bin, ["-F", "/dev/null", "-o", `ControlPath=${path}`, "-O", op, "--", options.host], undefined, limitMs);
 
   /** A new connection's socket path, or null (each command connects on its own) where ssh cannot use one. */
@@ -307,45 +328,60 @@ export function sshRemote(options: SshOptions): SshRemote {
       multiplex = false;
       return null;
     }
-    return { path, openedAt: Date.now(), established: false, opening: null };
+    const g: Generation = { path, openedAt: Date.now(), established: false, opening: null };
+    live.add(g);
+    return g;
   }
 
-  /** Ends a connection: "stop" lets its running commands finish, "exit" ends them too. */
+  /** Ends a connection, once: "stop" lets its running commands finish, "exit" ends them too. */
   function retire(g: Generation, how: "stop" | "exit"): Promise<void> {
     if (current === g) current = null;
     return (g.retiring ??= end(g, how));
   }
 
   async function end(g: Generation, how: "stop" | "exit"): Promise<void> {
-    const answered = await control(g.path, how, CHECK_LIMIT_MS).then(
+    const answered = await control(g.path, how).then(
       (r) => r.code === 0,
       () => false,
     );
-    // A master that does not answer is wedged: end its process, if its check ever named it.
-    if (!answered && g.pid)
+    // Only a wedged master is killed, and only while its process is still this socket's master:
+    // a pid from an earlier check may belong to another process by now.
+    if (!answered && g.wedged && g.pid && (await isMasterOf(g.pid, g.path)))
       try {
         process.kill(g.pid, "SIGKILL");
       } catch {
         // Already gone.
       }
     await rm(dirname(g.path), { recursive: true, force: true });
+    live.delete(g);
   }
 
-  /** Whether the connection answers, and its master's process id. */
+  /** Whether the connection answers; records its master's pid, and whether it is wedged. */
   async function answers(g: Generation): Promise<boolean> {
     try {
-      const r = await control(g.path, "check", CHECK_LIMIT_MS);
+      const r = await control(g.path, "check");
       const pid = /pid=(\d+)/.exec(r.stderr)?.[1];
       if (pid) g.pid = Number(pid);
+      g.wedged = false;
       return r.code === 0;
-    } catch {
+    } catch (e) {
+      // A check that times out found a master that does not answer; one that fails fast found none.
+      g.wedged = e instanceof HostingError && /did not finish/.test(e.message);
       return false;
     }
   }
 
+  /** Lets the commands waiting for a connection go. */
+  const release = (g: Generation) => {
+    if (!g.opening) return;
+    g.opening = null;
+    g.opened?.();
+  };
+
   /** The connection a command should use now (opening or replacing one as needed), or null. */
   async function connection(): Promise<{ g: Generation; first: boolean } | null> {
     for (;;) {
+      if (closed) throw refuse();
       if (!multiplex) return null;
       const g =
         current ??
@@ -395,31 +431,40 @@ export function sshRemote(options: SshOptions): SshRemote {
       return current?.path ?? null;
     },
     run: async ({ argv, stdin }) => {
-      if (closed) throw new HostingError("invalid_input", "This SSH remote was closed. Make a new one with sshRemote.");
+      if (closed) throw refuse();
       const use = await connection();
       if (!use) return exec(argv, stdin, []);
       const { g, first } = use;
+      // The master is up once its socket exists (ssh makes it after authenticating): the waiting
+      // commands go then, not when this command ends.
+      const up = first
+        ? setInterval(() => {
+            if (!existsSync(g.path)) return;
+            g.established = true;
+            release(g);
+          }, 25)
+        : undefined;
       try {
         const result = await exec(argv, stdin, ["-o", "ControlMaster=auto", "-o", `ControlPath=${g.path}`, "-o", "ControlPersist=60"]);
         g.established = true;
         return result;
       } catch (e) {
-        // Could not reach the server (255), or timed out: this connection is not used again.
-        await retire(g, "exit");
+        // Only a connection that no longer answers is ended: this command's own failure leaves
+        // the others sharing it running.
+        if (!(await answers(g))) await retire(g, "exit");
         throw e;
       } finally {
-        if (first) {
-          g.opening = null;
-          g.opened?.();
-        }
+        clearInterval(up);
+        if (first) release(g);
       }
     },
     async close() {
       closed = true;
-      const g = current;
-      if (!g) return;
-      await g.opening;
-      await retire(g, "exit");
+      await making?.catch(() => undefined);
+      for (const g of [...live]) {
+        await g.opening;
+        await retire(g, "exit");
+      }
     },
   };
 }
