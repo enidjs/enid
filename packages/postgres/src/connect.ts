@@ -136,6 +136,31 @@ class TenantTx implements Tx {
   }
 }
 
+/**
+ * Listens on a client taken from the pool, for as long as it is out. The pool listens only while a
+ * client is idle in it; one in use that PostgreSQL ends (pg_terminate_backend, as the platform's
+ * freeze and provisioning do, DROP DATABASE ... WITH (FORCE), a shutdown) while no query runs
+ * emits the server's error on the client, and an unheard 'error' event ends the whole process.
+ * Kept instead: the next query fails, and the client is not returned to the pool.
+ */
+function watch(client: pg.PoolClient): { ended(): Error | undefined; stop(): void } {
+  let ended: Error | undefined;
+  const onError = (e: Error) => {
+    ended ??= e;
+  };
+  client.on("error", onError);
+  return { ended: () => ended, stop: () => void client.removeListener("error", onError) };
+}
+
+/** Whether an error is pg's report of a connection that ended, rather than the caller's own. */
+function fromLostConnection(e: unknown, ended: Error): boolean {
+  if (e === ended) return true;
+  if (!(e instanceof Error)) return false;
+  if (/not queryable|Connection terminated/i.test(e.message)) return true;
+  const code = (x: object): unknown => (x as { code?: unknown }).code;
+  return typeof code(e) === "string" && code(e) === code(ended);
+}
+
 export async function connectAsApp(config: ConnectionConfig): Promise<Storage> {
   const pool = new pg.Pool(poolConfig(config));
   // An idle connection that fails is removed by the pool; the next withTenant opens a new one.
@@ -143,10 +168,12 @@ export async function connectAsApp(config: ConnectionConfig): Promise<Storage> {
 
   try {
     const client = await pool.connect();
+    const watching = watch(client);
     try {
       await checkIdentity(client);
     } finally {
-      client.release();
+      watching.stop();
+      client.release(watching.ended());
     }
   } catch (e) {
     await pool.end().catch(() => undefined);
@@ -164,6 +191,7 @@ export async function connectAsApp(config: ConnectionConfig): Promise<Storage> {
         );
       }
       const client = await pool.connect();
+      const watching = watch(client);
       const tx = new TenantTx(client, orgId.toLowerCase());
       let broken: Error | undefined;
       try {
@@ -180,9 +208,14 @@ export async function connectAsApp(config: ConnectionConfig): Promise<Storage> {
           // A connection that cannot roll back is not returned to the pool.
           broken = err instanceof Error ? err : new Error(String(err));
         });
-        throw e;
+        // A connection PostgreSQL ended: its reason, in place of what pg says about the dead
+        // connection ("not queryable", "terminated"). The callback's own error is kept as it is.
+        const ended = watching.ended();
+        throw ended && fromLostConnection(e, ended) ? ended : e;
       } finally {
-        client.release(broken);
+        watching.stop();
+        // A connection that failed is not returned to the pool.
+        client.release(watching.ended() ?? broken);
       }
     },
 

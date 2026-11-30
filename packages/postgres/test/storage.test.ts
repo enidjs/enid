@@ -129,6 +129,48 @@ for (const bad of ["not-a-uuid", `${A}' or true --`, "", A.toUpperCase() + "x"])
 assert.deepEqual(await app.withTenant(A.toUpperCase(), async (tx) => tx.orgId), A);
 ok("the org id must be a UUID; uppercase is accepted and normalized");
 
+/* ---------- a session the server ends ---------- */
+// The platform's freeze and provisioning end a site's sessions (pg_terminate_backend). One ended
+// while its transaction waits on the app, with no query running, made pg emit the server's error
+// on the pooled client, and that ended the whole process. Now the transaction fails with
+// PostgreSQL's reason, and the next one gets a new connection.
+const endedMidway = await app
+  .withTenant(A, async (tx) => {
+    const pid = (await tx.query<{ pid: number }>("select pg_backend_pid() as pid")).rows[0]?.pid;
+    await db.query("select pg_terminate_backend($1)", [pid]);
+    // The app's own work, with no query running, until the session is gone.
+    for (let i = 0; i < 200 && (await db.query("select 1 from pg_stat_activity where pid = $1", [pid])).rows.length; i++)
+      await new Promise((r) => setTimeout(r, 25));
+    await new Promise((r) => setTimeout(r, 50));
+    return "committed";
+  })
+  .catch((e: unknown) => (e as { code?: string }).code ?? String(e));
+assert.equal(endedMidway, "57P01", "the transaction fails with PostgreSQL's reason: terminated by an administrator");
+const afterwards = await app.withTenant(A, (tx) => tx.query<{ n: number }>("select count(*)::int as n from projects"));
+assert.equal(afterwards.rows[0]?.n, 1, "the next transaction runs on a new connection (the pool holds one)");
+ok("a session PostgreSQL ends mid-transaction fails that transaction with its reason; the process and the pool carry on");
+
+// The listener lives only while a client is out of the pool: many transactions add none for good.
+const warnings: string[] = [];
+const onWarning = (w: Error) => void warnings.push(w.name);
+process.on("warning", onWarning);
+for (let i = 0; i < 25; i++) await app.withTenant(A, (tx) => tx.query("select 1"));
+await new Promise((r) => setImmediate(r));
+process.off("warning", onWarning);
+assert.deepEqual(
+  warnings.filter((n) => n === "MaxListenersExceededWarning"),
+  [],
+  "no listener is left on a pooled client",
+);
+// The callback's own error is kept as it is, also when its connection ended too.
+await assert.rejects(
+  app.withTenant(A, async () => {
+    throw new RangeError("the caller's own error");
+  }),
+  (e: Error) => e instanceof RangeError && e.message === "the caller's own error",
+);
+ok("the listener is removed after each transaction, and a callback's own error is kept as it is");
+
 await app.close();
 await assert.rejects(
   app.withTenant(A, async () => undefined),
