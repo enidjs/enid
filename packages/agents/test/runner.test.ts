@@ -671,22 +671,20 @@ await test("review of eb3e1e5: a dry run records each proposal it checked in the
   const until = new Date(Date.parse("2026-11-26T10:00:05Z"));
   assert.ok(await crash.store.acquireLease(P, c.id, { holder: "crashed", until, maxConcurrency: 1 }));
   const p1Result = { id: "dry-run", status: "awaiting_approval", findings: [], dryRun: true };
-  const calls = [
-    { id: "p1", action: "enid.change.propose", input: { intent: words, ops } },
-    { id: "p2", action: "enid.change.propose", input: { intent: "Second change", ops } },
-  ];
+  const p1 = { id: "p1", action: "enid.change.propose", input: { intent: words, ops } };
+  const p2 = { id: "p2", action: "enid.change.propose", input: { intent: "Second change", ops } };
   const checkpoint = {
     v: 1 as const,
     turns: [
       { role: "user" as const, text: task.task },
-      { role: "assistant" as const, raw: use(calls).raw },
+      { role: "assistant" as const, raw: use([p1, p2]).raw },
     ],
     calls: [{ id: "p1", action: "enid.change.propose", untrusted: false, ok: true }],
     counters: { turns: 1, toolCalls: 1, ms: 1000, costUsd: 0.001 },
     tainted: false,
     done: false,
     proposals: [{ intent: words, ops, status: "awaiting_approval", findings: [] }],
-    pending: [{ ...calls[0]!, result: { value: p1Result, untrusted: false, ok: true } }, calls[1]!],
+    pending: [{ ...p1, result: { value: p1Result, untrusted: false, ok: true } }, p2],
   };
   assert.ok(await crash.store.checkpointRun(P, c.id, "crashed", { checkpoint, costUsd: 0.001, until }));
   crash.advance(60_000); // its lease expires
