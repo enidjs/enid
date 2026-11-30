@@ -17,6 +17,8 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { createServer } from "node:http";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import * as chromeLauncher from "chrome-launcher";
 import lighthouse from "lighthouse";
@@ -60,10 +62,18 @@ try {
       return lighthouseOnce(url);
     });
     const a = r.lhr.audits;
+    // CWV_REPORTS=<dir> keeps every report (CI uploads them), so a moved median can be traced to its phase.
+    if (process.env.CWV_REPORTS) {
+      const u = new URL(url);
+      const side = url.startsWith(site.base) ? "live" : "static";
+      mkdirSync(process.env.CWV_REPORTS, { recursive: true });
+      writeFileSync(join(process.env.CWV_REPORTS, `${side}${u.pathname.replace(/\//g, "_")}-${Date.now()}.json`), JSON.stringify(r.lhr));
+    }
     if (r.lhr.runtimeError) throw new Error(`Lighthouse failed on ${url}: ${r.lhr.runtimeError.message}`);
     return {
       lcp: a["largest-contentful-paint"].numericValue,
       tbt: a["total-blocking-time"].numericValue,
+      ttfb: a["server-response-time"]?.numericValue ?? 0,
       cls: a["cumulative-layout-shift"].numericValue,
       // Which element was the LCP: when the medians move, this says why.
       lcpElement: a["lcp-breakdown-insight"]?.details?.items?.find((i) => i.type === "node")?.selector ?? "?",
@@ -138,8 +148,8 @@ try {
       const leaked = run.requests.filter((u) => u.startsWith(site.base));
       assert.deepEqual(leaked, [], `${path}: the static copy requested the live server`);
     }
-    const each = (runs) => runs.map((r) => `${r.lcp.toFixed(0)}/${r.tbt.toFixed(0)} [${r.lcpElement}]`).join(" ");
-    console.log(`${path}: each run, LCP/TBT ms: live ${each(live)}; static ${each(fixed)}`);
+    const each = (runs) => runs.map((r) => `${r.lcp.toFixed(0)}/${r.tbt.toFixed(0)}/${r.ttfb.toFixed(0)} [${r.lcpElement}]`).join(" ");
+    console.log(`${path}: each run, LCP/TBT/TTFB ms: live ${each(live)}; static ${each(fixed)}`);
     const m = (runs, k) => median(runs.map((r) => r[k]));
     rows.push({
       path,

@@ -187,6 +187,16 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter example-marketing test:cwv
+        env:
+          CWV_REPORTS: ${{ runner.temp }}/lighthouse
+      # Every measured run's Lighthouse report, to trace a moved median to its phase.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: lighthouse-reports
+          path: ${{ runner.temp }}/lighthouse/
+          if-no-files-found: ignore
+          retention-days: 14
 
   # T-26: fail on any known vulnerability of moderate severity or higher, in any dependency.
   audit:
