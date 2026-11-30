@@ -85,8 +85,10 @@ export function digestService(deps: DigestDeps) {
   /** Urgent notices since a time, from the outbox's enid.urgent jobs. */
   async function urgentSince(since: string | null): Promise<UrgentNotice[]> {
     const jobs = await deps.outbox.listJobs(P, { kind: URGENT_JOB, limit: 500 });
+    // By the notice's own time, which the same clock as the digest's set (a job's createdAt is the
+    // store's clock, which need not agree with it).
     return jobs
-      .filter((j) => j.kind === URGENT_JOB && (!since || j.createdAt > since))
+      .filter((j) => j.kind === URGENT_JOB)
       .map((j) => {
         try {
           return JSON.parse(j.payload.json ?? "") as UrgentNotice;
@@ -94,7 +96,7 @@ export function digestService(deps: DigestDeps) {
           return null;
         }
       })
-      .filter((n): n is UrgentNotice => n !== null)
+      .filter((n): n is UrgentNotice => n !== null && typeof n.at === "string" && (!since || n.at > since))
       .reverse();
   }
 
