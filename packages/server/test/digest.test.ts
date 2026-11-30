@@ -205,4 +205,29 @@ await test("review of 31e1b6e: with no enid.digest handler, the digest is stored
   assert.equal(jobs(w.store, DIGEST_JOB).length, 0);
 });
 
+await test("one clock decides which urgent notices a digest lists, however far the store's clock is from the site's", async () => {
+  // The store stamps jobs with the wall clock; the digest service runs on its own. Run the service
+  // far in the past and far in the future of the wall clock: neither may repeat or drop a notice.
+  for (const year of ["2001", "2099"]) {
+    const w = await world(`${year}-03-01T12:00:00Z`);
+    await w.digest.urgent({ kind: "budget_stopped", summary: "Run r1 was stopped by its budget.", runId: "r1" });
+    w.at(`${year}-03-01T23:00:00Z`); // 08:00 on the 2nd in Tokyo
+    await w.digest.tick();
+    assert.deepEqual(
+      (await w.store.getDigest(P, `${year}-03-02`))?.urgent.map((u) => u.runId),
+      ["r1"],
+      `${year}: listed once`,
+    );
+    w.at(`${year}-03-02T03:00:00Z`); // after that digest, the same day
+    await w.digest.urgent({ kind: "budget_stopped", summary: "Run r2 was stopped by its budget.", runId: "r2" });
+    w.at(`${year}-03-02T23:00:00Z`);
+    await w.digest.tick();
+    assert.deepEqual(
+      (await w.store.getDigest(P, `${year}-03-03`))?.urgent.map((u) => u.runId),
+      ["r2"],
+      `${year}: the next digest lists only the newer notice, neither repeated nor dropped`,
+    );
+  }
+});
+
 console.log(`\n${passed} tests passed`);
