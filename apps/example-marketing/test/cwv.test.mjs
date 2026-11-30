@@ -5,7 +5,9 @@
  *   2. a warm-up Lighthouse run lists every same-site request each page makes; each response
  *      (the HTML with its nonce, and the headers, CSP included) is saved;
  *   3. a static server replays the saved responses, gzipped only where next start gzipped them;
- *   4. Lighthouse (mobile, simulated throttling) runs five times per page on each server,
+ *   4. Lighthouse (mobile, simulated throttling) runs five times per page on each server, with
+ *      the pages' third-party hosts (the home page's video embed) blocked: both servers load
+ *      them alike, and their timing on a shared CI runner moved the LCP by about 600 ms;
  *      alternating, and the medians are compared (with three, one fast outlier on either side
  *      moved a median by hundreds of milliseconds on unchanged code):
  *      live LCP <= static LCP x 1.1 + 100 ms, live TBT <= static TBT x 1.1 + 50 ms, CLS <= 0.1 on both.
@@ -36,8 +38,16 @@ try {
   chrome = await chromeLauncher.launch({ chromeFlags: ["--headless=new", ...(process.env.CI ? ["--no-sandbox"] : [])] });
   // A run whose browser session dropped (Chrome's protocol, not the page) is measured again once:
   // it says nothing about the page. A slow or failing page is never retried.
+  // Third-party hosts seen in the warm-up runs, blocked in the measured ones (step 4).
+  const blocked = new Set();
   const lighthouseOnce = (url) =>
-    lighthouse(url, { port: chrome.port, output: "json", logLevel: "error", onlyCategories: ["performance"] });
+    lighthouse(url, {
+      port: chrome.port,
+      output: "json",
+      logLevel: "error",
+      onlyCategories: ["performance"],
+      blockedUrlPatterns: [...blocked].map((h) => `*://${h}/*`),
+    });
   // Only a dropped DevTools session is measured again ("Session closed"), never a page whose renderer
   // crashed ("Target closed") or that failed or was slow; and if it happens more than once, the run fails.
   const retried = [];
@@ -75,6 +85,7 @@ try {
   };
   for (const path of PAGES) {
     const warm = await audit(site.base + path);
+    for (const u of warm.requests) if (/^https?:/.test(u) && !u.startsWith(site.base)) blocked.add(new URL(u).host);
     await save(site.base + path);
     for (const url of warm.requests) if (url.startsWith(site.base)) await save(url);
   }
@@ -111,6 +122,7 @@ try {
   await new Promise((r) => staticServer.listen(0, "127.0.0.1", r));
   const staticBase = `http://127.0.0.1:${staticServer.address().port}`;
   console.log(`saved ${saved.size} responses; static copy on ${staticBase}`);
+  console.log(`third-party hosts blocked while measuring: ${[...blocked].sort().join(", ") || "none"}`);
 
   /* ---------- measure, alternating ---------- */
   const rows = [];
