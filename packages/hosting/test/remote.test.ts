@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { check, commandLine, shellQuote, sshArgs, sshRemote, sshTunnel, type SshOptions } from "../src/index";
@@ -81,6 +81,11 @@ const record = (exit: number, stderr = "") =>
     fake,
     `#!/bin/sh
 out=${shellQuote(dir)}
+case " $* " in *" -O "*)
+  printf '%s\\n' "$*" >> "$out/control"
+  [ -e "$out/master-gone" ] && { echo "Control socket connect: No such file or directory" >&2; exit 255; }
+  echo "Master running (pid=999999999)" >&2; exit 0;;
+esac
 printf '%s\\n' "$@" > "$out/args"
 cat > "$out/stdin"
 for a in "$@"; do case "$a" in IdentityFile=*) f="\${a#IdentityFile=}"; stat -c %a "$f" 2>/dev/null > "$out/keymode" || stat -f %Lp "$f" > "$out/keymode"; cp "$f" "$out/keyseen"; echo "$f" > "$out/keypath";; UserKnownHostsFile=*) cp "\${a#UserKnownHostsFile=}" "$out/known";; esac; done
@@ -132,29 +137,83 @@ ok("a login other than root runs each command through sudo -n");
 
 /* ---------- one shared connection ---------- */
 const optionOf = (args: string[], name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
+const lastArgs = () => read("args").trimEnd().split("\n");
+const controls = () => (existsSync(join(dir, "control")) ? read("control").split("\n").filter(Boolean) : []);
+const clearControls = () => writeFileSync(join(dir, "control"), "");
 record(0);
+clearControls();
 const shared = sshRemote({ ...base, ssh: fake });
 await shared.run({ argv: ["true"] });
-const first = read("args").trimEnd().split("\n");
+const first = lastArgs();
+assert.deepEqual(controls(), [], "the first command opens the connection: nothing to check yet");
 await shared.run({ argv: ["true"] });
-const second = read("args").trimEnd().split("\n");
+const second = lastArgs();
 const socket = optionOf(first, "ControlPath") ?? "";
 assert.equal(optionOf(first, "ControlMaster"), "auto");
 assert.equal(optionOf(first, "ControlPersist"), "60", "it ends a minute after the last command");
 assert.equal(optionOf(second, "ControlPath"), socket, "later commands share the connection");
+assert.match(controls()[0] ?? "", / -O check -- /, "after asking it whether it is there");
+assert.equal(shared.controlPath, socket);
 assert.equal((statSync(dirname(socket)).mode & 0o777).toString(8), "700", "the socket's directory is private");
 assert.ok(first.indexOf("--") > first.findIndex((a) => a.startsWith("ControlPath=")), "the options come before the host");
 const other = sshRemote({ ...base, ssh: fake });
 await other.run({ argv: ["true"] });
-assert.notEqual(optionOf(read("args").trimEnd().split("\n"), "ControlPath"), socket, "another remote (another key) never shares it");
+assert.notEqual(optionOf(lastArgs(), "ControlPath"), socket, "another remote (another key) never shares it");
 await other.close();
 await sshRemote({ ...base, ssh: fake, multiplex: false }).run({ argv: ["true"] });
-assert.equal(optionOf(read("args").trimEnd().split("\n"), "ControlPath"), undefined, "multiplex: false connects each time");
+assert.equal(optionOf(lastArgs(), "ControlPath"), undefined, "multiplex: false connects each time");
+clearControls();
 await shared.close();
-const exit = read("args").trimEnd().split("\n");
-assert.ok(exit.includes("-O") && exit.includes("exit"), "close asks the shared connection to end");
+assert.match(controls().join("\n"), / -O exit -- /, "close asks the shared connection to end");
 assert.equal(existsSync(dirname(socket)), false, "and removes its directory");
-ok("commands share one connection, through a socket in a private directory per remote; close ends it");
+await refuses(shared.run({ argv: ["true"] }), "invalid_input", /was closed/);
+ok("commands share one connection, through a socket in a private directory per remote; close ends it, for good");
+
+// After masterMaxAgeMs a new connection opens, so the host key and the login's key are checked again.
+const aging = sshRemote({ ...base, ssh: fake, masterMaxAgeMs: 0 });
+await aging.run({ argv: ["true"] });
+const young = optionOf(lastArgs(), "ControlPath");
+clearControls();
+await aging.run({ argv: ["true"] });
+assert.match(controls().join("\n"), / -O stop -- /, "the old connection stops taking commands (its running ones finish)");
+assert.notEqual(optionOf(lastArgs(), "ControlPath"), young, "and a new one opens");
+assert.equal(existsSync(dirname(young ?? "")), false);
+await aging.close();
+ok("a shared connection is used for a limited time, then a new one checks the host key and the key again");
+
+// A connection that does not answer its check is ended and replaced; the command never goes into it.
+const checked = sshRemote({ ...base, ssh: fake });
+await checked.run({ argv: ["true"] });
+const stale = optionOf(lastArgs(), "ControlPath");
+writeFileSync(join(dir, "master-gone"), "");
+clearControls();
+try {
+  assert.deepEqual(await checked.run({ argv: ["true"] }), { code: 0, stdout: "remote out", stderr: "" });
+} finally {
+  rmSync(join(dir, "master-gone"));
+}
+assert.match(controls().join("\n"), / -O check -- [\s\S]* -O exit -- /, "checked, then ended");
+assert.notEqual(optionOf(lastArgs(), "ControlPath"), stale, "the command opened a new one");
+await checked.close();
+ok("a shared connection that does not answer is ended and replaced before a command uses it");
+
+// Where ssh cannot use a socket path (too long, or with %), each command connects on its own. (A space in TMPDIR is refused for the key file already.)
+const tmp = process.env.TMPDIR;
+for (const name of ["x".repeat(80), "per%cent"]) {
+  const odd = join(dir, name);
+  mkdirSync(odd);
+  process.env.TMPDIR = odd;
+  try {
+    const plain = sshRemote({ ...base, ssh: fake });
+    assert.deepEqual(await plain.run({ argv: ["true"] }), { code: 0, stdout: "remote out", stderr: "" });
+    assert.equal(optionOf(lastArgs(), "ControlPath"), undefined, `under ${name.slice(0, 12)}: no socket, and the command still runs`);
+    await plain.close();
+  } finally {
+    if (tmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = tmp;
+  }
+}
+ok("where ssh cannot use a socket path (too long, or with %), each command connects on its own and works");
 
 /* ---------- the tunnel ---------- */
 // A stand-in ssh that holds the local forward open (it listens on the -L port) and records its pid.

@@ -72,6 +72,8 @@ export interface SshOptions {
    * directory (0700) of this process's user, and only this remote uses it.
    */
   multiplex?: boolean;
+  /** sshRemote: how long one shared connection is used before a new one opens. Default 5 minutes. */
+  masterMaxAgeMs?: number;
 }
 
 const HOST = /^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})|[0-9A-Fa-f:]{2,39})$/;
@@ -232,56 +234,192 @@ function runProcess(bin: string, args: string[], stdin: string | undefined, time
 }
 
 export interface SshRemote extends Remote {
-  /** Ends the shared connection, if any, and removes its socket's directory. Call after the last command. */
+  /** Ends the shared connection, if any, and removes its socket's directory. Call after the last command; the remote then refuses commands. */
   close(): Promise<void>;
+  /** The shared connection's socket now, if any: for diagnostics and tests. */
+  readonly controlPath: string | null;
 }
 
-/** Long enough for a Unix socket path on every platform (macOS allows 104 bytes). */
-const MAX_SOCKET_PATH = 100;
+/**
+ * The longest Unix socket path, without its NUL: 104 bytes with it on macOS and the BSDs, 108 on
+ * Linux. ssh binds "<path>.<16 random characters>" first, then renames it, so the path has 17 less.
+ */
+const SOCKET_PATH_LIMIT = (process.platform === "linux" ? 107 : 103) - 17;
+/** How long one shared connection is used: a new one checks the host key and the login's key again. */
+const MASTER_MAX_AGE_MS = 5 * 60_000;
+/** How long the shared connection has to answer "are you there" before a command uses it. */
+const CHECK_LIMIT_MS = 5000;
+
+/** One shared connection: its socket, in a directory of its own, and when it was opened. */
+interface Generation {
+  path: string;
+  openedAt: number;
+  /** Whether a command has run over it (so a master is expected to be there). */
+  established: boolean;
+  /** Set while the first command opens the master; the others wait for it. */
+  opening: Promise<void> | null;
+  /** Ends `opening`, when the first command is done. */
+  opened?: () => void;
+  /** Set once the connection is being ended, so it is ended once. */
+  retiring?: Promise<void>;
+  /** The master's process, as its own check reports it. */
+  pid?: number;
+}
 
 /**
  * Runs commands on the server over SSH. With multiplex (the default), the first command opens a
  * connection that later ones share, so a command costs one round trip rather than a handshake.
- * Each remote has its own socket, in a directory only this process's user can open: whoever can
- * reach the socket runs commands as the login, without the key. The shared connection was
- * authenticated with the key as it was then, and ends 60 seconds after the last command.
+ *
+ * - Each remote has its own socket, in a fresh directory only this process's user can open:
+ *   whoever can reach the socket runs commands as the login without the key, and no other remote
+ *   (another key, another host key) ever uses it.
+ * - The host key and the login's key are checked when a connection opens, not per command, so a
+ *   connection is used for at most 5 minutes (masterMaxAgeMs): a changed host key or a revoked
+ *   key takes effect within that.
+ * - The first command of a connection runs alone; the others wait for it, then share it.
+ * - Before each later command, the connection is asked whether it is there (5 seconds at most).
+ *   One that does not answer (wedged, or gone) is ended and replaced; a command is never sent into
+ *   it. A command that fails to reach the server (255) or times out ends the connection too, and
+ *   is reported exactly as before.
+ * - It ends by itself 60 seconds after its last command, and close() ends it.
  */
 export function sshRemote(options: SshOptions): SshRemote {
   const { user } = checkSsh(options);
   const bin = options.ssh ?? "ssh";
   const timeoutMs = options.timeoutMs ?? 10 * 60_000;
-  let control: Promise<string | null> | null = null;
-  const controlPath = (): Promise<string | null> =>
-    (control ??=
-      options.multiplex === false
-        ? Promise.resolve(null)
-        : mkdtemp(join(tmpdir(), "enid-ssh-mux-")).then(async (dir) => {
-            const path = join(dir, "m");
-            // ssh cannot use a path with a space, or one too long for a socket: then each command connects on its own.
-            if (/\s/.test(path) || Buffer.byteLength(path) > MAX_SOCKET_PATH) {
-              await rm(dir, { recursive: true, force: true });
-              return null;
-            }
-            return path;
-          }));
+  const maxAgeMs = options.masterMaxAgeMs ?? MASTER_MAX_AGE_MS;
+  let multiplex = options.multiplex !== false;
+  let current: Generation | null = null;
+  /** The generation being made: commands that arrive together share it. */
+  let making: Promise<Generation | null> | null = null;
+  let closed = false;
+
+  const control = (path: string, op: "check" | "stop" | "exit", limitMs = 10_000) =>
+    runProcess(bin, ["-F", "/dev/null", "-o", `ControlPath=${path}`, "-O", op, "--", options.host], undefined, limitMs);
+
+  /** A new connection's socket path, or null (each command connects on its own) where ssh cannot use one. */
+  async function generation(): Promise<Generation | null> {
+    const dir = await mkdtemp(join(tmpdir(), "enid-mux-"));
+    const path = join(dir, "m");
+    // ssh cannot use a path with a space, expands % in it, and a socket path has a length limit.
+    if (/[\s%]/.test(path) || Buffer.byteLength(path) > SOCKET_PATH_LIMIT) {
+      await rm(dir, { recursive: true, force: true });
+      multiplex = false;
+      return null;
+    }
+    return { path, openedAt: Date.now(), established: false, opening: null };
+  }
+
+  /** Ends a connection: "stop" lets its running commands finish, "exit" ends them too. */
+  function retire(g: Generation, how: "stop" | "exit"): Promise<void> {
+    if (current === g) current = null;
+    return (g.retiring ??= end(g, how));
+  }
+
+  async function end(g: Generation, how: "stop" | "exit"): Promise<void> {
+    const answered = await control(g.path, how, CHECK_LIMIT_MS).then(
+      (r) => r.code === 0,
+      () => false,
+    );
+    // A master that does not answer is wedged: end its process, if its check ever named it.
+    if (!answered && g.pid)
+      try {
+        process.kill(g.pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    await rm(dirname(g.path), { recursive: true, force: true });
+  }
+
+  /** Whether the connection answers, and its master's process id. */
+  async function answers(g: Generation): Promise<boolean> {
+    try {
+      const r = await control(g.path, "check", CHECK_LIMIT_MS);
+      const pid = /pid=(\d+)/.exec(r.stderr)?.[1];
+      if (pid) g.pid = Number(pid);
+      return r.code === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The connection a command should use now (opening or replacing one as needed), or null. */
+  async function connection(): Promise<{ g: Generation; first: boolean } | null> {
+    for (;;) {
+      if (!multiplex) return null;
+      const g =
+        current ??
+        (await (making ??= generation().then(
+          (made) => {
+            current = made;
+            making = null;
+            return made;
+          },
+          (e: unknown) => {
+            making = null;
+            throw e;
+          },
+        )));
+      if (!g) return null;
+      if (g.retiring) continue;
+      if (g.opening) {
+        await g.opening;
+        continue;
+      }
+      if (!g.established) {
+        // Claimed here, before any await: the commands that arrive meanwhile wait for this one.
+        g.opening = new Promise<void>((resolve) => (g.opened = resolve));
+        g.openedAt = Date.now();
+        return { g, first: true };
+      }
+      if (Date.now() - g.openedAt >= maxAgeMs) {
+        await retire(g, "stop");
+        continue;
+      }
+      if (!(await answers(g))) {
+        await retire(g, "exit");
+        continue;
+      }
+      return { g, first: false };
+    }
+  }
+
+  const exec = (argv: readonly string[], stdin: string | undefined, mux: string[]) =>
+    withFiles(options, (files) => {
+      const remote = user === "root" ? argv : ["sudo", "-n", "--", ...argv];
+      return runProcess(bin, sshArgs(options, files, [...mux, "-T"]).concat(commandLine(remote)), stdin, timeoutMs);
+    });
+
   return {
+    get controlPath() {
+      return current?.path ?? null;
+    },
     run: async ({ argv, stdin }) => {
-      const path = await controlPath();
-      const mux = path ? ["-o", "ControlMaster=auto", "-o", `ControlPath=${path}`, "-o", "ControlPersist=60"] : [];
-      return withFiles(options, (files) => {
-        const remote = user === "root" ? argv : ["sudo", "-n", "--", ...argv];
-        return runProcess(bin, sshArgs(options, files, [...mux, "-T"]).concat(commandLine(remote)), stdin, timeoutMs);
-      });
+      if (closed) throw new HostingError("invalid_input", "This SSH remote was closed. Make a new one with sshRemote.");
+      const use = await connection();
+      if (!use) return exec(argv, stdin, []);
+      const { g, first } = use;
+      try {
+        const result = await exec(argv, stdin, ["-o", "ControlMaster=auto", "-o", `ControlPath=${g.path}`, "-o", "ControlPersist=60"]);
+        g.established = true;
+        return result;
+      } catch (e) {
+        // Could not reach the server (255), or timed out: this connection is not used again.
+        await retire(g, "exit");
+        throw e;
+      } finally {
+        if (first) {
+          g.opening = null;
+          g.opened?.();
+        }
+      }
     },
     async close() {
-      const path = await (control ?? Promise.resolve(null));
-      control = null;
-      if (!path) return;
-      // Ask the shared connection to end; it is gone already if it sat idle for its 60 seconds.
-      await runProcess(bin, ["-F", "/dev/null", "-o", `ControlPath=${path}`, "-O", "exit", "--", options.host], undefined, 10_000).catch(
-        () => undefined,
-      );
-      await rm(dirname(path), { recursive: true, force: true });
+      closed = true;
+      const g = current;
+      if (!g) return;
+      await g.opening;
+      await retire(g, "exit");
     },
   };
 }

@@ -97,10 +97,65 @@ try {
   );
   const separate = sshRemote({ ...ssh, multiplex: false });
   assert.notEqual(await connection(separate), await connection(separate), "without multiplex, each command connects");
+  // Commands started together before any connection exists: one opens it, the others wait and share it.
+  const together = sshRemote(ssh);
+  const results = await Promise.all([1, 2, 3, 4].map(() => together.run({ argv: ["printenv", "SSH_CONNECTION"] })));
+  assert.equal(new Set(results.map((r) => r.stdout.trim())).size, 1, "four commands at once share one connection");
+  assert.deepEqual(
+    results.map((r) => r.stderr),
+    ["", "", "", ""],
+    "and none reports ssh's 'already exists' noise",
+  );
+  await together.close();
   await shared.close();
-  assert.notEqual(await connection(shared), first, "after close, the next command opens a new connection");
-  await shared.close();
-  ok("commands share one SSH connection with the real ssh and sshd, and close ends it");
+  await assert.rejects(shared.run({ argv: ["true"] }), /was closed/);
+  assert.notEqual(await connection(sshRemote(ssh)), first, "a new remote opens a new connection");
+  ok("commands share one SSH connection with the real ssh and sshd, started together too, and close ends it");
+
+  /* ---------- the shared connection's limits ---------- */
+  // A key revoked on the server: a live connection outlives it, so connections are used for a
+  // limited time. Here the limit is 0: the next command opens a new one, which is refused.
+  const keeper = sshRemote(ssh);
+  const aged = sshRemote({ ...ssh, masterMaxAgeMs: 0 });
+  await aged.run({ argv: ["true"] });
+  await keeper.run({
+    argv: ["sh", "-c", "cp /root/.ssh/authorized_keys /root/.ssh/authorized_keys.bak && : > /root/.ssh/authorized_keys"],
+  });
+  try {
+    assert.equal(
+      (await keeper.run({ argv: ["true"] })).code,
+      0,
+      "a connection opened before the revocation still works (within its limit)",
+    );
+    await assert.rejects(aged.run({ argv: ["true"] }), /Could not reach the server over SSH/, "past its limit, the revoked key is refused");
+  } finally {
+    await keeper.run({ argv: ["sh", "-c", "mv /root/.ssh/authorized_keys.bak /root/.ssh/authorized_keys"] });
+  }
+  await aged.close();
+  // A wedged master (stopped by a signal): the next command does not go into it, and does not hang.
+  await keeper.run({ argv: ["true"] }); // Its check names the master's process.
+  const socket = keeper.controlPath ?? "";
+  const pid = Number(
+    /pid=(\d+)/.exec(
+      spawnSync("ssh", ["-F", "/dev/null", "-o", `ControlPath=${socket}`, "-O", "check", "--", "127.0.0.1"], { encoding: "utf8" }).stderr,
+    )?.[1],
+  );
+  assert.ok(pid > 0, "the master is running");
+  process.kill(pid, "SIGSTOP");
+  try {
+    const started = Date.now();
+    assert.equal((await keeper.run({ argv: ["true"] })).code, 0, "the command ran, on a new connection");
+    assert.ok(Date.now() - started < 30_000, `it did not wait out the command timeout (${Date.now() - started} ms)`);
+    assert.notEqual(keeper.controlPath, socket);
+  } finally {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      // Ended already.
+    }
+  }
+  await keeper.close();
+  ok("a shared connection lasts a limited time (a revoked key then fails), and a wedged one is replaced, not waited on");
 
   /* ---------- the databases, through the tunnel ---------- */
   const tunnel = await sshTunnel(ssh, 5432);
