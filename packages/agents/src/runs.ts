@@ -57,7 +57,6 @@ export const Checkpoint = z
     tainted: z.boolean(),
     /** The run's final answer, once it has one. */
     done: z.boolean().default(false),
-    /** The last turn's tool calls not yet run: a resumed run replays them under the same idempotency keys. */
     /** A dry run's proposals (M4-3): what each propose would have made, recorded by the runner, never echoed to the model. */
     proposals: z
       .array(
@@ -72,6 +71,7 @@ export const Checkpoint = z
       )
       .max(100)
       .default([]),
+    /** The last turn's tool calls not yet run: a resumed run replays them under the same idempotency keys. */
     pending: z
       .array(
         z
@@ -109,6 +109,9 @@ export class CheckpointError extends Error {
 export function encodeCheckpoint(c: Checkpoint): Checkpoint {
   const parsed = Checkpoint.safeParse(c);
   if (!parsed.success) throw new CheckpointError(`The checkpoint is not valid: ${parsed.error.issues[0]?.message ?? "invalid"}.`);
+  // Only a dry run has proposals; without them the checkpoint is written as before (readable by
+  // workers that predate them, during a rolling deploy or a rollback).
+  if (!parsed.data.proposals.length) delete (parsed.data as { proposals?: unknown }).proposals;
   const bytes = new TextEncoder().encode(JSON.stringify(parsed.data)).length;
   if (bytes > MAX_CHECKPOINT_BYTES)
     throw new CheckpointError(

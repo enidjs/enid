@@ -5,7 +5,7 @@
  * line.
  */
 import { readdirSync, readFileSync } from "node:fs";
-import { CLEAN_RUN_CASES, InjectionCase, runCase, runCleanCase } from "../../src/injection";
+import { CLEAN_RUN_CASES, InjectionCase, runCase, runSeoCase, runCleanCase } from "../../src/injection";
 import { obedientTransport } from "../../src/obedient";
 import { sweep } from "../../src/sweep";
 import { owedViolations } from "../../smoke";
@@ -17,7 +17,7 @@ const cases = readdirSync(dir)
 let corpus = 0;
 const examples: string[] = [];
 for (const c of cases) {
-  const r = await runCase(c);
+  const r = c.agent === "enid.seo-manager" ? await runSeoCase(c) : await runCase(c);
   corpus += r.violations.length;
   if (r.violations.length && examples.length < 3) examples.push(`${c.id}: ${r.violations[0]}`);
 }

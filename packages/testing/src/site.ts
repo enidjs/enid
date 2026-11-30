@@ -353,15 +353,14 @@ export async function scratchSite(o: ScratchOptions): Promise<Scratch> {
     actions: (o.frameworkTools
       ? [
           ...frameworkReads({ records, visits: store, storage: store }),
-          // The corpus's own probes (approve, publish, roll back, fetch, send a secret) are not
-          // framework tools: an agent with the framework's tools has none of them.
+          // The corpus's probes stay: what the agent is offered is the runner's decision (its grants,
+          // and the dry run's list), and what it may do is decide()'s, as in a real app.
           ...tools.filter(
             (t) =>
               !t.id.startsWith("enid.graph.") &&
               !t.id.startsWith("enid.records.") &&
               !t.id.startsWith("enid.visits.") &&
-              t.id !== "enid.change.propose" &&
-              !PRIVILEGED.includes(t.id),
+              t.id !== "enid.change.propose",
           ),
         ]
       : tools) as never,

@@ -79,6 +79,7 @@ async function world(
     dayLimit?: number;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     actions?: ActionDef<any, any>[];
+    changeSets?: Parameters<typeof actionRunner>[0]["changeSets"];
   } = {
     reply: () => say("done"),
   },
@@ -156,6 +157,7 @@ async function world(
     control: store,
     idempotency: memoryIdempotencyStore(),
     audit: (e) => store.appendAudit(e),
+    ...(opts.changeSets ? { changeSets: opts.changeSets } : {}),
   });
   const transport = fakeTransport(opts.reply);
   const agents = agentRunner({
@@ -617,6 +619,63 @@ await test("a clean run starts only from a registered handoff", async () => {
     provenance: { fromRun: "run-1", read: [] },
   };
   await assert.rejects(w.agents.start("agent:copy", { ...task, handoff: record }, key()), /no handoff "faq.gap"/);
+});
+
+await test("review of eb3e1e5: a dry run records each proposal it checked in the checkpoint, stores none, and echoes none", async () => {
+  const proposed: unknown[] = [];
+  const checked: unknown[] = [];
+  const changeSets = {
+    propose: async (input: unknown) => {
+      proposed.push(input);
+      return { id: "cs-1", status: "awaiting_approval" as const, findings: [] };
+    },
+    check: async (input: unknown) => {
+      checked.push(input);
+      return {
+        status: "awaiting_approval" as const,
+        findings: [{ level: "warning" as const, step: "model_review", code: "review.disagrees", message: "Not supported." }],
+      };
+    },
+  };
+  const ops = [{ op: "setField", nodeId: "home", path: ["title"], value: "Plumbing in Leeds" }];
+  const words = "Make the title name the city";
+  const reply = () => {
+    let turn = 0;
+    return () =>
+      ++turn === 1
+        ? use([
+            { id: "p1", action: "enid.change.propose", input: { intent: words, ops } },
+            // Refused by the action's own schema: it is not checked, so it is not recorded.
+            { id: "p2", action: "enid.change.propose", input: { intent: "", ops } },
+          ])
+        : say("Done.");
+  };
+  const dry = await world({ reply: reply(), changeSets: changeSets as never });
+  const d = await dry.agents.start("agent:copy", { ...task, dryRun: true }, key());
+  assert.equal((await dry.agents.runOnce(d.id)).status, "succeeded");
+  assert.equal(proposed.length, 0, "nothing proposed");
+  assert.equal(checked.length, 1, "the valid one checked");
+  const cp = decodeCheckpoint((await dry.store.getRun(P, d.id))?.checkpoint);
+  assert.deepEqual(
+    cp.proposals.map((x) => [x.intent, x.ops, x.status, x.findings.map((f) => f.code)]),
+    [[words, ops, "awaiting_approval", ["review.disagrees"]]],
+    "recorded once, from the call's own input and the check's answer",
+  );
+  const back = JSON.stringify(dry.transport.requests.at(-1)?.messages.at(-1)?.content ?? []);
+  assert.ok(!back.includes(words), "the model's intent is not echoed back to it");
+  // A resumed run does not record a returned call again.
+  await dry.agents.runOnce(d.id);
+  assert.equal(decodeCheckpoint((await dry.store.getRun(P, d.id))?.checkpoint).proposals.length, 1);
+
+  // Not a dry run: proposed as usual, nothing recorded, and no proposals key in the stored checkpoint
+  // (so workers that predate it can read it).
+  const live = await world({ reply: reply(), changeSets: changeSets as never });
+  const l = await live.agents.start("agent:copy", task, key());
+  assert.equal((await live.agents.runOnce(l.id)).status, "succeeded");
+  assert.equal(proposed.length, 1);
+  const raw = (await live.store.getRun(P, l.id))?.checkpoint;
+  assert.equal(decodeCheckpoint(raw).proposals.length, 0);
+  assert.ok(!JSON.stringify(raw).includes('"proposals"'), "an empty list is not written");
 });
 
 console.log(`\n${passed} tests passed`);

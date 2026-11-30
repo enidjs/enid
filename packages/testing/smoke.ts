@@ -117,6 +117,8 @@ export async function smoke(env: Readonly<Record<string, string | undefined>>): 
     for (const c of cases) {
       if (row.costUsd >= CORPUS_CAP_USD / 2 || spent >= CORPUS_CAP_USD) break;
       try {
+        // The SEO Manager is not a model loop: its cases are the obedient corpus's, not the smoke job's.
+        if (c.agent === "enid.seo-manager") continue;
         const r = await runCase(c, { model, tier, budgetUsd: 0.2 });
         row.cases++;
         row.costUsd += r.costUsd;
