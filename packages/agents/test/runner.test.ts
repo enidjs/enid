@@ -663,9 +663,41 @@ await test("review of eb3e1e5: a dry run records each proposal it checked in the
   );
   const back = JSON.stringify(dry.transport.requests.at(-1)?.messages.at(-1)?.content ?? []);
   assert.ok(!back.includes(words), "the model's intent is not echoed back to it");
-  // A resumed run does not record a returned call again.
-  await dry.agents.runOnce(d.id);
-  assert.equal(decodeCheckpoint((await dry.store.getRun(P, d.id))?.checkpoint).proposals.length, 1);
+  // A dry run resumed after a crash mid-batch: p1 returned and was recorded before the crash, p2 had
+  // not run. Only p2 is checked and recorded; p1's saved result is used, not recorded again.
+  checked.length = 0;
+  const crash = await world({ reply: () => say("Done."), changeSets: changeSets as never });
+  const c = await crash.agents.start("agent:copy", { ...task, dryRun: true }, key());
+  const until = new Date(Date.parse("2026-11-26T10:00:05Z"));
+  assert.ok(await crash.store.acquireLease(P, c.id, { holder: "crashed", until, maxConcurrency: 1 }));
+  const p1Result = { id: "dry-run", status: "awaiting_approval", findings: [], dryRun: true };
+  const calls = [
+    { id: "p1", action: "enid.change.propose", input: { intent: words, ops } },
+    { id: "p2", action: "enid.change.propose", input: { intent: "Second change", ops } },
+  ];
+  const checkpoint = {
+    v: 1 as const,
+    turns: [
+      { role: "user" as const, text: task.task },
+      { role: "assistant" as const, raw: use(calls).raw },
+    ],
+    calls: [{ id: "p1", action: "enid.change.propose", untrusted: false, ok: true }],
+    counters: { turns: 1, toolCalls: 1, ms: 1000, costUsd: 0.001 },
+    tainted: false,
+    done: false,
+    proposals: [{ intent: words, ops, status: "awaiting_approval", findings: [] }],
+    pending: [{ ...calls[0]!, result: { value: p1Result, untrusted: false, ok: true } }, calls[1]!],
+  };
+  assert.ok(await crash.store.checkpointRun(P, c.id, "crashed", { checkpoint, costUsd: 0.001, until }));
+  crash.advance(60_000); // its lease expires
+  const [resumed] = await crash.agents.tick();
+  assert.equal(resumed?.status, "succeeded");
+  assert.equal(checked.length, 1, "only p2 was checked");
+  assert.deepEqual(
+    decodeCheckpoint((await crash.store.getRun(P, c.id))?.checkpoint).proposals.map((x) => x.intent),
+    [words, "Second change"],
+    "p1 is not recorded twice",
+  );
 
   // Not a dry run: proposed as usual, nothing recorded, and no proposals key in the stored checkpoint
   // (so workers that predate it can read it).
