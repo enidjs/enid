@@ -5,7 +5,9 @@
  *   2. a warm-up Lighthouse run lists every same-site request each page makes; each response
  *      (the HTML with its nonce, and the headers, CSP included) is saved;
  *   3. a static server replays the saved responses, gzipped only where next start gzipped them;
- *   4. Lighthouse (mobile, simulated throttling) runs five times per page on each server, with
+ *   4. Lighthouse (mobile, devtools throttling: the slow network and CPU applied to a real load,
+ *      not estimated from a fast one, whose estimate of the home page's LCP fell into two
+ *      clusters 600 ms apart on CI while the real paint never moved) runs five times per page on each server, with
  *      the pages' third-party hosts (the home page's video embed) blocked: both servers load
  *      them alike, and their timing on a shared CI runner moved the LCP by about 600 ms;
  *      alternating, and the medians are compared (with three, one fast outlier on either side
@@ -48,6 +50,7 @@ try {
       output: "json",
       logLevel: "error",
       onlyCategories: ["performance"],
+      throttlingMethod: "devtools",
       blockedUrlPatterns: [...blocked].map((h) => `*://${h}/*`),
     });
   // Only a dropped DevTools session is measured again ("Session closed"), never a page whose renderer
