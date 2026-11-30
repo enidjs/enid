@@ -3,3 +3,5 @@
 bcd72ace416c37a3fcd451129e7d403b0dccf0d0:packages/next/docs/actions.md:generic-api-key:35
 # A fake owner token ("enid_tok_owner123") returned by the fake site in the CLI's owner-token test (M3-14).
 9c21bcc7875ce8773712b0714dd432346dce87fc:packages/cli/test/main.test.ts:generic-api-key:86
+# A sample Idempotency-Key ("seo-corpus-lead-0001", a request id, not a credential) in the SEO Manager's corpus case (M4).
+b2c232b16ade3b77a8269719d90783c8d7160618:packages/testing/src/injection.ts:generic-api-key:543
