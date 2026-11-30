@@ -84,6 +84,24 @@ try {
   assert.equal((await sshRemote(ssh).run({ argv: ["id", "-u"] })).stdout.trim(), "0");
   ok("ssh reaches the server as root with its pinned host key, and refuses a server with any other key");
 
+  /* ---------- one shared connection ---------- */
+  // SSH_CONNECTION holds the client's port: the same for commands that share one connection.
+  const connection = async (r: ReturnType<typeof sshRemote>) => (await r.run({ argv: ["printenv", "SSH_CONNECTION"] })).stdout.trim();
+  const shared = sshRemote(ssh);
+  const first = await connection(shared);
+  assert.equal(await connection(shared), first, "a second command rides the first one's connection");
+  assert.deepEqual(
+    await shared.run({ argv: ["sh", "-c", "echo out; echo why >&2; exit 3"] }),
+    { code: 3, stdout: "out\n", stderr: "why\n" },
+    "a failing command over the shared connection is reported as before: its exit code and its output",
+  );
+  const separate = sshRemote({ ...ssh, multiplex: false });
+  assert.notEqual(await connection(separate), await connection(separate), "without multiplex, each command connects");
+  await shared.close();
+  assert.notEqual(await connection(shared), first, "after close, the next command opens a new connection");
+  await shared.close();
+  ok("commands share one SSH connection with the real ssh and sshd, and close ends it");
+
   /* ---------- the databases, through the tunnel ---------- */
   const tunnel = await sshTunnel(ssh, 5432);
   try {

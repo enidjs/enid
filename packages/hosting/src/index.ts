@@ -13,6 +13,7 @@ export {
   type Remote,
   type Result,
   type SshOptions,
+  type SshRemote,
   type Tunnel,
 } from "./remote";
 export { names, platformHostname, SiteRecord, MAX_HOSTNAMES, PORT_BASE, UID_BASE } from "./rules";

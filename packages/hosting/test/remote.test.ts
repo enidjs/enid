@@ -4,9 +4,9 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { check, commandLine, shellQuote, sshArgs, sshRemote, sshTunnel, type SshOptions } from "../src/index";
 import { done, memoryBroker, ok, refuses } from "./helpers";
 
@@ -129,6 +129,32 @@ record(0);
 await sshRemote({ ...base, user: "deploy", ssh: fake }).run({ argv: ["docker", "ps"] });
 assert.equal(read("args").trimEnd().split("\n").at(-1), "'sudo' '-n' '--' 'docker' 'ps'");
 ok("a login other than root runs each command through sudo -n");
+
+/* ---------- one shared connection ---------- */
+const optionOf = (args: string[], name: string) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
+record(0);
+const shared = sshRemote({ ...base, ssh: fake });
+await shared.run({ argv: ["true"] });
+const first = read("args").trimEnd().split("\n");
+await shared.run({ argv: ["true"] });
+const second = read("args").trimEnd().split("\n");
+const socket = optionOf(first, "ControlPath") ?? "";
+assert.equal(optionOf(first, "ControlMaster"), "auto");
+assert.equal(optionOf(first, "ControlPersist"), "60", "it ends a minute after the last command");
+assert.equal(optionOf(second, "ControlPath"), socket, "later commands share the connection");
+assert.equal((statSync(dirname(socket)).mode & 0o777).toString(8), "700", "the socket's directory is private");
+assert.ok(first.indexOf("--") > first.findIndex((a) => a.startsWith("ControlPath=")), "the options come before the host");
+const other = sshRemote({ ...base, ssh: fake });
+await other.run({ argv: ["true"] });
+assert.notEqual(optionOf(read("args").trimEnd().split("\n"), "ControlPath"), socket, "another remote (another key) never shares it");
+await other.close();
+await sshRemote({ ...base, ssh: fake, multiplex: false }).run({ argv: ["true"] });
+assert.equal(optionOf(read("args").trimEnd().split("\n"), "ControlPath"), undefined, "multiplex: false connects each time");
+await shared.close();
+const exit = read("args").trimEnd().split("\n");
+assert.ok(exit.includes("-O") && exit.includes("exit"), "close asks the shared connection to end");
+assert.equal(existsSync(dirname(socket)), false, "and removes its directory");
+ok("commands share one connection, through a socket in a private directory per remote; close ends it");
 
 /* ---------- the tunnel ---------- */
 // A stand-in ssh that holds the local forward open (it listens on the -L port) and records its pid.

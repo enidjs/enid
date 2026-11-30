@@ -14,7 +14,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { SecretBroker } from "@enidjs/core";
 import { HostingError } from "./schemas";
 
@@ -66,6 +66,12 @@ export interface SshOptions {
   ssh?: string;
   /** Per command. Default 10 minutes (pulling an image can be slow); the server driver stops its commands on the server first. */
   timeoutMs?: number;
+  /**
+   * sshRemote: run commands over one shared connection (OpenSSH ControlMaster) rather than a new
+   * one each, kept 60 seconds after the last command. Default true. Its socket is in a private
+   * directory (0700) of this process's user, and only this remote uses it.
+   */
+  multiplex?: boolean;
 }
 
 const HOST = /^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})|[0-9A-Fa-f:]{2,39})$/;
@@ -225,16 +231,58 @@ function runProcess(bin: string, args: string[], stdin: string | undefined, time
   });
 }
 
-export function sshRemote(options: SshOptions): Remote {
+export interface SshRemote extends Remote {
+  /** Ends the shared connection, if any, and removes its socket's directory. Call after the last command. */
+  close(): Promise<void>;
+}
+
+/** Long enough for a Unix socket path on every platform (macOS allows 104 bytes). */
+const MAX_SOCKET_PATH = 100;
+
+/**
+ * Runs commands on the server over SSH. With multiplex (the default), the first command opens a
+ * connection that later ones share, so a command costs one round trip rather than a handshake.
+ * Each remote has its own socket, in a directory only this process's user can open: whoever can
+ * reach the socket runs commands as the login, without the key. The shared connection was
+ * authenticated with the key as it was then, and ends 60 seconds after the last command.
+ */
+export function sshRemote(options: SshOptions): SshRemote {
   const { user } = checkSsh(options);
   const bin = options.ssh ?? "ssh";
   const timeoutMs = options.timeoutMs ?? 10 * 60_000;
+  let control: Promise<string | null> | null = null;
+  const controlPath = (): Promise<string | null> =>
+    (control ??=
+      options.multiplex === false
+        ? Promise.resolve(null)
+        : mkdtemp(join(tmpdir(), "enid-ssh-mux-")).then(async (dir) => {
+            const path = join(dir, "m");
+            // ssh cannot use a path with a space, or one too long for a socket: then each command connects on its own.
+            if (/\s/.test(path) || Buffer.byteLength(path) > MAX_SOCKET_PATH) {
+              await rm(dir, { recursive: true, force: true });
+              return null;
+            }
+            return path;
+          }));
   return {
-    run: ({ argv, stdin }) =>
-      withFiles(options, (files) => {
+    run: async ({ argv, stdin }) => {
+      const path = await controlPath();
+      const mux = path ? ["-o", "ControlMaster=auto", "-o", `ControlPath=${path}`, "-o", "ControlPersist=60"] : [];
+      return withFiles(options, (files) => {
         const remote = user === "root" ? argv : ["sudo", "-n", "--", ...argv];
-        return runProcess(bin, sshArgs(options, files, ["-T"]).concat(commandLine(remote)), stdin, timeoutMs);
-      }),
+        return runProcess(bin, sshArgs(options, files, [...mux, "-T"]).concat(commandLine(remote)), stdin, timeoutMs);
+      });
+    },
+    async close() {
+      const path = await (control ?? Promise.resolve(null));
+      control = null;
+      if (!path) return;
+      // Ask the shared connection to end; it is gone already if it sat idle for its 60 seconds.
+      await runProcess(bin, ["-F", "/dev/null", "-o", `ControlPath=${path}`, "-O", "exit", "--", options.host], undefined, 10_000).catch(
+        () => undefined,
+      );
+      await rm(dirname(path), { recursive: true, force: true });
+    },
   };
 }
 
