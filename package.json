@@ -9,7 +9,7 @@
   "scripts": {
     "typecheck": "turbo run typecheck",
     "test": "turbo run test && pnpm test:lint-rules && pnpm test:repo && pnpm test:supply-chain && pnpm test:workflows && pnpm test:release && pnpm test:ops",
-    "test:release": "node tools/release-check.mjs",
+    "test:release": "node tools/release-check.mjs && node tools/release.test.mjs",
     "test:pack": "node tools/pack-install.test.mjs",
     "test:security": "turbo run test:security",
     "lint": "eslint .",

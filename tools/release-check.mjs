@@ -11,8 +11,9 @@
  *
  * To publish, also: open item O1 is closed (the name is confirmed), the version is a real one and
  * matches the tag, no package is private, each names the GitHub repository it is published from
- * (npm provenance requires an exact match), scoped packages publish as public, and SECURITY.md
- * names a disclosure address and the supported version.
+ * (npm provenance requires an exact match), scoped packages publish as public, SECURITY.md
+ * names a disclosure address and the supported version, and, on a tag push in GitHub Actions,
+ * the repository is public (npm refuses provenance from a private one).
  */
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -103,19 +104,27 @@ if (publish) {
     /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version) && version !== "0.0.0",
     `version ${version} is not a release. Run tools/release-prepare.mjs --version <x.y.z>.`,
   );
-  // enid init (and so create-enid-app) writes this range into apps; it must take this release.
+  // enid init and create-enid-app each write this range into apps; it must take this release.
   const [major, minor] = version.split(".");
-  const range = /options\.enidVersion \?\? "([^"]+)"/.exec(read("packages/cli/src/init.ts"))?.[1];
   const expected = major === "0" ? `^0.${minor}.0` : `^${major}.0.0`;
-  assert.equal(
-    range,
-    expected,
-    `packages/cli/src/init.ts writes "${range}" for the @enidjs packages; for ${version} it must be "${expected}".`,
-  );
+  for (const source of ["packages/cli/src/init.ts", "packages/create-enid-app/src/main.ts"]) {
+    const range = /options\.enidVersion \?\? "([^"]+)"/.exec(read(source))?.[1];
+    assert.equal(range, expected, `${source} writes "${range}" for the @enidjs packages; for ${version} it must be "${expected}".`);
+  }
   const tag = process.env.RELEASE_TAG ?? (process.env.GITHUB_REF_TYPE === "tag" ? process.env.GITHUB_REF_NAME : undefined);
   if (tag)
     assert.equal(tag, `v${version}`, `the tag ${tag} does not match the package version ${version}. Tag v${version}, or fix the version.`);
   const repo = process.env.GITHUB_REPOSITORY;
+  // npm refuses provenance from a private repository (E422), so a tag pushed while the repository
+  // is private would fail at the publish step. Stop here instead. A run by hand only rehearses.
+  if (process.env.GITHUB_EVENT_NAME === "push" && process.env.GITHUB_EVENT_PATH) {
+    const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+    assert.notEqual(
+      event.repository?.private,
+      true,
+      `${repo ?? "the repository"} is private, and npm publishes with provenance only from a public repository. Make it public (RELEASING.md §4), then re-run this workflow.`,
+    );
+  }
   for (const { dir, path, m } of pkgs) {
     assert.notEqual(m.private, true, `${path} is private. Run tools/release-prepare.mjs to make the packages publishable.`);
     assert.match(

@@ -3,7 +3,11 @@
 How the packages reach npm (BUILD_PLAN M2-9): with provenance, from GitHub Actions, through npm
 trusted publishing, by maintainers whose accounts use two-factor authentication. The tools are
 `tools/release-prepare.mjs`, `tools/release-check.mjs`, `tools/publish.mjs`,
-`tools/pack-install.test.mjs`, and `.github/workflows/release.yml`.
+`tools/pack-install.test.mjs`, and `.github/workflows/release.yml`; `tools/release.test.mjs` tests
+the tools themselves.
+
+Every directory in `packages/` is published, dependencies first: eleven packages for 0.1.0, ten
+under `@enidjs` and the unscoped `create-enid-app`.
 
 Steps 1 and 2 happen once. Steps marked **(you)** need an account, a purchase, or a legal
 decision, and are not automated.
@@ -60,16 +64,26 @@ pnpm test:pack
 ```
 
 Open a pull request, and merge it when CI passes. To rehearse on GitHub, run the `release`
-workflow by hand: it runs every check and `npm publish --dry-run`.
+workflow by hand, from any branch: it runs every check, then `npm publish --dry-run` for every
+package in its `rehearse` job, which has no environment, no token, and no `id-token`. Only a pushed
+`v*` tag reaches the `publish` job and the `npm` environment.
 
 ## 4. Publish
+
+**Before any tag: make the repository public.** The workflow publishes with provenance, and npm
+refuses provenance from a private repository (`E422 Unsupported GitHub Actions source repository
+visibility: "private"`). `release-check --publish` stops a tag push from a private repository
+before anything is packed; a run by hand still rehearses.
 
 **The first release only.** npm cannot attach a trusted publisher to a package that does not
 exist yet, so 0.1.0 goes out with a short-lived token:
 
-1. On npmjs.com, create a granular access token that can publish to the scope, with the
-   shortest expiry, and add it as the secret `NPM_TOKEN` of the `npm` environment (not as a
-   repository secret).
+1. On npmjs.com, create a granular access token with the shortest expiry that can create and
+   publish all eleven packages: the `@enidjs` scope and also the unscoped `create-enid-app`,
+   which a token limited to the scope does not cover (if npm will not let you select a package
+   that does not exist yet, give it read and write on all packages). Turn on "Bypass two-factor
+   authentication": the workflow cannot answer a 2FA prompt. Add it as the secret `NPM_TOKEN` of
+   the `npm` environment (not as a repository secret).
 2. Tag and push, then approve the `npm` environment when the workflow asks:
 
    ```bash
@@ -80,7 +94,7 @@ exist yet, so 0.1.0 goes out with a short-lived token:
    git push origin v0.1.0
    ```
 
-3. For each of the seven packages on npmjs.com: add a trusted publisher (GitHub Actions, your
+3. For each of the eleven packages on npmjs.com: add a trusted publisher (GitHub Actions, your
    organization and repository, workflow `release.yml`, environment `npm`), then set
    publishing access to "Require two-factor authentication and disallow tokens".
 4. Revoke the token on npmjs.com and delete the `NPM_TOKEN` secret.

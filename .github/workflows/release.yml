@@ -2,7 +2,8 @@ name: release
 
 # BUILD_PLAN M2-9: publish the packages to npm with provenance. npm authenticates this workflow
 # through trusted publishing (OIDC), so no npm token is stored anywhere. Pushing a tag v<x.y.z>
-# publishes; running it by hand only rehearses (pack, check, npm publish --dry-run).
+# publishes (the publish job); running it by hand only rehearses (the checks, then the rehearse
+# job's npm publish --dry-run).
 # RELEASING.md has the procedure, including the one-time npm and GitHub settings.
 
 on:
@@ -42,9 +43,33 @@ jobs:
       # The tarballs, installed with npm into a fresh app: create-enid-app, next build, next dev, the CLI.
       - run: node tools/pack-install.test.mjs
 
+  # Run by hand: npm publish --dry-run for every package. No environment, so it runs from any
+  # branch (the npm environment admits only v* tags), and no id-token or secret: it uploads nothing.
+  rehearse:
+    name: publish rehearsal (dry run)
+    needs: verify
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install --global npm@11.14.1
+      - run: pnpm install --frozen-lockfile
+      - name: Pack and publish (dry run)
+        env:
+          DRY_RUN: "1"
+        run: node tools/publish.mjs
+
   publish:
     name: publish to npm
     needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Add a required reviewer to this environment in the repository settings (RELEASING.md).
@@ -67,7 +92,6 @@ jobs:
       - run: node tools/release-check.mjs --publish
       - name: Pack and publish
         env:
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
           # Only for the very first release: npm cannot attach a trusted publisher to a package
           # that does not exist yet. A short-lived token in the npm environment publishes 0.1.0;
           # then trusted publishing is set up and the secret deleted (RELEASING.md). Unset, npm
