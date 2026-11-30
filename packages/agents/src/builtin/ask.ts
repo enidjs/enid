@@ -21,7 +21,7 @@ import {
   type StorageAdapter,
 } from "@enidjs/core";
 import { AgentInstall, decodeCheckpoint } from "../runs";
-import { PROPOSE_ACTION, type AgentRunner } from "../runner";
+import type { AgentRunner } from "../runner";
 import { SITE_MANAGER } from "./index";
 
 const READ: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
@@ -124,20 +124,13 @@ export function siteManagerAsk(deps: AskDeps) {
       } catch {
         throw new AskError("ask.unavailable", `Run ${runId}'s record cannot be read. Its status is ${run.status}; ask again.`);
       }
-      const ofPropose = new Set(cp.calls.filter((c) => c.action === PROPOSE_ACTION).map((c) => c.id));
-      const proposals: DryRunProposal[] = [];
-      for (const turn of cp.turns)
-        if (turn.role === "tool")
-          for (const r of turn.results) {
-            const v = r.value as Partial<DryRunProposal> & { dryRun?: unknown };
-            if (ofPropose.has(r.callId) && v && v.dryRun === true)
-              proposals.push({
-                intent: v.intent ?? null,
-                ops: Array.isArray(v.ops) ? v.ops : [],
-                status: String(v.status),
-                findings: v.findings ?? [],
-              });
-          }
+      // Recorded by the runner from each propose call's own input (never from the model's view).
+      const proposals: DryRunProposal[] = cp.proposals.map((p) => ({
+        intent: p.intent || null,
+        ops: p.ops,
+        status: p.status,
+        findings: p.findings,
+      }));
       return { runId, status: run.status, dryRun, proposals };
     },
   };

@@ -154,9 +154,6 @@ export function frameworkReads(deps: FrameworkReadDeps): ActionDef<any, any>[] {
         status: z.enum(["invalid", "awaiting_approval", "approved"]),
         findings: z.array(z.object({ level: z.enum(["error", "warning"]), code: z.string(), message: z.string() }).strict()),
         dryRun: z.boolean(),
-        /** In a dry run, what it would have proposed, so the result can show it. */
-        intent: z.string().optional(),
-        ops: z.array(Operation).optional(),
       }),
       requires: "pages.write",
       // What it returns is the platform's own words about the change (codes and messages), not outside text.
@@ -169,7 +166,6 @@ export function frameworkReads(deps: FrameworkReadDeps): ActionDef<any, any>[] {
           status: r.status as "invalid" | "awaiting_approval" | "approved",
           findings: r.findings.slice(0, 50).map((f) => ({ level: f.level, code: f.code, message: f.message.slice(0, 500) })),
           dryRun: r.dryRun === true,
-          ...(r.dryRun === true ? { intent: input.intent, ops: input.ops } : {}),
         };
       },
     }),

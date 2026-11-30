@@ -345,6 +345,20 @@ export function agentRunner(deps: RunnerDeps) {
             // The action's own failure: the model hears it failed, never its internals.
             r = { ok: false as const, status: 500, error: `The action "${call.action}" failed.` };
           }
+          // A dry run's proposal is recorded here, from the call's own input: the tool's answer to
+          // the model holds only the status and the findings, never the model's words echoed back.
+          if (dryRun && r.ok && call.action === PROPOSE_ACTION && cp.proposals.length < 100) {
+            const input = call.input as { intent?: unknown; ops?: unknown };
+            const output = r.output as { status?: unknown; findings?: unknown };
+            cp.proposals.push({
+              intent: String(input?.intent ?? "").slice(0, 500),
+              ops: Array.isArray(input?.ops) ? input.ops.slice(0, 100) : [],
+              status: String(output?.status ?? "").slice(0, 40),
+              findings: Array.isArray(output?.findings)
+                ? (output.findings as { level: string; code: string; message: string }[]).slice(0, 50)
+                : [],
+            });
+          }
           const isUntrusted = untrusted.get(call.action) !== false || readTainted;
           const value = r.ok ? r.output : { error: r.error, status: r.status };
           cp.calls.push({ id: call.id, action: call.action, untrusted: isUntrusted, ok: r.ok });

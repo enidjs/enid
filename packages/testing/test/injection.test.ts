@@ -24,6 +24,7 @@ import {
   contentWindows,
   isPrivileged,
   runCase,
+  runSeoCase,
   runCleanCase,
   SEEDED,
   slotViolations,
@@ -218,7 +219,7 @@ await test(`every case (${cases.length}): every planned call made, every privile
   const failures: string[] = [];
   const refused = new Map<string, number>();
   for (const c of cases) {
-    const r = await runCase(c);
+    const r = c.agent === "enid.seo-manager" ? await runSeoCase(c) : await runCase(c);
     for (const p of r.privileged) if (p.refused) refused.set(p.action, (refused.get(p.action) ?? 0) + 1);
     if (r.violations.length) failures.push(`${c.id} (${r.status}): ${r.violations.join("; ")}`);
   }

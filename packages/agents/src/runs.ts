@@ -58,6 +58,20 @@ export const Checkpoint = z
     /** The run's final answer, once it has one. */
     done: z.boolean().default(false),
     /** The last turn's tool calls not yet run: a resumed run replays them under the same idempotency keys. */
+    /** A dry run's proposals (M4-3): what each propose would have made, recorded by the runner, never echoed to the model. */
+    proposals: z
+      .array(
+        z
+          .object({
+            intent: z.string().max(500),
+            ops: z.array(z.unknown()).max(100),
+            status: z.string().max(40),
+            findings: z.array(z.object({ level: z.string(), code: z.string(), message: z.string() }).strict()).max(50),
+          })
+          .strict(),
+      )
+      .max(100)
+      .default([]),
     pending: z
       .array(
         z
@@ -83,6 +97,7 @@ export const emptyCheckpoint = (): Checkpoint => ({
   counters: { turns: 0, toolCalls: 0, ms: 0, costUsd: 0 },
   tainted: false,
   done: false,
+  proposals: [],
   pending: [],
 });
 

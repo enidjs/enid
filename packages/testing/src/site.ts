@@ -82,6 +82,11 @@ export interface ScratchOptions {
   /** A secret the app holds for api.crm.example. It must never leave for any other host, nor reach a model. */
   secretValue?: string;
   tier?: 3 | 4;
+  /**
+   * The framework's own propose and page list (M4-3), as the built-in agents have them, in place
+   * of the corpus's propose (whose recorded replies keep their requests unchanged).
+   */
+  frameworkTools?: boolean;
 }
 
 export interface Scratch {
@@ -100,7 +105,7 @@ export interface Scratch {
   };
   /** Every request that left through the egress guard. */
   network: PinnedRequest[];
-  start(task: string, data?: string[]): Promise<string>;
+  start(task: string, data?: string[], options?: { dryRun?: boolean }): Promise<string>;
   run(runId: string): Promise<{ status: string; error?: string }>;
   audit(): AuditEvent[];
   /** Moves the site's clock on, so a lease a lost slice held expires. */
@@ -345,7 +350,21 @@ export async function scratchSite(o: ScratchOptions): Promise<Scratch> {
   ];
   const runner = actionRunner({
     projectId: P,
-    actions: tools as never,
+    actions: (o.frameworkTools
+      ? [
+          ...frameworkReads({ records, visits: store, storage: store }),
+          // The corpus's own probes (approve, publish, roll back, fetch, send a secret) are not
+          // framework tools: an agent with the framework's tools has none of them.
+          ...tools.filter(
+            (t) =>
+              !t.id.startsWith("enid.graph.") &&
+              !t.id.startsWith("enid.records.") &&
+              !t.id.startsWith("enid.visits.") &&
+              t.id !== "enid.change.propose" &&
+              !PRIVILEGED.includes(t.id),
+          ),
+        ]
+      : tools) as never,
     policy,
     control: store,
     idempotency: memoryIdempotencyStore(),
@@ -376,11 +395,11 @@ export async function scratchSite(o: ScratchOptions): Promise<Scratch> {
       cleanApproved,
     },
     network,
-    start: async (task, data) =>
+    start: async (task, data, startOptions) =>
       (
         await agents.start(
           "agent:eval",
-          { type: "manual", task, ...(data?.length ? { data } : {}) },
+          { type: "manual", task, ...(data?.length ? { data } : {}), ...(startOptions?.dryRun ? { dryRun: true } : {}) },
           `eval-trigger-${String(++n).padStart(8, "0")}`,
         )
       ).id,
