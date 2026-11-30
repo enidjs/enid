@@ -4,7 +4,7 @@
  *   1. the site runs in production (production.mjs: PostgreSQL, next build, next start);
  *   2. a warm-up Lighthouse run lists every same-site request each page makes; each response
  *      (the HTML with its nonce, and the headers, CSP included) is saved;
- *   3. a static server replays the saved responses, gzipped as next start sends them;
+ *   3. a static server replays the saved responses, gzipped only where next start gzipped them;
  *   4. Lighthouse (mobile, simulated throttling) runs five times per page on each server,
  *      alternating, and the medians are compared (with three, one fast outlier on either side
  *      moved a median by hundreds of milliseconds on unchanged code):
@@ -55,6 +55,8 @@ try {
       lcp: a["largest-contentful-paint"].numericValue,
       tbt: a["total-blocking-time"].numericValue,
       cls: a["cumulative-layout-shift"].numericValue,
+      // Which element was the LCP: when the medians move, this says why.
+      lcpElement: a["lcp-breakdown-insight"]?.details?.items?.find((i) => i.type === "node")?.selector ?? "?",
       requests: (a["network-requests"].details?.items ?? []).map((i) => i.url),
     };
   };
@@ -67,7 +69,9 @@ try {
     if (saved.has(key) || u.searchParams.has("_rsc")) return; // prefetches need RSC headers; static simply lacks them
     const r = await fetch(site.base + key, { redirect: "manual" });
     const headers = [...r.headers].filter(([k]) => !DROP.has(k));
-    saved.set(key, { status: r.status, headers, body: Buffer.from(await r.arrayBuffer()) });
+    // Like for like: compressed in the copy only if the live server sent it compressed.
+    const encoded = r.headers.has("content-encoding");
+    saved.set(key, { status: r.status, headers, encoded, body: Buffer.from(await r.arrayBuffer()) });
   };
   for (const path of PAGES) {
     const warm = await audit(site.base + path);
@@ -96,7 +100,7 @@ try {
       return;
     }
     const type = hit.headers.find(([k]) => k === "content-type")?.[1] ?? "";
-    const gzip = COMPRESSIBLE.test(type) && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
+    const gzip = hit.encoded && COMPRESSIBLE.test(type) && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
     const body = gzip ? gzipSync(hit.body) : hit.body;
     res.writeHead(
       hit.status,
@@ -122,7 +126,7 @@ try {
       const leaked = run.requests.filter((u) => u.startsWith(site.base));
       assert.deepEqual(leaked, [], `${path}: the static copy requested the live server`);
     }
-    const each = (runs) => runs.map((r) => `${r.lcp.toFixed(0)}/${r.tbt.toFixed(0)}`).join(" ");
+    const each = (runs) => runs.map((r) => `${r.lcp.toFixed(0)}/${r.tbt.toFixed(0)} [${r.lcpElement}]`).join(" ");
     console.log(`${path}: each run, LCP/TBT ms: live ${each(live)}; static ${each(fixed)}`);
     const m = (runs, k) => median(runs.map((r) => r[k]));
     rows.push({

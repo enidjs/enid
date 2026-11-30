@@ -101,7 +101,9 @@ try {
   // Theme tokens (M3-1): the page links the stylesheet of the version it rendered.
   const link = /<link rel="stylesheet" href="(\/_enid\/theme\.css\?v=v-published)"/.exec(html);
   assert.ok(link, "the page links the theme stylesheet for its version");
-  const sheet = await get(link[1]);
+  // As a browser asks for it: a compressed body without its Content-Encoding header (Next drops a
+  // route handler's) would arrive as bytes, not CSS, and fail the match below.
+  const sheet = await get(link[1], { "accept-encoding": "gzip, br" });
   assert.equal(sheet.status, 200);
   assert.match(sheet.headers.get("content-type") ?? "", /^text\/css/);
   assert.equal(sheet.headers.get("cache-control"), "public, max-age=31536000, immutable", "a version's stylesheet never changes");

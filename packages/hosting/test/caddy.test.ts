@@ -18,7 +18,7 @@ ok("the ask endpoint approves exactly the sites' hostnames, on loopback, and ans
 
 assert.match(
   file,
-  /site-a\.sites\.test, www\.riverside\.example \{\n\ttls \{\n\t\ton_demand\n\t\}\n\treverse_proxy 127\.0\.0\.1:20000\n\}/,
+  /site-a\.sites\.test, www\.riverside\.example \{\n\ttls \{\n\t\ton_demand\n\t\}\n\tencode zstd gzip\n\treverse_proxy 127\.0\.0\.1:20000\n\}/,
 );
 assert.match(file, /site-b\.sites\.test \{\n\ttls \{\n\t\ton_demand\n\t\}\n\trespond "This site is paused\." 503\n\}/);
 assert.match(file, /email ops@example\.com/);

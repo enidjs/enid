@@ -970,6 +970,8 @@ export function createEnidSite(config: EnidSiteConfig) {
       const node = version ? await (await getStorage()).readNode(config.projectId, version, THEME_NODE_ID) : null;
       const css = stylesheet(resolveTheme(node?.type === "theme" ? node.data : undefined));
       const immutable = !preview && version !== null && url.searchParams.get("v") === version;
+      // Not compressed here: Next drops a route handler's Content-Encoding header but keeps the
+      // compressed body. In production the reverse proxy (Caddy's encode) compresses it.
       return new Response(css, {
         headers: {
           "Content-Type": "text/css; charset=utf-8",

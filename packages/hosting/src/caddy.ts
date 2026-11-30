@@ -105,7 +105,11 @@ export function caddyfile(sites: readonly CaddySite[], options: CaddyOptions = {
       "\ttls {",
       "\t\ton_demand",
       "\t}",
-      s.suspended ? '\trespond "This site is paused." 503' : `\treverse_proxy 127.0.0.1:${port(s.port, `port of site ${s.id}`)}`,
+      // Compressed at the edge: next start leaves route handlers' responses (the theme stylesheet,
+      // which blocks rendering) uncompressed. encode skips what is already encoded.
+      ...(s.suspended
+        ? ['\trespond "This site is paused." 503']
+        : ["\tencode zstd gzip", `\treverse_proxy 127.0.0.1:${port(s.port, `port of site ${s.id}`)}`]),
       "}",
     ]);
   return [
