@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check, commandLine, shellQuote, sshArgs, sshRemote, type SshOptions } from "../src/index";
+import { check, commandLine, shellQuote, sshArgs, sshRemote, sshTunnel, type SshOptions } from "../src/index";
 import { done, memoryBroker, ok, refuses } from "./helpers";
 
 /* ---------- quoting ---------- */
@@ -129,5 +129,47 @@ record(0);
 await sshRemote({ ...base, user: "deploy", ssh: fake }).run({ argv: ["docker", "ps"] });
 assert.equal(read("args").trimEnd().split("\n").at(-1), "'sudo' '-n' '--' 'docker' 'ps'");
 ok("a login other than root runs each command through sudo -n");
+
+/* ---------- the tunnel ---------- */
+// A stand-in ssh that holds the local forward open (it listens on the -L port) and records its pid.
+const forwarder = join(dir, "ssh-forward");
+writeFileSync(
+  forwarder,
+  `#!${process.execPath}
+const net = require("node:net");
+const fs = require("node:fs");
+const forward = process.argv[process.argv.indexOf("-L") + 1];
+const port = Number(forward.split(":")[1]);
+fs.writeFileSync(${JSON.stringify(join(dir, "forward-pid"))}, String(process.pid));
+net.createServer((s) => s.end()).listen(port, "127.0.0.1");
+`,
+  { mode: 0o755 },
+);
+const within = <T>(p: Promise<T>, ms: number) =>
+  Promise.race([p.then(() => "done" as const), new Promise<"hung">((r) => setTimeout(() => r("hung"), ms).unref())]);
+
+const tunnel = await sshTunnel({ ...base, ssh: forwarder }, 5432);
+assert.ok(tunnel.port > 0);
+assert.equal(await within(tunnel.close(), 3000), "done");
+ok("the tunnel opens once the forward answers, and closes");
+
+const killed = await sshTunnel({ ...base, ssh: forwarder }, 5432);
+const pid = Number(read("forward-pid"));
+process.kill(pid, "SIGKILL");
+while (
+  (() => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  })()
+)
+  await new Promise((r) => setTimeout(r, 20));
+await new Promise((r) => setTimeout(r, 100)); // Its exit event has fired.
+assert.equal(await within(killed.close(), 3000), "done", "close() returns for an ssh a signal killed");
+assert.equal(await within(killed.close(), 3000), "done", "and again");
+ok("closing a tunnel whose ssh was killed by a signal (OOM, pkill) returns at once instead of waiting forever");
 
 done("remote.test.ts");

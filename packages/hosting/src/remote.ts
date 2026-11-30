@@ -281,7 +281,8 @@ export async function sshTunnel(options: SshOptions, remotePort: number): Promis
     child.stderr.on("data", (c: Buffer) => (stderr = (stderr + c.toString("utf8")).slice(-2000)));
     const end = Date.now() + 20_000;
     while (!(await answers(port))) {
-      if (child.exitCode !== null || Date.now() > end) {
+      // An ssh killed by a signal has no exit code, only a signal code.
+      if (child.exitCode !== null || child.signalCode !== null || Date.now() > end) {
         child.kill("SIGKILL");
         throw new HostingError(
           "server",
@@ -294,10 +295,17 @@ export async function sshTunnel(options: SshOptions, remotePort: number): Promis
   });
   return {
     port,
+    // Resolves once ssh has gone: at once if it already exited or was killed (an exit event that
+    // already fired never fires again), and with SIGKILL if SIGTERM has not ended it in 5 seconds.
     close: () =>
       new Promise<void>((resolve) => {
-        if (child.exitCode !== null) return resolve();
-        child.once("exit", () => resolve());
+        if (child.exitCode !== null || child.signalCode !== null) return resolve();
+        const hard = setTimeout(() => child.kill("SIGKILL"), 5000);
+        hard.unref();
+        child.once("exit", () => {
+          clearTimeout(hard);
+          resolve();
+        });
         child.kill("SIGTERM");
       }),
   };
