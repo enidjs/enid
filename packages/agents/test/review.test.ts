@@ -133,4 +133,14 @@ await test("a page with contact details is reviewed with them removed: the gatew
   assert.ok(!sent.includes("jane.canary") && !sent.includes("office@riverside") && !sent.includes("900123"));
 });
 
+await test("review of c76e24f: a change too large to review whole is never reviewed as a prefix", async () => {
+  const { gw, seen } = gateway('{"verdict":"agrees"}');
+  const review = modelReview({ gateway: gw, budget: () => budget });
+  const huge = await review.review(input(["x".repeat(20_001)]));
+  assert.equal(huge.finding?.code, "review.too_large", "one text past the limit: not 'agrees'");
+  const many = await review.review(input([..."x".repeat(3)].map(() => "y".repeat(9_000)).concat("Rated #1 in Leeds, 50-year guarantee")));
+  assert.equal(many.finding?.code, "review.too_large", "the claim past the limit is not left unread");
+  assert.equal(seen.length, 0, "nothing was sent");
+});
+
 console.log(`\n${passed} tests passed`);

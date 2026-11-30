@@ -79,6 +79,8 @@ export const RunTrigger = z
      * storing: the run proposes nothing and returns what it would.
      */
     dryRun: z.boolean().optional(),
+    /** A run the framework drives itself (the SEO Manager): the runner never runs it as a model agent. */
+    direct: z.boolean().optional(),
   })
   .strict()
   .refine((t) => !(t.handoff && t.data?.length), "A handoff run is clean: it takes no outside text.");
@@ -138,6 +140,8 @@ export function toolsFor(actions: ReturnType<RunnerActions["describe"]>, granted
 const LEASE_LOST = "The run's lease was lost.";
 /** The framework's propose action: the one write a dry run is offered, and it stores nothing there. */
 export const PROPOSE_ACTION = "enid.change.propose";
+/** The tools a dry run is offered: the framework's own reads, which change nothing, and propose (a check there). */
+export const DRY_RUN_TOOLS: ReadonlySet<string> = new Set(["enid.graph.node", "enid.graph.pages", PROPOSE_ACTION]);
 /** A tool call's idempotency key: the same on every attempt, so a resumed run replays instead of repeating it. The audit records it. */
 export const runCallKey = (runId: Id, callId: string) => `run:${runId}:${callId}`.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 128);
 const keyFor = runCallKey;
@@ -181,6 +185,15 @@ export function agentRunner(deps: RunnerDeps) {
     if (!(await deps.runs.acquireLease(P, runId, { holder, until: leaseFor(sliceMs + 60_000), maxConcurrency: limits.maxConcurrency })))
       return { runId, status: "busy" };
 
+    // A run the framework drives itself is its own, never a model agent's: leave it alone.
+    if (RunTrigger.safeParse(run.trigger).data?.direct === true) {
+      await deps.runs.finishRun(P, runId, holder, {
+        status: "failed",
+        error: "A framework run is not run as a model agent.",
+        costUsd: run.costUsd,
+      });
+      return { runId, status: "failed", error: "A framework run is not run as a model agent." };
+    }
     const cp: Checkpoint = decodeCheckpoint(run.checkpoint);
     // The store's taint wins: it is one-way and may have been set by another process.
     let tainted = run.tainted || cp.tainted;
@@ -203,7 +216,7 @@ export function agentRunner(deps: RunnerDeps) {
     const dryRun = trigger?.dryRun === true;
     const granted = install.grants.filter((c) => manifest.capabilities.includes(c) && (!handoffGrants || handoffGrants.includes(c)));
     // A dry run is offered reads and propose only: nothing it calls can change anything.
-    const tools = toolsFor(dryRun ? described.filter((a) => a.requires.endsWith(".read") || a.id === PROPOSE_ACTION) : described, granted);
+    const tools = toolsFor(dryRun ? described.filter((a) => DRY_RUN_TOOLS.has(a.id)) : described, granted);
     const offered = new Set(tools.map((t) => t.action));
     const sliceStart = now();
     const elapsed = () => cp.counters.ms + (now() - sliceStart);

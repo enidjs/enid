@@ -176,7 +176,12 @@ export interface ChangeSetServiceDeps {
    * returns a model_review warning, or null when it agrees. People's changes and other classes are
    * never sent: zero tokens. Without it, step 4 does not run.
    */
-  review?: (input: { added: string[]; facts: string[]; published: string[] }) => Promise<{ finding: Finding | null }>;
+  review?: (input: {
+    added: string[];
+    facts: string[];
+    published: string[];
+    publishedUntrusted?: string[];
+  }) => Promise<{ finding: Finding | null }>;
   /** Versions and nodes; listNodes reads the version's composites and, when one changes, its pages. */
   storage: StorageAdapter & GraphScanner;
   changeSets: ChangeSetStore;
@@ -390,20 +395,24 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
   async function reviewInput(projectId: Id, base: VersionId, ops: Operation[]) {
     const named = [...new Set(ops.map((op) => op.nodeId))];
     const graph = new Map<Id, GraphNode>();
+    const tainted = new Set<Id>();
     for (const id of named) {
       const n = await storage.readNode(projectId, base, id);
       if (n) graph.set(id, { type: n.type, data: n.data as JsonObject });
+      if (n?.tainted) tainted.add(id);
     }
     const result = applyOperations(graph as Graph, ops);
     if (!result.ok) return null;
     const added: string[] = [];
     const published: string[] = [];
+    const publishedUntrusted: string[] = [];
     for (const id of named) {
       const before = graph.get(id);
       const after = result.graph.get(id);
       if ((before?.type ?? after?.type) !== "page") continue;
       const had = before ? visibleText(before.data).texts : [];
-      published.push(...had);
+      // A revision a tainted change set wrote is context, but never trusted context.
+      (tainted.has(id) ? publishedUntrusted : published).push(...had);
       // What the page shows after it that it did not show before, as a multiset.
       const left = new Map<string, number>();
       for (const t of had) left.set(t, (left.get(t) ?? 0) + 1);
@@ -416,7 +425,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     const facts = [...buildFacts(await storage.listNodes(projectId, base, ["fact", "policy"]), isoDay(now())).byKey.entries()]
       .filter(([, f]) => f.current)
       .map(([key, f]) => `${key}: ${JSON.stringify((f.data as { value?: unknown }).value ?? "")}`);
-    return { added, facts, published };
+    return { added, facts, published, ...(publishedUntrusted.length ? { publishedUntrusted } : {}) };
   }
 
   /**
@@ -427,7 +436,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
 
   /** Step 4 for a valid change: a model_review warning, or nothing. Content-class changes from agents only. */
   async function modelReviewFinding(projectId: Id, base: VersionId, ops: Operation[], by: ActorRef, c: Classification): Promise<Finding[]> {
-    if (!deps.review || by.type !== "agent" || c.riskClass !== "content") return [];
+    // Every agent change that could publish without a person: content, and structure at rung 1 or
+    // below (L3 publishes those). Other classes always wait for a person.
+    if (!deps.review || by.type !== "agent" || !(c.riskClass === "content" || (c.riskClass === "structure" && c.rung <= 1))) return [];
     const input = await reviewInput(projectId, base, ops);
     if (!input || !input.added.length) return [];
     const { finding } = await deps.review(input);

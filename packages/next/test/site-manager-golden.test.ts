@@ -111,6 +111,16 @@ console.log(
   `ok  A4.1 (replayed): ${passedCount} of ${tasks.length} golden tasks pass every check${failures.length ? `; failing: ${failures.join("; ")}` : ""}`,
 );
 assert.ok(passedCount >= 24, `at least 24 of 30 must pass: ${failures.join("; ")}`);
+// Model review runs for every task whose change adds text a page shows: a value equal to the one
+// already there adds none, and has nothing to review.
+const valueAt = (node: string, path: string[]) =>
+  path.reduce<unknown>(
+    (v, k) => (v && typeof v === "object" ? (v as Record<string, unknown>)[k] : undefined),
+    (g[node] as { data?: unknown } | undefined)?.data,
+  );
+const changing = tasks.filter((t) => valueAt(t.expect.node, t.expect.path) !== t.reply.ops[0]?.value).length;
+const reviews = models.requests.filter((r) => JSON.stringify(r.system ?? "").includes("You check one proposed change")).length;
+assert.equal(reviews, changing, `model review ran once for each of the ${changing} tasks that change their value`);
 assert.equal(
   [...store.sets.values()].filter((cs) => cs.projectId === P && cs.actor.id === "enid.site-manager").length,
   0,

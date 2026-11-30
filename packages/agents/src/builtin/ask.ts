@@ -16,6 +16,7 @@ import {
   type GraphScanner,
   type Id,
   type PolicyContextProvider,
+  type AgentSwitch,
   type RunStore,
   type StorageAdapter,
 } from "@enidjs/core";
@@ -47,6 +48,7 @@ export interface AskDeps {
   projectId: Id;
   runner: () => AgentRunner | null;
   runs: Pick<RunStore, "getRun">;
+  agentSwitch: Pick<AgentSwitch, "agentsStopped">;
   storage: Pick<StorageAdapter, "getPublishedVersion"> & GraphScanner;
   policy: PolicyContextProvider;
   audit: (e: AuditEvent) => Promise<void>;
@@ -78,6 +80,11 @@ export function siteManagerAsk(deps: AskDeps) {
           "ask.unavailable",
           "This site has no model configured, so the Site Manager cannot run. Set up the model gateway first.",
         );
+      if (await deps.agentSwitch.agentsStopped(P))
+        throw new AskError(
+          "ask.unavailable",
+          "Agents are stopped for this project. An owner resumes them (enid resume-agents); no run starts until then.",
+        );
       const live = await deps.storage.getPublishedVersion(P, "production");
       const ref = `${SITE_MANAGER.id}@${SITE_MANAGER.version}`;
       const node = (live ? await deps.storage.listNodes(P, live, ["agent"]) : []).find(
@@ -88,11 +95,11 @@ export function siteManagerAsk(deps: AskDeps) {
           "ask.missing",
           `The Site Manager is not installed. Install it with a change set that creates an agent node running ${ref}.`,
         );
-      const { id } = await runner.start(
-        node.id,
-        { type: "manual", task, ...(input.dryRun ? { dryRun: true } : {}) },
-        `ask:${globalThis.crypto.randomUUID()}`,
-      );
+      const { id } = await runner
+        .start(node.id, { type: "manual", task, ...(input.dryRun ? { dryRun: true } : {}) }, `ask:${globalThis.crypto.randomUUID()}`)
+        .catch((e: unknown) => {
+          throw new AskError("ask.unavailable", e instanceof Error ? e.message : "The run could not start.");
+        });
       await deps.audit({
         at: now().toISOString(),
         projectId: P,
@@ -111,7 +118,12 @@ export function siteManagerAsk(deps: AskDeps) {
       const run = await deps.runs.getRun(P, runId);
       if (!run) throw new AskError("ask.missing", `There is no run ${runId} in this project.`);
       const dryRun = (run.trigger as { dryRun?: unknown }).dryRun === true;
-      const cp = decodeCheckpoint(run.checkpoint);
+      let cp;
+      try {
+        cp = decodeCheckpoint(run.checkpoint);
+      } catch {
+        throw new AskError("ask.unavailable", `Run ${runId}'s record cannot be read. Its status is ${run.status}; ask again.`);
+      }
       const ofPropose = new Set(cp.calls.filter((c) => c.action === PROPOSE_ACTION).map((c) => c.id));
       const proposals: DryRunProposal[] = [];
       for (const turn of cp.turns)

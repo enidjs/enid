@@ -88,11 +88,13 @@ const runUntilDone = async () => {
 };
 
 await test("T-09: a dry run is offered reads and propose only, proposes nothing, and returns what it would", async () => {
+  const versionsBefore = store.versions.size;
   const asked = await call("POST", ["api", "site-manager", "ask"], "owner", { task: "Make the home page title clearer.", dryRun: true });
   assert.equal(asked.status, 202, await asked.clone().text());
   const { runId } = (await asked.json()) as { runId: string };
   await runUntilDone();
   assert.equal(siteSets().length, 0, "no change set behind it");
+  assert.equal(store.versions.size, versionsBefore, "and no version");
   const r = await call("GET", ["api", "runs", runId], "owner");
   const result = (await r.json()) as { status: string; dryRun: boolean; proposals: { intent: string; ops: unknown[]; status: string }[] };
   assert.equal(result.status, "succeeded");

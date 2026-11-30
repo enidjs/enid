@@ -29,6 +29,8 @@ import {
   type ModelBudget,
   type ModelGateway,
   type Operation,
+  type AgentSwitch,
+  type ProjectControl,
   type RunStore,
   type StorageAdapter,
 } from "@enidjs/core";
@@ -150,9 +152,13 @@ const SYSTEM = [
 
 export interface SeoManagerDeps {
   projectId: Id;
-  storage: Pick<StorageAdapter, "getPublishedVersion"> & GraphScanner;
+  storage: Pick<StorageAdapter, "getPublishedVersion" | "readNode"> & GraphScanner;
   changeSets: { propose(input: unknown, by: ActorRef): Promise<{ id: Id; status: string }> } & Pick<ChangeSetStore, "listAgentChanges">;
-  runs: Pick<RunStore, "createRun" | "acquireLease" | "finishRun">;
+  runs: Pick<RunStore, "createRun" | "acquireLease" | "finishRun" | "taintRun">;
+  /** The stop-agents switch: a stopped project's SEO Manager does nothing. */
+  agentSwitch: Pick<AgentSwitch, "agentsStopped">;
+  /** The freeze: a frozen project's SEO Manager proposes nothing (and spends nothing). */
+  control: Pick<ProjectControl, "isFrozen">;
   gateway: ModelGateway | null;
   budget: (runId: Id) => ModelBudget;
   now?: () => Date;
@@ -162,7 +168,7 @@ export interface SeoManagerResult {
   findings: number;
   proposed: number;
   /** Findings it did not propose: already proposed once, or nothing safe to write (an image with no text around it). */
-  skipped: { key: string; why: "proposed_before" | "no_text" | "no_model" | "unreadable" }[];
+  skipped: { key: string; why: "proposed_before" | "no_text" | "no_model" | "unreadable" | "failed" }[];
   runId: Id | null;
 }
 
@@ -179,12 +185,18 @@ export function seoManager(deps: SeoManagerDeps) {
       if (!install) return null;
       const nodes = (await deps.storage.listNodes(P, live, ["page", "route", "redirect"])) as Node[];
       const findings = seoProblems(nodes);
-      // Proposed before, in any status: never again.
-      const seen = new Set(
-        (await deps.changeSets.listAgentChanges(P, "1970-01-01T00:00:00.000Z", 500))
-          .filter((cs) => cs.actor.id === SEO_MANAGER.id)
-          .flatMap((cs) => cs.evidence.filter((e) => e.kind === "scanner_finding").map((e) => (e as { key: string }).key)),
-      );
+      // Proposed before, in any status: never again. Every agent change set is read, a page at a time.
+      const seen = new Set<string>();
+      let since = "1970-01-01T00:00:00.000Z";
+      for (let page = 0; page < 1000; page++) {
+        const batch = await deps.changeSets.listAgentChanges(P, since, 500);
+        for (const cs of batch)
+          if (cs.actor.id === SEO_MANAGER.id)
+            for (const e of cs.evidence) if (e.kind === "scanner_finding") seen.add((e as { key: string }).key);
+        const last = batch[batch.length - 1];
+        if (batch.length < 500 || !last || last.createdAt === since) break;
+        since = last.createdAt;
+      }
       const fresh = findings.filter((f) => !seen.has(f.key));
       const result: SeoManagerResult = {
         findings: findings.length,
@@ -192,22 +204,49 @@ export function seoManager(deps: SeoManagerDeps) {
         skipped: findings.filter((f) => seen.has(f.key)).map((f) => ({ key: f.key, why: "proposed_before" as const })),
         runId: null,
       };
-      // Nothing new: no run, no tokens.
-      if (!fresh.length) return result;
+      // Stopped or frozen: nothing runs, nothing is spent.
+      if ((await deps.agentSwitch.agentsStopped(P)) || (await deps.control.isFrozen(P))) return result;
+      // What needs a model, with none configured, or an image on a page with no words: reported,
+      // and no run is started for it.
+      const pagesById = new Map(nodes.filter((n) => n.type === "page").map((n) => [n.id, n.data]));
+      const writable = fresh.filter((f) => {
+        if (f.rule === "link.broken") return true;
+        const page = pagesById.get(f.node);
+        const words = page ? visibleText(page).texts.some((t) => withoutContacts(t).trim()) : false;
+        if (!deps.gateway || !words) {
+          result.skipped.push({ key: f.key, why: deps.gateway ? "no_text" : "no_model" });
+          return false;
+        }
+        return true;
+      });
+      // Nothing new to write: no run, no tokens.
+      if (!writable.length) return result;
       const day = now().toISOString().slice(0, 10);
       const { id: runId } = await deps.runs.createRun(P, {
         agentNode: install.id,
         agent: SEO_MANAGER.id,
-        trigger: { type: "schedule", task: `The SEO findings of ${day}.` },
+        // Direct: the runner never runs it as a model agent.
+        trigger: { type: "schedule", task: `The SEO findings of ${day}.`, direct: true },
         idempotencyKey: `seo:${install.id}:${day}`,
       });
       result.runId = runId;
       const holder = globalThis.crypto.randomUUID();
-      await deps.runs.acquireLease(P, runId, { holder, until: new Date(now().getTime() + 10 * 60_000), maxConcurrency: 1 });
+      // A run already finished today (a retry after a crash), or held elsewhere: leave it.
+      if (!(await deps.runs.acquireLease(P, runId, { holder, until: new Date(now().getTime() + 60 * 60_000), maxConcurrency: 1 })))
+        return result;
       const by: ActorRef = { type: "agent", id: SEO_MANAGER.id, runId };
-      const pages = new Map(nodes.filter((n) => n.type === "page").map((n) => [n.id, n.data]));
+      const pages = pagesById;
       const paths = nodes.filter((n) => n.type === "route").map((r) => r.id.slice("route:".length) || "/");
       let cost = 0;
+      let tainted = false;
+      // A page a tainted change set wrote taints the run, so its proposals are marked.
+      const readPage = async (id: string) => {
+        const n = await deps.storage.readNode(P, live, id);
+        if (n?.tainted && !tainted) {
+          await deps.runs.taintRun(P, runId);
+          tainted = true;
+        }
+      };
       const write = async (finding: SeoFinding, kind: string, page: JsonObject): Promise<string | null> => {
         if (!deps.gateway) return null;
         // The page's words, with anything shaped like an email address or a phone number removed:
@@ -244,43 +283,60 @@ export function seoManager(deps: SeoManagerDeps) {
         const text = w.data.text.trim();
         return text.length >= min && text.length <= max ? text : null;
       };
+      let failed = 0;
       try {
-        for (const f of fresh) {
+        for (const f of writable) {
           const page = pages.get(f.node);
           if (!page) continue;
-          let ops: Operation[] | null = null;
-          let intent = "";
-          if (f.rule === "link.broken") {
-            const [instanceId] = f.field.split(".");
-            const to = closestPath(f.href ?? "", paths);
-            ops = to
-              ? [{ op: "setProp", nodeId: f.node, instanceId: instanceId as string, prop: "href", value: to }]
-              : [{ op: "removeInstance", nodeId: f.node, instanceId: instanceId as string }];
-            intent = to ? `Point the broken link to ${f.href} at ${to}.` : `Remove the link to ${f.href}, which leads nowhere.`;
-          } else if (f.rule === "alt.empty") {
-            const text = await write(f, "image alt text", page);
-            if (!text) {
-              result.skipped.push({ key: f.key, why: deps.gateway ? "no_text" : "no_model" });
-              continue;
+          try {
+            await readPage(f.node);
+            let ops: Operation[] | null = null;
+            let intent = "";
+            if (f.rule === "link.broken") {
+              const [instanceId] = f.field.split(".");
+              const to = closestPath(f.href ?? "", paths);
+              ops = to
+                ? [{ op: "setProp", nodeId: f.node, instanceId: instanceId as string, prop: "href", value: to }]
+                : [{ op: "removeInstance", nodeId: f.node, instanceId: instanceId as string }];
+              const shown = (f.href ?? "").slice(0, 200);
+              intent = to ? `Point the broken link to ${shown} at ${to}.` : `Remove the link to ${shown}, which leads nowhere.`;
+            } else if (f.rule === "alt.empty") {
+              const text = await write(f, "image alt text", page);
+              if (!text) {
+                result.skipped.push({ key: f.key, why: deps.gateway ? "no_text" : "no_model" });
+                continue;
+              }
+              const [instanceId] = f.field.split(".");
+              ops = [{ op: "setProp", nodeId: f.node, instanceId: instanceId as string, prop: "alt", value: text }];
+              intent = "Give the image alt text from the page's own words.";
+            } else {
+              const field = f.field === "seo.title" ? "title" : "description";
+              const text = await write(f, `${field} for search results`, page);
+              if (!text) {
+                result.skipped.push({ key: f.key, why: deps.gateway ? "unreadable" : "no_model" });
+                continue;
+              }
+              const seo = (page as { seo?: unknown }).seo;
+              ops =
+                seo && typeof seo === "object" && !Array.isArray(seo)
+                  ? [{ op: "setField", nodeId: f.node, path: ["seo", field], value: text }]
+                  : [{ op: "setField", nodeId: f.node, path: ["seo"], value: { [field]: text } }];
+              intent = `Write the page's search ${field} from its own words (${f.rule}).`;
             }
-            const [instanceId] = f.field.split(".");
-            ops = [{ op: "setProp", nodeId: f.node, instanceId: instanceId as string, prop: "alt", value: text }];
-            intent = "Give the image alt text from the page's own words.";
-          } else {
-            const field = f.field === "seo.title" ? "title" : "description";
-            const text = await write(f, `${field} for search results`, page);
-            if (!text) {
-              result.skipped.push({ key: f.key, why: deps.gateway ? "unreadable" : "no_model" });
-              continue;
-            }
-            ops = [{ op: "setField", nodeId: f.node, path: ["seo", field], value: text }];
-            intent = `Write the page's search ${field} from its own words (${f.rule}).`;
+            await deps.changeSets.propose({ projectId: P, intent, ops, evidence: [{ kind: "scanner_finding", key: f.key }] }, by);
+            result.proposed++;
+          } catch {
+            // One finding that fails never stops the others; tomorrow tries it again.
+            failed++;
+            result.skipped.push({ key: f.key, why: "failed" });
           }
-          await deps.changeSets.propose({ projectId: P, intent, ops, evidence: [{ kind: "scanner_finding", key: f.key }] }, by);
-          result.proposed++;
         }
       } finally {
-        await deps.runs.finishRun(P, runId, holder, { status: "succeeded", costUsd: cost });
+        await deps.runs.finishRun(P, runId, holder, {
+          status: failed ? "failed" : "succeeded",
+          ...(failed ? { error: `${failed} finding(s) could not be proposed.` } : {}),
+          costUsd: cost,
+        });
       }
       return result;
     },

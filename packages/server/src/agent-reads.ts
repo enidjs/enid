@@ -112,11 +112,10 @@ export function frameworkReads(deps: FrameworkReadDeps): ActionDef<any, any>[] {
     out.push(
       defineAction({
         id: "enid.graph.pages",
-        description:
-          "List the published site's pages: each page's id, title, and the paths that show it. Read a page with enid.graph.node.",
+        description: "List the published site's pages: each page's id and the paths that show it. Read a page with enid.graph.node.",
         input: z.object({}).strict(),
         output: z.object({
-          pages: z.array(z.object({ id: z.string(), title: z.string().nullable(), paths: z.array(z.string()) }).strict()),
+          pages: z.array(z.object({ id: z.string(), paths: z.array(z.string()) }).strict()),
         }),
         requires: "graph.read",
         trusted: true,
@@ -133,10 +132,8 @@ export function frameworkReads(deps: FrameworkReadDeps): ActionDef<any, any>[] {
             pages: nodes
               .filter((n) => n.type === "page")
               .slice(0, 500)
-              .map((n) => {
-                const title = (n.data as { title?: unknown }).title;
-                return { id: n.id, title: typeof title === "string" ? title.slice(0, 200) : null, paths: (paths.get(n.id) ?? []).sort() };
-              }),
+              // Ids and paths only: a title is a page's text, which enid.graph.node reads with its taint.
+              .map((n) => ({ id: n.id, paths: (paths.get(n.id) ?? []).sort() })),
           };
         },
       }),

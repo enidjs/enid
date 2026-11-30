@@ -1967,4 +1967,26 @@ await test("M4-4 step 4: model review runs on agents' content changes only; its 
   assert.equal(asked.length, before, "never sent");
 });
 
+await test("review of c76e24f: model review also covers agents' structure changes at rung 1, which L3 may publish", async () => {
+  const asked: string[][] = [];
+  const w = await world({
+    review: async (input) => {
+      asked.push(input.added);
+      return { finding: { level: "warning", step: "model_review", code: "review.disagrees", message: "Not supported." } };
+    },
+  });
+  const r = await propose(w, w.agentL3, [
+    {
+      op: "addInstance",
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 0,
+      instance: box("claim", { label: "Licensed and insured, 25-year warranty" }),
+    },
+  ]);
+  assert.equal(r.status, "awaiting_approval", "held by the review");
+  assert.deepEqual(asked[0], ["Licensed and insured, 25-year warranty"]);
+});
+
 console.log(`\n${passed} tests passed`);

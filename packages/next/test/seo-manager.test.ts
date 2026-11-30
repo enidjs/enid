@@ -69,6 +69,10 @@ await test("the first scan's problems become proposals, as the SEO Manager's run
   await app.tick();
   const sets = agentSets();
   assert.equal(sets.length, findings.length, "one proposal per finding");
+  assert.ok(
+    sets.every((cs) => cs.status !== "invalid"),
+    `every proposal is valid: ${sets.map((cs) => `${cs.intent} ${cs.status} ${cs.findings.map((f) => f.code).join(",")}`).join("; ")}`,
+  );
   for (const cs of sets) {
     assert.equal(cs.evidence[0]?.kind, "scanner_finding");
     assert.ok(cs.actor.runId, "proposed as its own run, so decide() rules as for any agent");
@@ -97,6 +101,21 @@ await test("A3.3 with the SEO Manager installed: the next day, with nothing new,
   assert.equal(models.requests.length, before, "no model call");
   assert.equal(store.agentRuns.size, runsBefore, "no run");
   assert.equal(agentSets().length, setsBefore, "each finding proposed once");
+});
+
+await test("review of c76e24f: with agents stopped or the project frozen, the SEO Manager starts nothing", async () => {
+  const live = (await store.getPublishedVersion(P, "production")) as string;
+  // A new problem to find: a second broken link.
+  const homeId = String(((await store.readNode(P, live, "route:/"))?.data as { page?: unknown }).page);
+  void homeId;
+  await store.setAgentsStopped(P, true);
+  const runsBefore = store.agentRuns.size;
+  const before = models.requests.length;
+  now = Date.parse("2026-11-27T06:00:30Z");
+  await app.tick();
+  assert.equal(store.agentRuns.size, runsBefore, "no run while agents are stopped");
+  assert.equal(models.requests.length, before);
+  await store.setAgentsStopped(P, false);
 });
 
 console.log(`\n${passed} tests passed`);

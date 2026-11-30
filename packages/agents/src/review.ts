@@ -47,6 +47,8 @@ export interface ReviewInput {
   facts: readonly string[];
   /** The page's published text before the change (trusted). */
   published: readonly string[];
+  /** Published text from a revision a tainted change set wrote: context, but data, never trusted. */
+  publishedUntrusted?: readonly string[];
 }
 
 export interface ReviewDeps {
@@ -91,8 +93,18 @@ export function parseVerdict(text: string): ReviewVerdict["verdict"] {
 export function modelReview(deps: ReviewDeps) {
   return {
     async review(input: ReviewInput): Promise<ReviewResult> {
-      const added = clip(input.added.filter((t) => t.trim()));
-      if (!added.length) return { verdict: "agrees", finding: null };
+      const wanted = input.added.filter((t) => t.trim());
+      if (!wanted.length) return { verdict: "agrees", finding: null };
+      const added = clip(wanted);
+      // Never a prefix: a change too large to send whole is not reviewed, and says so.
+      if (added.length < wanted.length || wanted.length > MAX_TEXTS)
+        return {
+          verdict: "not_run",
+          finding: warning(
+            "review.too_large",
+            "Model review did not run: the change adds more text than one review reads. A person checks the claims instead; split the change to have them checked first.",
+          ),
+        };
       if (!deps.gateway)
         return {
           verdict: "not_run",
@@ -126,7 +138,22 @@ export function modelReview(deps: ReviewDeps) {
         const r = await deps.gateway.complete({
           tier: 3,
           system: SYSTEM,
-          turns: [{ role: "user", text: context, untrusted: [added.map((t) => `- ${t}`).join("\n")] }],
+          turns: [
+            {
+              role: "user",
+              text: context,
+              untrusted: [
+                added.map((t) => `- ${t}`).join("\n"),
+                ...(input.publishedUntrusted?.length
+                  ? [
+                      `Published text written by an untrusted run (context only):\n${clip(input.publishedUntrusted)
+                        .map((t) => `- ${t}`)
+                        .join("\n")}`,
+                    ]
+                  : []),
+              ],
+            },
+          ],
           maxOutputTokens: deps.maxOutputTokens ?? 50,
           run,
         });
