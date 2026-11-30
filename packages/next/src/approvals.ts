@@ -54,6 +54,8 @@ export interface ApprovalsModel {
   notice?: { kind: "done" | "error"; text: string };
   /** Whether the daily digest is delivered: false when the app has no enid.digest handler. */
   digestDelivered: boolean;
+  /** Show the box that asks the Site Manager (M4-3). Starting a run is decided again when it is asked. */
+  ask?: boolean;
 }
 
 const STYLE = `body{font:15px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
@@ -64,7 +66,7 @@ main{max-width:960px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 
 .taint{background:#fff4e5;border-left:4px solid #e65100;padding:6px 10px;margin:0 0 8px;font-size:14px}
 ul{margin:0 0 8px;padding-left:20px}li{overflow-wrap:anywhere}.warning{color:#8a5300}.err{color:#b00020}
 form{display:inline-block;margin:4px 8px 0 0}input[type=text]{width:220px;max-width:100%}button{padding:4px 10px}
-.digest{color:#555;font-size:13px;margin:16px 0 0}`;
+.digest{color:#555;font-size:13px;margin:16px 0 0}.ask{display:block;margin:0 0 16px}.ask textarea{display:block;width:100%;max-width:640px}`;
 
 function row(cs: ChangeSetSummary, model: ApprovalsModel): Html {
   const id = encodeURIComponent(cs.id);
@@ -125,6 +127,18 @@ export function renderApprovals(model: ApprovalsModel): string {
           <h1>Approvals</h1>
           <p class="who">Signed in as ${model.who}.</p>
           ${model.notice ? html`<p class="notice ${model.notice.kind}">${model.notice.text}</p>` : html``}
+          ${
+            model.ask
+              ? html`<form method="post" action="/_enid/approvals/ask" class="ask">
+                  <input type="hidden" name="csrf" value="${model.csrf}" /><label
+                    >Ask the Site Manager <textarea name="task" required maxlength="4000" rows="2"></textarea></label
+                  ><label
+                    ><input type="checkbox" name="dryRun" value="true" checked /> Dry run: show what it would propose, and propose
+                    nothing</label
+                  ><button type="submit">Ask</button>
+                </form>`
+              : html``
+          }
           ${model.items.length ? model.items.map((cs) => row(cs, model)) : html`<p>Nothing is waiting for a person.</p>`}
           ${model.next ? html`<p><a href="/_enid/approvals?cursor=${encodeURIComponent(model.next)}">Older</a></p>` : html``}
           <p class="digest">

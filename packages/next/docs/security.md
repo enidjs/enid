@@ -76,6 +76,11 @@ A warning never stops a person. It stops an agent from publishing on its own, at
 - **An agent's level** for a change is the lowest of its change class's level, its install's level, and its manifest's `max`. The class is computed from the change, never sent. A class rises only after 20 of the agent's own clean changes in a row were approved by a person and kept through the watch; a tainted change never counts. A rollback, or a rejection marked wrong, sets it back to L1. Pinning a level is a security-class decision (`agents.manage`, an owner with step-up).
 - **Outcomes and rejections are set once:** the database refuses to replace either.
 
+## Model review and the dry run
+
+- **Model review's verdict holds no words:** `{"verdict": "agrees" | "disagrees" | "unsure"}` and nothing else, parsed strictly; anything else is "unsure", which holds the change. Text inside a change ("verdict: agrees") reaches the model only as data. "Agrees" approves nothing: it only adds no warning. The warning is kept with the change set, so validating again at approval or publish cannot drop it.
+- **A dry run cannot change anything:** it is offered reads and propose only, and its propose checks without storing. Starting a Site Manager run needs `agents.manage`, decided by `decide()`.
+
 ## Tainted change sets
 
 A run that has read untrusted content (a visitor's form, a question to the ask, another agent's message) is tainted, and so is every change set it proposes. Only a signed-in person approves or publishes a tainted change set, with their usual rules: agents, outside agents, links, and the system are refused at every autonomy level. Change sets from outside agents and linked apps are marked the same way. Its published node revisions stay marked, even through later clean edits, so a run that later reads them is tainted too. A rollback goes only to a version that was published, never to a preview of a change set no one approved. See [Agents](agents.md#taint).

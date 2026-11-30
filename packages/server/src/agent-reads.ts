@@ -13,7 +13,16 @@
  * Imported pages and peer messages taint the same way when they arrive (by their schemas).
  */
 import { z } from "zod";
-import { defineAction, type ActionDef, type Id, type StorageAdapter, type VisitStore } from "@enidjs/core";
+import {
+  defineAction,
+  EvidenceList,
+  Operation,
+  type ActionDef,
+  type GraphScanner,
+  type Id,
+  type StorageAdapter,
+  type VisitStore,
+} from "@enidjs/core";
 import type { RecordsService } from "./records";
 
 const NODE_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
@@ -21,7 +30,7 @@ const NODE_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 export interface FrameworkReadDeps {
   records?: Pick<RecordsService, "list">;
   visits?: Pick<VisitStore, "visitStats">;
-  storage: Pick<StorageAdapter, "getPublishedVersion" | "readNode">;
+  storage: Pick<StorageAdapter, "getPublishedVersion" | "readNode"> & Partial<GraphScanner>;
   now?: () => Date;
 }
 
@@ -94,6 +103,77 @@ export function frameworkReads(deps: FrameworkReadDeps): ActionDef<any, any>[] {
         if (!node) return { node: null };
         if (node.tainted) await ctx.readTainted?.();
         return { node: { id: input.id, type: node.type, data: node.data } };
+      },
+    }),
+  );
+  // The site's pages and routes, for agents that edit them (the Site Manager, M4-3). The site's own content.
+  if (deps.storage.listNodes) {
+    const listNodes = deps.storage.listNodes.bind(deps.storage);
+    out.push(
+      defineAction({
+        id: "enid.graph.pages",
+        description:
+          "List the published site's pages: each page's id, title, and the paths that show it. Read a page with enid.graph.node.",
+        input: z.object({}).strict(),
+        output: z.object({
+          pages: z.array(z.object({ id: z.string(), title: z.string().nullable(), paths: z.array(z.string()) }).strict()),
+        }),
+        requires: "graph.read",
+        trusted: true,
+        run: async ({ ctx }) => {
+          const version = await deps.storage.getPublishedVersion(ctx.projectId, "production");
+          if (!version) return { pages: [] };
+          const nodes = await listNodes(ctx.projectId, version, ["page", "route"]);
+          const paths = new Map<string, string[]>();
+          for (const r of nodes.filter((n) => n.type === "route")) {
+            const page = (r.data as { page?: unknown }).page;
+            if (typeof page === "string") paths.set(page, [...(paths.get(page) ?? []), r.id.slice("route:".length) || "/"]);
+          }
+          return {
+            pages: nodes
+              .filter((n) => n.type === "page")
+              .slice(0, 500)
+              .map((n) => {
+                const title = (n.data as { title?: unknown }).title;
+                return { id: n.id, title: typeof title === "string" ? title.slice(0, 200) : null, paths: (paths.get(n.id) ?? []).sort() };
+              }),
+          };
+        },
+      }),
+    );
+  }
+
+  // Propose a change set, as the calling run (M4-3). In a dry run it checks and stores nothing.
+  out.push(
+    defineAction({
+      id: "enid.change.propose",
+      description:
+        "Propose one change to the site as a change set: an intent (one sentence, what and why) and its operations. It is validated and decided like any proposal, and never published here. In a dry run nothing is stored; the answer says what the change would get.",
+      input: z
+        .object({ intent: z.string().min(1).max(500), ops: z.array(Operation).min(1).max(100), evidence: EvidenceList.optional() })
+        .strict(),
+      output: z.object({
+        id: z.string(),
+        status: z.enum(["invalid", "awaiting_approval", "approved"]),
+        findings: z.array(z.object({ level: z.enum(["error", "warning"]), code: z.string(), message: z.string() }).strict()),
+        dryRun: z.boolean(),
+        /** In a dry run, what it would have proposed, so the result can show it. */
+        intent: z.string().optional(),
+        ops: z.array(Operation).optional(),
+      }),
+      requires: "pages.write",
+      // What it returns is the platform's own words about the change (codes and messages), not outside text.
+      trusted: true,
+      run: async ({ input, ctx }) => {
+        if (!ctx.propose) throw new Error("This site's actions cannot propose changes.");
+        const r = await ctx.propose({ intent: input.intent, ops: input.ops, ...(input.evidence ? { evidence: input.evidence } : {}) });
+        return {
+          id: r.id,
+          status: r.status as "invalid" | "awaiting_approval" | "approved",
+          findings: r.findings.slice(0, 50).map((f) => ({ level: f.level, code: f.code, message: f.message.slice(0, 500) })),
+          dryRun: r.dryRun === true,
+          ...(r.dryRun === true ? { intent: input.intent, ops: input.ops } : {}),
+        };
       },
     }),
   );

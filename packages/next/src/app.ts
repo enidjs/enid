@@ -115,10 +115,13 @@ import {
   digestReader,
   digestService,
 } from "@enidjs/server";
+import { BUILTIN_AGENTS, SEO_MANAGER, SITE_MANAGER, seoManager, siteManagerAsk } from "@enidjs/agents/builtin";
 import {
   AgentInstall,
   agentRunner,
   classAutonomy,
+  modelReview,
+  REVIEW_SCOPE,
   runPolicy,
   type AgentRunner,
   type InstallSource,
@@ -466,7 +469,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   // Agent runs (M4-2): an install is an agent node of the published version, naming an agent this
   // deployment provides. An agent actor with a run id is decided from its run, its install, and the
   // run's taint, read on every decision (runPolicy); everyone else as before.
-  const manifests = new Map((conventions?.agents ?? []).map((a) => [`${a.id}@${a.version}`, a as AgentManifest]));
+  // The built-in agents (M4-3, E15) beside the app's own; none is installed until a person installs it.
+  const manifests = new Map([...BUILTIN_AGENTS, ...(conventions?.agents ?? [])].map((a) => [`${a.id}@${a.version}`, a as AgentManifest]));
   const runStore = storage as unknown as RunStore & AgentSwitch;
   const installs: InstallSource = {
     install: async (project, node) => {
@@ -513,6 +517,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     onRejected: async (cs: ChangeSetRecord, rejection: { kind: string }) =>
       void (rejection.kind === "wrong" ? await autonomy.demote(projectId, cs, "rejected_wrong") : undefined),
     runCost: async (p: string, runId: string) => (await runStore.getRun(p, runId))?.costUsd ?? null,
+    // Step 4 (M4-4, E5): model review through the gateway, paid from the enid.review budget.
+    review: (input: { added: string[]; facts: string[]; published: string[] }) => review.review(input),
   };
   const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
   const redirectHosts = options.policy?.redirectHosts ?? [];
@@ -542,7 +548,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     records: { getRecord: (project, id) => records.getRecord(project, id) },
     ...changeSetHooks,
   });
-  const provides = { actions: actions.map((a) => a.id), agents: conventions?.provides.agents ?? [] };
+  const provides = {
+    actions: actions.map((a) => a.id),
+    agents: [...new Set([...BUILTIN_AGENTS.map((a) => `${a.id}@${a.version}`), ...(conventions?.provides.agents ?? [])])].sort(),
+  };
 
   // The records key (T-15): read once; a malformed one fails every request through `ready`.
   const keysReady = options.keys ? Promise.resolve(options.keys) : keysFrom(env(), !options.storage && !production);
@@ -734,6 +743,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       return s.settle(project, reservation, usd);
     },
   };
+  const review = modelReview({
+    gateway,
+    budget: (reviewId) => meter({ projectId, scope: REVIEW_SCOPE, runId: reviewId, budgets, ledger, prices }),
+  });
   const ledger: CostLedger = {
     recordCost: async (entry) => {
       const s = (await raw()) as Partial<CostLedger>;
@@ -796,6 +809,19 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     runs: monitorRuns,
   });
   const seoScan = seoScanner({ projectId, storage: readyStorage, runs: monitorRuns });
+  // The SEO Manager (M4-3): built-in, runs only when installed, proposes as its own run.
+  const seoMgr = seoManager({
+    projectId,
+    storage: readyStorage,
+    changeSets: {
+      propose: (input, by) => apiChangeSets.propose(input, by),
+      listAgentChanges: (p, since, limit) => readyStorage.listAgentChanges(p, since, limit),
+    },
+    runs: runStore,
+    gateway,
+    budget: (runId) => meter({ projectId, scope: `agent:${SEO_MANAGER.id}`, runId, budgets, ledger, prices }),
+    ...(options.clock ? { now: options.clock } : {}),
+  });
   // One version service: the site's rollbacks and the watch's. A rollback marks the change set
   // rolled_back and demotes its agent's class.
   const versions = versionService({
@@ -935,7 +961,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       ...schedules,
       ...agentTasks,
       "enid.monitor": { cron: "*/15 * * * *", timeoutMs: 120_000, run: async () => void (await monitor.run()) },
-      "enid.seo": { cron: "0 6 * * *", timeoutMs: 120_000, run: async () => void (await seoScan.run()) },
+      // The scan, then (when it is installed) the SEO Manager's proposals: zero tokens on a day with nothing new.
+      "enid.seo": {
+        cron: "0 6 * * *",
+        timeoutMs: 120_000,
+        run: async () => {
+          await seoScan.run();
+          await seoMgr.run();
+        },
+      },
       "enid.report": { cron: "0 7 * * 1", timeoutMs: 120_000, run: async () => void (await reporter.buildAndStore()) },
       // Every hour; it builds and sends once, when the site's clock reaches 08:00.
       "enid.digest": { cron: "0 * * * *", timeoutMs: 60_000, run: async () => void (await digest.tick()) },
@@ -1001,6 +1035,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     auth,
     versions,
     autonomy,
+    // Asking the Site Manager (M4-3): a run of the installed enid.site-manager, or a dry run.
+    siteManager: siteManagerAsk({ projectId, runner: () => agentRuns, runs: runStore, storage: readyStorage, policy, audit }),
     freeze: freezeService({ control: storage, policy, audit }),
     agentSwitch: agentSwitchService({ control: runStore, policy, audit }),
     tokens,
@@ -1056,6 +1092,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     });
     agentRuns = agentRunner({
       projectId,
+      // The Site Manager plans at tier 4 (E15); everything else at the default tier.
+      tierFor: (m) => (m.id === SITE_MANAGER.id ? 4 : undefined),
       runs: runStore,
       agentSwitch: runStore,
       installs,

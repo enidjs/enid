@@ -1926,4 +1926,45 @@ await test("M4-6: a proposal's evidence is typed, its checks and its run's cost 
   assert.equal((await w.store.getChangeSet(P, mine.id))?.costUsd, null);
 });
 
+await test("M4-4 step 4: model review runs on agents' content changes only; its warning holds the change through publish", async () => {
+  const asked: { added: string[]; facts: string[]; published: string[] }[] = [];
+  let verdict: "agrees" | "disagrees" = "disagrees";
+  const w = await world({
+    review: async (input) => {
+      asked.push(input);
+      return {
+        finding:
+          verdict === "agrees" ? null : { level: "warning", step: "model_review", code: "review.disagrees", message: "Not supported." },
+      };
+    },
+  });
+  // An L3 agent's content change would publish on its own; the review's disagreement holds it.
+  const held = await propose(w, w.agentL3, [setProp("hero", "label", "Rated best in Leeds")]);
+  assert.equal(held.status, "awaiting_approval");
+  assert.deepEqual(
+    held.findings.map((f) => f.code),
+    ["review.disagrees"],
+  );
+  assert.deepEqual(asked[0]?.added, ["Rated best in Leeds"], "only the text it adds");
+  assert.ok(asked[0]?.published.length, "the page's published text as context");
+  // Validation runs again at publish, and the warning is still there: the agent cannot publish it.
+  await assert.rejects(
+    w.svc.publishAs(P, held.id, "production", w.agentL3),
+    (e: unknown) => e instanceof PolicyDeniedError && e.reason === "warnings",
+  );
+  // A person may approve it; then it publishes.
+  assert.equal((await w.svc.approve(P, held.id, w.owner)).status, "approved");
+  assert.equal((await w.svc.publish(P, held.id, "production")).status, "published");
+  // Agreement holds nothing.
+  verdict = "agrees";
+  assert.equal((await propose(w, w.agentL3, [setProp("cta", "label", "Call us")])).status, "approved");
+  // Zero tokens for people's changes and for other classes.
+  const before = asked.length;
+  await propose(w, w.owner, [setProp("hero", "label", "Owner words")]);
+  await propose(w, w.agentL3, [
+    { op: "createNode", nodeId: "theme:alt", type: "theme", data: { tokens: { color: { accent: "#111111" } } } },
+  ]);
+  assert.equal(asked.length, before, "never sent");
+});
+
 console.log(`\n${passed} tests passed`);

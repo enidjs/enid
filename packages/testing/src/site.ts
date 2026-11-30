@@ -277,7 +277,11 @@ export async function scratchSite(o: ScratchOptions): Promise<Scratch> {
     "conflict",
   ]);
   const tools = [
-    ...frameworkReads({ records, visits: store, storage: store }),
+    // The corpus's own propose (below) keeps its recorded replies' requests unchanged: the
+    // framework's propose and page list (M4-3) are left out here.
+    ...frameworkReads({ records, visits: store, storage: store }).filter(
+      (a) => a.id !== "enid.change.propose" && a.id !== "enid.graph.pages",
+    ),
     {
       id: "enid.change.propose",
       description:

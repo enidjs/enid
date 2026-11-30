@@ -55,6 +55,8 @@ Change it
   push [dir] --intent "..."                    turn file edits into one change set
   approvals [--status awaiting_approval|approved] [--limit n] [--cursor c]
                                                list change sets waiting for a person
+  ask-site-manager "<request>" [--dry-run]     ask the installed Site Manager; a dry run proposes nothing
+  run <run id>                                 a Site Manager run's status, and a dry run's proposals
   approve <change set>  |  reject <change set> --wrong|--not-now --reason "..."
   preview <change set>                         prints a preview link (open it signed in)
     [--visual] [--paths /,/about] [--out <dir>] [--fail-over <percent>]
@@ -345,6 +347,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         budget: { type: "string" },
         wrong: { type: "boolean" },
         "not-now": { type: "boolean" },
+        "dry-run": { type: "boolean" },
         cursor: { type: "string" },
       },
     });
@@ -704,6 +707,30 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
             kind: o.wrong ? "wrong" : "not_now",
           }),
         );
+      }
+
+      case "ask-site-manager": {
+        const task = need(args[0], 'the request, in quotes: enid ask-site-manager "add a page for gutter repairs"');
+        const r = await api.call("POST", "site-manager/ask", { task, ...(o["dry-run"] ? { dryRun: true } : {}) });
+        print(
+          `${r.dryRun ? "Dry run" : "Run"} ${String(r.runId)} started for ${String(r.agentNode)}. It runs on the site's next ticks; read it with: enid run ${String(r.runId)}`,
+          r,
+        );
+        return 0;
+      }
+
+      case "run": {
+        const r = await api.call("GET", `runs/${encodeURIComponent(need(args[0], "the run id"))}`);
+        type Proposal = { intent: string | null; ops: unknown[]; status: string; findings: { level: string; code: string }[] };
+        const shown = (t: unknown) => String(t).replace(/[\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, "?");
+        const proposals = (r.proposals as Proposal[] | undefined) ?? [];
+        const lines = [`Run ${shown(r.runId)}: ${shown(r.status)}${r.dryRun ? " (dry run: nothing was proposed)" : ""}`];
+        for (const p of proposals)
+          lines.push(
+            `- ${shown(p.intent ?? "(no intent)")}: would be ${shown(p.status)}, ${p.ops.length} operation(s)${p.findings.length ? `; ${p.findings.map((f) => `${shown(f.level)} ${shown(f.code)}`).join(", ")}` : ""}`,
+          );
+        print(lines.join("\n"), r);
+        return 0;
       }
 
       case "approvals": {

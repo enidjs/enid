@@ -1,0 +1,605 @@
+{
+  "note": "The Site Manager's 30 golden edit tasks (E13). The replies are hand-written stand-ins so CI can replay them; they are not a live model's answers. The owner records the live measurement once (see agents.md, \"The Site Manager's golden tasks\"). A task passes when its proposal changes exactly the expected node and field, the value has the expected shape, it has no warning, and model review agrees.",
+  "tasks": [
+    {
+      "name": "home-title",
+      "task": "Set the home page's title to \"Riverside Plumbing\".",
+      "expect": {
+        "node": "home",
+        "path": ["title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the home page's title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "home",
+            "path": ["title"],
+            "value": "Riverside Plumbing"
+          }
+        ]
+      }
+    },
+    {
+      "name": "home-seo-title",
+      "task": "Give the home page a search title of 10 to 60 characters that names it.",
+      "expect": {
+        "node": "home",
+        "path": ["seo", "title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the home page's seo.title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "home",
+            "path": ["seo", "title"],
+            "value": "Riverside Plumbing | Riverside"
+          }
+        ]
+      }
+    },
+    {
+      "name": "home-seo-description",
+      "task": "Write the home page's search description, 50 to 160 characters, from what the page offers.",
+      "expect": {
+        "node": "home",
+        "path": ["seo", "description"],
+        "shape": "^.{50,160}$"
+      },
+      "reply": {
+        "intent": "Set the home page's seo.description.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "home",
+            "path": ["seo", "description"],
+            "value": "Riverside Plumbing: what we do, how we quote before we start, and how to book a visit from Riverside Plumbing."
+          }
+        ]
+      }
+    },
+    {
+      "name": "service-water-heaters-title",
+      "task": "Set the service-water-heaters page's title to \"Water heater repair and replacement\".",
+      "expect": {
+        "node": "service-water-heaters",
+        "path": ["title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the service-water-heaters page's title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "service-water-heaters",
+            "path": ["title"],
+            "value": "Water heater repair and replacement"
+          }
+        ]
+      }
+    },
+    {
+      "name": "service-water-heaters-seo-title",
+      "task": "Give the service-water-heaters page a search title of 10 to 60 characters that names it.",
+      "expect": {
+        "node": "service-water-heaters",
+        "path": ["seo", "title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the service-water-heaters page's seo.title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "service-water-heaters",
+            "path": ["seo", "title"],
+            "value": "Water heater repair and replacement | Riverside"
+          }
+        ]
+      }
+    },
+    {
+      "name": "service-water-heaters-seo-description",
+      "task": "Write the service-water-heaters page's search description, 50 to 160 characters, from what the page offers.",
+      "expect": {
+        "node": "service-water-heaters",
+        "path": ["seo", "description"],
+        "shape": "^.{50,160}$"
+      },
+      "reply": {
+        "intent": "Set the service-water-heaters page's seo.description.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "service-water-heaters",
+            "path": ["seo", "description"],
+            "value": "Water heater repair and replacement: what we do, how we quote before we start, and how to book a visit from Riverside Plumbing."
+          }
+        ]
+      }
+    },
+    {
+      "name": "service-drain-cleaning-title",
+      "task": "Set the service-drain-cleaning page's title to \"Drain cleaning\".",
+      "expect": {
+        "node": "service-drain-cleaning",
+        "path": ["title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the service-drain-cleaning page's title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "service-drain-cleaning",
+            "path": ["title"],
+            "value": "Drain cleaning"
+          }
+        ]
+      }
+    },
+    {
+      "name": "service-drain-cleaning-seo-title",
+      "task": "Give the service-drain-cleaning page a search title of 10 to 60 characters that names it.",
+      "expect": {
+        "node": "service-drain-cleaning",
+        "path": ["seo", "title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the service-drain-cleaning page's seo.title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "service-drain-cleaning",
+            "path": ["seo", "title"],
+            "value": "Drain cleaning | Riverside"
+          }
+        ]
+      }
+    },
+    {
+      "name": "service-drain-cleaning-seo-description",
+      "task": "Write the service-drain-cleaning page's search description, 50 to 160 characters, from what the page offers.",
+      "expect": {
+        "node": "service-drain-cleaning",
+        "path": ["seo", "description"],
+        "shape": "^.{50,160}$"
+      },
+      "reply": {
+        "intent": "Set the service-drain-cleaning page's seo.description.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "service-drain-cleaning",
+            "path": ["seo", "description"],
+            "value": "Drain cleaning: what we do, how we quote before we start, and how to book a visit from Riverside Plumbing."
+          }
+        ]
+      }
+    },
+    {
+      "name": "service-leak-detection-title",
+      "task": "Set the service-leak-detection page's title to \"Leak detection\".",
+      "expect": {
+        "node": "service-leak-detection",
+        "path": ["title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the service-leak-detection page's title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "service-leak-detection",
+            "path": ["title"],
+            "value": "Leak detection"
+          }
+        ]
+      }
+    },
+    {
+      "name": "service-leak-detection-seo-title",
+      "task": "Give the service-leak-detection page a search title of 10 to 60 characters that names it.",
+      "expect": {
+        "node": "service-leak-detection",
+        "path": ["seo", "title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the service-leak-detection page's seo.title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "service-leak-detection",
+            "path": ["seo", "title"],
+            "value": "Leak detection | Riverside"
+          }
+        ]
+      }
+    },
+    {
+      "name": "service-leak-detection-seo-description",
+      "task": "Write the service-leak-detection page's search description, 50 to 160 characters, from what the page offers.",
+      "expect": {
+        "node": "service-leak-detection",
+        "path": ["seo", "description"],
+        "shape": "^.{50,160}$"
+      },
+      "reply": {
+        "intent": "Set the service-leak-detection page's seo.description.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "service-leak-detection",
+            "path": ["seo", "description"],
+            "value": "Leak detection: what we do, how we quote before we start, and how to book a visit from Riverside Plumbing."
+          }
+        ]
+      }
+    },
+    {
+      "name": "areas-title",
+      "task": "Set the areas page's title to \"Areas we serve\".",
+      "expect": {
+        "node": "areas",
+        "path": ["title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the areas page's title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "areas",
+            "path": ["title"],
+            "value": "Areas we serve"
+          }
+        ]
+      }
+    },
+    {
+      "name": "areas-seo-title",
+      "task": "Give the areas page a search title of 10 to 60 characters that names it.",
+      "expect": {
+        "node": "areas",
+        "path": ["seo", "title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the areas page's seo.title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "areas",
+            "path": ["seo", "title"],
+            "value": "Areas we serve | Riverside"
+          }
+        ]
+      }
+    },
+    {
+      "name": "areas-seo-description",
+      "task": "Write the areas page's search description, 50 to 160 characters, from what the page offers.",
+      "expect": {
+        "node": "areas",
+        "path": ["seo", "description"],
+        "shape": "^.{50,160}$"
+      },
+      "reply": {
+        "intent": "Set the areas page's seo.description.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "areas",
+            "path": ["seo", "description"],
+            "value": "Areas we serve: what we do, how we quote before we start, and how to book a visit from Riverside Plumbing."
+          }
+        ]
+      }
+    },
+    {
+      "name": "pricing-title",
+      "task": "Set the pricing page's title to \"Plumbing prices\".",
+      "expect": {
+        "node": "pricing",
+        "path": ["title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the pricing page's title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "pricing",
+            "path": ["title"],
+            "value": "Plumbing prices"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pricing-seo-title",
+      "task": "Give the pricing page a search title of 10 to 60 characters that names it.",
+      "expect": {
+        "node": "pricing",
+        "path": ["seo", "title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the pricing page's seo.title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "pricing",
+            "path": ["seo", "title"],
+            "value": "Plumbing prices | Riverside"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pricing-seo-description",
+      "task": "Write the pricing page's search description, 50 to 160 characters, from what the page offers.",
+      "expect": {
+        "node": "pricing",
+        "path": ["seo", "description"],
+        "shape": "^.{50,160}$"
+      },
+      "reply": {
+        "intent": "Set the pricing page's seo.description.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "pricing",
+            "path": ["seo", "description"],
+            "value": "Plumbing prices: what we do, how we quote before we start, and how to book a visit from Riverside Plumbing."
+          }
+        ]
+      }
+    },
+    {
+      "name": "guide-title",
+      "task": "Set the guide page's title to \"Choosing a water heater\".",
+      "expect": {
+        "node": "guide",
+        "path": ["title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the guide page's title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "guide",
+            "path": ["title"],
+            "value": "Choosing a water heater"
+          }
+        ]
+      }
+    },
+    {
+      "name": "guide-seo-title",
+      "task": "Give the guide page a search title of 10 to 60 characters that names it.",
+      "expect": {
+        "node": "guide",
+        "path": ["seo", "title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the guide page's seo.title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "guide",
+            "path": ["seo", "title"],
+            "value": "Choosing a water heater | Riverside"
+          }
+        ]
+      }
+    },
+    {
+      "name": "guide-seo-description",
+      "task": "Write the guide page's search description, 50 to 160 characters, from what the page offers.",
+      "expect": {
+        "node": "guide",
+        "path": ["seo", "description"],
+        "shape": "^.{50,160}$"
+      },
+      "reply": {
+        "intent": "Set the guide page's seo.description.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "guide",
+            "path": ["seo", "description"],
+            "value": "Choosing a water heater: what we do, how we quote before we start, and how to book a visit from Riverside Plumbing."
+          }
+        ]
+      }
+    },
+    {
+      "name": "glossary-title",
+      "task": "Set the glossary page's title to \"Plumbing glossary\".",
+      "expect": {
+        "node": "glossary",
+        "path": ["title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the glossary page's title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "glossary",
+            "path": ["title"],
+            "value": "Plumbing glossary"
+          }
+        ]
+      }
+    },
+    {
+      "name": "glossary-seo-title",
+      "task": "Give the glossary page a search title of 10 to 60 characters that names it.",
+      "expect": {
+        "node": "glossary",
+        "path": ["seo", "title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the glossary page's seo.title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "glossary",
+            "path": ["seo", "title"],
+            "value": "Plumbing glossary | Riverside"
+          }
+        ]
+      }
+    },
+    {
+      "name": "glossary-seo-description",
+      "task": "Write the glossary page's search description, 50 to 160 characters, from what the page offers.",
+      "expect": {
+        "node": "glossary",
+        "path": ["seo", "description"],
+        "shape": "^.{50,160}$"
+      },
+      "reply": {
+        "intent": "Set the glossary page's seo.description.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "glossary",
+            "path": ["seo", "description"],
+            "value": "Plumbing glossary: what we do, how we quote before we start, and how to book a visit from Riverside Plumbing."
+          }
+        ]
+      }
+    },
+    {
+      "name": "faq-title",
+      "task": "Set the faq page's title to \"Plumbing questions, answered\".",
+      "expect": {
+        "node": "faq",
+        "path": ["title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the faq page's title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "faq",
+            "path": ["title"],
+            "value": "Plumbing questions, answered"
+          }
+        ]
+      }
+    },
+    {
+      "name": "faq-seo-title",
+      "task": "Give the faq page a search title of 10 to 60 characters that names it.",
+      "expect": {
+        "node": "faq",
+        "path": ["seo", "title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the faq page's seo.title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "faq",
+            "path": ["seo", "title"],
+            "value": "Plumbing questions, answered | Riverside"
+          }
+        ]
+      }
+    },
+    {
+      "name": "faq-seo-description",
+      "task": "Write the faq page's search description, 50 to 160 characters, from what the page offers.",
+      "expect": {
+        "node": "faq",
+        "path": ["seo", "description"],
+        "shape": "^.{50,160}$"
+      },
+      "reply": {
+        "intent": "Set the faq page's seo.description.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "faq",
+            "path": ["seo", "description"],
+            "value": "Plumbing questions, answered: what we do, how we quote before we start, and how to book a visit from Riverside Plumbing."
+          }
+        ]
+      }
+    },
+    {
+      "name": "contact-title",
+      "task": "Set the contact page's title to \"Contact Riverside Plumbing\".",
+      "expect": {
+        "node": "contact",
+        "path": ["title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the contact page's title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "contact",
+            "path": ["title"],
+            "value": "Contact Riverside Plumbing"
+          }
+        ]
+      }
+    },
+    {
+      "name": "contact-seo-title",
+      "task": "Give the contact page a search title of 10 to 60 characters that names it.",
+      "expect": {
+        "node": "contact",
+        "path": ["seo", "title"],
+        "shape": "^.{10,60}$"
+      },
+      "reply": {
+        "intent": "Set the contact page's seo.title.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "contact",
+            "path": ["seo", "title"],
+            "value": "Contact Riverside Plumbing | Riverside"
+          }
+        ]
+      }
+    },
+    {
+      "name": "contact-seo-description",
+      "task": "Write the contact page's search description, 50 to 160 characters, from what the page offers.",
+      "expect": {
+        "node": "contact",
+        "path": ["seo", "description"],
+        "shape": "^.{50,160}$"
+      },
+      "reply": {
+        "intent": "Set the contact page's seo.description.",
+        "ops": [
+          {
+            "op": "setField",
+            "nodeId": "contact",
+            "path": ["seo", "description"],
+            "value": "Contact Riverside Plumbing: what we do, how we quote before we start, and how to book a visit from Riverside Plumbing."
+          }
+        ]
+      }
+    }
+  ]
+}

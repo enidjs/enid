@@ -23,6 +23,8 @@ import {
   type ActionDef,
   type ActionMetricsStore,
   type ActorRef,
+  type ChangeSetStatus,
+  type Finding,
   type AuditEvent,
   type Capability,
   type Classification,
@@ -145,6 +147,8 @@ export function isUntrusted(action: { readonly output?: z.ZodType; readonly trus
 /** For one call from an agent run (M4-2): how the action reports that what it read was tainted. */
 export interface CallOptions {
   onTaint?: () => Promise<void>;
+  /** A dry run (M4-3, T-09): ctx.propose checks and stores nothing. */
+  dryRun?: boolean;
 }
 
 /** A stored outcome, replayed for a repeated idempotency key. */
@@ -200,7 +204,11 @@ export interface ActionRunnerDeps {
   /** Per-action telemetry (M3-11). A failure to record never fails the call. */
   metrics?: ActionMetricsStore;
   /** The change-set service, for ctx.propose. Without it, actions cannot propose changes. */
-  changeSets?: { propose(input: unknown, by: ActorRef): Promise<ProposeResult> };
+  changeSets?: {
+    propose(input: unknown, by: ActorRef): Promise<ProposeResult>;
+    /** A dry run's check (M4-3): without it, a dry run's propose is refused rather than stored. */
+    check?(input: unknown, by: ActorRef): Promise<{ status: ChangeSetStatus; findings: Finding[] }>;
+  };
 }
 
 const ACTION_ID = /^[a-z0-9][a-z0-9.-]*$/;
@@ -340,6 +348,7 @@ export function actionRunner(deps: ActionRunnerDeps) {
           projectId: deps.projectId,
           idempotencyKey,
           tainted: ctx?.tainted ?? false,
+          ...(options.dryRun ? { dryRun: true } : {}),
           ...(onTaint
             ? {
                 readTainted: async () => {
@@ -351,10 +360,23 @@ export function actionRunner(deps: ActionRunnerDeps) {
           // As the caller, through the same service as the API: decide() rules on that caller's grants and taint.
           ...(changeSets
             ? {
-                propose: async (change: { intent: string; ops: unknown[] }) => {
+                propose: async (change: { intent: string; ops: unknown[]; evidence?: unknown[] }) => {
                   if (!open) throw new Error(`Action "${actionId}" proposed after its run ended. Propose only inside run.`);
+                  const input = {
+                    projectId: deps.projectId,
+                    intent: change.intent,
+                    ops: change.ops,
+                    ...(change.evidence !== undefined ? { evidence: change.evidence } : {}),
+                  };
                   try {
-                    const r = await changeSets.propose({ projectId: deps.projectId, intent: change.intent, ops: change.ops }, principal);
+                    if (options.dryRun) {
+                      // A dry run proposes nothing: the same checks and decision, and no change set.
+                      if (!changeSets.check)
+                        throw new ActionError(409, "This site cannot check a change without proposing it, so a dry run proposes nothing.");
+                      const c = await changeSets.check(input, principal);
+                      return { id: "dry-run", status: c.status, findings: c.findings, dryRun: true as const };
+                    }
+                    const r = await changeSets.propose(input, principal);
                     proposed.push(r.id);
                     return { id: r.id, status: r.status, findings: r.findings };
                   } catch (e) {

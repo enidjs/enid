@@ -325,7 +325,16 @@ export interface ActionContext {
    * one sent to the operator API. It never publishes: publishing is a separate decision. Present
    * when the host gives the action runner its change-set service (createEnidApp does).
    */
-  propose?: (change: { intent: string; ops: Operation[] }) => Promise<{ id: Id; status: ChangeSetStatus; findings: Finding[] }>;
+  propose?: (change: {
+    intent: string;
+    ops: Operation[];
+    evidence?: unknown[];
+  }) => Promise<{ id: Id; status: ChangeSetStatus; findings: Finding[]; dryRun?: true }>;
+  /**
+   * True in a dry run (M4-3, E14, T-09): propose validates, classifies, and decides as it would,
+   * and returns the status the change would get, but stores nothing: no change set, no version.
+   */
+  dryRun?: boolean;
 }
 
 export interface ActionDef<I, O> {

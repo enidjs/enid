@@ -166,6 +166,7 @@ import {
   type OwnerSignIn,
 } from "@enidjs/server";
 import { AutonomyError, type ClassAutonomyService } from "@enidjs/agents";
+import { AskError, type SiteManagerAsk } from "@enidjs/agents/builtin";
 import { APPROVALS_HEADERS, renderApprovals, renderApprovalsMessage } from "./approvals";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
@@ -236,6 +237,8 @@ export interface EnidSiteConfig {
   digests?: DigestReader;
   /** Autonomy per change class (M4-6): GET /_enid/api/autonomy and POST /_enid/api/autonomy/pin. */
   autonomy?: ClassAutonomyService;
+  /** Asking the Site Manager (M4-3): POST /_enid/api/site-manager/ask and GET /_enid/api/runs/<id>. */
+  siteManager?: SiteManagerAsk;
   /** Whether the daily digest is delivered (the app has an enid.digest handler); the approvals page says so (M4-5). */
   digestDelivered?: boolean;
   /** Change sets for the operator API (/_enid/api/change-sets): propose, approve, reject, preview, publish. */
@@ -736,6 +739,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       csrf: token,
       ...(notice ? { notice } : {}),
       digestDelivered: config.digestDelivered === true,
+      ask: config.siteManager !== undefined,
     });
     return new Response(body, { status, headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
   }
@@ -743,7 +747,8 @@ export function createEnidSite(config: EnidSiteConfig) {
   /** POST /_enid/approvals/<id>/approve | reject | preview: a form post through the same service and decide() as the API. */
   async function approvalsPost(request: Request, rest: string[]): Promise<Response> {
     const [id, verb, ...more] = rest;
-    if (!id || !verb || more.length || !["approve", "reject", "preview"].includes(verb))
+    const asking = id === "ask" && verb === undefined && config.siteManager !== undefined;
+    if (!asking && (!id || !verb || more.length || !["approve", "reject", "preview"].includes(verb)))
       return textPage(404, "Use the buttons on /_enid/approvals.");
     const raw = await readCapped(request, 8192);
     if (!raw) return textPage(413, "That form is too large. A reason is at most 500 characters.");
@@ -751,12 +756,30 @@ export function createEnidSite(config: EnidSiteConfig) {
     const checked = checkFormToken(request, form.get("csrf"), { allowedOrigins: config.allowedOrigins ?? [] });
     if (!checked.ok) return textPage(403, checked.message);
     // Strict: each button sends exactly its fields, once (rule 6).
-    const allowed = verb === "reject" ? ["csrf", "reason", "kind"] : ["csrf"];
+    const allowed = asking ? ["csrf", "task", "dryRun"] : verb === "reject" ? ["csrf", "reason", "kind"] : ["csrf"];
     const keys = [...form.keys()];
     if (keys.some((k) => !allowed.includes(k)) || new Set(keys).size !== keys.length)
       return textPage(400, `This form sends ${allowed.join(", ")} and nothing else. Use the buttons on /_enid/approvals.`);
     const person = await approvalsPerson(request);
     if ("response" in person) return person.response;
+    if (asking && config.siteManager) {
+      try {
+        const r = await config.siteManager.ask(person.by, { task: form.get("task") ?? "", dryRun: form.get("dryRun") === "true" });
+        return approvalsPage(request, null, {
+          kind: "done",
+          text: `${r.dryRun ? "Dry run" : "Run"} ${r.runId} started. It runs on the site's next ticks; read it with enid run ${r.runId}, or GET /_enid/api/runs/${r.runId}.`,
+        });
+      } catch (e) {
+        if (e instanceof AskError)
+          return approvalsPage(
+            request,
+            null,
+            { kind: "error", text: e.message },
+            e.code === "ask.denied" ? 403 : e.code === "ask.input" ? 400 : 409,
+          );
+        throw e;
+      }
+    }
     const cs = config.changeSets as ChangeSetService;
     let done = verb === "approve" ? "approved" : "rejected";
     try {
@@ -1135,6 +1158,20 @@ export function createEnidSite(config: EnidSiteConfig) {
         return json(200, { tokens: await config.tokens.list(config.projectId, by) });
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+
+    // A Site Manager run (M4-3): its status and, for a dry run, what it would have proposed.
+    if (route.startsWith("api/runs/")) {
+      const by = await operator(request, Boolean(config.siteManager), "Sign in to read an agent run.");
+      if (by instanceof Response || !config.siteManager) return by as Response;
+      const runId = route.slice("api/runs/".length);
+      if (!/^[0-9a-f-]{36}$/.test(runId)) return json(400, { error: "Ask for a run as /_enid/api/runs/<run id>." });
+      try {
+        return json(200, await config.siteManager.result(by, runId));
+      } catch (e) {
+        if (e instanceof AskError) return json(e.code === "ask.denied" ? 403 : 404, { error: e.message, reason: e.reason });
         throw e;
       }
     }
@@ -1616,6 +1653,23 @@ export function createEnidSite(config: EnidSiteConfig) {
         return json(200, await config.agentSwitch.set(config.projectId, body.stopped, by));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+    if (first === "site-manager" && id === "ask" && rest.length === 0 && config.siteManager) {
+      const by = await operator(request, true, "Sign in to ask the Site Manager.");
+      if (by instanceof Response) return by;
+      const body = await strictBody(request, ["task", "dryRun"]);
+      if (typeof body?.task !== "string" || (body.dryRun !== undefined && typeof body.dryRun !== "boolean"))
+        return json(400, { error: 'Send {"task": "what you want changed", "dryRun": true} (dryRun is optional).' });
+      try {
+        return json(202, await config.siteManager.ask(by, { task: body.task, dryRun: body.dryRun === true }));
+      } catch (e) {
+        if (e instanceof AskError)
+          return json({ "ask.denied": 403, "ask.input": 400, "ask.missing": 409, "ask.unavailable": 409 }[e.code], {
+            error: e.message,
+            reason: e.reason,
+          });
         throw e;
       }
     }

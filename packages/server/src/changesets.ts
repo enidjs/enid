@@ -71,6 +71,7 @@ import {
   calculatorRefs,
   missingTools,
   buildFacts,
+  visibleText,
   buildTestimonials,
   recordProblem,
   testimonialRefs,
@@ -169,6 +170,13 @@ export interface ChangeSetServiceDeps {
   onRejected?: (cs: ChangeSetRecord, rejection: Rejection) => Promise<void>;
   /** The proposing run's cost so far, from the ledger (M4-6 history). Null when unknown. */
   runCost?: (projectId: Id, runId: Id) => Promise<number | null>;
+  /**
+   * Model review, step 4 (M4-4, E5): asked about content-class changes from agents only, with the
+   * text the change adds (untrusted), the site's current facts, and the pages' published text. It
+   * returns a model_review warning, or null when it agrees. People's changes and other classes are
+   * never sent: zero tokens. Without it, step 4 does not run.
+   */
+  review?: (input: { added: string[]; facts: string[]; published: string[] }) => Promise<{ finding: Finding | null }>;
   /** Versions and nodes; listNodes reads the version's composites and, when one changes, its pages. */
   storage: StorageAdapter & GraphScanner;
   changeSets: ChangeSetStore;
@@ -377,6 +385,54 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
   const policy = frozenAware(deps.policy, deps.control);
   const attempts = deps.maxPublishAttempts ?? 3;
   const now = deps.now ?? (() => new Date());
+
+  /** The text a change adds to the pages it touches, and their text before it (step 4's input). */
+  async function reviewInput(projectId: Id, base: VersionId, ops: Operation[]) {
+    const named = [...new Set(ops.map((op) => op.nodeId))];
+    const graph = new Map<Id, GraphNode>();
+    for (const id of named) {
+      const n = await storage.readNode(projectId, base, id);
+      if (n) graph.set(id, { type: n.type, data: n.data as JsonObject });
+    }
+    const result = applyOperations(graph as Graph, ops);
+    if (!result.ok) return null;
+    const added: string[] = [];
+    const published: string[] = [];
+    for (const id of named) {
+      const before = graph.get(id);
+      const after = result.graph.get(id);
+      if ((before?.type ?? after?.type) !== "page") continue;
+      const had = before ? visibleText(before.data).texts : [];
+      published.push(...had);
+      // What the page shows after it that it did not show before, as a multiset.
+      const left = new Map<string, number>();
+      for (const t of had) left.set(t, (left.get(t) ?? 0) + 1);
+      for (const t of after ? visibleText(after.data).texts : []) {
+        const n = left.get(t) ?? 0;
+        if (n > 0) left.set(t, n - 1);
+        else added.push(t);
+      }
+    }
+    const facts = [...buildFacts(await storage.listNodes(projectId, base, ["fact", "policy"]), isoDay(now())).byKey.entries()]
+      .filter(([, f]) => f.current)
+      .map(([key, f]) => `${key}: ${JSON.stringify((f.data as { value?: unknown }).value ?? "")}`);
+    return { added, facts, published };
+  }
+
+  /**
+   * The model review's warning, kept with the change set from its proposal: validation runs again
+   * at approval and publish, and must not lose it (step 4 runs once, at proposal).
+   */
+  const carried = (cs: ChangeSetRecord): Finding[] => cs.findings.filter((f) => f.step === "model_review" && f.level === "warning");
+
+  /** Step 4 for a valid change: a model_review warning, or nothing. Content-class changes from agents only. */
+  async function modelReviewFinding(projectId: Id, base: VersionId, ops: Operation[], by: ActorRef, c: Classification): Promise<Finding[]> {
+    if (!deps.review || by.type !== "agent" || c.riskClass !== "content") return [];
+    const input = await reviewInput(projectId, base, ops);
+    if (!input || !input.added.length) return [];
+    const { finding } = await deps.review(input);
+    return finding ? [finding] : [];
+  }
 
   /**
    * Structural validation (SPEC §5.3 step 1): applies the ops to the base version without writing
@@ -1246,6 +1302,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         return { id, status: "invalid", findings: v.findings, reason: "invalid" };
       }
 
+      // Step 4, model review: its warning holds the change like any other (and is kept with it).
+      const reviewed = await modelReviewFinding(projectId, base, ops, by, c);
+      if (reviewed.length) v.warnings.push(...reviewed);
       // Can the author publish it themselves? If not, it waits for someone who can.
       const pub = decideFor(ctx, "publish", c, tainted, v.warnings);
       const status: ChangeSetStatus = write.decision === "allow" && pub.decision === "allow" ? "approved" : "awaiting_approval";
@@ -1280,6 +1339,46 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
           })
           .catch(() => undefined);
       return { id, status, findings: v.warnings, reason };
+    },
+
+    /**
+     * A dry run of propose (M4-3, E14, T-09): the same parsing, validation, model review, and
+     * decision for this caller, returning the status the change would get and its findings. It
+     * stores nothing (no change set, no version) and publishes nothing; it is audited.
+     */
+    async check(input: unknown, by: ActorRef): Promise<{ status: ChangeSetStatus; findings: Finding[]; reason: string }> {
+      const parsed = ProposeInput.safeParse(input);
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        const detail = issue ? `${issue.path.join(".") || "(proposal)"}: ${issue.message}` : "invalid";
+        throw new ChangeSetError(
+          "input.invalid",
+          `The proposal does not match the contract (${detail}). Send only projectId, intent, ops, base, and evidence.`,
+        );
+      }
+      const { projectId, ops } = parsed.data;
+      const base = parsed.data.base ?? (await storage.getPublishedVersion(projectId, "production"));
+      if (!base) throw new ChangeSetError("project.empty", `Project ${projectId} has no published version. Bootstrap the project first.`);
+      const v = await validate(projectId, base, ops);
+      const c = v.ok ? v.classification : NO_CLASSIFICATION;
+      const ctx = await policy.policyContext(projectId, by, c);
+      const tainted = ctx?.tainted === true || by.type === "external-agent" || by.type === "app";
+      const caps = [...new Set([...v.types].map((t) => CAPABILITY_BY_TYPE[t]))];
+      const write = strictest((caps.length ? caps : (["pages.write"] as Capability[])).map((cap) => decideFor(ctx, cap, c)));
+      if (write.decision === "deny") {
+        await audit(projectId, ctx, by, "change.check", write);
+        throw new PolicyDeniedError(write.reason);
+      }
+      if (!v.ok) {
+        await audit(projectId, ctx, by, "change.check", { decision: "allow", reason: "would_be_invalid" });
+        return { status: "invalid", findings: v.findings, reason: "invalid" };
+      }
+      v.warnings.push(...(await modelReviewFinding(projectId, base, ops, by, c)));
+      const pub = decideFor(ctx, "publish", c, tainted, v.warnings);
+      const status: ChangeSetStatus = write.decision === "allow" && pub.decision === "allow" ? "approved" : "awaiting_approval";
+      const reason = write.decision !== "allow" ? write.reason : pub.reason;
+      await audit(projectId, ctx, by, "change.check", { decision: "allow", reason: `would_be_${status}` });
+      return { status, findings: v.warnings, reason };
     },
 
     /** A change set, for anyone who may read the graph. */
@@ -1331,7 +1430,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const v = await validate(projectId, cs.baseVersion, cs.ops);
       const c: Classification = v.ok ? v.classification : { ...cs.classification, routing: true };
       const ctx = await policy.policyContext(projectId, by, c);
-      const d = decideFor(ctx, "publish", c, cs.tainted, v.ok ? v.warnings : []);
+      const d = decideFor(ctx, "publish", c, cs.tainted, v.ok ? [...v.warnings, ...carried(cs)] : []);
       if (d.decision !== "allow") {
         await audit(projectId, ctx, by, "change.publish", d, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);
@@ -1362,7 +1461,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         return { status: "invalid" };
       }
       const ctx = await policy.policyContext(projectId, by, v.classification);
-      const d = decideFor(ctx, "publish", v.classification, cs.tainted, v.warnings);
+      const d = decideFor(ctx, "publish", v.classification, cs.tainted, [...v.warnings, ...carried(cs)]);
       if (d.decision !== "allow") {
         await audit(projectId, ctx, by, "change.approve", { decision: "deny", reason: d.reason }, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);
@@ -1434,7 +1533,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const c: Classification = v.ok ? v.classification : { ...cs.classification, routing: true };
       const ctx = await policy.policyContext(projectId, by, c);
       // Who may reject is who may publish it: with its warnings and its taint, as at approval.
-      const d = decideFor(ctx, "publish", c, cs.tainted, v.ok ? v.warnings : []);
+      const d = decideFor(ctx, "publish", c, cs.tainted, v.ok ? [...v.warnings, ...carried(cs)] : []);
       if (d.decision !== "allow") {
         await audit(projectId, ctx, by, "change.reject", { decision: "deny", reason: d.reason }, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);
@@ -1532,7 +1631,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
 
           // Authorization is checked again with the principal's current grants (SPEC §5.4 step 2).
           const ctx = await policy.policyContext(projectId, principal, v.classification);
-          const d = decideFor(ctx, "publish", v.classification, cs.tainted, v.warnings);
+          const d = decideFor(ctx, "publish", v.classification, cs.tainted, [...v.warnings, ...carried(cs)]);
           if (d.decision !== "allow") {
             const frozen = d.reason === "project_frozen";
             await release(frozen ? "approved" : "awaiting_approval", { classification: stored(v.classification) });

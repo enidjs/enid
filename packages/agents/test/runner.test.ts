@@ -180,13 +180,17 @@ await test("tools: exactly the actions the install grants, minus any that may ca
     .sort();
   assert.deepEqual(
     offered,
-    ["enid.graph.node", "site.hours", "site.note"],
-    "not leads.export (personal), not site.publish-all (publish not granted)",
+    ["enid.change.propose", "enid.graph.node", "enid.graph.pages", "site.hours", "site.note"],
+    "not leads.export (personal), not site.publish-all (publish not granted); the framework's page list and propose (M4-3) are",
   );
   const r = await w.agents.start("agent:copy", task, key());
   await w.agents.runOnce(r.id);
   const sent = (w.transport.requests[0]?.tools ?? []).map((t) => t.name).sort();
-  assert.deepEqual(sent, ["enid__graph__node", "site__hours", "site__note"], "the model is offered the same, by tool name");
+  assert.deepEqual(
+    sent,
+    ["enid__change__propose", "enid__graph__node", "enid__graph__pages", "site__hours", "site__note"],
+    "the model is offered the same, by tool name",
+  );
 });
 
 await test("the loop: every call is the run's, decided each time, keyed by the run; an untrusted batch taints before any result exists", async () => {

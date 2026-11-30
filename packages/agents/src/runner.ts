@@ -52,7 +52,7 @@ export interface RunnerActions {
     input: unknown,
     actor: ActorRef,
     idempotencyKey: string,
-    options?: { onTaint?: () => Promise<void> },
+    options?: { onTaint?: () => Promise<void>; dryRun?: boolean },
   ): Promise<{ ok: true; output: unknown } | { ok: false; status: number; error: string }>;
   describe(): readonly {
     id: string;
@@ -74,6 +74,11 @@ export const RunTrigger = z
     data: z.array(z.string().max(20_000)).max(20).optional(),
     /** A clean run started from a tainted run's handoff: its value (which holds no words) and its grants. */
     handoff: HandoffRecord.optional(),
+    /**
+     * A dry run (M4-3, E14, T-09): it is offered only reads and propose, and propose checks without
+     * storing: the run proposes nothing and returns what it would.
+     */
+    dryRun: z.boolean().optional(),
   })
   .strict()
   .refine((t) => !(t.handoff && t.data?.length), "A handoff run is clean: it takes no outside text.");
@@ -92,6 +97,8 @@ export interface RunnerDeps {
   budgetFor: (run: RunRecord, manifest: AgentManifest) => ModelBudget;
   /** Default 3. */
   tier?: 3 | 4;
+  /** The tier for one agent (the Site Manager plans at tier 4). Default: tier. */
+  tierFor?: (manifest: AgentManifest) => 3 | 4 | undefined;
   /** Most output tokens per turn. Default 4,000. */
   maxOutputTokens?: number;
   /** The longest a tick runs one run. Default 10 minutes. */
@@ -129,6 +136,8 @@ export function toolsFor(actions: ReturnType<RunnerActions["describe"]>, granted
 }
 
 const LEASE_LOST = "The run's lease was lost.";
+/** The framework's propose action: the one write a dry run is offered, and it stores nothing there. */
+export const PROPOSE_ACTION = "enid.change.propose";
 /** A tool call's idempotency key: the same on every attempt, so a resumed run replays instead of repeating it. The audit records it. */
 export const runCallKey = (runId: Id, callId: string) => `run:${runId}:${callId}`.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 128);
 const keyFor = runCallKey;
@@ -189,9 +198,12 @@ export function agentRunner(deps: RunnerDeps) {
     const described = deps.actions.describe();
     const untrusted = new Map(described.map((a) => [a.id, a.untrusted]));
     // As runPolicy decides: the install's grants, within the manifest, and within a handoff's grants.
-    const handoffGrants = RunTrigger.safeParse(run.trigger).data?.handoff?.grants;
+    const trigger = RunTrigger.safeParse(run.trigger).data;
+    const handoffGrants = trigger?.handoff?.grants;
+    const dryRun = trigger?.dryRun === true;
     const granted = install.grants.filter((c) => manifest.capabilities.includes(c) && (!handoffGrants || handoffGrants.includes(c)));
-    const tools = toolsFor(described, granted);
+    // A dry run is offered reads and propose only: nothing it calls can change anything.
+    const tools = toolsFor(dryRun ? described.filter((a) => a.requires.endsWith(".read") || a.id === PROPOSE_ACTION) : described, granted);
     const offered = new Set(tools.map((t) => t.action));
     const sliceStart = now();
     const elapsed = () => cp.counters.ms + (now() - sliceStart);
@@ -259,7 +271,7 @@ export function agentRunner(deps: RunnerDeps) {
           let result;
           try {
             result = await deps.gateway.complete({
-              tier: deps.tier ?? 3,
+              tier: deps.tierFor?.(manifest) ?? deps.tier ?? 3,
               system: FRAMEWORK_SYSTEM(manifest),
               turns: cp.turns as ModelTurn[],
               tools,
@@ -308,6 +320,7 @@ export function agentRunner(deps: RunnerDeps) {
           try {
             r = offered.has(call.action)
               ? await deps.actions.call(call.action, call.input, actor, keyFor(runId, call.id), {
+                  ...(dryRun ? { dryRun: true } : {}),
                   onTaint: async () => {
                     readTainted = true;
                     await taint();
