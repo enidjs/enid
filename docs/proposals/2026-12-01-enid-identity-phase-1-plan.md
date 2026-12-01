@@ -267,6 +267,18 @@ The authorization server, DPoP, agent registration (Phase 2); grants, levels, fl
 - [ ] `pnpm test:security` runs the WebAuthn corpus, the enumeration tests, the session tests, the CSRF tests on every `/_enid/auth` post, the matrix's visitor column, and the schema invariants for 0022.
 - [ ] Commit: "Identity 1.8: the security model for sign-in". A final fresh review of the whole phase.
 
+## Progress (December 1, 2026)
+
+Parts 1 to 5 are built on this branch, each part reviewed independently with its findings fixed in its own commit; Part 6 (the security model and the corpora) is in its final commit. Changes from the plan, each for a review finding or a test:
+
+- Visitors get `records.create` and nothing else (P5): granted `data.read` reached the records service's reads of every collection.
+- Without step-up, a passkey is added only within 10 minutes of signing in, whatever the path.
+- Email recovery of staff is always delayed 24 hours, with or without a passkey (P8), and a recovery code cancels it as a passkey sign-in does.
+- Rate limits are per caller first, and a refused request is not counted overall; settings are limited per account after sign-in.
+- Step-up refusals carry `stepUp` (the key the operator API already uses); for an API call, the page that made it.
+- `@enidjs/auth/browser` is the typed client `@enidjs/identity-react` uses; the built-in pages use a fixed script of their own.
+- The starter end-to-end test enrolls the owner with a software passkey (`tools/passkey.mjs`) on PostgreSQL 17.
+
 ## Follow-ups (not this branch)
 
 - enid-cloud: the claim page redirects the owner to the site's enrollment link instead of showing the secret.

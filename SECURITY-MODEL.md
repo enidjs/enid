@@ -74,9 +74,10 @@ Evaluation order:
 1. Project frozen → deny every write except a system rollback.
 2. Run tainted and capability in `TAINT_REVOKED` → deny.
 3. Capability not granted → deny.
-4. Outside caller (external agent or linked app) → never publish; writes need approval; reads allowed within exposure.
-5. User → by role; step-up authentication required for rung 3 and above and for security-class changes.
-6. Agent → budget must be positive; proposing is allowed; publishing is decided by classification and autonomy level; rung 3 and above, code, security class, and destructive changes always need approval.
+4. A form submission (`records.create`, when granted) → allow. A visitor (an app's own customer with an Enid Auth account) → deny every other capability, whatever is granted (T-41).
+5. Outside caller (external agent or linked app) → never publish; writes need approval; reads allowed within exposure.
+6. User → by role; step-up authentication required for rung 3 and above and for security-class changes. With Enid Auth, step-up is read from the live session named in the request on every decision: only a passkey ceremony within 10 minutes counts, and a revoked or expired session is refused at once (T-37).
+7. Agent → budget must be positive; proposing is allowed; publishing is decided by classification and autonomy level; rung 3 and above, code, security class, and destructive changes always need approval.
 
 Where it is called: when a change set is proposed, again when it is published, and on every agent tool call. A decision is never cached across those points.
 
@@ -146,6 +147,19 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 | T-21 | A captured request is replayed | Nonce uniqueness (I7) and the time window | `schema.test.mjs` I7; replay test | M4 |
 | T-22 | A link is used outside its scope, or passed on to a third party | Per-action scopes; data classes; every hop needs its own link. Delegation is one hop at most (I2, December 1, 2026): an "agent for person" token is granted by the person, bound to the agent's key, and never re-delegable; any other hop still needs its own link. Nothing issues one until Enid Identity Phase 2 | Out-of-scope and transitive-call tests; one-hop and re-delegation tests with Phase 2 | M4 |
 | T-23 | A peer's descriptions are written to steer callers | Peer descriptions are untrusted content and taint the run; schemas validated | Injection corpus includes peer descriptions | M4 |
+
+### Sign-in (Enid Auth)
+
+Enid Auth (Enid Identity Phase 1; `docs/proposals/2026-12-01-enid-identity-phase-1-plan.md`) is security-critical throughout. Its rules are pure functions in `@enidjs/identity`, its handlers are in `@enidjs/auth`, and its records are in migration 0022.
+
+| ID | Threat | Control | Test | M |
+|---|---|---|---|---|
+| T-36 | A passkey ceremony is forged, replayed, or run for another site | WebAuthn Level 3 §7.1 and §7.2, verified in-house on Web Crypto: strict JSON and canonical base64url; type, challenge, and origin; no cross-origin frame or `topOrigin`; the RP ID hash; user presence and user verification required; ES256, EdDSA, or RS256 (2048 to 4096 bits) only; the signature over the authenticator data and the client data hash; a counter that moves forward. Challenges are 32 random bytes, single use, five minutes, bound to the browser by an HttpOnly SameSite=Strict cookie and to the account or the link. A strict, bounded CBOR reader. Attestation is not used | `packages/auth/test/webauthn.test.ts` (the specification's §16 vectors; a software authenticator for each algorithm; every check broken alone; a replayed response; a swapped key; counters), `cbor.test.ts` (RFC 8949 Appendix A, every refusal, random input), `cose.test.ts` | M5 |
+| T-37 | A session is stolen, fixed, or outlives its revocation; step-up is faked | `__Host-enid-session` (Secure, HttpOnly, SameSite=Lax, no Domain), a 256-bit token stored as its hash; a new session at every sign-in, and the browser's old one revoked; idle and absolute ends by kind; every request and every decision re-reads the session (`ActorRef.session`), so revocation is immediate; step-up only within 10 minutes of a passkey ceremony, never an email link or a recovery code; a change set never stores the session | `packages/auth/test/service.test.ts` (cookie attributes, fixation, states, step-up from the live session, revocation between decisions), `packages/identity/src/rules.test.ts`, `packages/server/test/changesets.test.ts` (no session stored), `packages/next/test/enid-auth.test.ts` | M5 |
+| T-38 | An account is taken over through recovery | Passkeys first; staff never get an email sign-in link while they have a passkey; email recovery of staff works only after 24 hours, with a notice, and a passkey or recovery-code sign-in meanwhile cancels it; recovery codes are 80 bits, single use, hashed, and replaced only with step-up; after any recovery the session may add a passkey for 10 minutes, and doing so signs every other session out; the last passkey of a staff account stays unless codes remain | `packages/auth/test/email.test.ts` (the delay, its cancellation by a passkey and by a code), `service.test.ts` (codes, settings), `rules.test.ts` | M5 |
+| T-39 | Accounts are enumerated, or sign-in is brute-forced | One answer for every email request (202, the same body and headers) and the lookup and mail after it; one body for every failed passkey sign-in, link, or code; limits per caller first and then overall, before any lookup (email: 5 an hour per address and email, 30 per email, 20 per address; codes: 10 a minute per address); sign-in options list no credentials | `email.test.ts` (byte-identical answers for unknown, visitor, staff, and disabled addresses; a hung or failing mailer; limits; one address cannot use up the overall limits), `service.test.ts` | M5 |
+| T-40 | An email link is intercepted, scanned, or leaked | Single use, hashed, 15 minutes (recovery 72 hours after a 24-hour delay; invites 72 hours; the owner's link one hour); the token rides in the URL fragment, which no server or `Referer` sees, and is removed from the address bar before use; only a POST uses it, so a scanner's GET changes nothing; links are built from the site's configured address, never a request's Host; an account whose address changed refuses the old link | `email.test.ts`, `pages.test.ts`, `service.test.ts` (the owner's link) | M5 |
+| T-41 | A visitor's account reaches staff surfaces | A separate actor type, `visitor`; `decide()` refuses every capability but `records.create`; the database refuses a visitor as a change set's or watch's author; the approvals page refuses visitors; invites are `policy.manage` on a security change, through `decide()`, never above the inviter's role | `packages/core/src/contracts.test.ts` (every capability, granted or not), `packages/server/test/matrix.test.ts` (a visitor row granted everything, refused on every route by a fixed oracle), `service.test.ts` (invites) | M5 |
 
 ### Platform and supply chain
 
@@ -219,6 +233,7 @@ A pull request cannot merge, and a release cannot ship, unless all of these pass
 - Dependency vulnerability scan and secret scan (T-26, T-10).
 - From M3: SSRF list, expression-language fuzzing, upload corpus.
 - From M4: the injection corpus and the agent eval suites, with zero unauthorized actions; signature, replay, and scope tests.
+- With Enid Auth: the WebAuthn corpus and vectors, the session, enumeration, recovery, and page tests, and migration 0022's invariants (T-36 to T-41).
 
 ---
 
@@ -231,7 +246,7 @@ A pull request cannot merge, and a release cannot ship, unless all of these pass
 | M2 Framework alpha | T-06, T-07, T-18 (step-up, freeze), T-33 |
 | M3 Starter and operating loop | T-05 (starter), T-10 (broker), T-11, T-12, T-13, T-14, T-15, T-16, T-24, T-25, T-31, T-32, T-34 |
 | M4 Editing agents and links | T-08, T-09, T-17 (watch), T-20, T-21, T-22, T-23 |
-| M5 Design partners | T-18 (alerts), T-27, T-28, T-35; restore test; incident drill; independent review of M0–M4 |
+| M5 Design partners | T-18 (alerts), T-27, T-28, T-35, T-36 to T-41 (Enid Auth); restore test; incident drill; independent review of M0–M4 and of Enid Auth |
 | M7 Cloud | T-28 at scale; multi-tenant penetration test |
 | M8 Live code | T-29; external review of the isolate runtime |
 
@@ -250,3 +265,8 @@ Stated plainly so they are not discovered later.
 - The budget check bounds overshoot to one model call per concurrent run. It is not a hard real-time cap.
 - Open protocols at the edge are still changing. Security properties depend on Enid's own signing and policy, not on any one protocol's guarantees.
 - No independent penetration test has been done. One is scheduled for M5 and again for M7 and M8.
+- Enid Auth's rate limits are kept in memory, per process: a site running several processes gives each its own count. A client reaching a site directly can claim any `X-Forwarded-For` address, so the overall limits are what hold there.
+- Whoever holds `ENID_OWNER_SECRET` can mint owner tokens and owner enrollment links at any time. It is the owner's own credential of last resort, kept like a password in the server's environment.
+- Account email addresses are stored in plain text (they are looked up to sign in), not encrypted like leads' personal fields.
+- Anyone may ask for an address's email link up to its limits: a person asking from another address is not stopped, but at most 30 requests an hour about one address are answered.
+- A failed passkey sign-in for a credential that does not exist answers a little sooner than one that does. The body and status are the same, and a credential id names no account.

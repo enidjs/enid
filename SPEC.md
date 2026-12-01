@@ -87,6 +87,11 @@ packages/
   server/             Web-standard handlers (Request -> Response): API, forms, ask, MCP,
                       A2A, links, tick. Depends on core and adapter interfaces only.
   postgres/           StorageAdapter and SQL migrations (schema.sql is migration 0001).
+  identity/           Enid Auth's types and rules: accounts, passkeys, sessions, email links,
+                      recovery codes, step-up. Pure TypeScript with no dependencies at all.
+  auth/               Enid Auth: WebAuthn verification, sessions, email links, recovery codes,
+                      the default AuthAdapter, and the sign-in pages. Web-standard, like server.
+  identity-react/     Sign-in components for apps that build their own sign-in page.
   react/              Primitives, page-tree renderer, defineComponent bindings.
   next/               Host adapter: withEnid, route mounting, cache tags, preview.
   runner/             Executor implementations: inline (dev), tick (cron), queue (later).
@@ -151,6 +156,8 @@ Mounted by the adapter under one prefix:
 | `GET, POST /_enid/api/freeze` | Read or flip the kill switch; unfreezing needs step-up; `enid freeze \| unfreeze` | Owner session or scoped token |
 | `POST /_enid/api/actions/:id` | Call an action | Owner session or scoped token |
 | `/_enid/preview/:changeSetId/*` | Preview render; `noindex`; authenticated | Owner |
+| `/_enid/sign-in`, `/_enid/sign-in/email`, `/_enid/sign-in/enroll`, `/_enid/account` | Enid Auth's pages: sign in (passkey, email link, recovery code), where links land, and the account (passkeys, sessions, recovery codes) | People |
+| `POST /_enid/auth/*`, `GET /_enid/auth/me` | Enid Auth's routes (§12): passkey sign-in and registration, enrollment, email links, recovery codes, sessions, invites; `owner/invite` with the owner secret | People; the owner secret for `owner/invite` |
 | `/_enid/mcp` | Operator MCP server: full action set under policy. MCP 2026-07-28 and 2025-11-25 over Streamable HTTP, JSON responses | Operator token (`Authorization: Bearer`) only |
 | `/_enid/mcp/public` | Front-door MCP server: exposed actions and `ask` only | Any agent, by tier |
 | `GET, POST /_enid/tokens`, `POST /_enid/tokens/revoke` | List, mint, and revoke operator tokens: one project, one deployment (audience), scopes within the user's current grants, 24 hours at most, stored as a hash | Signed-in session (minting); session or the token's own user (revoking) |
@@ -298,6 +305,7 @@ Rungs 0–5 are data and use §5.4. Rung 6 never runs in the host process. Rung 
 All authorization goes through `decide()` (reference implementation and tests in `contracts.ts`).
 
 - **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication for rung 3 and above and for security-class changes.
+- **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted and refuses every other capability, whatever is granted. What a visitor may read of their own comes with per-collection grants (Enid Identity Phase 3).
 - **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
 - **Autonomy levels** per agent and per change class:
 
@@ -481,6 +489,8 @@ my-site/
 | I5 | A budget cannot be overspent. The app role cannot open a budget period with a limit of its own or write a budget's limit; a limit changes only with an audit entry, in the same transaction, naming the person who set it (migration 0008) |
 | I6 | A lead and its delivery job commit in one transaction |
 | I7 | A signed cross-app request cannot be replayed |
+
+Migration 0022 adds Enid Auth's six tables, under the same rules: `auth_accounts`, `auth_passkeys`, `auth_sessions`, `auth_email_tokens`, `auth_recovery_codes`, and `auth_challenges`. Secrets are stored only as SHA-256 hashes; each ending (revoked, consumed, used, disabled) is set once; a passkey's counter never goes back; lifetimes are capped in the database (a session 30 days, an email token 72 hours, a challenge 5 minutes); ended sessions, links, and challenges are pruned without a delete grant.
 
 The application connects as `enid_app`, never as a superuser or table owner, and sets the tenant per transaction. The open-source framework requires only standard PostgreSQL.
 
