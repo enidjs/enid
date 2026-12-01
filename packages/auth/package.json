@@ -17,8 +17,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx test/cbor.test.ts && tsx test/cose.test.ts && tsx test/webauthn.test.ts",
-    "test:security": "tsx test/cbor.test.ts && tsx test/cose.test.ts && tsx test/webauthn.test.ts"
+    "test": "tsx test/cbor.test.ts && tsx test/cose.test.ts && tsx test/webauthn.test.ts && tsx test/service.test.ts && tsx test/email.test.ts",
+    "test:security": "tsx test/cbor.test.ts && tsx test/cose.test.ts && tsx test/webauthn.test.ts && tsx test/service.test.ts && tsx test/email.test.ts"
   },
   "dependencies": {
     "@enidjs/core": "workspace:*",

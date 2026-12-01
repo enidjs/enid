@@ -164,9 +164,9 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
       try {
         return must(
           await first(
-            `insert into auth_accounts (org_id, project_id, kind, role, email, display_name)
-             values ($1, $2, $3, $4, $5, $6) returning ${ACCOUNT}`,
-            [orgId, project, a.kind, a.role, a.email, a.displayName],
+            `insert into auth_accounts (id, org_id, project_id, kind, role, email, display_name)
+             values (coalesce($7::uuid, gen_random_uuid()), $1, $2, $3, $4, $5, $6) returning ${ACCOUNT}`,
+            [orgId, project, a.kind, a.role, a.email, a.displayName, a.id === undefined ? null : uuid("id", a.id)],
             toAccount,
           ),
           "account",

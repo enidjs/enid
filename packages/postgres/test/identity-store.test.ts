@@ -60,6 +60,16 @@ await test("accounts: made, found by address in any case, counted by role, disab
   assert.equal(await store.disableAccount(temp.id), false, "once");
   assert.equal(await store.countRole("owner"), 1, "a disabled owner does not count");
   assert.equal(await store.getAccount("not-a-uuid"), null);
+  const chosen = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  assert.equal(
+    (await store.createAccount({ id: chosen, kind: "staff", role: "editor", email: null, displayName: "" })).id,
+    chosen,
+    "an id chosen before the account existed",
+  );
+  await assert.rejects(
+    store.createAccount({ id: "nope", kind: "visitor", role: null, email: null, displayName: "" }),
+    (e: Error) => e instanceof StorageError,
+  );
 });
 
 await test("another project, or another organization, sees none of it", async () => {

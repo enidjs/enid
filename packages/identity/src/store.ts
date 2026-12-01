@@ -24,6 +24,11 @@ import type {
 } from "./types";
 
 export interface NewAccount {
+  /**
+   * The id to give the account, when the caller chose it before the account existed: an
+   * enrollment's passkey is made for its user handle before the account is stored. A UUID.
+   */
+  id?: string;
   kind: AccountKind;
   role: StaffRole | null;
   email: string | null;
