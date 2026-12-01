@@ -20,6 +20,7 @@
 /packages/postgres/src/tenancy.ts    @AntonioKOD
 /packages/postgres/src/audit.ts      @AntonioKOD
 /packages/postgres/src/adapter.ts    @AntonioKOD
+/packages/postgres/src/identity.ts   @AntonioKOD
 
 # Hosting: provisioning, secrets, the Caddy ask endpoint, and the database grants
 /packages/hosting/src/               @AntonioKOD
