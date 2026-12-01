@@ -447,13 +447,12 @@ test("records.create (M3-2): a visitor creates one record through a published fo
   assert.ok(!(TAINT_REVOKED as ReadonlySet<string>).has("records.create"));
 });
 
-test("a visitor account (Enid Auth, plan P5) never changes the app and never reads what staff read", () => {
+test("a visitor account (Enid Auth, plan P5) submits forms and nothing more, whatever it is granted", () => {
   const visitor = { type: "visitor" as const, id: "22222222-2222-4222-8222-222222222222" };
   const all = [...CAPABILITIES];
   for (const capability of CAPABILITIES) {
     const granted = decide({ actor: visitor, granted: all, capability, classification: content });
     if (capability === "records.create") assert.deepEqual([granted.decision, granted.reason], ["allow", "record_create"], capability);
-    else if (capability === "data.read") assert.deepEqual([granted.decision, granted.reason], ["allow", "visitor_read"], capability);
     else assert.deepEqual([granted.decision, granted.reason], ["deny", "visitor"], `${capability}, even when granted`);
     // Deny by default: nothing is allowed without a grant.
     assert.deepEqual(decide({ actor: visitor, granted: [], capability }).reason, "capability_not_granted", capability);
@@ -463,7 +462,12 @@ test("a visitor account (Enid Auth, plan P5) never changes the app and never rea
     for (const classification of [content, { ...content, rung: 3 as const }])
       assert.equal(decide({ actor: visitor, granted: all, capability, classification, stepUp: true }).decision, "deny", capability);
   // The rules that come first still apply: a frozen project, a tainted run.
-  assert.equal(decide({ actor: visitor, granted: ["data.read"], capability: "data.read", tainted: true }).decision, "allow");
+  assert.equal(decide({ actor: visitor, granted: ["records.create"], capability: "records.create", tainted: true }).decision, "allow");
+  assert.equal(
+    decide({ actor: visitor, granted: ["data.read"], capability: "data.read" }).reason,
+    "visitor",
+    "not even the records' fields",
+  );
   assert.equal(decide({ actor: visitor, granted: all, capability: "publish", projectFrozen: true }).reason, "project_frozen");
   assert.equal(
     decide({ actor: visitor, granted: all, capability: "publish", classification: content, changeSetTainted: true }).reason,

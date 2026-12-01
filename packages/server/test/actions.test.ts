@@ -98,6 +98,33 @@ await test("an allowed call runs, returns checked output, and is audited with a 
   assert.doesNotMatch(JSON.stringify(audit), /ada@example\.com/, "raw input never goes in the audit log");
 });
 
+await test("an action's principal carries the caller's session, so what it calls re-reads it (Enid Auth, plan P6)", async () => {
+  const seen: unknown[] = [];
+  const probe = defineAction({
+    id: "probe.principal",
+    description: "Reports its principal",
+    input: z.object({}),
+    requires: "graph.read",
+    run: ({ ctx }) => {
+      seen.push(ctx.principal);
+      return { ok: true };
+    },
+  });
+  const dir = new Directory();
+  dir.add({ type: "user", id: "owner" }, { role: "owner", granted: ["graph.read"] });
+  const runner = actionRunner({
+    projectId: "site",
+    actions: [probe],
+    policy: dir,
+    control: new MemoryStore(),
+    idempotency: memoryIdempotencyStore(),
+    audit: async () => undefined,
+  });
+  const session = "33333333-3333-4333-8333-333333333333";
+  assert.equal((await runner.call("probe.principal", {}, { type: "user", id: "owner", session }, key(900))).ok, true);
+  assert.deepEqual(seen, [{ type: "user", id: "owner", session }]);
+});
+
 await test("unknown actions, bad keys, and invalid or extra input are refused before anything runs", async () => {
   const { runner, owner } = setup();
   runs = 0;

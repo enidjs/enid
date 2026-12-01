@@ -94,17 +94,24 @@ const expectedSwitch = async (ref: ActorRef, unfreeze: boolean) => {
   const ctx = await dir.policyContext(P, ref);
   if (!ctx) return false;
   const classification: Classification = unfreeze ? SECURITY : { ...SECURITY, riskClass: "content" };
-  return decide({ ...ctx, projectFrozen: false, capability: "policy.manage", classification }).decision === "allow";
+  const allowed = decide({ ...ctx, projectFrozen: false, capability: "policy.manage", classification }).decision === "allow";
+  if (ref.type === "visitor") {
+    assert.equal(allowed, false, "decide() must refuse a visitor the kill switch");
+    return false;
+  }
+  return allowed;
 };
 const expected = async (ref: ActorRef, capability: Capability, frozen = false) => {
   const ctx = await dir.policyContext(P, ref);
-  return ctx ? decide({ ...ctx, capability, projectFrozen: frozen }).decision === "allow" : false;
+  const allowed = ctx ? decide({ ...ctx, capability, projectFrozen: frozen }).decision === "allow" : false;
+  // The visitor row's oracle is fixed, not decide(): granted everything with step-up, it is
+  // refused on every route here (plan P5, T-41), so a change to decide() cannot move both sides.
+  if (ref.type === "visitor") {
+    assert.equal(allowed, false, `decide() must refuse a visitor ${capability}`);
+    return false;
+  }
+  return allowed;
 };
-// Pinned apart from decide(), so the matrix cannot follow a change to it: the visitor row, granted
-// everything with step-up, is refused every capability a route here needs (plan P5, T-41).
-for (const capability of CAPABILITIES)
-  if (capability !== "data.read" && capability !== "records.create")
-    assert.equal(await expected({ type: "visitor", id: "member" }, capability), false, `a visitor is refused ${capability}`);
 
 // The operator API (M2-1): reading the graph and change sets, preview, and publishing as the caller.
 // One approved change set per cell, proposed by the system, so each cell decides for its caller.

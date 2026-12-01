@@ -37,8 +37,11 @@ export const LIFETIMES = {
   recoveryDelayMs: 24 * HOUR,
   /** ...and its link then works until this long after it was sent. */
   recoveryExpiresMs: 72 * HOUR,
-  /** After an email recovery or a recovery code, how long the session may add a passkey. */
-  recoveryAddWindowMs: 10 * MINUTE,
+  /**
+   * How long after signing in a session may add a passkey without step-up: after a recovery, a
+   * visitor's email sign-in, or to an account with none yet. A stolen older session cannot.
+   */
+  freshSignInMs: 10 * MINUTE,
 } as const;
 /** The longest any email token may live (the database refuses more). */
 export const MAX_EMAIL_TOKEN_MS = 72 * HOUR;
@@ -53,6 +56,8 @@ export const RECOVERY_CODES_PER_BATCH = 10;
 export type SessionState = "active" | "revoked" | "expired" | "idle" | "invalid";
 
 const time = (iso: string): number => Date.parse(iso);
+/** The clock skew tolerated between a row's times and `now` (both come from the store's clock). */
+export const CLOCK_SKEW_MS = 5_000;
 
 /**
  * Whether a session may be used at `now`. "invalid" covers times that cannot be read or are out of
@@ -62,11 +67,15 @@ export function sessionState(s: SessionRecord, now: Date): SessionState {
   const created = time(s.createdAt);
   const seen = time(s.lastSeenAt);
   const expires = time(s.expiresAt);
+  const authenticated = time(s.authenticatedAt);
   const at = now.getTime();
-  if (![created, seen, expires, time(s.authenticatedAt)].every(Number.isFinite) || created > at) return "invalid";
+  if (![created, seen, expires, authenticated].every(Number.isFinite)) return "invalid";
+  // Out of order: a session from the future, signed in after it began, or seen before it began.
+  if (created > at + CLOCK_SKEW_MS || authenticated > created || seen < created || seen > at + CLOCK_SKEW_MS) return "invalid";
   if (s.revokedAt !== null) return "revoked";
+  // Own keys only: a kind such as "constructor" must not find a prototype's member.
+  if (!Object.hasOwn(SESSION_LIFETIMES, s.kind)) return "invalid";
   const life = SESSION_LIFETIMES[s.kind];
-  if (!life) return "invalid";
   if (at >= expires || at >= created + life.absoluteMs) return "expired";
   if (at >= Math.max(seen, created) + life.idleMs) return "idle";
   return "active";
@@ -106,9 +115,10 @@ function signedIn(account: Account, session: SessionRecord, now: Date): SettingD
 /**
  * Whether this session may add a passkey to the account (P7, P8):
  * - a passkey sign-in within the step-up window;
+ * and, only within 10 minutes of signing in (so a stolen older session cannot plant one):
  * - the account's first passkey (it has none to protect), from any sign-in;
- * - within 10 minutes of a recovery sign-in (a recovery code, or an email recovery link after its delay);
- * - for a visitor, an email sign-in: email is already a visitor's way in, so it adds no power.
+ * - after a recovery sign-in (a recovery code, or an email recovery link after its delay);
+ * - for a visitor, after an email sign-in: email is already a visitor's way in, so it adds no power.
  * A staff email sign-in to an account that has a passkey may not: that is what the recovery delay is for.
  */
 export function mayAddPasskey(input: {
@@ -121,11 +131,11 @@ export function mayAddPasskey(input: {
   const refused = signedIn(account, session, now);
   if (refused) return refused;
   if (isSteppedUp(session, now)) return { ok: true, via: "step_up" };
+  const at = time(session.authenticatedAt);
+  const fresh = at <= now.getTime() && now.getTime() - at <= LIFETIMES.freshSignInMs;
+  if (!fresh) return { ok: false, reason: "step_up_required" };
   if (activePasskeys(input.passkeys) === 0) return { ok: true, via: "first_passkey" };
-  if (RECOVERY_METHODS.has(session.method)) {
-    const at = time(session.authenticatedAt);
-    if (at <= now.getTime() && now.getTime() - at <= LIFETIMES.recoveryAddWindowMs) return { ok: true, via: "recovery" };
-  }
+  if (RECOVERY_METHODS.has(session.method)) return { ok: true, via: "recovery" };
   if (account.kind === "visitor" && session.method === "email") return { ok: true, via: "visitor_email" };
   return { ok: false, reason: "step_up_required" };
 }
@@ -179,7 +189,9 @@ export type EmailPlan =
  * - A visitor: a sign-in link, for either intent (email is a visitor's own way in).
  * - Staff signing in: a notice to use a passkey or a recovery code, unless the app allows staff
  *   email sign-in (off by default: passkeys first).
- * - Staff recovering: a recovery link, delayed 24 hours when the account has a passkey (P8).
+ * - Staff recovering: a recovery link, always delayed 24 hours (P8), whether or not the account
+ *   still has a passkey: email never signs staff in at once unless the app allows staff email
+ *   sign-in and the account has no passkey.
  */
 export function planEmail(input: {
   intent: EmailIntent;
@@ -197,14 +209,13 @@ export function planEmail(input: {
     return input.staffEmailSignIn && activePasskeys(input.passkeys) === 0
       ? { send: "sign_in", delayMs: 0, ttlMs: LIFETIMES.emailLinkMs }
       : { send: "notice" };
-  return activePasskeys(input.passkeys) > 0
-    ? { send: "recovery", delayMs: LIFETIMES.recoveryDelayMs, ttlMs: LIFETIMES.recoveryExpiresMs }
-    : { send: "recovery", delayMs: 0, ttlMs: LIFETIMES.emailLinkMs };
+  return { send: "recovery", delayMs: LIFETIMES.recoveryDelayMs, ttlMs: LIFETIMES.recoveryExpiresMs };
 }
 
 // eslint-disable-next-line no-control-regex -- matching control characters is the point: they are refused
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
-const LOCAL = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}$/;
+// No % or ! (old source-routing forms) and nothing a shell or a header would treat specially.
+const LOCAL = /^[A-Za-z0-9.#$&'*+/=?^_`{|}~-]{1,64}$/;
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /**
@@ -258,7 +269,8 @@ export const RECOVERY_CODE_LENGTH = 16;
  * canonical form, or null.
  */
 export function normalizeRecoveryCode(input: unknown): string | null {
-  if (typeof input !== "string" || input.length > 64) return null;
+  // ASCII only before folding case: toUpperCase() would turn "ſ" into S and "ı" into I.
+  if (typeof input !== "string" || input.length > 64 || /[^\x20-\x7e]/.test(input)) return null;
   const s = input.toUpperCase().replace(/[\s-]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
   if (s.length !== RECOVERY_CODE_LENGTH) return null;
   for (const c of s) if (!CROCKFORD.includes(c)) return null;

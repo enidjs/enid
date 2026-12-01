@@ -309,10 +309,11 @@ export const defineComponent = <P>(def: ComponentDef<P>): ComponentDef<P> => def
 export interface ActionContext {
   actor: Actor;
   /**
-   * The caller as the services need it: who, and the operator token they acted through, if any.
-   * Pass this (not actor) to the change-set and version services, so the token's scopes still apply.
+   * The caller as the services need it: who, and the operator token or signed-in session they
+   * acted through, if any. Pass this (not actor) to the change-set and version services, so the
+   * token's scopes still apply and the session is re-read on each decision.
    */
-  principal: { type: ActorType; id: Id; token?: Id; runId?: Id };
+  principal: { type: ActorType; id: Id; token?: Id; session?: Id; runId?: Id };
   projectId: Id;
   idempotencyKey: string;
   /** True once this run has read untrusted content. */
@@ -805,9 +806,6 @@ export interface PolicyDecision {
   reason: string;
 }
 
-/** What a visitor may ever be allowed besides records.create (plan P5): reading the app's data, when granted. */
-const VISITOR_READS: ReadonlySet<Capability> = new Set<Capability>(["data.read"]);
-
 const WRITE_CAPS: ReadonlySet<Capability> = new Set<Capability>([
   "pages.write",
   "data.write",
@@ -843,13 +841,11 @@ export function decide(i: PolicyInput): PolicyDecision {
   // It changes no part of the app, so a freeze does not stop leads; it grants nothing else.
   if (i.capability === "records.create") return allow("record_create");
 
-  if (i.actor.type === "visitor") {
-    // The app's own customers (Enid Auth, plan P5): never a change to the app and never a staff
-    // read (the graph's drafts, leads, analytics), whatever they are granted. Only data.read, when
-    // granted, is allowed (records.create, a form, was allowed above).
-    if (!VISITOR_READS.has(i.capability)) return deny("visitor");
-    return allow("visitor_read");
-  }
+  // The app's own customers (Enid Auth, plan P5). A form (records.create) was allowed above; every
+  // other capability is a change to the app or a staff read (the graph's drafts, leads, records,
+  // analytics), and is refused whatever is granted. What a visitor may read of their own comes with
+  // per-collection grants (Enid Identity Phase 3), not with a capability here.
+  if (i.actor.type === "visitor") return deny("visitor");
 
   if (i.actor.type === "external-agent" || i.actor.type === "app") {
     // Outside callers reach the app only through exposed actions; they never publish.

@@ -99,6 +99,13 @@ test("a revoked session, or one with unreadable or future times, is never active
   assert.equal(sessionState(session({ createdAt: "yesterday" }), at(0)), "invalid");
   assert.equal(sessionState(session({ createdAt: iso(MIN), authenticatedAt: iso(MIN), lastSeenAt: iso(MIN) }), at(0)), "invalid");
   assert.equal(sessionState(session({ kind: "robot" as never }), at(0)), "invalid");
+  for (const kind of ["constructor", "__proto__", "toString", "hasOwnProperty"])
+    assert.equal(sessionState(session({ kind: kind as never }), at(0)), "invalid", `a prototype key (${kind}) is not a kind`);
+  assert.equal(sessionState(session({ authenticatedAt: iso(1) }), at(MIN)), "invalid", "signed in after it began");
+  assert.equal(sessionState(session({ lastSeenAt: iso(-1) }), at(MIN)), "invalid", "seen before it began");
+  assert.equal(sessionState(session({ lastSeenAt: iso(2 * MIN) }), at(MIN)), "invalid", "seen in the future");
+  const skewed = iso(4_000);
+  assert.equal(sessionState(session({ createdAt: skewed, authenticatedAt: skewed, lastSeenAt: skewed }), at(0)), "active", "5 s of skew");
 });
 
 test("step-up: only a passkey sign-in, only within ten minutes, never from the future (P6, P7)", () => {
@@ -121,14 +128,28 @@ test("adding a passkey: step-up, the first one, a recent recovery, or a visitor'
   assert.deepEqual(add(session({ method: "email" })), { ok: false, reason: "step_up_required" }, "staff email sign-in waits for recovery");
   assert.deepEqual(add(session(), one, staff, at(11 * MIN)), { ok: false, reason: "step_up_required" }, "an old passkey sign-in");
   for (const method of ["recovery_code", "email_recovery"] as const) {
-    assert.deepEqual(add(session({ method }), one, staff, at(LIFETIMES.recoveryAddWindowMs)), { ok: true, via: "recovery" });
-    assert.deepEqual(add(session({ method }), one, staff, at(LIFETIMES.recoveryAddWindowMs + 1)), {
+    assert.deepEqual(add(session({ method }), one, staff, at(LIFETIMES.freshSignInMs)), { ok: true, via: "recovery" });
+    assert.deepEqual(add(session({ method }), one, staff, at(LIFETIMES.freshSignInMs + 1)), {
       ok: false,
       reason: "step_up_required",
     });
   }
   const v = session({ kind: "visitor", accountId: visitor.id, method: "email", expiresAt: iso(30 * DAY) });
   assert.deepEqual(add(v, one, visitor), { ok: true, via: "visitor_email" });
+});
+
+test("without step-up, a passkey is added only within ten minutes of signing in: an older stolen session cannot plant one", () => {
+  const add = (s: SessionRecord, passkeys: { revokedAt: string | null }[], account: Account, ms: number) =>
+    mayAddPasskey({ account, session: { ...s, lastSeenAt: iso(ms) }, passkeys, now: at(ms) });
+  const limit = LIFETIMES.freshSignInMs;
+  const email = session({ method: "email" });
+  assert.deepEqual(add(email, none, staff, limit), { ok: true, via: "first_passkey" });
+  assert.deepEqual(add(email, none, staff, limit + 1), { ok: false, reason: "step_up_required" }, "a first passkey, from an old session");
+  const v = session({ kind: "visitor", accountId: visitor.id, method: "email", expiresAt: iso(30 * DAY) });
+  assert.deepEqual(add(v, one, visitor, limit), { ok: true, via: "visitor_email" });
+  assert.deepEqual(add(v, one, visitor, limit + 1), { ok: false, reason: "step_up_required" }, "a visitor's email session days later");
+  assert.deepEqual(add(v, one, visitor, 3 * DAY), { ok: false, reason: "step_up_required" });
+  assert.deepEqual(add(session({ method: "email" }), none, staff, -1), { ok: false, reason: "not_signed_in" }, "before it began");
 });
 
 test("adding a passkey needs the account's own active session on an enabled account", () => {
@@ -173,7 +194,8 @@ test("what an email request sends, by account and intent (P8)", () => {
   assert.deepEqual(plan("sign_in", staff, one, true, true), { send: "notice" }, "even when allowed, not while a passkey exists");
   assert.deepEqual(plan("sign_in", staff, none, true, true), { send: "sign_in", delayMs: 0, ttlMs: 15 * MIN });
   assert.deepEqual(plan("recover", staff), { send: "recovery", delayMs: 24 * HOUR, ttlMs: 72 * HOUR });
-  assert.deepEqual(plan("recover", staff, none), { send: "recovery", delayMs: 0, ttlMs: 15 * MIN });
+  assert.deepEqual(plan("recover", staff, none), { send: "recovery", delayMs: 24 * HOUR, ttlMs: 72 * HOUR }, "always delayed for staff");
+  assert.deepEqual(plan("recover", staff, none, true, true), { send: "recovery", delayMs: 24 * HOUR, ttlMs: 72 * HOUR });
 });
 
 test("email addresses: one stored form, or refused", () => {
@@ -199,6 +221,9 @@ test("email addresses: one stored form, or refused", () => {
     "olive@example.123",
     "olivé@example.com",
     "olive@bücher.example",
+    "o%live@example.com",
+    "o!live@example.com",
+    "o<live@example.com",
     `${"a".repeat(65)}@example.com`,
     `o@${"a".repeat(250)}.com`,
     42,
@@ -228,6 +253,8 @@ test("recovery codes: any case, spacing, and the misreadable letters, to one can
   assert.equal(normalizeRecoveryCode("ABCD-EFGH-JKMN-PQR"), null);
   assert.equal(normalizeRecoveryCode("x".repeat(65)), null);
   assert.equal(normalizeRecoveryCode(1234), null);
+  assert.equal(normalizeRecoveryCode("ABCD-EFGH-JKMN-PQRſ"), null, "ſ would fold to S");
+  assert.equal(normalizeRecoveryCode("ABCD-EFGH-JKMN-PQRı"), null, "ı would fold to I");
   assert.equal(formatRecoveryCode("ABCDEFGHJKMNPQRS"), "ABCD-EFGH-JKMN-PQRS");
 });
 

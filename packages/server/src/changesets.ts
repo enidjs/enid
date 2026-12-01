@@ -252,6 +252,16 @@ const stored = (c: Classification): StoredClassification => ({
  * The approver as stored in decidedBy: "type:id", with "#token" when they acted through an operator
  * token ("#" is not allowed in ids), so publish decides again with that token's scopes.
  */
+/**
+ * The author as a change set stores it: never the session it came from (Enid Auth, plan P6). A
+ * later decision about the change set reads no step-up from an old session.
+ */
+const storedActor = (a: ActorRef): ActorRef => ({
+  type: a.type,
+  id: a.id,
+  ...(a.token ? { token: a.token } : {}),
+  ...(a.runId ? { runId: a.runId } : {}),
+});
 const principalKey = (a: ActorRef): string => `${actorKey(a)}${a.token ? `#${a.token}` : ""}`;
 const parseActorKey = (key: string): ActorRef => {
   const [identity = "", token] = key.split("#");
@@ -1291,7 +1301,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         const id = await changeSets.createChangeSet({
           projectId,
           baseVersion: base,
-          actor: by,
+          actor: storedActor(by),
           intent,
           ops,
           status: "invalid",
@@ -1323,7 +1333,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const id = await changeSets.createChangeSet({
         projectId,
         baseVersion: base,
-        actor: by,
+        actor: storedActor(by),
         intent,
         ops,
         status,

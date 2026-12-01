@@ -50,7 +50,7 @@ Short names are used in code comments, reviews, and test names.
 | Actor | Authenticated by | Trust | Can reach |
 |---|---|---|---|
 | Visitor | Nothing | Untrusted | Rendered pages, form submission |
-| Visitor with an account (Enid Auth) | A session from a passkey, an email link, or a recovery code; actor type `visitor` | Untrusted, as a person | What an anonymous visitor reaches, its own account and sessions, and actions needing `data.read` when the app grants it; `decide()` refuses a visitor every write and every staff read whatever it is granted, and the database refuses it as a change set's author |
+| Visitor with an account (Enid Auth) | A session from a passkey, an email link, or a recovery code; actor type `visitor` | Untrusted, as a person | What an anonymous visitor reaches (form submission included), and its own account and sessions; `decide()` refuses a visitor every other capability whatever it is granted, and the database refuses it as the author of a change set or a watch |
 | Anonymous agent | Nothing | Untrusted | Public content, ask endpoint, public MCP (anonymous tools) |
 | Identified agent | Verifiable identity | Low | Actions exposed to `identified` |
 | Linked app | RFC 9421 signature, active link | Scoped | Actions in the link's scopes, within its data classes |
