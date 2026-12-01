@@ -121,6 +121,10 @@ await test("each key type has exactly its parameters, of the right sizes", async
     edit(keys[-257] as Uint8Array, (m) => m.set(1, 2)),
     /RSA/,
   );
+  await refused(
+    edit(keys[-8] as Uint8Array, (m) => m.set(4, 1)),
+    /exactly the parameters/,
+  );
 });
 
 await test("an EC point not on P-256 is refused when it is imported", async () => {
@@ -154,6 +158,18 @@ await test("RSA: 2048 to 4096 bits, no leading zero, a small odd exponent", asyn
     edit(rsa, (m) => m.set(-2, new Uint8Array(5).fill(1))),
     /odd/,
   );
+  await refused(
+    edit(rsa, (m) => m.set(-1, Uint8Array.of(1, ...n.slice(1)))),
+    /got 2041 bits/,
+  );
+  await refused(
+    edit(rsa, (m) => m.set(-1, Uint8Array.of(...n.slice(0, -1), 2))),
+    /odd number of 2048/,
+  );
+  await refused(
+    edit(rsa, (m) => m.set(-2, Uint8Array.of(1))),
+    /at least 3/,
+  );
 });
 
 await test("not a key: not a map, too large, or malformed CBOR", async () => {
@@ -183,6 +199,8 @@ await test("DER signatures are read strictly", () => {
   const long = Uint8Array.of(0x30, 0x46, 0x02, 0x22, 0x00, 0x00, 0x81, ...new Uint8Array(31), 0x02, 0x20, ...s);
   assert.equal(derToRaw(long), null, "more than 33 bytes");
   assert.equal(derToRaw(new Uint8Array()), null);
+  const wide = Uint8Array.of(0x30, 0x46, 0x02, 0x22, 0x00, 0x81, ...new Uint8Array(32), 0x02, 0x20, ...s);
+  assert.equal(derToRaw(wide), null, "a 34-byte integer");
 });
 
 console.log(`\n${passed} tests passed`);

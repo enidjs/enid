@@ -106,6 +106,9 @@ export interface Faults {
   attStmt?: Enc;
   clientDataExtra?: Record<string, unknown>;
   corruptSignature?: boolean;
+  /** Registration only: leave out the attested credential data entirely. */
+  noAttestedData?: boolean;
+  transports?: string[];
 }
 
 export const FLAGS = { UP: 0x01, UV: 0x04, BE: 0x08, BS: 0x10, AT: 0x40, ED: 0x80 };
@@ -138,10 +141,7 @@ export class Authenticator {
       await sha256(f.rpId ?? this.rpId),
       new Uint8Array([flags]),
       u32(f.counter ?? 0),
-      new Uint8Array(16),
-      new Uint8Array([id.length >> 8, id.length & 0xff]),
-      id,
-      cose,
+      ...(f.noAttestedData ? [] : [new Uint8Array(16), new Uint8Array([id.length >> 8, id.length & 0xff]), id, cose]),
       f.extraAuthData ?? new Uint8Array(),
     );
     const attestationObject = cbor(
@@ -160,7 +160,7 @@ export class Authenticator {
       response: {
         clientDataJSON: toBase64url(clientData("webauthn.create", challenge, this.origin, f)),
         attestationObject: toBase64url(attestationObject),
-        transports: ["internal", "hybrid"],
+        transports: f.transports ?? ["internal", "hybrid"],
       },
     };
     return { passkey: p, response };

@@ -91,7 +91,7 @@ export async function importCoseKey(cose: Uint8Array, allowed: readonly CoseAlgo
       async verify(signature, data) {
         const raw = derToRaw(signature);
         if (!raw) return false;
-        return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, toArray(raw), toArray(data));
+        return crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, key, toArray(raw), toArray(data)).catch(() => false);
       },
     };
   }
@@ -109,7 +109,7 @@ export async function importCoseKey(cose: Uint8Array, allowed: readonly CoseAlgo
     return {
       algorithm: EDDSA,
       verify: async (signature, data) =>
-        signature.length === 64 && crypto.subtle.verify({ name: "Ed25519" }, key, toArray(signature), toArray(data)),
+        signature.length === 64 && crypto.subtle.verify({ name: "Ed25519" }, key, toArray(signature), toArray(data)).catch(() => false),
     };
   }
 
@@ -118,10 +118,13 @@ export async function importCoseKey(cose: Uint8Array, allowed: readonly CoseAlgo
   only(value, [1, 3, -1, -2]);
   const n = bytesOf(value, -1);
   const e = bytesOf(value, -2);
-  if (n[0] === 0 || n.length < 256 || n.length > 512)
-    refuse(`the RSA modulus must be 2048 to 4096 bits with no leading zero, got ${n.length} bytes`);
-  if (e.length < 1 || e.length > 4 || e[0] === 0 || ((e[e.length - 1] as number) & 1) === 0)
-    refuse("the RSA exponent is not a small odd number");
+  // 2048 to 4096 bits, counted exactly (a modulus need not fill its last byte), with no leading zero byte.
+  const bits = n.length === 0 || n[0] === 0 ? 0 : (n.length - 1) * 8 + (32 - Math.clz32(n[0] as number));
+  if (bits < 2048 || bits > 4096 || ((n[n.length - 1] as number) & 1) === 0)
+    refuse(`the RSA modulus must be an odd number of 2048 to 4096 bits with no leading zero byte, got ${bits} bits`);
+  const exponent = [...e].reduce((v, b) => v * 256 + b, 0);
+  if (e.length < 1 || e.length > 4 || e[0] === 0 || exponent < 3 || exponent % 2 === 0)
+    refuse("the RSA exponent is not an odd number of at least 3");
   const b64 = (b: Uint8Array) =>
     btoa(String.fromCharCode(...b))
       .replace(/\+/g, "-")
@@ -142,6 +145,7 @@ export async function importCoseKey(cose: Uint8Array, allowed: readonly CoseAlgo
   return {
     algorithm: RS256,
     verify: async (signature, data) =>
-      signature.length === n.length && crypto.subtle.verify({ name: "RSASSA-PKCS1-v1_5" }, key, toArray(signature), toArray(data)),
+      signature.length === n.length &&
+      crypto.subtle.verify({ name: "RSASSA-PKCS1-v1_5" }, key, toArray(signature), toArray(data)).catch(() => false),
   };
 }

@@ -4,9 +4,14 @@
  * attestation (plan P1-P4). Security-critical: every check here has a test that breaks it alone
  * (test/webauthn.test.ts), and the spec's own test vectors pass through it.
  *
+ * Stricter than §7.2 in one place: a sign-in whose authenticator data carries a new credential (AT)
+ * is refused. An attestation object must be exactly {fmt, attStmt, authData}.
+ *
  * What a caller does around these functions:
- * - registration: make a challenge (single use, 5 minutes), send creationOptions(), then give the
- *   browser's JSON and the stored challenge to verifyRegistration(); store what it returns.
+ * - registration: make a challenge (32 random bytes, single use, 5 minutes) bound to the account
+ *   and the browser, send creationOptions(), then give the browser's JSON and the stored challenge
+ *   to verifyRegistration(); store what it returns, refusing a credential id already registered
+ *   (§7.1 step 25: the store's unique key does this).
  * - authentication: make a challenge, send requestOptions() (no credential list, so nobody learns
  *   which credentials exist), read the credential id with credentialIdOf(), look the passkey up,
  *   then give everything to verifyAuthentication(); store the new counter only if it succeeds.
@@ -45,7 +50,9 @@ const B64 = z
   .string()
   .max(90_000)
   .regex(/^[A-Za-z0-9_-]*$/);
-const Transports = z.array(z.enum(["usb", "nfc", "ble", "smart-card", "hybrid", "internal"])).max(6);
+/** Hints only: values not in this list are ignored, as WebAuthn says (§5.8.4), never refused. */
+const KNOWN_TRANSPORTS = ["usb", "nfc", "ble", "smart-card", "hybrid", "internal"];
+const Transports = z.array(z.string().max(32)).max(8);
 const Extensions = z
   .record(z.string(), z.unknown())
   .refine((v) => JSON.stringify(v).length <= 2048, "client extension results are too large");
@@ -118,7 +125,9 @@ function checkClientData(bytes: Uint8Array, type: "webauthn.create" | "webauthn.
   } catch {
     return no("challenge", "The challenge in clientDataJSON is not base64url.");
   }
-  if (!equalBytes(got, challenge)) no("challenge", "The challenge does not match the one this site issued. Start again.");
+  // A challenge this site issued is 32 random bytes; anything under 16 is a caller's mistake, refused.
+  if (challenge.length < 16 || !equalBytes(got, challenge))
+    no("challenge", "The challenge does not match the one this site issued. Start again.");
   if (typeof c.origin !== "string" || !rp.origins.includes(c.origin))
     no("origin", `The ceremony ran on ${JSON.stringify(String(c.origin).slice(0, 100))}, which is not this site.`);
   // Not in a cross-origin iframe: this site's sign-in runs only on its own pages.
@@ -224,7 +233,7 @@ export async function verifyRegistration(input: {
         publicKey: toBase64url(attested.publicKey),
         algorithm: key.algorithm,
         signCount: auth.signCount,
-        transports: [...new Set(r.response.transports ?? [])],
+        transports: [...new Set((r.response.transports ?? []).filter((t) => KNOWN_TRANSPORTS.includes(t)))],
         backupEligible: Boolean(auth.flags & BE),
         backedUp: Boolean(auth.flags & BS),
       },
@@ -236,7 +245,8 @@ export async function verifyRegistration(input: {
 
 /**
  * The credential id and user handle a sign-in response names, so the caller can look the passkey
- * up before verifying. Null for anything that is not a well-formed response.
+ * up before verifying. Null for anything that is not a well-formed response. Both are untrusted
+ * until verifyAuthentication() succeeds.
  */
 export function credentialIdOf(response: unknown): { credentialId: string; userHandle: string | null } | null {
   const parsed = AuthenticationJSON.safeParse(response);
@@ -275,20 +285,21 @@ export async function verifyAuthentication(input: {
     if (!parsed.success) return no("format", "The passkey response is not a WebAuthn sign-in in JSON form.");
     const r = parsed.data;
     if (r.id !== r.rawId || r.rawId !== input.credential.credentialId) no("credential_id", "The response is for another passkey.");
-    // Discoverable sign-in sends no credential list, so the user handle is required (§7.2 step 6).
-    if (!r.response.userHandle || r.response.userHandle !== input.credential.userHandle)
-      no("user_handle", "The passkey does not belong to the account it names.");
     const clientData = fromBase64url(r.response.clientDataJSON, MAX_CLIENT_DATA, "clientDataJSON");
     checkClientData(clientData, "webauthn.get", fromBase64url(input.challenge, 64, "challenge"), input.rp);
     const authBytes = fromBase64url(r.response.authenticatorData, MAX_AUTH_DATA, "authenticator data");
     const auth = parseAuthData(authBytes, false);
     await checkAuthData(auth, input.rp);
-    if (Boolean(auth.flags & BE) !== input.credential.backupEligible)
-      no("backup_eligibility", "The passkey's backup eligibility changed since it was registered.");
     const key = await importCoseKey(fromBase64url(input.credential.publicKey, 1536, "public key"), [input.credential.algorithm]);
     const signature = fromBase64url(r.response.signature, MAX_SIGNATURE, "signature");
     const signed = concat(authBytes, await sha256(clientData));
     if (!(await key.verify(signature, signed))) no("signature", "The passkey's signature does not verify.");
+    // After the signature, so nobody learns these without the passkey. Discoverable sign-in sends no
+    // credential list, so the user handle is required (§7.2 step 6), and a stored one must exist.
+    if (!input.credential.userHandle || !r.response.userHandle || r.response.userHandle !== input.credential.userHandle)
+      no("user_handle", "The passkey does not belong to the account it names.");
+    if (Boolean(auth.flags & BE) !== input.credential.backupEligible)
+      no("backup_eligibility", "The passkey's backup eligibility changed since it was registered.");
     const stored = input.credential.signCount;
     if ((auth.signCount !== 0 || stored !== 0) && auth.signCount <= stored)
       no(

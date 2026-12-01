@@ -190,6 +190,21 @@ await test("each algorithm registers and signs in, and the counter moves forward
   }
 });
 
+await test("transports the site does not know are ignored, not refused (WebAuthn §5.8.4)", async () => {
+  const c = challenge();
+  const made = await auth.create(c, userHandle, -7, { transports: ["cable", "internal", "x".repeat(32)] });
+  const r = await verifyRegistration({ response: made.response, challenge: c, rp });
+  assert.ok(r.ok);
+  assert.deepEqual(r.credential.transports, ["internal"]);
+});
+
+await test("a challenge under 16 bytes is never accepted, whatever the response says", async () => {
+  const short = b64(new Uint8Array(8));
+  const made = await auth.create(short, userHandle);
+  const r = await verifyRegistration({ response: made.response, challenge: short, rp });
+  assert.equal(r.ok ? "ok" : r.reason, "challenge");
+});
+
 await test("the browser may add members to clientDataJSON; they are ignored (WebAuthn §5.8.1)", async () => {
   assert.equal((await registerWith({ clientDataExtra: { other_keys_can_be_added_here: "x" } })).ok, true);
 });
@@ -214,7 +229,10 @@ await test("registration: every check, broken alone, is refused with its reason"
     ["no user presence", { flags: FLAGS.UV | FLAGS.AT }, "user_present"],
     ["no user verification", { flags: FLAGS.UP | FLAGS.AT }, "user_not_verified"],
     ["backed up but not eligible", { flags: FLAGS.UP | FLAGS.UV | FLAGS.AT | FLAGS.BS }, "authenticator_data"],
-    ["no attested credential", { flags: FLAGS.UP | FLAGS.UV }, "authenticator_data"],
+    ["no attested credential (AT clear, data present)", { flags: FLAGS.UP | FLAGS.UV }, "authenticator_data"],
+    ["no attested credential at all", { flags: FLAGS.UP | FLAGS.UV, noAttestedData: true }, "authenticator_data"],
+    ["AT set but no credential data", { noAttestedData: true }, "authenticator_data"],
+    ["a credential id of zero bytes", { credentialIdInAuthData: new Uint8Array(0) }, "credential_id"],
     ["another credential id inside", { credentialIdInAuthData: new Uint8Array(32).fill(7) }, "credential_id"],
     ["a credential id over 1023 bytes", { credentialIdInAuthData: new Uint8Array(1024) }, "credential_id"],
     ["bytes after the key", { extraAuthData: Uint8Array.of(0) }, "authenticator_data"],
@@ -327,6 +345,15 @@ await test("sign-in: every check, broken alone, is refused with its reason", asy
     ["no user handle", { userHandle: null }, "user_handle"],
     ["another account's user handle", { userHandle: b64(new Uint8Array(16)) }, "user_handle"],
   ];
+  // A stored credential without a user handle is never matched, even by an empty one.
+  const c0 = challenge();
+  const empty = await verifyAuthentication({
+    response: await auth.get(passkey, c0, { userHandle: "" }),
+    challenge: c0,
+    rp,
+    credential: { ...stored, userHandle: "" },
+  });
+  assert.equal(empty.ok ? "ok" : empty.reason, "user_handle");
   for (const [name, f, reason] of cases) {
     const r = await signIn(passkey, stored, f);
     assert.equal(r.ok ? "ok" : r.reason, reason, name);
