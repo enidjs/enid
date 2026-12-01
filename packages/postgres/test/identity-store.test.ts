@@ -232,6 +232,24 @@ await test("racing for one secret: exactly one request wins an email token, a re
   assert.equal(challenges.filter(Boolean).length, 1);
 });
 
+await test("two batches made at once: one revokes the other, so one batch is live (a row lock orders them)", async () => {
+  const batches = ["88888888-8888-4888-8888-888888888888", "99999999-9999-4999-8999-999999999999", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"];
+  await Promise.all(batches.map((b) => store.replaceRecoveryCodes(owner.id, b, [hash(), hash(), hash()])));
+  assert.equal(await store.countRecoveryCodes(owner.id), 3, "exactly one batch of three is usable");
+  await assert.rejects(
+    store.replaceRecoveryCodes(
+      owner.id,
+      batches[0] as string,
+      [hash(), hash()].map((x, _, a) => a[0] ?? x),
+    ),
+    (e: Error) => e instanceof StorageError && /twice/.test(e.message),
+  );
+  await assert.rejects(
+    store.replaceRecoveryCodes("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", batches[0] as string, [hash()]),
+    (e: Error) => e instanceof StorageError,
+  );
+});
+
 await test("recovery codes: a new batch revokes the unused old ones together; each code works once", async () => {
   const old = [hash(), hash()];
   await store.replaceRecoveryCodes(owner.id, "66666666-6666-4666-8666-666666666666", old);

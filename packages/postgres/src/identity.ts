@@ -256,7 +256,7 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
             where id = $1 and project_id = $2 and revoked_at is null
               and ($3 > sign_count or ($3 = 0 and sign_count = 0))
            returning id`,
-          [id, project, signCount, backedUp],
+          [id, project, signCount, backedUp === true],
         )) === 1
       );
     },
@@ -405,18 +405,33 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
       const b = uuid("batch", batch);
       if (hashes.length === 0 || hashes.length > 20) throw new StorageError("A batch holds 1 to 20 recovery codes.");
       for (const h of hashes) hash(h);
+      if (new Set(hashes).size !== hashes.length)
+        throw new StorageError("A batch of recovery codes has the same code twice. Make the batch again.");
       return run(async (tx) => {
+        // One batch at a time per account: two replacements racing would each revoke only the rows
+        // they could see, and both batches would stay live. The account's row lock orders them.
+        const locked = await tx.query(`select 1 from auth_accounts where id = $1 and project_id = $2 for no key update`, [
+          account,
+          project,
+        ]);
+        if (locked.rowCount !== 1) throw new StorageError("That account is not in this project.");
         await tx.query(
           `update auth_recovery_codes set revoked_at = now()
             where project_id = $1 and account_id = $2 and used_at is null and revoked_at is null`,
           [project, account],
         );
-        const rows = await tx.query(
-          `insert into auth_recovery_codes (org_id, project_id, account_id, batch, code_hash)
-           select $1, $2, $3, $4, h from unnest($5::text[]) as h returning ${CODE}`,
-          [orgId, project, account, b, [...hashes]],
-        );
-        return rows.rows.map(toCode);
+        try {
+          const rows = await tx.query(
+            `insert into auth_recovery_codes (org_id, project_id, account_id, batch, code_hash)
+             select $1, $2, $3, $4, h from unnest($5::text[]) as h returning ${CODE}`,
+            [orgId, project, account, b, [...hashes]],
+          );
+          return rows.rows.map(toCode);
+        } catch (e) {
+          if ((e as { code?: string }).code === "23505")
+            throw new StorageError("A recovery code in the batch already exists. Make the batch again.");
+          throw e;
+        }
       });
     },
     useRecoveryCode: (h) =>

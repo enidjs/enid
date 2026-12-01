@@ -47,6 +47,11 @@ begin
       raise exception 'enid: % row % has ended (% is set) and does not change again', tg_table_name, old.id, c
         using errcode = 'insufficient_privilege';
     end if;
+    -- An ending is stamped with the database's clock, within a minute of the transaction's.
+    if n ->> c is not null and ((n ->> c)::timestamptz > now() + interval '1 minute' or (n ->> c)::timestamptz < now() - interval '1 minute') then
+      raise exception 'enid: % is set to the time it happens (now()), not %', c, n ->> c
+        using errcode = 'check_violation';
+    end if;
   end loop;
   if (n - ends - others) <> (o - ends - others) then
     raise exception 'enid: on %, only % may change', tg_table_name, array_to_string(ends || others, ', ')
@@ -55,10 +60,13 @@ begin
   return new;
 end $$;
 
--- An address as @enidjs/identity's normalizeEmail stores it: printable ASCII, no spaces, one @,
--- a lowercase domain, 3 to 254 characters.
+-- An address as @enidjs/identity's normalizeEmail stores it: printable ASCII without spaces in a
+-- local part of 1 to 64 characters with no leading, trailing, or doubled dot; one @; a lowercase
+-- domain of two or more labels, none starting or ending with a hyphen; 3 to 254 characters.
 create function enid.auth_email_ok(e text) returns boolean language sql immutable as $$
-  select e ~ '^[!-?A-~]{1,64}@[a-z0-9.-]{1,253}$' and length(e) between 3 and 254
+  select length(e) between 3 and 254
+     and e ~ '^[!-?A-~]{1,64}@[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$'
+     and split_part(e, '@', 1) !~ '(^[.]|[.]$|[.][.])'
 $$;
 
 -- ------------------------------------------------------------------------------------------
@@ -126,6 +134,11 @@ begin
     raise exception 'enid: a passkey''s signature counter never goes back (% to %)', old.sign_count, new.sign_count
       using errcode = 'insufficient_privilege';
   end if;
+  if new.last_used_at is distinct from old.last_used_at
+     and (new.last_used_at is null or new.last_used_at < coalesce(old.last_used_at, old.created_at) or new.last_used_at > now() + interval '1 minute') then
+    raise exception 'enid: a passkey''s last use moves forward to the time it happens'
+      using errcode = 'insufficient_privilege';
+  end if;
   return new;
 end $$;
 
@@ -159,8 +172,8 @@ create index auth_sessions_ended on auth_sessions (project_id, expires_at);
 
 create function enid.auth_sessions_seen() returns trigger language plpgsql as $$
 begin
-  if new.last_seen_at < old.last_seen_at then
-    raise exception 'enid: a session''s last-seen time never goes back'
+  if new.last_seen_at < old.last_seen_at or new.last_seen_at > now() + interval '1 minute' then
+    raise exception 'enid: a session''s last-seen time moves forward to the time it happens'
       using errcode = 'insufficient_privilege';
   end if;
   return new;
@@ -250,6 +263,9 @@ create table auth_challenges (
   foreign key (email_token_id, project_id) references auth_email_tokens (id, project_id)
 );
 create index auth_challenges_ended on auth_challenges (project_id, expires_at);
+-- For the foreign keys' checks when the pruner removes an old token or account rows are read.
+create index auth_challenges_email_token on auth_challenges (email_token_id) where email_token_id is not null;
+create index auth_challenges_account on auth_challenges (account_id) where account_id is not null;
 
 -- ------------------------------------------------------------------------------------------
 -- Row-level security, grants, and guards
@@ -310,25 +326,29 @@ begin
      where id in (select c.id from public.auth_challenges c
                    where c.org_id = new.org_id and c.project_id = new.project_id
                      and c.expires_at < pg_catalog.now() - interval '1 day'
-                   order by c.expires_at limit 100 for update skip locked);
+                   order by c.expires_at, c.id limit 100 for update skip locked);
   elsif tg_table_name = 'auth_email_tokens' then
-    -- A challenge naming an old token ended long before it (five minutes at most); it goes first.
+    -- Old challenges naming old tokens go first (a challenge lives five minutes; these ended long ago).
     delete from public.auth_challenges
-     where email_token_id in (select t.id from public.auth_email_tokens t
-                               where t.org_id = new.org_id and t.project_id = new.project_id
-                                 and t.expires_at < pg_catalog.now() - interval '30 days'
-                               order by t.expires_at limit 100);
+     where id in (select c.id from public.auth_challenges c
+                   where c.org_id = new.org_id and c.project_id = new.project_id
+                     and c.expires_at < pg_catalog.now() - interval '1 day'
+                     and c.email_token_id is not null
+                   order by c.expires_at, c.id limit 100 for update skip locked);
+    -- Then old tokens that nothing names any more: a token a challenge still names (one that is
+    -- live, or locked by a ceremony in progress) waits for a later prune.
     delete from public.auth_email_tokens
      where id in (select t.id from public.auth_email_tokens t
                    where t.org_id = new.org_id and t.project_id = new.project_id
                      and t.expires_at < pg_catalog.now() - interval '30 days'
-                   order by t.expires_at limit 100 for update skip locked);
+                     and not exists (select 1 from public.auth_challenges c where c.email_token_id = t.id)
+                   order by t.expires_at, t.id limit 100 for update skip locked);
   elsif tg_table_name = 'auth_sessions' then
     delete from public.auth_sessions
      where id in (select s.id from public.auth_sessions s
                    where s.org_id = new.org_id and s.project_id = new.project_id
                      and s.expires_at < pg_catalog.now() - interval '90 days'
-                   order by s.expires_at limit 100 for update skip locked);
+                   order by s.expires_at, s.id limit 100 for update skip locked);
   end if;
   return null;
 end

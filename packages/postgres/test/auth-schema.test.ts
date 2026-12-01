@@ -99,7 +99,23 @@ await fails(
   [A, pA],
   /auth_accounts_email|duplicate/,
 );
-for (const bad of ["no-at.example.com", "a b@example.com", "a@Example.com", "a@@example.com", "a\n@example.com", `${"a".repeat(65)}@x.com`])
+for (const bad of [
+  "no-at.example.com",
+  "a b@example.com",
+  "a@Example.com",
+  "a@@example.com",
+  "a\n@example.com",
+  `${"a".repeat(65)}@x.com`,
+  "a..b@example.com",
+  ".a@example.com",
+  "a.@example.com",
+  "a@localhost",
+  "a@-example.com",
+  "a@example-.com",
+  "a@example..com",
+  "a@.example.com",
+  "a@example.com.",
+])
   await fails(`insert into auth_accounts (org_id, project_id, kind, email) values ($1, $2, 'visitor', $3)`, [A, pA, bad], /check/);
 await fails(
   `insert into auth_accounts (org_id, project_id, kind, display_name) values ($1, $2, 'visitor', $3)`,
@@ -145,6 +161,11 @@ await db.query(`update auth_passkeys set sign_count = 5, last_used_at = now() wh
 await fails(`update auth_passkeys set sign_count = 4 where id = $1`, [pk], /never goes back/);
 await fails(`update auth_passkeys set public_key = 'pQECAyYgASFYIBBBBB' where id = $1`, [pk], /permission denied/);
 await fails(`update auth_passkeys set account_id = $2 where id = $1`, [pk, member], /permission denied/);
+await fails(`update auth_passkeys set last_used_at = null where id = $1`, [pk], /last use moves forward/);
+await fails(`update auth_passkeys set last_used_at = created_at - interval '1 day' where id = $1`, [pk], /last use moves forward/);
+await fails(`update auth_passkeys set last_used_at = now() + interval '1 day' where id = $1`, [pk], /last use moves forward/);
+await fails(`update auth_passkeys set revoked_at = now() + interval '2 days' where id = $1`, [pk], /the time it happens/);
+await fails(`update auth_passkeys set revoked_at = now() - interval '2 days' where id = $1`, [pk], /the time it happens/);
 await db.query(`update auth_passkeys set revoked_at = now() where id = $1`, [pk]);
 await fails(`update auth_passkeys set sign_count = 6 where id = $1`, [pk], /has ended/);
 await fails(`update auth_passkeys set revoked_at = null where id = $1`, [pk], /has ended/);
@@ -170,7 +191,8 @@ await fails(
   /check/,
 );
 await db.query(`update auth_sessions set last_seen_at = now() + interval '1 minute' where id = $1`, [s1]);
-await fails(`update auth_sessions set last_seen_at = now() where id = $1`, [s1], /never goes back/);
+await fails(`update auth_sessions set last_seen_at = now() where id = $1`, [s1], /moves forward/);
+await fails(`update auth_sessions set last_seen_at = now() + interval '1 day' where id = $1`, [s1], /moves forward/);
 await fails(`update auth_sessions set expires_at = now() + interval '20 days' where id = $1`, [s1], /permission denied/);
 await fails(`update auth_sessions set method = 'passkey' where id = $1`, [s1], /permission denied/);
 await db.query(`update auth_sessions set revoked_at = now() where id = $1`, [s1]);
@@ -293,6 +315,45 @@ assert.equal(await count(`select count(*) as n from auth_challenges where id = $
 assert.equal(await count(`select count(*) as n from auth_sessions where token_hash = $1`, [hex(300)]), 0, "an old session is pruned");
 assert.equal(await count(`select count(*) as n from auth_sessions where id = $1`, [s1]), 1, "a recent one stays");
 ok("retention: an insert prunes only its own project's rows that ended long ago; nobody may call the pruner");
+
+/* ---------- retention of email tokens, with challenges that name them ---------- */
+await asAdmin();
+await db.exec(
+  `alter table auth_email_tokens disable trigger auth_email_tokens_retention; alter table auth_challenges disable trigger auth_challenges_retention;`,
+);
+const oldToken = (k: number) =>
+  db.query(
+    `insert into auth_email_tokens (org_id, project_id, purpose, role, token_hash, created_at, not_before, expires_at)
+     values ($1, $2, 'enroll', 'owner', $3, now() - interval '40 days', now() - interval '40 days', now() - interval '39 days') returning id`,
+    [A, pA, hex(400 + k)],
+  );
+// Many old tokens with the same expiry (ties), one named by an old challenge, one by a live one.
+const olds: string[] = [];
+for (let k = 0; k < 5; k++) olds.push(((await oldToken(k)).rows[0] as Row).id as string);
+await db.query(
+  `insert into auth_challenges (org_id, project_id, purpose, email_token_id, challenge, created_at, expires_at)
+   values ($1, $2, 'enroll', $3, $4, now() - interval '39 days', now() - interval '39 days' + interval '5 minutes')`,
+  [A, pA, olds[0], b43(30)],
+);
+await db.query(
+  `insert into auth_challenges (org_id, project_id, purpose, email_token_id, challenge, expires_at) values ($1, $2, 'enroll', $3, $4, now() + interval '5 minutes')`,
+  [A, pA, olds[1], b43(31)],
+);
+await db.exec(
+  `alter table auth_email_tokens enable trigger auth_email_tokens_retention; alter table auth_challenges enable trigger auth_challenges_retention;`,
+);
+await asApp(A);
+await token("sign_up", 60, null, "later@example.com", null);
+await asAdmin();
+const left = (await db.query(`select id from auth_email_tokens where id = any($1::uuid[])`, [olds])).rows.map((r) => (r as Row).id);
+assert.deepEqual(left, [olds[1]], "every old token goes, with its old challenge, but the one a live challenge names stays");
+assert.equal(
+  await count(`select count(*) as n from auth_challenges where challenge = $1`, [b43(31)]),
+  1,
+  "a live challenge is never pruned",
+);
+assert.equal(await count(`select count(*) as n from auth_challenges where challenge = $1`, [b43(30)]), 0);
+ok("retention of email tokens: old ones go with their old challenges; a live challenge keeps its token; the inserting request never fails");
 
 await db.close();
 console.log(`\n${passed} checks passed`);
