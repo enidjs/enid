@@ -71,6 +71,8 @@ Set up
   token --dev-user <id> [--scope <cap>]...     mint an operator token on a local dev site (prints it)
   owner token [--scope <cap>]... [--ttl <s>]   mint an owner token with ENID_OWNER_SECRET, on a site
                                                that runs the token-only owner sign-in (prints it)
+  owner invite                                 with ENID_OWNER_SECRET, get a one-time link (one hour)
+                                               to make the owner's passkey on a site with Enid Auth
 
 Develop
   docs                                         where this version's docs are (start with llms.txt)
@@ -97,16 +99,8 @@ Operate
 
 Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.`;
 
-/**
- * enid owner token (BUILD_PLAN M3-14): mints an owner token on a site that runs the token-only
- * owner sign-in, by sending ENID_OWNER_SECRET in X-Enid-Owner-Secret. The secret goes only over
- * https, or plain http to this machine, and is never printed. Prints the token alone on stdout.
- */
-async function ownerToken(
-  io: Io,
-  urlFlag: string | undefined,
-  opts: { scopes: string[] | undefined; ttl: string | undefined },
-): Promise<number> {
+/** The site and secret for an owner command: https (or http to this machine) and the secret from the environment only. */
+function ownerSite(io: Io, urlFlag: string | undefined): { site: URL; secret: string } {
   const raw = urlFlag ?? io.env.ENID_URL;
   if (!raw) throw new Exit(2, "Set ENID_URL to your site's address (e.g. https://site.example), or pass --url.");
   let site: URL;
@@ -120,6 +114,48 @@ async function ownerToken(
     throw new Exit(2, `Refusing to send the owner secret to ${site.origin}: use https (plain http only for this machine).`);
   const secret = io.env.ENID_OWNER_SECRET?.trim();
   if (!secret) throw new Exit(2, "Set ENID_OWNER_SECRET to the same value the site has (32 or more characters).");
+  return { site, secret };
+}
+
+/**
+ * enid owner invite (Enid Identity Phase 1, P11): asks a site that signs in with Enid Auth for a
+ * one-time link, valid for an hour, that makes an owner's passkey. The secret is sent as for
+ * `enid owner token`, and never printed; the link is printed alone on stdout. Whoever opens the
+ * link first becomes an owner, so it is opened by the owner, never shared.
+ */
+async function ownerInvite(io: Io, urlFlag: string | undefined): Promise<number> {
+  const { site, secret } = ownerSite(io, urlFlag);
+  let res: Response;
+  try {
+    res = await (io.fetch ?? fetch)(`${site.origin}/_enid/auth/owner/invite`, {
+      method: "POST",
+      headers: { "x-enid-owner-secret": secret },
+      redirect: "error",
+    });
+  } catch (e) {
+    throw new Exit(1, `Could not reach ${site.origin} (${(e as Error).message}). Check ENID_URL and that the site is running.`);
+  }
+  const body = (await res.json().catch(() => ({}))) as Json;
+  if (res.status !== 201 || typeof body.url !== "string") {
+    const retry = res.headers.get("retry-after");
+    throw new Exit(1, `${typeof body.error === "string" ? body.error : `HTTP ${res.status}`}${retry ? ` (retry in ${retry} s)` : ""}`);
+  }
+  io.out(body.url);
+  io.err(`Open this link yourself within an hour, in the browser where you will sign in. It works once (until ${String(body.expiresAt)}).`);
+  return 0;
+}
+
+/**
+ * enid owner token (BUILD_PLAN M3-14): mints an owner token on a site that runs the token-only
+ * owner sign-in, by sending ENID_OWNER_SECRET in X-Enid-Owner-Secret. The secret goes only over
+ * https, or plain http to this machine, and is never printed. Prints the token alone on stdout.
+ */
+async function ownerToken(
+  io: Io,
+  urlFlag: string | undefined,
+  opts: { scopes: string[] | undefined; ttl: string | undefined },
+): Promise<number> {
+  const { site, secret } = ownerSite(io, urlFlag);
   const ttl = opts.ttl === undefined ? undefined : Number(opts.ttl);
   if (ttl !== undefined && !Number.isInteger(ttl)) throw usage("--ttl must be a whole number of seconds.");
   let res: Response;
@@ -393,7 +429,9 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     }
 
     if (command === "owner") {
-      if (args[0] !== "token" || args.length !== 1) throw usage("Use enid owner token [--scope <cap>]... [--ttl <seconds>].");
+      if (args[0] === "invite" && args.length === 1) return await ownerInvite(io, o.url);
+      if (args[0] !== "token" || args.length !== 1)
+        throw usage("Use enid owner token [--scope <cap>]... [--ttl <seconds>], or enid owner invite.");
       return await ownerToken(io, o.url, { scopes: o.scope, ttl: o.ttl });
     }
 

@@ -1,0 +1,127 @@
+/**
+ * Enid Auth as the default sign-in (Enid Identity Phase 1, plan Task 5.3; D9 as amended by I1): in
+ * production with no AuthAdapter of the host's and ENID_OWNER_SECRET set, createEnidApp serves Enid
+ * Auth's routes and pages; the owner enrolls a passkey from the secret's link, opens the approvals
+ * page with that session, and needs a recent passkey sign-in to unfreeze. The secret still mints owner
+ * tokens for the CLI. A host's own adapter keeps the paths off. Security-critical.
+ * Run: tsx test/enid-auth.test.ts
+ */
+import assert from "node:assert/strict";
+import { devStore } from "@enidjs/server";
+import { memoryIdentityStore } from "@enidjs/auth";
+import { fromBase64url } from "@enidjs/auth/webauthn";
+import { Authenticator } from "../../auth/test/authenticator";
+import { createEnidApp } from "../src/app";
+
+let passed = 0;
+const test = async (name: string, fn: () => Promise<void>) => {
+  await fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+const ORIGIN = "https://site.example";
+const SECRET = "o".repeat(40);
+const CSRF = "c".repeat(43);
+let t = Date.parse("2026-12-01T12:00:00.000Z");
+const identity = memoryIdentityStore({ now: () => t });
+const store = Object.assign(await devStore(), { identity: () => identity });
+
+const saved = { ...process.env };
+Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN });
+const app = createEnidApp({ projectId: "p", storage: store, inline: false });
+await app.ready;
+process.env = saved;
+
+const params = (path: string) => ({ params: Promise.resolve({ path: path.split("/").filter(Boolean) }) });
+const jar = new Map<string, string>([["__Host-enid-csrf", CSRF]]);
+const cookie = () => [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+const remember = (r: Response) => {
+  for (const c of r.headers.getSetCookie()) {
+    const [pair] = c.split(";");
+    const [k, v] = [(pair as string).slice(0, (pair as string).indexOf("=")), (pair as string).slice((pair as string).indexOf("=") + 1)];
+    if (/Max-Age=0\b/.test(c)) jar.delete(k);
+    else jar.set(k, v);
+  }
+  return r;
+};
+const headers = (extra: Record<string, string> = {}) => ({
+  origin: ORIGIN,
+  "sec-fetch-site": "same-origin",
+  cookie: cookie(),
+  "x-enid-csrf": CSRF,
+  "content-type": "application/json",
+  ...extra,
+});
+const post = async (path: string, body: unknown = {}, extra: Record<string, string> = {}) =>
+  remember(
+    await app.POST(
+      new Request(`${ORIGIN}/_enid/${path}`, { method: "POST", headers: headers(extra), body: JSON.stringify(body) }),
+      params(path),
+    ),
+  );
+const get = async (path: string) =>
+  remember(await app.GET(new Request(`${ORIGIN}/_enid/${path}`, { headers: { cookie: cookie() } }), params(path.split("?")[0] as string)));
+const authenticator = new Authenticator("site.example", ORIGIN);
+
+await test("the pages are served, and the owner enrolls a passkey from the secret's link", async () => {
+  const page = await get("sign-in");
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy") ?? "", /script-src 'self'/);
+  const invite = await post("auth/owner/invite", undefined, { "x-enid-owner-secret": SECRET });
+  assert.equal(invite.status, 201);
+  const token = ((await invite.json()) as { url: string }).url.split("#t=")[1] as string;
+  const options = (await (await post("auth/enroll/options", { token })).json()) as {
+    publicKey: { challenge: string; user: { id: string } };
+  };
+  const made = await authenticator.create(options.publicKey.challenge, fromBase64url(options.publicKey.user.id, 64));
+  const done = await post("auth/enroll/verify", { token, credential: made.response });
+  assert.equal(done.status, 201);
+  (globalThis as { passkey?: unknown }).passkey = made.passkey;
+});
+
+await test("the approvals page knows the owner by the session; a later unfreeze asks for a recent passkey sign-in", async () => {
+  const approvals = await get("approvals");
+  assert.equal(approvals.status, 200);
+  assert.match(await approvals.text(), /owner/);
+  assert.equal((await post("api/freeze", { frozen: true })).status, 200);
+  t += 11 * 60_000;
+  const unfreeze = await post("api/freeze", { frozen: false });
+  assert.equal(unfreeze.status, 403);
+  const body = (await unfreeze.json()) as { reason: string; stepUp: string };
+  assert.equal(body.reason, "step_up_required");
+  assert.equal(body.stepUp, "/_enid/sign-in?step-up=1&next=%2F", "an API call is sent back to a page, never to the API");
+  const fromPage = await post("api/freeze", { frozen: false }, { referer: `${ORIGIN}/_enid/approvals` });
+  assert.equal(((await fromPage.json()) as { stepUp: string }).stepUp, "/_enid/sign-in?step-up=1&next=%2F_enid%2Fapprovals");
+  // A passkey sign-in again, then it works.
+  const options = (await (await post("auth/passkey/sign-in/options")).json()) as { publicKey: { challenge: string } };
+  const passkey = (globalThis as { passkey?: Parameters<Authenticator["get"]>[0] }).passkey as Parameters<Authenticator["get"]>[0];
+  const signed = await post("auth/passkey/sign-in/verify", { credential: await authenticator.get(passkey, options.publicKey.challenge) });
+  assert.equal(signed.status, 200);
+  assert.equal((await post("api/freeze", { frozen: false })).status, 200);
+});
+
+await test("the secret still mints owner tokens for the CLI and the control plane", async () => {
+  const minted = await app.POST(
+    new Request(`${ORIGIN}/_enid/api/owner/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-enid-owner-secret": SECRET },
+      body: JSON.stringify({ scopes: ["graph.read"] }),
+    }),
+    params("api/owner/token"),
+  );
+  assert.equal(minted.status, 201);
+});
+
+await test("a host's own adapter keeps Enid Auth's paths off", async () => {
+  const other = createEnidApp({ projectId: "q", storage: await devStore(), inline: false });
+  await other.ready;
+  const r = await other.GET(new Request(`${ORIGIN}/_enid/sign-in`), params("sign-in"));
+  assert.equal(r.status, 404);
+  const p = await other.POST(
+    new Request(`${ORIGIN}/_enid/auth/owner/invite`, { method: "POST", headers: { "x-enid-owner-secret": SECRET } }),
+    params("auth/owner/invite"),
+  );
+  assert.equal(p.status, 404);
+});
+
+console.log(`\n${passed} tests passed`);

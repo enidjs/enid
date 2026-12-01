@@ -81,6 +81,9 @@
 - name: "pkg: auth"
   color: c5def5
   description: "@enidjs/auth"
+- name: "pkg: identity-react"
+  color: c5def5
+  description: "@enidjs/identity-react"
 - name: "pkg: identity"
   color: c5def5
   description: "@enidjs/identity"

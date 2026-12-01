@@ -257,10 +257,16 @@ export interface EnidSiteConfig {
    */
   testimonials?: Pick<RecordStore, "getRecord">;
   /**
-   * The token-only owner sign-in (M3-14): POST /_enid/api/owner/token with X-Enid-Owner-Secret mints
-   * an owner token. createEnidApp sets it only in production with no AuthAdapter of the host's.
+   * Owner tokens from the owner secret (M3-14): POST /_enid/api/owner/token with X-Enid-Owner-Secret
+   * mints an owner token. createEnidApp sets it only in production with no AuthAdapter of the host's.
    */
   owner?: OwnerSignIn;
+  /**
+   * Enid Auth (Enid Identity Phase 1): its routes under /_enid/auth/ and its pages (/_enid/sign-in,
+   * /_enid/sign-in/email, /_enid/sign-in/enroll, /_enid/account). Set when `auth` is Enid Auth's
+   * adapter; a host with its own sign-in leaves it unset and these paths are off.
+   */
+  enidAuth?: { handle(request: Request, context: { address: string }): Promise<Response | null> };
   /** The front door (M3-13): llms.txt, Markdown pages, the agent card and catalog, ask, and the public MCP ask tool. */
   frontDoor?: FrontDoor;
 }
@@ -996,6 +1002,14 @@ export function createEnidSite(config: EnidSiteConfig) {
 
     if (route.startsWith("assets/")) return assetRoute(route.slice("assets/".length));
 
+    if (route === "sign-in" || route.startsWith("sign-in/") || route === "account" || route.startsWith("auth/")) {
+      const answered = await config.enidAuth?.handle(request, { address: addressOf(request) });
+      if (answered) return answered;
+      return json(404, {
+        error: config.enidAuth ? `No Enid handler at /_enid/${route}.` : "Sign-in is this site's own: Enid Auth is off.",
+      });
+    }
+
     if (route === "approvals") return approvalsPage(request, url.searchParams.get("cursor"), doneNotice(url.searchParams.get("done")));
 
     if (route === "theme.css") {
@@ -1454,6 +1468,13 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route0 === "forms") return formRoute(request, ((await context.params).path ?? []).slice(1).join("/") || undefined);
     // The approvals page's forms carry the session token in a field; their check is checkFormToken.
     if (route0 === "approvals") return approvalsPost(request, ((await context.params).path ?? []).slice(1));
+    // Enid Auth's routes make their own cross-site check, first, and their own limits.
+    if (route0 === "auth") {
+      const answered = await config.enidAuth?.handle(request, { address: addressOf(request) });
+      return (
+        answered ?? json(404, { error: config.enidAuth ? "No Enid Auth route here." : "Sign-in is this site's own: Enid Auth is off." })
+      );
+    }
     const crossSite = checkCrossSite(request, { allowedOrigins: config.allowedOrigins ?? [] });
     if (!crossSite.ok) return json(403, { error: crossSite.message, reason: crossSite.reason });
     const parts = (await context.params).path ?? [];

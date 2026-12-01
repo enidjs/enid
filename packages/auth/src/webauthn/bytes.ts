@@ -53,7 +53,7 @@ export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
 
 export async function sha256(data: Uint8Array | string): Promise<Uint8Array> {
   const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource));
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
 }
 
 export function concat(...parts: Uint8Array[]): Uint8Array {

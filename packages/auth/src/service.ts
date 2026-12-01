@@ -64,6 +64,7 @@ import {
 } from "./webauthn/verify";
 import { hashSecret, newChallenge, newEmailToken, newRecoveryCodes, newSessionToken, userHandleOf } from "./secrets";
 import { equalBytes, sha256 } from "./webauthn/bytes";
+import { pageFor } from "./pages";
 
 export const SESSION_COOKIE = "__Host-enid-session";
 export const CHALLENGE_COOKIE = "__Host-enid-challenge";
@@ -103,7 +104,7 @@ export interface EnidAuthConfig {
 
 export interface EnidAuth {
   adapter: AuthAdapter & PolicyContextProvider;
-  /** Answers a request under /_enid/auth/, or returns null for any other path. */
+  /** Answers a request for a route under /_enid/auth/ or one of the pages (/_enid/sign-in, /_enid/account), or returns null. */
   handle(request: Request, context: { address: string }): Promise<Response | null>;
 }
 
@@ -260,7 +261,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
   const stepUpUrl = (path: string) => `/_enid/sign-in?step-up=1&next=${encodeURIComponent(safeNext(path))}`;
   const refuseSetting = (reason: string, path = "/_enid/account"): never => {
     if (reason === "step_up_required")
-      throw new Refused(403, { error: "Sign in again with your passkey, then try again.", reason, stepUpUrl: stepUpUrl(path) });
+      throw new Refused(403, { error: "Sign in again with your passkey, then try again.", reason, stepUp: stepUpUrl(path) });
     if (reason === "last_passkey")
       throw new Refused(409, { error: "This is your last passkey. Add another passkey or make recovery codes first.", reason });
     throw new Refused(401, { error: "Sign in to this site first.", reason });
@@ -359,17 +360,25 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       };
     },
     stepUpUrl(request) {
-      const url = (request as Partial<Request>).url;
-      let path = "/";
-      try {
-        if (url) {
-          const u = new URL(url);
-          path = `${u.pathname}${u.search}`;
+      // Back to the page the person was on: the request's own path for a page, or for an API call
+      // (which a browser cannot open) the same-site page that made it (its Referer), else "/".
+      const path = (raw: string | null | undefined): string | null => {
+        try {
+          if (!raw) return null;
+          const u = new URL(raw, config.siteUrl);
+          if (
+            u.origin !== new URL(config.siteUrl).origin &&
+            u.origin !== new URL((request as Partial<Request>).url ?? config.siteUrl).origin
+          )
+            return null;
+          if (u.pathname.startsWith("/_enid/api/") || u.pathname.startsWith("/_enid/auth/") || u.pathname.startsWith("/_enid/mcp"))
+            return null;
+          return `${u.pathname}${u.search}`;
+        } catch {
+          return null;
         }
-      } catch {
-        path = "/";
-      }
-      return stepUpUrl(path);
+      };
+      return stepUpUrl(path((request as Partial<Request>).url) ?? path(request.headers.get("referer")) ?? "/");
     },
     async policyContext(project, actor): Promise<PolicyContext | null> {
       if (project !== projectId || (actor.type !== "user" && actor.type !== "visitor") || !UUID.test(actor.id)) return null;
@@ -886,6 +895,10 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     adapter,
     async handle(request, context) {
       const url = new URL(request.url);
+      if (request.method === "GET" || request.method === "HEAD") {
+        const page = pageFor(request, { siteName: rp.name, email: Boolean(config.mailer) });
+        if (page) return page;
+      }
       if (!url.pathname.startsWith(PREFIX)) return null;
       const route = url.pathname.slice(PREFIX.length);
       try {

@@ -76,15 +76,23 @@ The services start in this order:
 
 ## Signing in as the owner
 
-The starter runs the token-only owner sign-in: there are no accounts, only one owner, who holds `ENID_OWNER_SECRET`.
+The starter signs people in with Enid Auth. The owner makes a passkey once, from a link the owner secret mints:
 
 ```bash
 export ENID_OWNER_SECRET=...  # the value in .env
+npx enid owner invite --url http://localhost:3000
+```
+
+Open the link it prints, create a passkey, and save the recovery codes. Then sign in at `/_enid/sign-in`, review changes at `/_enid/approvals`, and manage passkeys and sessions at `/_enid/account`. See [Sign-in](auth.md).
+
+For the CLI, the operator API, and MCP, mint a token with the same secret:
+
+```bash
 export ENID_TOKEN=$(npx enid owner token --url http://localhost:3000)
 npx enid pull graph
 ```
 
-The token works with the CLI, the operator API, and MCP. The secret is sent only over https, or over plain http to this machine. See [CLI](cli.md) and [Security](security.md).
+The secret is sent only over https, or over plain http to this machine. See [CLI](cli.md) and [Security](security.md).
 
 ## Showing a testimonial
 

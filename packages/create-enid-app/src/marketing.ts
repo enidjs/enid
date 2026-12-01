@@ -113,7 +113,7 @@ const VALUES: { name: string; how: string; rule: Rule; setup: boolean; app: bool
   { name: "ENID_TICK_SECRET", how: "openssl rand -base64 32", rule: "secret", setup: false, app: true },
   {
     name: "ENID_OWNER_SECRET",
-    how: "openssl rand -base64 32   (enid owner token reads it to sign you in)",
+    how: "openssl rand -base64 32   (enid owner invite and enid owner token read it)",
     rule: "secret",
     setup: false,
     app: true,
@@ -419,7 +419,7 @@ cp .env.example .env    # then fill in every value; each line says how to make i
 docker compose up       # PostgreSQL, the database setup, the site on http://localhost:3000, and the tick
 \`\`\`
 
-Sign in as the owner with \`npx enid owner token --url http://localhost:3000\` (it reads \`ENID_OWNER_SECRET\` from the environment), then use the token with the CLI or MCP.
+Make the owner's passkey with \`npx enid owner invite --url http://localhost:3000\` (it reads \`ENID_OWNER_SECRET\` from the environment): open the one-time link it prints, create a passkey, and save the recovery codes. Then sign in at \`/_enid/sign-in\` and review changes at \`/_enid/approvals\`. For the CLI or MCP, mint a token with \`npx enid owner token --url http://localhost:3000\`.
 
 The site starts with placeholder copy: replace the business, its prices, and its claims before going live. Its state pages start noindex. To index one, approve at least 3 of its facts, place them with \`fact@1\`, and set \`noindex\` to false, in one change set.
 `;

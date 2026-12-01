@@ -22,8 +22,11 @@ const repo = fileURLToPath(new URL("../", import.meta.url));
 const keep = process.argv.includes("--keep");
 const PACKAGES = [
   "core",
+  "identity",
   "react",
   "server",
+  "auth",
+  "identity-react",
   "agents",
   "next",
   "testing",

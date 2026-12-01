@@ -8,6 +8,8 @@
  *     and robots.txt (the served address, not the build's);
  *   - posts a quote through the form, mints an owner token with the installed enid owner token,
  *     and reads the lead back through the operator API;
+ *   - makes the owner's passkey from enid owner invite's link (tools/passkey.mjs, a software
+ *     passkey), signs out and in again, and opens the approvals page with that session;
  *   - indexes a state page as the docs say (approve its facts, place them, noindex false, one
  *     change set) and sees it reach the sitemap and llms.txt (review focus 5);
  *   - checks the tick service runs and the tick is accepted;
@@ -24,11 +26,25 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { browser, enroll, signIn } from "./passkey.mjs";
 
 const { fetch, setTimeout, URLSearchParams } = globalThis;
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const keep = process.argv.includes("--keep");
-const PACKAGES = ["core", "react", "server", "agents", "next", "testing", "cli", "postgres", "starter-marketing", "create-enid-app"];
+const PACKAGES = [
+  "core",
+  "identity",
+  "react",
+  "server",
+  "auth",
+  "agents",
+  "next",
+  "testing",
+  "cli",
+  "postgres",
+  "starter-marketing",
+  "create-enid-app",
+];
 const port = 40000 + Math.floor(Math.random() * 10000);
 const base = `http://localhost:${port}`;
 const project = `enid-starter-e2e-${randomBytes(3).toString("hex")}`;
@@ -204,6 +220,28 @@ try {
   assert.equal(leads.records?.length, 1, JSON.stringify(leads));
   assert.deepEqual(leads.records[0].fields, { service: "water-heater", when: "week", name: "Ada", email: "ada@example.com" });
   ok("a quote through the form; enid owner token signs the owner in; the lead read back through the operator API");
+
+  /* ---------- the owner's passkey (Enid Auth, on PostgreSQL) ---------- */
+  const link = run(join(gen, "node_modules/.bin/enid"), ["owner", "invite", "--url", base], gen, {
+    ENID_OWNER_SECRET: OWNER_SECRET,
+  }).trim();
+  assert.match(link, /\/_enid\/sign-in\/enroll#t=enid_e_[A-Za-z0-9_-]{43}$/, "enid owner invite prints the link alone");
+  const ownerBrowser = browser(base);
+  assert.equal((await ownerBrowser.get("/_enid/sign-in")).status, 200);
+  const { passkey, recoveryCodes } = await enroll(ownerBrowser, link);
+  assert.equal(recoveryCodes.length, 10);
+  const approvalsPage = await ownerBrowser.get("/_enid/approvals");
+  assert.equal(approvalsPage.status, 200, "the approvals page knows the owner by the passkey session");
+  assert.equal((await ownerBrowser.post("/_enid/auth/sign-out")).status, 200);
+  assert.notEqual((await ownerBrowser.get("/_enid/approvals")).status, 200, "signed out");
+  assert.equal((await signIn(ownerBrowser, passkey)).status, 200);
+  assert.equal((await ownerBrowser.get("/_enid/approvals")).status, 200);
+  assert.equal(
+    (await browser(base).post("/_enid/auth/enroll/options", { token: link.split("#t=")[1] })).status,
+    400,
+    "the link worked once",
+  );
+  ok("enid owner invite: the owner makes a passkey, signs out, and signs in again; the approvals page knows them");
 
   /* ---------- a state page indexed, as the docs say ---------- */
   const auth = { authorization: `Bearer ${token}`, "content-type": "application/json" };

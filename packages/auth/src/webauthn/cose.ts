@@ -59,6 +59,8 @@ export function derToRaw(der: Uint8Array): Uint8Array | null {
 }
 
 const toArray = (b: Uint8Array): ArrayBuffer => b.slice().buffer as ArrayBuffer;
+/** Web Crypto's key type, named without the DOM library (the Node and edge hosts have no DOM types). */
+type Key = Awaited<ReturnType<typeof crypto.subtle.importKey>>;
 
 /**
  * Reads a COSE key, refusing any algorithm not in `allowed`, and imports it. Throws WebAuthnError
@@ -80,7 +82,7 @@ export async function importCoseKey(cose: Uint8Array, allowed: readonly CoseAlgo
     point[0] = 0x04;
     point.set(bytesOf(value, -2, 32), 1);
     point.set(bytesOf(value, -3, 32), 33);
-    let key: CryptoKey;
+    let key: Key;
     try {
       key = await crypto.subtle.importKey("raw", toArray(point), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
     } catch {
@@ -100,7 +102,7 @@ export async function importCoseKey(cose: Uint8Array, allowed: readonly CoseAlgo
     if (kty !== 1 || value.get(-1) !== 6) refuse("EdDSA needs an OKP key on Ed25519 (kty 1, crv 6)");
     only(value, [1, 3, -1, -2]);
     const x = bytesOf(value, -2, 32);
-    let key: CryptoKey;
+    let key: Key;
     try {
       key = await crypto.subtle.importKey("raw", toArray(x), { name: "Ed25519" }, false, ["verify"]);
     } catch {
@@ -130,7 +132,7 @@ export async function importCoseKey(cose: Uint8Array, allowed: readonly CoseAlgo
       .replace(/\+/g, "-")
       .replace(/\//g, "_")
       .replace(/=+$/, "");
-  let key: CryptoKey;
+  let key: Key;
   try {
     key = await crypto.subtle.importKey(
       "jwk",

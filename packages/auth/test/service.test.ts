@@ -210,7 +210,7 @@ await test("settings: adding and removing passkeys and new recovery codes need s
   assert.deepEqual(await late.json(), {
     error: "Sign in again with your passkey, then try again.",
     reason: "step_up_required",
-    stepUpUrl: "/_enid/sign-in?step-up=1&next=%2F_enid%2Faccount",
+    stepUp: "/_enid/sign-in?step-up=1&next=%2F_enid%2Faccount",
   });
   await status(await browser.post("passkeys/remove", { id: laptop }), 403);
   await status(await browser.post("recovery/codes"), 403);
