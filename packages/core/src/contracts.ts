@@ -35,8 +35,12 @@ export type VersionId = z.infer<typeof VersionId>;
 export const Role = z.enum(["owner", "admin", "editor", "viewer"]);
 export type Role = z.infer<typeof Role>;
 
-/** Who is acting. "app" is another application calling over a link. */
-export const ActorType = z.enum(["user", "agent", "external-agent", "app", "system"]);
+/**
+ * Who is acting. "app" is another application calling over a link. "visitor" is one of the app's
+ * own customers with an account (Enid Auth, design §1): a person, but never staff, so no path that
+ * trusts "user" can be reached by one, and decide() refuses them every write (plan P5).
+ */
+export const ActorType = z.enum(["user", "agent", "external-agent", "app", "system", "visitor"]);
 export type ActorType = z.infer<typeof ActorType>;
 
 /** Trust tier of a caller arriving from outside the app. */
@@ -801,6 +805,9 @@ export interface PolicyDecision {
   reason: string;
 }
 
+/** What a visitor may ever be allowed besides records.create (plan P5): reading the app's data, when granted. */
+const VISITOR_READS: ReadonlySet<Capability> = new Set<Capability>(["data.read"]);
+
 const WRITE_CAPS: ReadonlySet<Capability> = new Set<Capability>([
   "pages.write",
   "data.write",
@@ -835,6 +842,14 @@ export function decide(i: PolicyInput): PolicyDecision {
   // A form submission (M3-2): one record, through a published form, for whoever it is granted to.
   // It changes no part of the app, so a freeze does not stop leads; it grants nothing else.
   if (i.capability === "records.create") return allow("record_create");
+
+  if (i.actor.type === "visitor") {
+    // The app's own customers (Enid Auth, plan P5): never a change to the app and never a staff
+    // read (the graph's drafts, leads, analytics), whatever they are granted. Only data.read, when
+    // granted, is allowed (records.create, a form, was allowed above).
+    if (!VISITOR_READS.has(i.capability)) return deny("visitor");
+    return allow("visitor_read");
+  }
 
   if (i.actor.type === "external-agent" || i.actor.type === "app") {
     // Outside callers reach the app only through exposed actions; they never publish.

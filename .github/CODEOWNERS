@@ -9,6 +9,9 @@
 # core: contracts, classify, conflicts, decide (AGENTS.md rules 1-5)
 /packages/core/                      @AntonioKOD
 
+# Enid Auth: sign-in, sessions, passkeys, recovery (all security-critical)
+/packages/identity/                  @AntonioKOD
+
 # Migrations, and the code that opens connections and scopes them to a tenant (rules 7-8)
 /packages/postgres/migrations/       @AntonioKOD
 /packages/postgres/src/connect.ts    @AntonioKOD

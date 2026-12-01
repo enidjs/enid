@@ -29,6 +29,13 @@ export interface ActorRef {
    * use the token's scopes as well as the user's grants, and stop when the token is revoked.
    */
   token?: Id;
+  /**
+   * The signed-in session this request came from, when the AuthAdapter names one (Enid Auth, plan
+   * P6). A session-aware provider looks it up on every decision: a revoked or expired session is
+   * refused, and step-up is read from it then, never from an earlier decision. Never stored with a
+   * change set; a later decision for a stored principal has no session and so no step-up.
+   */
+  session?: Id;
   /** Agents only (M4-2): the run this action belongs to. Passed through to the policy context, which reads the run's taint. */
   runId?: Id;
 }

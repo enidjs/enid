@@ -1,11 +1,12 @@
 /**
- * Authentication boundary (BUILD_PLAN M1-8; SPEC §12, decision D9).
+ * Authentication boundary (BUILD_PLAN M1-8; SPEC §12, decision D9 as amended by I1).
  *
- * The framework does not own authentication. An AuthAdapter maps the host's session to an Actor
- * with a role; authorization stays in decide(). Requests are typed by the little this needs
- * (headers), so core stays host-agnostic.
+ * An AuthAdapter maps a request's session to an Actor; authorization stays in decide(). Enid Auth
+ * (@enidjs/auth) is the default implementation; an app with its own sign-in keeps it by passing
+ * its own adapter. Requests are typed by the little this needs (headers), so core stays
+ * host-agnostic.
  */
-import type { Actor } from "./contracts";
+import type { Actor, Id } from "./contracts";
 
 /** The part of a web Request an AuthAdapter may read. */
 export interface RequestHeaders {
@@ -16,6 +17,11 @@ export interface Session {
   actor: Actor;
   /** When the user last proved who they are (ISO time). Recent enough means step-up. */
   authenticatedAt?: string;
+  /**
+   * The session's id, when the adapter keeps sessions it can look up again (Enid Auth). The site
+   * passes it in the ActorRef, so the policy context re-reads the session on every decision.
+   */
+  sessionId?: Id;
 }
 
 export interface AuthAdapter {

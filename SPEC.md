@@ -415,7 +415,7 @@ Agent visits are recorded (`agent_visits`): tier, surface, question, whether it 
 - `withEnid(nextConfig)` and one catch-all route. Existing routes are untouched; a team adopts route by route.
 - The Next.js project is a thin, stable host. It supplies the runtime, the adapter, and coded components. Routes left as ordinary Next.js code keep the normal deploy cycle.
 - The adapter implements `HostAdapter` (purge, warm), mounts the `server` handlers, and provides preview.
-- The framework does not own authentication. An `AuthAdapter` maps the host's session to an `Actor` with a role. Default implementations cover the common providers. Its optional `stepUpUrl` is the step-up hook: refusals for `step_up_required` carry it, so a UI or the CLI can send the user to re-authenticate.
+- Sign-in is built in (D9 as amended by I1). Enid Auth (`@enidjs/auth`, rules in `@enidjs/identity`) is the default `AuthAdapter`: passkeys first, email links and recovery codes as fallbacks, sessions kept in the app's own PostgreSQL under row-level security. It signs in the app's staff (the four roles) and, when the app turns it on, the app's own visitors, each an `Actor` that `decide()` evaluates. An app that already has sign-in passes its own `AuthAdapter`, which maps the host's session to an `Actor`; Enid Auth's routes are then off. An adapter that keeps sessions names the session in each `Session` (`sessionId`), and the policy context re-reads it on every decision, so a revoked session stops at once and step-up is never cached. The optional `stepUpUrl` is the step-up hook: refusals for `step_up_required` carry it, so a UI or the CLI can send the user to re-authenticate.
 - Every mutation route checks cross-site requests before anything else: a browser request must be same-origin (Sec-Fetch-Site and Origin) and, when it carries cookies, must echo the per-session token the proxy issues in the `__Host-enid-csrf` cookie as the `X-Enid-CSRF` header. The CLI and MCP use bearer tokens instead.
 - The adapter boundary is the mitigation for platform risk. A second adapter is built only when a real user needs one.
 
@@ -543,7 +543,7 @@ The reference application and first hosted product. Built only on public APIs.
 | D6 | All authorization goes through `decide()`. New sites start at autonomy L1 |
 | D7 | The edge speaks open protocols only: MCP, A2A, ARD, an NLWeb-style ask endpoint. Nothing proprietary on the wire |
 | D8 | App identity is Ed25519; requests are signed with RFC 9421 |
-| D9 | The framework does not own authentication; an `AuthAdapter` maps host sessions to actors |
+| D9 | Enid Auth is built in and is the default `AuthAdapter`; an app that brings its own sign-in keeps it through the adapter (I1, approved December 1, 2026, in `docs/proposals/2026-12-01-enid-identity.md`). It replaces "the framework does not own authentication" |
 | D10 | One model path, the `ModelGateway`, with budget checks before every call |
 | D11 | Executors: `inline` and `tick` first; `queue` with Cloud |
 | D12 | Visual editor: adopt an MIT-licensed editor behind own types after a spike in M6. Not in the first twelve weeks |

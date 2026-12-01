@@ -1,6 +1,6 @@
 # Enid — Security Model
 
-**Version 2.1 · November 21, 2026**
+**Version 2.2 · December 1, 2026** (Enid Auth: the visitor actor, T-22 as amended by I2)
 
 This file defines how Enid stays safe while letting agents change a live application and letting outside agents connect to it. Every threat below has a control, a test, and a milestone. A milestone is not done until its security gate (§10) passes.
 
@@ -50,10 +50,11 @@ Short names are used in code comments, reviews, and test names.
 | Actor | Authenticated by | Trust | Can reach |
 |---|---|---|---|
 | Visitor | Nothing | Untrusted | Rendered pages, form submission |
+| Visitor with an account (Enid Auth) | A session from a passkey, an email link, or a recovery code; actor type `visitor` | Untrusted, as a person | What an anonymous visitor reaches, its own account and sessions, and actions needing `data.read` when the app grants it; `decide()` refuses a visitor every write and every staff read whatever it is granted, and the database refuses it as a change set's author |
 | Anonymous agent | Nothing | Untrusted | Public content, ask endpoint, public MCP (anonymous tools) |
 | Identified agent | Verifiable identity | Low | Actions exposed to `identified` |
 | Linked app | RFC 9421 signature, active link | Scoped | Actions in the link's scopes, within its data classes |
-| Owner, admin, editor, viewer | Host session through `AuthAdapter`; MFA for owner and admin | By role | Owner API, operator MCP, Studio |
+| Owner, admin, editor, viewer | A session through the `AuthAdapter`: Enid Auth by default, where a passkey with user verification is the MFA for owner and admin, or the host's own sign-in with its MFA | By role | Owner API, operator MCP, Studio |
 | Developer / CLI / coding agent | Scoped, short-lived token | By token scope | Owner API, operator MCP |
 | Owner on a token-only deployment (M3-14) | `ENID_OWNER_SECRET`, presented once to `POST /_enid/api/owner/token`, which mints scoped, short-lived owner tokens. No browser session and no MFA. On only in production with no host `AuthAdapter` | By token scope; never step-up | Owner API, operator MCP, CLI |
 | Internal agent | Run-scoped capability set | By grants and autonomy level | Actions its capabilities allow |
@@ -143,7 +144,7 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 | T-25 | The front door exposes something private | `expose` defaults to `private`; anonymous tier sees only published content and approved facts; personal data class never reaches anonymous callers | Actions of each tier (anonymous, identified, private) are enumerated and only the anonymous ones are public (server mcp.test, A2.4/T-25); in the test app, the agent card and the public MCP list match and offer no identified or private action (next e2e) | M3 |
 | T-20 | A forged request impersonates an app | RFC 9421 signatures with Ed25519; keys fetched from the peer's verified domain; validity ≤ 300 s; key rotation | Forged, wrong-key, and expired-signature tests | M4 |
 | T-21 | A captured request is replayed | Nonce uniqueness (I7) and the time window | `schema.test.mjs` I7; replay test | M4 |
-| T-22 | A link is used outside its scope, or passed on to a third party | Per-action scopes; data classes; no delegation tokens; every hop needs its own link | Out-of-scope and transitive-call tests | M4 |
+| T-22 | A link is used outside its scope, or passed on to a third party | Per-action scopes; data classes; every hop needs its own link. Delegation is one hop at most (I2, December 1, 2026): an "agent for person" token is granted by the person, bound to the agent's key, and never re-delegable; any other hop still needs its own link. Nothing issues one until Enid Identity Phase 2 | Out-of-scope and transitive-call tests; one-hop and re-delegation tests with Phase 2 | M4 |
 | T-23 | A peer's descriptions are written to steer callers | Peer descriptions are untrusted content and taint the run; schemas validated | Injection corpus includes peer descriptions | M4 |
 
 ### Platform and supply chain

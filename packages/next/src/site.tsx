@@ -629,7 +629,13 @@ export function createEnidSite(config: EnidSiteConfig) {
     // No request is ever the system: the system actors are in-process only (the watch, the setup).
     if (session?.actor.type === "system")
       return { response: json(403, { error: "A request cannot act as the system. Sign in as a person.", reason: "system_session" }) };
-    return { ref: session ? { type: session.actor.type, id: session.actor.id } : null };
+    // The session's id travels with the caller, so a session-aware policy (Enid Auth) re-reads it on
+    // every decision: revocation stops it at once, and step-up is never cached (plan P6).
+    return {
+      ref: session
+        ? { type: session.actor.type, id: session.actor.id, ...(session.sessionId ? { session: session.sessionId } : {}) }
+        : null,
+    };
   };
   /** The signed-in caller for an operator route, or the response that refuses the request. */
   const operator = async (request: Request, enabled: boolean, message: string): Promise<ActorRef | Response> => {
@@ -682,9 +688,15 @@ export function createEnidSite(config: EnidSiteConfig) {
       };
     }
     if (session.actor.type === "system") return { response: textPage(403, "A request cannot act as the system. Sign in as a person.") };
+    // A visitor's account is a customer's, never staff (plan P5); decide() would refuse it too.
+    if (session.actor.type === "visitor")
+      return { response: textPage(403, "The approvals page is for this site's staff. Sign in with a staff account.") };
     // Who may read, and who may act on each change, is decided by the service through decide().
     const role = session.actor.role;
-    return { by: { type: session.actor.type, id: session.actor.id }, who: `${role ?? "person"} ${session.actor.id}` };
+    return {
+      by: { type: session.actor.type, id: session.actor.id, ...(session.sessionId ? { session: session.sessionId } : {}) },
+      who: `${role ?? "person"} ${session.actor.id}`,
+    };
   };
   /**
    * The page's token for its forms: its own __Host-enid-approvals cookie (SameSite=Lax, so it is

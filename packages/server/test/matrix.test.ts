@@ -53,6 +53,9 @@ const actors: { ref: ActorRef; ctx: Omit<PolicyContext, "actor"> & { role?: "own
   { ref: { type: "external-agent", id: "visitor" }, ctx: { granted: ["graph.read", "data.write"] } },
   { ref: { type: "app", id: "partner.example" }, ctx: { granted: ["graph.read", "data.write", "publish"] } },
   { ref: { type: "system", id: "watch" }, ctx: { granted: [] } },
+  // A visitor's account (Enid Auth, plan P5), granted everything: decide() still refuses every
+  // write and every staff read, on every route.
+  { ref: { type: "visitor", id: "member" }, ctx: { granted: [...CAPABILITIES], stepUp: true } },
 ];
 for (const a of actors) dir.add(a.ref, a.ctx);
 const unknown: ActorRef = { type: "user", id: "stranger" };
@@ -97,6 +100,11 @@ const expected = async (ref: ActorRef, capability: Capability, frozen = false) =
   const ctx = await dir.policyContext(P, ref);
   return ctx ? decide({ ...ctx, capability, projectFrozen: frozen }).decision === "allow" : false;
 };
+// Pinned apart from decide(), so the matrix cannot follow a change to it: the visitor row, granted
+// everything with step-up, is refused every capability a route here needs (plan P5, T-41).
+for (const capability of CAPABILITIES)
+  if (capability !== "data.read" && capability !== "records.create")
+    assert.equal(await expected({ type: "visitor", id: "member" }, capability), false, `a visitor is refused ${capability}`);
 
 // The operator API (M2-1): reading the graph and change sets, preview, and publishing as the caller.
 // One approved change set per cell, proposed by the system, so each cell decides for its caller.
