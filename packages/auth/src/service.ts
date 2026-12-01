@@ -161,24 +161,30 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
   const limiter = (limit: number, windowMs: number) => windowLimiter({ limit, windowMs, ...clock });
   const MINUTE = 60_000;
   const HOUR = 60 * MINUTE;
+  // Per caller first, then overall: a request refused for its own address or identity is not
+  // counted overall, so one address cannot use up everyone's allowance. The overall limits sit far
+  // above what one address can reach; they bound a flood from many (possibly made-up) addresses.
   const limits = {
     optionsAddress: limiter(30, MINUTE),
-    optionsAll: limiter(600, MINUTE),
+    optionsAll: limiter(2400, MINUTE),
     signInAddress: limiter(20, MINUTE),
     signInCredential: limiter(10, MINUTE),
-    signInAll: limiter(300, MINUTE),
-    emailKey: limiter(5, HOUR),
+    signInAll: limiter(1200, MINUTE),
+    // An address may be asked about 5 times an hour from one place, 30 from all: someone else
+    // cannot use up a person's own requests from their own address (residual risk: SECURITY-MODEL T-39).
+    emailKeyAddress: limiter(5, HOUR),
+    emailKey: limiter(30, HOUR),
     emailAddress: limiter(20, HOUR),
-    emailAll: limiter(200, HOUR),
+    emailAll: limiter(1000, HOUR),
     linkAddress: limiter(20, MINUTE),
-    linkAll: limiter(300, MINUTE),
+    linkAll: limiter(1200, MINUTE),
     codeAddress: limiter(10, MINUTE),
-    codeAll: limiter(30, MINUTE),
+    codeAll: limiter(600, MINUTE),
     ownerAddress: limiter(10, MINUTE),
-    ownerAll: limiter(30, MINUTE),
+    ownerAll: limiter(60, MINUTE),
+    // Signed-in settings: per account, checked after the session (never one bucket for everyone).
     settings: limiter(60, MINUTE),
   };
-  /** Checks the overall limit first, so a flood from made-up addresses adds no entry per address. */
   const admit = (...hits: [ReturnType<typeof limiter>, string][]) => {
     for (const [l, key] of hits) {
       const a = l.hit(key);
@@ -243,9 +249,11 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     return { session, setCookie: cookie(SESSION_COOKIE, token, ttlMs / 1000, "Lax") };
   }
 
+  /** The signed-in caller of a settings route, charged to their own account's limit. */
   async function signedIn(request: Request) {
     const c = await current(request);
     if (!c) throw new Refused(401, { error: "Sign in to this site first.", reason: "not_signed_in" });
+    admit([limits.settings, c.account.id]);
     return c;
   }
 
@@ -372,7 +380,8 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
         // The live session, read on every decision (P6): revoked or expired stops here.
         const session = UUID.test(actor.session) ? await store.getSession(actor.session) : null;
         const now = await store.now();
-        if (!session || session.accountId !== account.id || sessionState(session, now) !== "active") return null;
+        if (!session || session.accountId !== account.id || session.kind !== account.kind || sessionState(session, now) !== "active")
+          return null;
         stepUp = isSteppedUp(session, now);
       }
       if (account.kind === "visitor") return { actor: { type: "visitor", id: account.id }, granted: [...visitorGrants], stepUp: false };
@@ -404,7 +413,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
   const routes: Record<string, (request: Request, address: string) => Promise<Response>> = {
     /* passkey sign-in */
     async "passkey/sign-in/options"(request, address) {
-      admit([limits.optionsAll, "*"], [limits.optionsAddress, address]);
+      admit([limits.optionsAddress, address], [limits.optionsAll, "*"]);
       await body(request, Bodies.empty);
       const { c, setCookie } = await challengeFor("sign_in", null, null);
       return json(
@@ -415,17 +424,18 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "passkey/sign-in/verify"(request, address) {
-      admit([limits.signInAll, "*"], [limits.signInAddress, address]);
+      admit([limits.signInAddress, address], [limits.signInAll, "*"]);
       const b = await body(request, Bodies.signIn);
       const fail = async (reason: string, account?: Account) => {
         await audit("auth.sign_in", "deny", `passkey:${reason}`, account ? who(account) : undefined, account?.id);
         return json(401, { error: UNIFORM.signInFailed }, { "Set-Cookie": clear(CHALLENGE_COOKIE, "Strict") });
       };
+      const named = credentialIdOf(b.credential);
+      // Per passkey and address: anyone may know a credential id, so it alone is not a key others can fill.
+      if (named) admit([limits.signInCredential, `${named.credentialId} ${address}`]);
       const challenge = await takeChallenge(request, "sign_in");
       if (!challenge) return fail("challenge");
-      const named = credentialIdOf(b.credential);
       if (!named) return fail("format");
-      admit([limits.signInCredential, named.credentialId]);
       const passkey = await store.findPasskey(named.credentialId);
       if (!passkey) return fail("unknown_credential");
       const account = await store.getAccount(passkey.accountId);
@@ -448,7 +458,6 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
 
     /* adding a passkey while signed in */
     async "passkey/register/options"(request) {
-      admit([limits.settings, "*"]);
       await body(request, Bodies.registerOptions);
       const { session, account, now } = await signedIn(request);
       const passkeys = await store.listPasskeys(account.id);
@@ -468,7 +477,6 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "passkey/register/verify"(request) {
-      admit([limits.settings, "*"]);
       const b = await body(request, Bodies.register);
       const { session, account, now } = await signedIn(request);
       // Decided again: nothing from the options request is trusted.
@@ -502,7 +510,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
 
     /* enrollment: a new staff account's first passkey, from an owner invite or a staff invite */
     async "enroll/options"(request, address) {
-      admit([limits.linkAll, "*"], [limits.linkAddress, address]);
+      admit([limits.linkAddress, address], [limits.linkAll, "*"]);
       const b = await body(request, Bodies.enrollOptions);
       const token = await usableEnrollToken(b.token);
       const { c, setCookie } = await challengeFor("enroll", null, token.id);
@@ -521,7 +529,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "enroll/verify"(request, address) {
-      admit([limits.linkAll, "*"], [limits.linkAddress, address]);
+      admit([limits.linkAddress, address], [limits.linkAll, "*"]);
       const b = await body(request, Bodies.enroll);
       const token = await usableEnrollToken(b.token);
       const challenge = await takeChallenge(request, "enroll");
@@ -532,6 +540,14 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
         await audit("auth.enroll", "deny", result.reason, undefined, token.id);
         throw new Refused(400, { error: result.message, reason: result.reason });
       }
+      // Checked before the link is used up, so a conflict leaves the link working.
+      if (token.email && (await store.findAccountByEmail(token.email)))
+        throw new Refused(409, {
+          error: "An account with this address already exists here. Sign in with it instead.",
+          reason: "duplicate",
+        });
+      if (await store.findPasskey(result.credential.credentialId))
+        throw new Refused(409, { error: "That passkey is already registered here. Use another one.", reason: "duplicate" });
       // The link is used now, once: of two ceremonies racing for it, one gets the account.
       const used = await store.consumeEmailToken(await hashSecret(b.token), ["enroll"]);
       if (!used || used.id !== token.id) throw new Refused(400, { error: UNIFORM.linkUnusable, reason: "link" });
@@ -552,7 +568,16 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
           });
         throw e;
       }
-      await store.addPasskey({ accountId: account.id, ...result.credential, label: "Passkey" });
+      try {
+        await store.addPasskey({ accountId: account.id, ...result.credential, label: "Passkey" });
+      } catch (e) {
+        // An account with no passkey would be stuck: it is disabled, and the person enrolls again.
+        await store.disableAccount(account.id);
+        await audit("auth.enroll", "deny", "passkey_conflict", who(account), account.id);
+        if (e instanceof IdentityConflictError)
+          throw new Refused(409, { error: "That passkey is already registered here. Ask for a new link.", reason: "duplicate" });
+        throw e;
+      }
       const codes = newRecoveryCodes();
       await store.replaceRecoveryCodes(account.id, crypto.randomUUID(), await Promise.all(codes.canonical.map(hashSecret)));
       const { setCookie } = await begin(request, account, "passkey");
@@ -571,7 +596,12 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       const b = await body(request, Bodies.emailStart);
       const email = normalizeEmail(b.email);
       if (!email) throw new Refused(400, { error: "Enter an email address like name@example.com.", reason: "bad_request" });
-      admit([limits.emailAll, "*"], [limits.emailAddress, address], [limits.emailKey, emailKey(email)]);
+      admit(
+        [limits.emailKeyAddress, `${emailKey(email)} ${address}`],
+        [limits.emailAddress, address],
+        [limits.emailKey, emailKey(email)],
+        [limits.emailAll, "*"],
+      );
       defer(
         emailWork(email, b.intent ?? "sign_in").catch((e) =>
           audit("auth.email", "deny", `failed:${e instanceof Error ? e.name : "error"}`),
@@ -581,7 +611,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "email/verify"(request, address) {
-      admit([limits.linkAll, "*"], [limits.linkAddress, address]);
+      admit([limits.linkAddress, address], [limits.linkAll, "*"]);
       const b = await body(request, Bodies.emailVerify);
       const unusable = async (reason: string) => {
         await audit("auth.email_link", "deny", reason);
@@ -618,6 +648,18 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
         // The link is for the address it was sent to: an account whose address changed since is refused.
         if (!account || !t.email || account.email?.toLowerCase() !== t.email.toLowerCase()) return unusable("account");
         if (t.purpose === "recovery") method = "email_recovery";
+        // A staff sign-in link is decided again now, as when it was sent: the app may have turned
+        // staff email sign-in off, or the account may have a passkey since.
+        if (t.purpose === "sign_in" && account.kind === "staff") {
+          const plan = planEmail({
+            intent: "sign_in",
+            account,
+            passkeys: await store.listPasskeys(account.id),
+            visitorSignUp: false,
+            staffEmailSignIn: config.staffEmailSignIn === true,
+          });
+          if (plan.send !== "sign_in") return unusable("staff_sign_in_off");
+        }
       }
       if (!account || account.disabledAt !== null) return unusable("account");
       const { session, setCookie } = await begin(request, account, method);
@@ -634,7 +676,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
 
     /* recovery codes */
     async "recovery/verify"(request, address) {
-      admit([limits.codeAll, "*"], [limits.codeAddress, address]);
+      admit([limits.codeAddress, address], [limits.codeAll, "*"]);
       const b = await body(request, Bodies.recovery);
       const refused = async (reason: string) => {
         await audit("auth.sign_in", "deny", `recovery_code:${reason}`);
@@ -646,9 +688,12 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       if (!used) return refused("unknown");
       const account = await store.getAccount(used.accountId);
       if (!account || account.disabledAt !== null) return refused("account");
+      // Like a passkey, a recovery code proves the account is in its owner's hands: it cancels a
+      // pending email recovery (the recovery mail promises this).
+      const cancelled = await store.revokeEmailTokens(account.id, "recovery");
       const { setCookie } = await begin(request, account, "recovery_code");
       const left = await store.countRecoveryCodes(account.id);
-      await audit("auth.sign_in", "allow", `recovery_code:${left}_left`, who(account), account.id);
+      await audit("auth.sign_in", "allow", `recovery_code:${left}_left${cancelled ? ":recovery_cancelled" : ""}`, who(account), account.id);
       if (account.email)
         defer(
           sendEmail(
@@ -661,7 +706,6 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "recovery/codes"(request) {
-      admit([limits.settings, "*"]);
       await body(request, Bodies.empty);
       const { session, account, now } = await signedIn(request);
       const may = mayReplaceRecoveryCodes({ account, session, now });
@@ -684,7 +728,6 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "sessions/revoke"(request) {
-      admit([limits.settings, "*"]);
       const b = await body(request, Bodies.sessionRevoke);
       const { session, account } = await signedIn(request);
       if ("all" in b) {
@@ -700,7 +743,6 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "passkeys/rename"(request) {
-      admit([limits.settings, "*"]);
       const b = await body(request, Bodies.passkeyRename);
       const { account } = await signedIn(request);
       const label = plainText(b.label);
@@ -710,7 +752,6 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "passkeys/remove"(request) {
-      admit([limits.settings, "*"]);
       const b = await body(request, Bodies.passkeyRemove);
       const { session, account, now } = await signedIn(request);
       const passkeys = await store.listPasskeys(account.id);
@@ -729,7 +770,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
         throw new Refused(404, {
           error: "Owner enrollment is off. It needs ENID_OWNER_SECRET (32 or more characters) on a site that uses Enid Auth.",
         });
-      admit([limits.ownerAll, "*"], [limits.ownerAddress, address]);
+      admit([limits.ownerAddress, address], [limits.ownerAll, "*"]);
       const presented = request.headers.get("x-enid-owner-secret") ?? "";
       const [a, e] = await Promise.all([sha256(presented), sha256(ownerSecret)]);
       if (!presented || !equalBytes(a, e)) {
@@ -752,7 +793,6 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
 
     /* a staff invite, by an owner or admin with step-up, through decide() */
     async invite(request) {
-      admit([limits.settings, "*"]);
       if (!config.mailer) throw new Refused(404, { error: "Invites go by email, which is not set up on this site." });
       const b = await body(request, Bodies.invite);
       const { session, account } = await signedIn(request);
@@ -765,7 +805,8 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
         if (d.reason === "step_up_required") refuseSetting(d.reason);
         throw new Refused(403, { error: "Only an owner or admin may invite staff.", reason: d.reason });
       }
-      if (RANK[b.role] > RANK[account.role as StaffRole])
+      const own = account.role !== null && Object.hasOwn(RANK, account.role) ? RANK[account.role as StaffRole] : -1;
+      if (own < 0 || RANK[b.role] > own)
         throw new Refused(403, {
           error: `You may invite people with your role (${account.role}) or a lower one.`,
           reason: "role_above_own",

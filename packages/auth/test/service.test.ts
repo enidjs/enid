@@ -330,6 +330,39 @@ await test("staff invites go through decide(): an owner or admin with step-up, n
   assert.ok(enrolled.recoveryCodes.length === 10);
 });
 
+await test("settings are limited per account after sign-in: an anonymous flood blocks nobody", async () => {
+  const s = site();
+  const { browser } = await enrollOwner(s);
+  const stranger = new Browser(s, "203.0.113.99");
+  for (let i = 0; i < 200; i++) await stranger.post("sessions/revoke", { all: true });
+  await status(await browser.post("recovery/codes"), 200);
+  await status(await browser.post("sessions/revoke", { all: true }), 200);
+});
+
+await test("enrollment: a duplicate passkey or address is refused before the link is used, so the link still works", async () => {
+  const s = site();
+  const { browser, passkey } = await enrollOwner(s);
+  await browser.post("invite", { email: "ada@example.com", role: "editor" });
+  const token = linkToken(s, "ada@example.com");
+  const ada = new Browser(s);
+  const { publicKey } = (await (await ada.post("enroll/options", { token })).json()) as { publicKey: { challenge: string } };
+  // Register the owner's own credential id again (a copied passkey): refused, link kept.
+  const made = await s.authenticator.create(publicKey.challenge, new Uint8Array(16), -7, { credentialIdInAuthData: passkey.credentialId });
+  const dup = {
+    ...made.response,
+    id: Buffer.from(passkey.credentialId).toString("base64url"),
+    rawId: Buffer.from(passkey.credentialId).toString("base64url"),
+  };
+  await status(await ada.post("enroll/verify", { token, credential: dup }), 409);
+  await enrollWith(s, ada, token);
+});
+
+await test("an invite's role is checked against the inviter's, and a role of no rank is refused", async () => {
+  const s = site();
+  const { browser } = await enrollOwner(s);
+  await status(await browser.post("invite", { email: "x@example.com", role: "root" }), 400);
+});
+
 await test("the audit records every sign-in and change, and never a secret or an email address", async () => {
   const s = site();
   const { browser, recoveryCodes } = await enrollOwner(s);

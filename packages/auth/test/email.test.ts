@@ -177,15 +177,22 @@ await test("enumeration: known, unknown, visitor, staff, and disabled addresses 
   assert.ok(broken.audit.some((e) => e.action === "auth.email" && e.decision === "deny"));
 });
 
-await test("enumeration: the limits come before the lookup, per address, per email, and overall", async () => {
+await test("enumeration: the limits come before the lookup, the same for known and unknown addresses, and per caller first", async () => {
   const s = site();
+  await s.store.createAccount({ kind: "visitor", role: null, email: "known@example.com", displayName: "" });
   for (const email of ["known@example.com", "unknown@example.com"]) {
-    if (email.startsWith("known")) await s.store.createAccount({ kind: "visitor", role: null, email, displayName: "" });
+    const one = new Browser(s, email.startsWith("known") ? "203.0.113.1" : "203.0.113.2");
     const results: number[] = [];
-    for (let i = 0; i < 6; i++)
-      results.push((await new Browser(s, `203.0.113.${i + (email.startsWith("known") ? 0 : 50)}`).post("email/start", { email })).status);
-    assert.deepEqual(results, [202, 202, 202, 202, 202, 429], email);
+    for (let i = 0; i < 6; i++) results.push((await one.post("email/start", { email })).status);
+    assert.deepEqual(results, [202, 202, 202, 202, 202, 429], `${email}: 5 an hour from one address`);
+    // Someone else asking about it from their own address is not stopped by that.
+    await status(await new Browser(s, "198.51.100.200").post("email/start", { email }), 202);
   }
+  // At most 30 an hour about one address from everywhere.
+  const spread: number[] = [];
+  for (let i = 0; i < 31; i++)
+    spread.push((await new Browser(s, `192.0.2.${i}`).post("email/start", { email: "target@example.com" })).status);
+  assert.equal(spread.filter((x) => x === 429).length, 1);
   const one = new Browser(s, "192.0.2.99");
   const results: number[] = [];
   for (let i = 0; i < 21; i++) results.push((await one.post("email/start", { email: `p${i}@example.com` })).status);
@@ -197,6 +204,50 @@ await test("enumeration: the limits come before the lookup, per address, per ema
   );
   const noMail = site({ mailer: undefined });
   await status(await new Browser(noMail).post("email/start", { email: "vic@example.com" }), 404);
+});
+
+await test("one address flooding cannot use up everyone's allowance", async () => {
+  const s = site();
+  const flood = new Browser(s, "203.0.113.66");
+  for (let i = 0; i < 300; i++) await flood.post("email/start", { email: `f${i}@example.com` });
+  await status(await new Browser(s, "198.51.100.9").post("email/start", { email: "me@example.com" }), 202);
+  for (let i = 0; i < 100; i++) await flood.post("recovery/verify", { code: "0000-0000-0000-0000" });
+  const other = await new Browser(s, "198.51.100.10").post("recovery/verify", { code: "0000-0000-0000-0000" });
+  await status(other, 401);
+});
+
+await test("a staff sign-in link is decided again when used: refused once the account has a passkey or the app turned it off", async () => {
+  const s = site({ staffEmailSignIn: true });
+  const owner = await enrollOwner(s);
+  // A staff account with no passkey (made directly, as an import would).
+  const id = (await s.store.createAccount({ kind: "staff", role: "editor", email: "ed@example.com", displayName: "" })).id;
+  const b = new Browser(s);
+  await b.post("email/start", { email: "ed@example.com" });
+  await s.settle();
+  const first = linkToken(s, "ed@example.com");
+  await b.post("email/start", { email: "ed@example.com" });
+  await s.settle();
+  const second = linkToken(s, "ed@example.com");
+  await status(await b.post("email/verify", { token: first }), 200);
+  assert.equal(((await (await b.get("me")).json()) as { account: { id: string } }).account.id, id);
+  await status(await addPasskey(s, b), 201);
+  await status(await new Browser(s).post("email/verify", { token: second }), 400);
+  assert.ok(owner);
+});
+
+await test("a recovery code, like a passkey, cancels a pending email recovery", async () => {
+  const s = site();
+  const owner = await enrollOwner(s);
+  await owner.browser.post("invite", { email: "ada@example.com", role: "admin" });
+  const ada = new Browser(s);
+  const { recoveryCodes } = await enrollWith(s, ada, linkToken(s, "ada@example.com"));
+  const attacker = new Browser(s, "203.0.113.13");
+  await attacker.post("email/start", { email: "ada@example.com", intent: "recover" });
+  await s.settle();
+  const token = linkToken(s, "ada@example.com");
+  await status(await new Browser(s).post("recovery/verify", { code: recoveryCodes[0] }), 200);
+  s.advance(25 * HOUR);
+  await status(await attacker.post("email/verify", { token }), 400);
 });
 
 await test("sign-up off: an unknown address gets the same answer and no mail; a known visitor still gets a link", async () => {
