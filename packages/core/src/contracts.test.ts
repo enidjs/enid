@@ -480,6 +480,58 @@ test("a visitor account (Enid Auth, plan P5) submits forms and nothing more, wha
   );
 });
 
+test("grantsRole: a person gives a staff role no higher than their own (Enid Auth invites)", () => {
+  const security: Classification = { rung: 0, riskClass: "security", destructive: false, routing: false, touched: [] };
+  const ranks = ["viewer", "editor", "admin", "owner"] as const;
+  for (const role of ["owner", "admin"] as const)
+    for (const grantsRole of ranks) {
+      const d = decide({
+        actor: { type: "user", id: "u", role },
+        granted: [...CAPABILITIES],
+        capability: "policy.manage",
+        classification: security,
+        stepUp: true,
+        grantsRole,
+      });
+      const want = ranks.indexOf(grantsRole) <= ranks.indexOf(role) ? "allow" : "deny";
+      assert.equal(d.decision, want, `${role} giving ${grantsRole}`);
+      if (want === "deny") assert.equal(d.reason, "role_above_own");
+    }
+  // The rules before it still come first: no step-up, an editor, a viewer.
+  assert.equal(
+    decide({
+      actor: { type: "user", id: "u", role: "admin" },
+      granted: [...CAPABILITIES],
+      capability: "policy.manage",
+      classification: security,
+      grantsRole: "viewer",
+    }).reason,
+    "step_up_required",
+  );
+  assert.equal(
+    decide({
+      actor: { type: "user", id: "u", role: "editor" },
+      granted: [...CAPABILITIES],
+      capability: "policy.manage",
+      classification: security,
+      stepUp: true,
+      grantsRole: "viewer",
+    }).reason,
+    "role_editor",
+  );
+  assert.equal(
+    decide({
+      actor: { type: "user", id: "u", role: "viewer" },
+      granted: [...CAPABILITIES],
+      capability: "policy.manage",
+      classification: security,
+      stepUp: true,
+      grantsRole: "viewer",
+    }).reason,
+    "role_viewer",
+  );
+});
+
 test("TAINT_REVOKED cannot be changed at run time, so no code in the process can switch off the taint rule", () => {
   const want: Capability[] = [
     "publish",

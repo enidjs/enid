@@ -274,6 +274,25 @@ await fails(`update auth_challenges set consumed_at = null where id = $1`, [c1],
 await fails(`update auth_challenges set challenge = $2 where id = $1`, [c1, b43(9)], /permission denied/);
 ok("challenges: one shape per purpose, at most 5 minutes, used once and final");
 
+/* ---------- a visitor is never an author (T-41) ---------- */
+const v0 = (await one(`insert into versions (org_id, project_id, manifest) values ($1, $2, '{}') returning id`, [A, pA])).id as string;
+await fails(
+  `insert into change_sets (org_id, project_id, base_version_id, actor_type, actor_id, intent, ops, rung, risk_class)
+   values ($1, $2, $3, 'visitor', $4, 'x', '[]', 0, 'content')`,
+  [A, pA, v0, member],
+  /check/,
+);
+const authorCheck = (
+  await db.query(
+    `select pg_get_constraintdef(oid) as def from pg_constraint where conrelid = 'watches'::regclass and contype = 'c' and pg_get_constraintdef(oid) like '%author_type = ANY%'`,
+  )
+).rows as { def: string }[];
+assert.ok(
+  authorCheck.length === 1 && !authorCheck[0]?.def.includes("visitor") && authorCheck[0]?.def.includes("'user'"),
+  "watches refuse a visitor author",
+);
+ok("the database refuses a visitor as the author of a change set or a watch");
+
 /* ---------- tenancy ---------- */
 await asApp(B);
 for (const t of ["auth_accounts", "auth_passkeys", "auth_sessions", "auth_email_tokens", "auth_recovery_codes", "auth_challenges"])

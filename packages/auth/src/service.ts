@@ -51,9 +51,8 @@ import {
   type IdentityStore,
   type SessionMethod,
   type SessionRecord,
-  type StaffRole,
 } from "@enidjs/identity";
-import { checkCrossSite, readCookie, windowLimiter } from "@enidjs/server";
+import { CSRF_COOKIE, checkCrossSite, newCsrfToken, readCookie, windowLimiter } from "@enidjs/server";
 import {
   creationOptions,
   credentialIdOf,
@@ -109,7 +108,6 @@ export interface EnidAuth {
 }
 
 const SECURITY: Classification = { rung: 0, riskClass: "security", destructive: false, routing: false, touched: [] };
-const RANK: Readonly<Record<StaffRole, number>> = { viewer: 0, editor: 1, admin: 2, owner: 3 };
 
 function json(status: number, body: unknown, headers: Record<string, string | string[]> = {}): Response {
   const h = new Headers({ "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -806,20 +804,18 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       const b = await body(request, Bodies.invite);
       const { session, account } = await signedIn(request);
       const ctx = await adapter.policyContext(projectId, { type: actorOf(account).type, id: account.id, session: session.id }, SECURITY);
+      // Who may invite, and which role they may give, is decide()'s (rule 3): policy.manage on a
+      // security change, with step-up, and a role no higher than the inviter's own (grantsRole).
       const d = ctx
-        ? decide({ ...ctx, capability: "policy.manage", classification: SECURITY })
+        ? decide({ ...ctx, capability: "policy.manage", classification: SECURITY, grantsRole: b.role })
         : { decision: "deny" as const, reason: "unknown_actor" };
       if (d.decision !== "allow") {
         await audit("auth.invite", "deny", d.reason, who(account));
-        if (d.reason === "step_up_required") refuseSetting(d.reason);
+        if (d.reason === "step_up_required") return refuseSetting(d.reason);
+        if (d.reason === "role_above_own")
+          throw new Refused(403, { error: `You may invite people with your role (${account.role}) or a lower one.`, reason: d.reason });
         throw new Refused(403, { error: "Only an owner or admin may invite staff.", reason: d.reason });
       }
-      const own = account.role !== null && Object.hasOwn(RANK, account.role) ? RANK[account.role as StaffRole] : -1;
-      if (own < 0 || RANK[b.role] > own)
-        throw new Refused(403, {
-          error: `You may invite people with your role (${account.role}) or a lower one.`,
-          reason: "role_above_own",
-        });
       const email = normalizeEmail(b.email);
       if (!email) throw new Refused(400, { error: "Enter an email address like name@example.com.", reason: "bad_request" });
       if (await store.findAccountByEmail(email))
@@ -864,31 +860,46 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
 
   /** GET /_enid/auth/me: the signed-in account, its passkeys, sessions, and how many recovery codes are left. */
   async function me(request: Request): Promise<Response> {
+    // A page of the host's own that has never loaded an Enid page gets the per-session token here,
+    // so its posts pass the cross-site check (Secure, SameSite=Strict, readable by its script).
+    const csrf: Record<string, string> = /^[A-Za-z0-9_-]{43}$/.test(readCookie(request, CSRF_COOKIE) ?? "")
+      ? {}
+      : { "Set-Cookie": `${CSRF_COOKIE}=${newCsrfToken()}; Path=/; Secure; SameSite=Strict` };
     const c = await current(request);
-    if (!c) return json(401, { error: "Not signed in.", reason: "not_signed_in" });
+    if (!c) return json(401, { error: "Not signed in.", reason: "not_signed_in" }, csrf);
     const [passkeys, sessions, codes] = await Promise.all([
       store.listPasskeys(c.account.id),
       store.listSessions(c.account.id),
       store.countRecoveryCodes(c.account.id),
     ]);
-    return json(200, {
-      account: { id: c.account.id, kind: c.account.kind, role: c.account.role, email: c.account.email, displayName: c.account.displayName },
-      steppedUp: isSteppedUp(c.session, c.now),
-      passkeys: passkeys
-        .filter((p) => p.revokedAt === null)
-        .map((p) => ({ id: p.id, label: p.label, createdAt: p.createdAt, lastUsedAt: p.lastUsedAt, backedUp: p.backedUp })),
-      sessions: sessions
-        .filter((s) => sessionState(s, c.now) === "active")
-        .map((s) => ({
-          id: s.id,
-          current: s.id === c.session.id,
-          method: s.method,
-          createdAt: s.createdAt,
-          lastSeenAt: s.lastSeenAt,
-          userAgent: s.userAgent,
-        })),
-      recoveryCodesLeft: codes,
-    });
+    return json(
+      200,
+      {
+        account: {
+          id: c.account.id,
+          kind: c.account.kind,
+          role: c.account.role,
+          email: c.account.email,
+          displayName: c.account.displayName,
+        },
+        steppedUp: isSteppedUp(c.session, c.now),
+        passkeys: passkeys
+          .filter((p) => p.revokedAt === null)
+          .map((p) => ({ id: p.id, label: p.label, createdAt: p.createdAt, lastUsedAt: p.lastUsedAt, backedUp: p.backedUp })),
+        sessions: sessions
+          .filter((s) => sessionState(s, c.now) === "active")
+          .map((s) => ({
+            id: s.id,
+            current: s.id === c.session.id,
+            method: s.method,
+            createdAt: s.createdAt,
+            lastSeenAt: s.lastSeenAt,
+            userAgent: s.userAgent,
+          })),
+        recoveryCodesLeft: codes,
+      },
+      csrf,
+    );
   }
 
   return {

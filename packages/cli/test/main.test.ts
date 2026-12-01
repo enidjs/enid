@@ -145,6 +145,14 @@ await test("owner invite (Enid Auth): the secret goes in its header, only over h
   const refused = await run(["owner", "invite"], answer(404, { error: "Owner enrollment is off." }), { ENID_OWNER_SECRET: SECRET });
   assert.deepEqual([refused.code, /enrollment is off/.test(refused.err)], [1, true]);
   assert.equal((await run(["owner", "nope"], answer(201, link), { ENID_OWNER_SECRET: SECRET })).code, 2);
+  const elsewhere = await run(["owner", "invite"], answer(201, { ...link, url: "https://evil.example/_enid/sign-in/enroll#t=x" }), {
+    ENID_OWNER_SECRET: SECRET,
+  });
+  assert.deepEqual(
+    [elsewhere.code, elsewhere.out, /not https:\/\/site\.example/.test(elsewhere.err)],
+    [1, "", true],
+    "a link to another site is never printed",
+  );
 });
 
 await test("enid worker sends the tick secret only to the site: it never follows a redirect", async () => {

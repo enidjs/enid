@@ -305,6 +305,7 @@ Rungs 0–5 are data and use §5.4. Rung 6 never runs in the host process. Rung 
 All authorization goes through `decide()` (reference implementation and tests in `contracts.ts`).
 
 - **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication for rung 3 and above and for security-class changes.
+- **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own.
 - **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted and refuses every other capability, whatever is granted. What a visitor may read of their own comes with per-collection grants (Enid Identity Phase 3).
 - **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
 - **Autonomy levels** per agent and per change class:

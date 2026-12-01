@@ -30,10 +30,11 @@ export function useEnidSession(client?: AuthClient): SessionState & { refresh: (
   return { ...state, refresh: useCallback(() => setN((x) => x + 1), []) };
 }
 
-/** Goes to a same-site path only. */
+/** A same-site path only, like the server's safeNext: no "//", no backslash, no control characters. */
+// eslint-disable-next-line no-control-regex -- control characters are what it refuses
+export const SAME_SITE_PATH = /^\/(?![/\\])[^\\\u0000-\u001f\u007f]*$/;
 function go(next: string | undefined) {
-  const to = next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/";
-  window.location.assign(to);
+  window.location.assign(next !== undefined && SAME_SITE_PATH.test(next) ? next : "/");
 }
 
 export interface PasskeySignInProps {

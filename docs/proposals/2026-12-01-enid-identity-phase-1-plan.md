@@ -75,7 +75,7 @@ The authorization server, DPoP, agent registration (Phase 2); grants, levels, fl
 - Create: `packages/identity/` (`package.json` with no dependencies, `tsconfig*.json`, `src/index.ts`, `src/types.ts`, `src/rules.ts`, `src/store.ts`, `src/rules.test.ts`).
 - Modify: `eslint.config.js` (the import rule covers `packages/identity`), `tools/supply-chain.test.mjs` if it lists dependency-free packages.
 
-- [ ] **Types:** `AccountKind` (`staff`, `visitor`), `Account`, `Passkey`, `SessionRecord` (with `method`: `passkey`, `email`, `recovery`, `enroll`), `EmailToken` (purpose `sign_in`, `sign_up`, `recovery`, `enroll`), `RecoveryCode`, `Challenge`.
+- [ ] **Types:** `AccountKind` (`staff`, `visitor`), `Account`, `Passkey`, `SessionRecord` (with `method`: `passkey`, `email`, `email_recovery`, `recovery_code`), `EmailToken` (purpose `sign_in`, `sign_up`, `recovery`, `enroll`), `RecoveryCode`, `Challenge`.
 - [ ] **`IdentityStore`:** the storage interface for one project (accounts, passkeys, sessions, email tokens, recovery codes, challenges), with one-way changes only (revoke, consume, use) and a database clock (`now()`).
 - [ ] **Rules (pure):**
   - session lifetimes: staff 12 hours idle and 7 days absolute; visitors 7 days idle and 30 days absolute; `sessionState(session, now)`;
@@ -276,6 +276,8 @@ Parts 1 to 5 are built on this branch, each part reviewed independently with its
 - Email recovery of staff is always delayed 24 hours, with or without a passkey (P8), and a recovery code cancels it as a passkey sign-in does.
 - Rate limits are per caller first, and a refused request is not counted overall; settings are limited per account after sign-in.
 - Step-up refusals carry `stepUp` (the key the operator API already uses); for an API call, the page that made it.
+- An invite's role limit is `decide()`'s (`grantsRole`), not a check beside it (rule 3).
+- A production app whose storage keeps no Enid Auth records (not `postgresAdapter`) keeps the owner-token sign-in alone.
 - `@enidjs/auth/browser` is the typed client `@enidjs/identity-react` uses; the built-in pages use a fixed script of their own.
 - The starter end-to-end test enrolls the owner with a software passkey (`tools/passkey.mjs`) on PostgreSQL 17.
 

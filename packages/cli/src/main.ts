@@ -140,6 +140,15 @@ async function ownerInvite(io: Io, urlFlag: string | undefined): Promise<number>
     const retry = res.headers.get("retry-after");
     throw new Exit(1, `${typeof body.error === "string" ? body.error : `HTTP ${res.status}`}${retry ? ` (retry in ${retry} s)` : ""}`);
   }
+  let linkOrigin = "";
+  try {
+    linkOrigin = new URL(body.url).origin;
+  } catch {
+    /* refused below */
+  }
+  // The link must be this site's: the site builds it from its own address (ENID_RESOURCE).
+  if (linkOrigin !== site.origin)
+    throw new Exit(1, `The site answered with a link to ${linkOrigin || "nowhere"}, not ${site.origin}. Check the site's ENID_RESOURCE.`);
   io.out(body.url);
   io.err(`Open this link yourself within an hour, in the browser where you will sign in. It works once (until ${String(body.expiresAt)}).`);
   return 0;

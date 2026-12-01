@@ -797,6 +797,11 @@ export interface PolicyInput {
    */
   changeSetTainted?: boolean;
   budgetRemainingUsd?: number;
+  /**
+   * The staff role this decision would give someone (an invite, Enid Auth). A person may give a
+   * role no higher than their own: owner > admin > editor > viewer.
+   */
+  grantsRole?: Role;
   stepUp?: boolean; // user re-authenticated recently
   projectFrozen?: boolean;
 }
@@ -805,6 +810,9 @@ export interface PolicyDecision {
   decision: "allow" | "deny" | "require_approval";
   reason: string;
 }
+
+/** The roles in order, for grantsRole: nobody gives a role above their own. */
+const ROLE_RANK: Readonly<Record<Role, number>> = { viewer: 0, editor: 1, admin: 2, owner: 3 };
 
 const WRITE_CAPS: ReadonlySet<Capability> = new Set<Capability>([
   "pages.write",
@@ -866,6 +874,7 @@ export function decide(i: PolicyInput): PolicyDecision {
       return allow("role_editor");
     }
     if (sensitive && !i.stepUp) return deny("step_up_required");
+    if (i.grantsRole !== undefined && ROLE_RANK[i.grantsRole] > ROLE_RANK[role]) return deny("role_above_own");
     return allow(`role_${role}`);
   }
 

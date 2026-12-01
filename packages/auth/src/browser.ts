@@ -51,6 +51,8 @@ export function authClient(options: AuthClientOptions = {}) {
   const csrf = () => /(?:^|; )__Host-enid-csrf=([A-Za-z0-9_-]{43})/.exec(cookie())?.[1] ?? "";
 
   async function post(route: string, body: Json = {}): Promise<AuthResult & { body: Json }> {
+    // No per-session token yet (a page of the host's that never loaded an Enid page): /me sets it.
+    if (!csrf()) await f("/_enid/auth/me", { credentials: "same-origin" }).catch(() => undefined);
     const r = await f(`/_enid/auth/${route}`, {
       method: "POST",
       credentials: "same-origin",

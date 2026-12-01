@@ -40,8 +40,9 @@ export const CLIENT_JS = String.raw`"use strict";
     el.textContent = text || "";
     el.className = "notice " + (kind || "");
   }
+  // A same-site path only, like safeNext on the server: no "//", no backslash, no control characters.
   function go(to) {
-    location.assign(typeof to === "string" && to.charAt(0) === "/" && to.charAt(1) !== "/" && to.charAt(1) !== "\\" ? to : "/");
+    location.assign(typeof to === "string" && /^\/(?![\/\\])[^\\\u0000-\u001f\u007f]*$/.test(to) ? to : "/");
   }
   function creationOptions(o) {
     var p = Object.assign({}, o);
@@ -134,7 +135,7 @@ export const CLIENT_JS = String.raw`"use strict";
     });
     on("code-form", "submit", function (e) {
       e.preventDefault();
-      post("recovery/verify", { code: document.getElementById("code").value }).then(function (r) {
+      post("recovery/verify", { code: document.getElementById("code").value, next: next }).then(function (r) {
         if (r.status === 200) go(r.body.next); else fail(r);
       });
     });

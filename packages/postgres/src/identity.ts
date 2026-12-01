@@ -197,7 +197,7 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
       if (!UUID.test(id)) return false;
       return (
         (await count(
-          `update auth_accounts set disabled_at = now() where id = $1 and project_id = $2 and disabled_at is null returning id`,
+          `update auth_accounts set disabled_at = clock_timestamp() where id = $1 and project_id = $2 and disabled_at is null returning id`,
           [id, project],
         )) === 1
       );
@@ -252,7 +252,7 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
       if (!UUID.test(id) || !Number.isInteger(signCount) || signCount < 0 || signCount > 0xffffffff) return false;
       return (
         (await count(
-          `update auth_passkeys set sign_count = $3, backed_up = $4 and backup_eligible, last_used_at = now()
+          `update auth_passkeys set sign_count = $3, backed_up = $4 and backup_eligible, last_used_at = clock_timestamp()
             where id = $1 and project_id = $2 and revoked_at is null
               and ($3 > sign_count or ($3 = 0 and sign_count = 0))
            returning id`,
@@ -273,7 +273,7 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
       if (!UUID.test(id) || !UUID.test(accountId)) return false;
       return (
         (await count(
-          `update auth_passkeys set revoked_at = now() where id = $1 and project_id = $2 and account_id = $3 and revoked_at is null returning id`,
+          `update auth_passkeys set revoked_at = clock_timestamp() where id = $1 and project_id = $2 and account_id = $3 and revoked_at is null returning id`,
           [id, project, accountId],
         )) === 1
       );
@@ -312,7 +312,7 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
     async touchSession(id) {
       if (!UUID.test(id)) return;
       await count(
-        `update auth_sessions set last_seen_at = now()
+        `update auth_sessions set last_seen_at = clock_timestamp()
           where id = $1 and project_id = $2 and revoked_at is null and last_seen_at < now() - interval '1 minute' returning id`,
         [id, project],
       );
@@ -320,16 +320,16 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
     async revokeSession(id) {
       if (!UUID.test(id)) return false;
       return (
-        (await count(`update auth_sessions set revoked_at = now() where id = $1 and project_id = $2 and revoked_at is null returning id`, [
-          id,
-          project,
-        ])) === 1
+        (await count(
+          `update auth_sessions set revoked_at = clock_timestamp() where id = $1 and project_id = $2 and revoked_at is null returning id`,
+          [id, project],
+        )) === 1
       );
     },
     async revokeAccountSessions(accountId, except) {
       if (!UUID.test(accountId)) return 0;
       return count(
-        `update auth_sessions set revoked_at = now()
+        `update auth_sessions set revoked_at = clock_timestamp()
           where project_id = $1 and account_id = $2 and revoked_at is null and expires_at > now() and ($3::uuid is null or id <> $3::uuid)
          returning id`,
         [project, accountId, except && UUID.test(except) ? except : null],
@@ -380,7 +380,7 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
     consumeEmailToken: (h, purposes) =>
       HASH.test(h) && purposes.length > 0
         ? first(
-            `update auth_email_tokens set consumed_at = now()
+            `update auth_email_tokens set consumed_at = clock_timestamp()
               where token_hash = $1 and project_id = $2 and purpose = any($3::text[])
                 and consumed_at is null and revoked_at is null and not_before <= now() and expires_at > now()
              returning ${TOKEN}`,
@@ -391,7 +391,7 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
     async revokeEmailTokens(accountId, purpose) {
       if (!UUID.test(accountId)) return 0;
       return count(
-        `update auth_email_tokens set revoked_at = now()
+        `update auth_email_tokens set revoked_at = clock_timestamp()
           where project_id = $1 and account_id = $2 and purpose = $3 and consumed_at is null and revoked_at is null and expires_at > now()
          returning id`,
         [project, accountId, purpose],
@@ -416,7 +416,7 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
         ]);
         if (locked.rowCount !== 1) throw new StorageError("That account is not in this project.");
         await tx.query(
-          `update auth_recovery_codes set revoked_at = now()
+          `update auth_recovery_codes set revoked_at = clock_timestamp()
             where project_id = $1 and account_id = $2 and used_at is null and revoked_at is null`,
           [project, account],
         );
@@ -437,7 +437,7 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
     useRecoveryCode: (h) =>
       HASH.test(h)
         ? first(
-            `update auth_recovery_codes set used_at = now()
+            `update auth_recovery_codes set used_at = clock_timestamp()
               where code_hash = $1 and project_id = $2 and used_at is null and revoked_at is null returning ${CODE}`,
             [h, project],
             toCode,
@@ -481,7 +481,7 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
     consumeChallenge: (id, purpose) =>
       UUID.test(id)
         ? first(
-            `update auth_challenges set consumed_at = now()
+            `update auth_challenges set consumed_at = clock_timestamp()
               where id = $1 and project_id = $2 and purpose = $3 and consumed_at is null and expires_at > now()
              returning ${CHALLENGE}`,
             [id, project, purpose],

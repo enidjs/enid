@@ -455,15 +455,18 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     return enid;
   };
   const ownerTokens = ownerTokenAuth();
+  // Enid Auth needs storage that keeps its records (postgresAdapter's identity()). Other storage keeps
+  // the owner-token sign-in alone, as before Enid Auth: no browser session signs in, and the paths are off.
+  const enidStorage = (): Promise<boolean> => raw().then((s) => typeof (s as Partial<{ identity: unknown }>).identity === "function");
   const enidDefault: (AuthAdapter & PolicyContextProvider) | undefined = ownerOnly
     ? {
-        authenticate: (request) => enidOf().adapter.authenticate(request),
+        authenticate: async (request) => ((await enidStorage()) ? enidOf().adapter.authenticate(request) : null),
         stepUpUrl: (request) => enidOf().adapter.stepUpUrl?.(request) ?? null,
         // The principal the secret's owner tokens act as ("owner", never an account's UUID), then Enid Auth's accounts.
         policyContext: (project, actor, classification) =>
           actor.type === OWNER_PRINCIPAL.type && actor.id === OWNER_PRINCIPAL.id
             ? ownerTokens.policyContext(project, actor, classification)
-            : enidOf().adapter.policyContext(project, actor, classification),
+            : enidStorage().then((on) => (on ? enidOf().adapter.policyContext(project, actor, classification) : null)),
       }
     : undefined;
   const auth =
@@ -559,16 +562,21 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   if (ownerOnly) {
     // Enid Auth's records live in the app's own PostgreSQL (migration 0022), opened with the storage.
     let identity: Promise<IdentityStore> | undefined;
-    const identityStore = (): Promise<IdentityStore> =>
-      (identity ??= raw().then((s) => {
+    const identityStore = (): Promise<IdentityStore> => {
+      if (identity) return identity;
+      const attempt = raw().then((s) => {
         const of = (s as Partial<{ identity(projectId: string): IdentityStore }>).identity;
         if (typeof of !== "function")
           throw new PermanentFailure("Enid Auth needs the PostgreSQL storage (postgresAdapter from @enidjs/postgres).");
         return of.call(s, projectId);
-      })).catch((e: unknown) => {
-        identity = undefined;
-        throw e;
       });
+      identity = attempt;
+      // A failure is tried again next time; only this attempt is forgotten, never a newer one.
+      attempt.catch(() => {
+        if (identity === attempt) identity = undefined;
+      });
+      return attempt;
+    };
     const store = new Proxy({} as IdentityStore, {
       get: (_t, prop) =>
         prop === "then"
@@ -1123,7 +1131,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     agentSwitch: agentSwitchService({ control: runStore, policy, audit }),
     tokens,
     ...(owner ? { owner } : {}),
-    ...(enid ? { enidAuth: enid } : {}),
+    ...(enid
+      ? {
+          enidAuth: {
+            handle: async (request: Request, context: { address: string }) =>
+              (await enidStorage()) ? (enid as EnidAuth).handle(request, context) : null,
+          },
+        }
+      : {}),
     changeSets: apiChangeSets,
     uploads: uploadService({ blobs, policy, control: readyStorage, audit, budgets, ledger, prices }),
     blobs,

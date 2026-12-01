@@ -363,6 +363,17 @@ await test("an invite's role is checked against the inviter's, and a role of no 
   await status(await browser.post("invite", { email: "x@example.com", role: "root" }), 400);
 });
 
+await test("GET /me gives a host's own page the per-session token when it has none", async () => {
+  const s = site();
+  const r = await s.auth.handle(new Request(`${ORIGIN}/_enid/auth/me`), { address: "x" });
+  assert.equal(r?.status, 401);
+  assert.match(r?.headers.getSetCookie()[0] ?? "", /^__Host-enid-csrf=[A-Za-z0-9_-]{43}; Path=\/; Secure; SameSite=Strict$/);
+  const kept = await s.auth.handle(new Request(`${ORIGIN}/_enid/auth/me`, { headers: { cookie: `__Host-enid-csrf=${"k".repeat(43)}` } }), {
+    address: "x",
+  });
+  assert.deepEqual(kept?.headers.getSetCookie(), []);
+});
+
 await test("the audit records every sign-in and change, and never a secret or an email address", async () => {
   const s = site();
   const { browser, recoveryCodes } = await enrollOwner(s);

@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { devStore } from "@enidjs/server";
-import { memoryIdentityStore } from "@enidjs/auth";
+import { hashSecret, memoryIdentityStore } from "@enidjs/auth";
 import { fromBase64url } from "@enidjs/auth/webauthn";
 import { Authenticator } from "../../auth/test/authenticator";
 import { createEnidApp } from "../src/app";
@@ -100,8 +100,64 @@ await test("the approvals page knows the owner by the session; a later unfreeze 
   assert.equal((await post("api/freeze", { frozen: false })).status, 200);
 });
 
+await test("a visitor's session is refused by the approvals page and the operator API (T-41)", async () => {
+  const visitor = await identity.createAccount({ kind: "visitor", role: null, email: "vic@example.com", displayName: "" });
+  const token = "enid_s_" + "V".repeat(43);
+  await identity.createSession({
+    accountId: visitor.id,
+    kind: "visitor",
+    method: "email",
+    hash: await hashSecret(token),
+    ttlMs: 3_600_000,
+    userAgent: "",
+  });
+  const cookieHeader = `__Host-enid-session=${token}; __Host-enid-csrf=${CSRF}`;
+  const page = await app.GET(new Request(`${ORIGIN}/_enid/approvals`, { headers: { cookie: cookieHeader } }), params("approvals"));
+  assert.equal(page.status, 403);
+  assert.match(await page.text(), /staff/);
+  const api = await app.POST(
+    new Request(`${ORIGIN}/_enid/api/freeze`, {
+      method: "POST",
+      headers: {
+        origin: ORIGIN,
+        "sec-fetch-site": "same-origin",
+        cookie: cookieHeader,
+        "x-enid-csrf": CSRF,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ frozen: true }),
+    }),
+    params("api/freeze"),
+  );
+  assert.equal(api.status, 403);
+});
+
 await test("the secret still mints owner tokens for the CLI and the control plane", async () => {
   const minted = await app.POST(
+    new Request(`${ORIGIN}/_enid/api/owner/token`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-enid-owner-secret": SECRET },
+      body: JSON.stringify({ scopes: ["graph.read"] }),
+    }),
+    params("api/owner/token"),
+  );
+  assert.equal(minted.status, 201);
+});
+
+await test("storage without Enid Auth's records keeps the owner-token sign-in alone: paths off, no session, tokens work", async () => {
+  const storage = await devStore();
+  const before = { ...process.env };
+  Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN });
+  const plain = createEnidApp({ projectId: "r", storage, inline: false });
+  await plain.ready;
+  process.env = before;
+  assert.equal((await plain.GET(new Request(`${ORIGIN}/_enid/sign-in`), params("sign-in"))).status, 404);
+  const approvals = await plain.GET(
+    new Request(`${ORIGIN}/_enid/approvals`, { headers: { cookie: "__Host-enid-session=enid_s_" + "A".repeat(43) } }),
+    params("approvals"),
+  );
+  assert.notEqual(approvals.status, 500, "a cookie is nobody, not an error");
+  const minted = await plain.POST(
     new Request(`${ORIGIN}/_enid/api/owner/token`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-enid-owner-secret": SECRET },

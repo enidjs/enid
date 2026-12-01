@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { renderToString } from "react-dom/server";
-import { EmailSignIn, PasskeySignIn, SignOut, authClient } from "../src/index";
+import { EmailSignIn, PasskeySignIn, SAME_SITE_PATH, SignOut, authClient } from "../src/index";
 import { STRINGS } from "../../react/test/corpus";
 
 let passed = 0;
@@ -29,6 +29,21 @@ test("the source holds no raw HTML, eval, or direct storage of secrets", () => {
   const src = readFileSync(new URL("../src/index.tsx", import.meta.url), "utf8");
   for (const banned of ["dangerouslySetInnerHTML", "innerHTML", "eval(", "localStorage", "sessionStorage", "document.cookie"])
     assert.ok(!src.includes(banned), banned);
+});
+
+test("after sign-in, only a same-site path is followed, as the server's safeNext allows", () => {
+  for (const ok of ["/", "/members", "/_enid/account?add-passkey=1"]) assert.ok(SAME_SITE_PATH.test(ok), ok);
+  for (const bad of [
+    "//evil.example",
+    "/\\evil.example",
+    "/\t/evil.example",
+    "/\n/evil.example",
+    "https://evil.example",
+    "evil",
+    "",
+    "/a\u0000b",
+  ])
+    assert.ok(!SAME_SITE_PATH.test(bad), JSON.stringify(bad));
 });
 
 console.log(`\n${passed} tests passed`);

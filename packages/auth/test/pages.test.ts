@@ -116,6 +116,13 @@ await test("the script: valid JavaScript, data written only as text, tokens read
   ])
     assert.ok(!CLIENT_JS.includes(banned), banned);
   assert.ok(CLIENT_JS.includes("history.replaceState"), "the fragment is removed from the address bar");
+  // The script's own redirect check is the same rule as the server's safeNext.
+  const go = /\.test\(to\)/.test(CLIENT_JS) ? new RegExp(String.raw`^\/(?![\/\\])[^\\\u0000-\u001f\u007f]*$`) : null;
+  assert.ok(
+    go && CLIENT_JS.includes(String.raw`/^\/(?![\/\\])[^\\\u0000-\u001f\u007f]*$/.test(to)`),
+    "go() refuses //, backslashes, and control characters",
+  );
+  for (const bad of ["//evil.example", "/\t/evil.example", "/\\evil"]) assert.ok(!go?.test(bad), bad);
   assert.ok(/location\.hash/.test(CLIENT_JS) && !/[?&]t=/.test(CLIENT_JS), "a token comes from the fragment, never the query");
   const s = site();
   const js = await get(s, "/_enid/auth/client.js");
