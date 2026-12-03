@@ -420,7 +420,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     try {
       siteModels = resolveModels(options.models);
     } catch (e) {
-      throw new Error(`createEnidApp ${(e as Error).message}`);
+      throw new Error(`createEnidApp ${(e as Error).message}`, { cause: e });
     }
   }
   const egressIssues = [

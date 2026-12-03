@@ -151,7 +151,7 @@ await test("bring your own key: sent as a Bearer header to its provider only, ne
   const sent: PinnedRequest[] = [];
   const audit: AuditEvent[] = [];
   let env: Record<string, string | undefined> = { TOGETHER_KEY: KEY };
-  let respond = (_r: PinnedRequest): TransportResponse => ({ status: 200, headers: [], body: new TextEncoder().encode(completion("Hello.")) });
+  let respond: (r: PinnedRequest) => TransportResponse = () => ({ status: 200, headers: [], body: new TextEncoder().encode(completion("Hello.")) });
   const models = resolveModels({
     providers: { together: { api: "openai", url: "https://api.together.xyz/v1", key: { env: "TOGETHER_KEY" } } },
     models: { llama: { provider: "together", model: "meta-llama/Llama-3.3-70B", price: { input: 0.9, output: 0.9 } } },
