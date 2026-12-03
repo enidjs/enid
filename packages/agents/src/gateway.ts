@@ -179,13 +179,44 @@ const DATA_RULE = (nonce: string) =>
 
 const json = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v));
 
-export interface GatewayDeps {
+/**
+ * What serves one tier (the AI options design): the model, its price, and the adapter that calls
+ * it. Every control (parsing, taint, data slots, personal data, the reservation, settling) is the
+ * gateway's and is the same whatever the route.
+ */
+export interface TierRoute {
+  model: string;
+  price: ModelPrice;
   transport: ModelTransport;
+}
+
+export interface GatewayDeps {
+  /** The adapter for a tier with no route. Optional when every tier has one. */
+  transport?: ModelTransport;
   /** Models per tier. Default DEFAULT_MODELS. A model needs a price. */
   models?: Partial<Record<3 | 4, string>>;
   prices?: Readonly<Record<string, ModelPrice>>;
+  /** A route per tier; a tier with a route ignores transport, models, and prices. */
+  tiers?: Partial<Record<3 | 4, TierRoute>>;
   /** For tests: a fixed nonce, so requests are reproducible. Default: a fresh random one per call. */
   nonce?: () => string;
+}
+
+/** Why a price cannot budget a call, or null. Every rate is a finite number of USD per million tokens, 0 or more. */
+export function priceProblem(price: unknown): string | null {
+  if (!price || typeof price !== "object" || Array.isArray(price)) return "a price is { input, output } in USD per million tokens";
+  const keys = ["input", "output", "longAbove", "longInput", "longOutput"];
+  const extra = Object.keys(price).find((k) => !keys.includes(k));
+  if (extra) return `"${extra}" is not a price field (use input, output, longAbove, longInput, longOutput)`;
+  const p = price as Record<string, unknown>;
+  for (const k of keys) {
+    const v = p[k];
+    if (v === undefined && (k === "input" || k === "output")) return `the price needs ${k}`;
+    if (v !== undefined && !(typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 10_000))
+      return `price.${k} is a number of USD per million tokens, from 0 to 10,000`;
+  }
+  if (p.longAbove !== undefined && !Number.isInteger(p.longAbove)) return "price.longAbove is a whole number of input tokens";
+  return null;
 }
 
 const REQUEST_KEYS = new Set(["tier", "system", "turns", "tools", "maxOutputTokens", "run"]);
@@ -193,6 +224,15 @@ const REQUEST_KEYS = new Set(["tier", "system", "turns", "tools", "maxOutputToke
 export function modelGateway(deps: GatewayDeps): ModelGateway {
   const prices = deps.prices ?? MODEL_PRICES;
   const nonce = deps.nonce ?? randomNonce;
+  for (const [tier, route] of Object.entries(deps.tiers ?? {})) {
+    if (!route) continue;
+    if (typeof route.model !== "string" || !route.model.trim() || route.model.length > 200)
+      throw new ModelError("invalid_request", `Tier ${tier}'s model is a name of 1 to 200 characters.`);
+    const problem = priceProblem(route.price);
+    if (problem) throw new ModelError("invalid_request", `Tier ${tier}'s model "${route.model}": ${problem}.`);
+    if (!route.transport || typeof route.transport.send !== "function")
+      throw new ModelError("invalid_request", `Tier ${tier}'s model "${route.model}" has no adapter.`);
+  }
   return {
     async complete(req: ModelRequest): Promise<ModelResult> {
       /* 1. Parse. */
@@ -223,13 +263,17 @@ export function modelGateway(deps: GatewayDeps): ModelGateway {
         if (seen.has(t.action)) throw new ModelError("invalid_request", `Action "${t.action}" is offered twice. Offer each tool once.`);
         seen.add(t.action);
       }
-      const model = deps.models?.[req.tier] ?? DEFAULT_MODELS[req.tier];
-      const price = prices[model];
+      const route = deps.tiers?.[req.tier];
+      const model = route ? route.model : (deps.models?.[req.tier] ?? DEFAULT_MODELS[req.tier]);
+      const price = route ? route.price : prices[model];
+      const transport = route ? route.transport : deps.transport;
       if (!price)
         throw new ModelError(
           "unknown_model",
           `Model "${model}" has no price, so its cost cannot be budgeted. Add it to the gateway's prices.`,
         );
+      if (!transport)
+        throw new ModelError("unknown_model", `No model serves tier ${req.tier}. Map the tier to a model in enid/models.ts.`);
 
       /* 2. Taint, before anything is sent. */
       const untrusted = turns.some(
@@ -296,7 +340,7 @@ export function modelGateway(deps: GatewayDeps): ModelGateway {
       };
       let response: ProviderResponse;
       try {
-        response = await deps.transport.send(request);
+        response = await transport.send(request);
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
         if (e instanceof ProviderError && e.usage) await charge(e.usage.inputTokens, e.usage.outputTokens);

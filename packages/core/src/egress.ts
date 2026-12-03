@@ -126,6 +126,93 @@ function blockedIpv6(g: number[]): string | null {
 }
 
 /* ------------------------------------------------------------------------------------------ */
+/* The declared local model endpoint (the AI options design, A4)                              */
+/* ------------------------------------------------------------------------------------------ */
+
+const IPV4_LOCAL: readonly [V4, number][] = [
+  [[127, 0, 0, 0], 8],
+  [[10, 0, 0, 0], 8],
+  [[172, 16, 0, 0], 12],
+  [[192, 168, 0, 0], 16],
+  [[100, 64, 0, 0], 10],
+];
+
+function inV4(a: V4, base: V4, bits: number): boolean {
+  const mask = (~0 << (32 - bits)) >>> 0;
+  return (v4Number(a) & mask) >>> 0 === (v4Number(base) & mask) >>> 0;
+}
+
+/**
+ * Why an address may not be the declared local model endpoint's, or null. Only loopback, the
+ * private ranges, carrier-grade NAT (where overlay networks such as Tailscale live), and IPv6
+ * loopback and unique local addresses are local. Never link-local (cloud metadata), AWS's
+ * fd00:ec2::254, unspecified, multicast, reserved, or documentation addresses, and never a public
+ * address: a model server on a public address is a hosted provider, reached over https.
+ */
+export function localAddressProblem(address: string): string | null {
+  const v4 = parseIpv4(address);
+  const v6 = v4 ? null : parseIpv6(address);
+  let a: V4 | null = v4;
+  if (v6) {
+    const zeros = (from: number, to: number) => v6.slice(from, to).every((x) => x === 0);
+    if (zeros(0, 5) && v6[5] === 0xffff)
+      a = [(v6[6] as number) >> 8, (v6[6] as number) & 0xff, (v6[7] as number) >> 8, (v6[7] as number) & 0xff];
+    else {
+      if (zeros(0, 7) && v6[7] === 1) return null;
+      const shown = v6.map((x) => x.toString(16)).join(":");
+      if (shown === "fd00:ec2:0:0:0:0:0:254") return `${address} is AWS's metadata service`;
+      if (((v6[0] as number) & 0xfe00) === 0xfc00) return null;
+      const why = blockedIpv6(v6);
+      return why
+        ? `${address} cannot be a local model endpoint: ${why}`
+        : `${address} is a public address: declare a model server there as a hosted provider, over https`;
+    }
+  }
+  if (!a) return `${address} is not an IP address`;
+  if (IPV4_LOCAL.some(([base, bits]) => inV4(a, base, bits))) return null;
+  const why = blockedIpv4(a);
+  return why
+    ? `${a.join(".")} cannot be a local model endpoint: ${why}`
+    : `${a.join(".")} is a public address: declare a model server there as a hosted provider, over https`;
+}
+
+/** The WHATWG URL parser, which every runtime core runs on has (core takes no ambient types). */
+interface ParsedUrl {
+  protocol: string;
+  username: string;
+  password: string;
+  hostname: string;
+  search: string;
+  hash: string;
+}
+const WhatwgUrl = (globalThis as unknown as { URL: new (url: string) => ParsedUrl }).URL;
+
+/** A host name for the local endpoint: one label ("ollama", a container's name) or more; never a URL's IP form. */
+const LOCAL_NAME = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
+/**
+ * Why a URL cannot be the declared local model endpoint's base, or null: http or https, no user
+ * name, password, query, or fragment, and a host that is a local IP address or a host name (whose
+ * addresses the guard checks, and pins, when it connects).
+ */
+export function localEndpointProblem(url: string): string | null {
+  let u: ParsedUrl;
+  try {
+    u = new WhatwgUrl(url);
+  } catch {
+    return `"${url.slice(0, 200)}" is not an absolute URL such as http://10.0.0.5:11434/v1`;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return `"${url.slice(0, 200)}" is not an http or https URL`;
+  if (u.username || u.password) return "the URL has a user name or password; give a key as key: { env } instead";
+  if (u.search || u.hash || url.includes("?") || url.includes("#"))
+    return "the URL has a query or a fragment; give the API's base, such as http://10.0.0.5:11434/v1";
+  const host = u.hostname.startsWith("[") ? u.hostname.slice(1, -1) : normalHost(u.hostname);
+  if (parseIpv4(host) || parseIpv6(host)) return localAddressProblem(host);
+  if (!LOCAL_NAME.test(host)) return `"${host}" is not a host name or an IP address`;
+  return null;
+}
+
+/* ------------------------------------------------------------------------------------------ */
 /* Hosts                                                                                      */
 /* ------------------------------------------------------------------------------------------ */
 

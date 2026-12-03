@@ -4,3 +4,6 @@
  * which checks every address before this transport connects to it.
  */
 export { nodeResolve, nodeTransport } from "./egress";
+// The local model endpoint's transport, and building a model's route as the app does, for `enid eval --model`.
+export { nodeLocalTransport } from "./local-transport";
+export { modelRoute, providerTransport, type ModelWiring } from "./models";

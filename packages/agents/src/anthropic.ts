@@ -13,6 +13,9 @@
  */
 import Anthropic from "@anthropic-ai/sdk";
 import { ProviderError, type ModelTransport, type ProviderBlock, type ProviderResponse } from "./gateway";
+import { NOT_SENT, type ProviderFetch, type ProviderSecretHeader } from "./provider-fetch";
+
+export type { ProviderFetch, ProviderSecretHeader } from "./provider-fetch";
 
 export const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
 const MESSAGES_URL = `${ANTHROPIC_ORIGIN}/v1/messages`;
@@ -25,23 +28,6 @@ const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const EFFORT = { 3: "low", 4: "medium" } as const;
 /** The request headers the API needs; anything else the SDK adds is dropped. */
 const FORWARDED = new Set(["content-type", "accept", "anthropic-version"]);
-
-/** A header whose value the guard fills from the secret broker (the egress guard's secretHeader). */
-export interface ProviderSecretHeader {
-  readonly secret: string;
-  readonly format: string;
-}
-/** What the adapter needs from the provider guard: its fetch, bound to the gateway's caller. */
-export type ProviderFetch = (request: {
-  url: string;
-  method: "POST";
-  headers: Record<string, string | ProviderSecretHeader>;
-  body: string;
-  timeoutMs: number;
-  maxBytes: number;
-  redirects: 0;
-  signal?: AbortSignal;
-}) => Promise<{ status: number; headers: Readonly<Record<string, string>>; body: Uint8Array }>;
 
 export interface AnthropicTransportOptions {
   /** providerEgress(...).fetchFor(gatewayCaller), never the app's guard. */
@@ -121,22 +107,6 @@ const STOPS: Record<string, ProviderResponse["stop"]> = {
   model_context_window_exceeded: "max_tokens",
   refusal: "refusal",
 };
-
-/**
- * Egress refusals that happen before a byte is sent (or on a redirect answer), so the provider
- * cannot have billed the call. "network" is not one: a connection can break after the request went.
- */
-const NOT_SENT = new Set([
-  "denied",
-  "invalid_request",
-  "destination_not_allowed",
-  "address_blocked",
-  "dns_failed",
-  "circuit_open",
-  "too_many_redirects",
-  "secret",
-  "budget_stopped",
-]);
 
 function providerError(e: unknown): ProviderError {
   if (e instanceof ProviderError) return e;
