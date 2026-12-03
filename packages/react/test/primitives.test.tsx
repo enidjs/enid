@@ -12,6 +12,8 @@ import {
   button,
   embed,
   embedSrc,
+  embedFrame,
+  EMBED_SANDBOX,
   renderTestimonial,
   grid,
   icon,
@@ -232,17 +234,20 @@ test("embed@1: the player address is built from the provider and id, never taken
   assert.equal(embedSrc("youtube", "dQw4w9WgXcQ"), "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ");
   assert.equal(embedSrc("vimeo", "76979871"), "https://player.vimeo.com/video/76979871");
   assert.equal(embedSrc("vimeo", "76979871", 90), "https://player.vimeo.com/video/76979871#t=90s");
-  const out = html(embed, { provider: "youtube", id: "dQw4w9WgXcQ", title: "How we fix a leak" });
-  assert.match(out, /^<div class="enid-embed"><iframe /);
+  // The player frame, as a click loads it: exactly these attributes.
+  const out = renderToStaticMarkup(embedFrame(embedSrc("youtube", "dQw4w9WgXcQ"), "How we fix a leak"));
+  assert.match(out, /^<iframe /);
   for (const attr of [
     'src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"',
     'title="How we fix a leak"',
     'loading="lazy"',
     'sandbox="allow-scripts allow-same-origin allow-presentation"',
     'referrerPolicy="strict-origin-when-cross-origin"',
+    'allow="encrypted-media; picture-in-picture; fullscreen"',
     'allowfullscreen=""',
   ])
     assert.ok(out.toLowerCase().includes(attr.toLowerCase()), `${attr} in ${out}`);
+  assert.equal(EMBED_SANDBOX, "allow-scripts allow-same-origin allow-presentation");
   assert.match(BASE_CSS, /\.enid-embed\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/, "a fixed 16:9 box, so the layout does not shift");
 });
 
@@ -254,6 +259,25 @@ test("testimonial@1: a quote and the name the person chose, as text; the host re
   );
   assert.match(markup({ quote: "x", displayName: "Bo" }), /<figcaption class="enid-testimonial-name">Bo<\/figcaption>/);
   assert.match(BASE_CSS, /\.enid-testimonial\s*\{/);
+});
+
+test("embed@1 (A3.8): the page carries a click-to-load placeholder named by the title, and nothing from the player's host", () => {
+  const out = html(embed, { provider: "youtube", id: "dQw4w9WgXcQ", title: "How we fix a leak" });
+  assert.equal(
+    out,
+    '<div class="enid-embed"><button type="button" class="enid-embed-play"><span class="enid-embed-icon" aria-hidden="true"></span><span class="enid-embed-title">How we fix a leak</span></button></div>',
+    "a button whose only text is the title: its accessible name",
+  );
+  assert.doesNotMatch(out, /iframe|youtube|vimeo|https?:/i, "no frame and no address of the player's host until it is pressed");
+  const withPoster = html(embed, { provider: "vimeo", id: "76979871", title: "Our van", poster: "/media/van.jpg" });
+  assert.match(
+    withPoster,
+    /<button type="button" class="enid-embed-play"><img src="\/media\/van.jpg" alt="" loading="lazy" decoding="async" class="enid-embed-poster"\/><span class="enid-embed-icon" aria-hidden="true"><\/span><span class="enid-embed-title">Our van<\/span><\/button>/,
+    'the site\'s own poster, decorative (alt=""): the title names the button',
+  );
+  assert.doesNotMatch(withPoster, /vimeo/i);
+  assert.equal(embed.props.safeParse({ provider: "youtube", id: "dQw4w9WgXcQ", title: "x", poster: "javascript:alert(1)" }).success, false);
+  assert.match(BASE_CSS, /\.enid-embed-play\s*\{[^}]*position:absolute;inset:0/, "the button fills the 16:9 box");
 });
 
 test("embed@1: ids are checked per provider, a title is required, and nothing else is accepted", () => {

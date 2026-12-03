@@ -147,6 +147,26 @@ rule(
   "position:relative;width:100%;aspect-ratio:16 / 9;border-radius:var(--enid-radius);overflow:hidden;background:var(--enid-color-muted)",
 );
 rule(".enid-embed iframe", "position:absolute;inset:0;width:100%;height:100%;border:0");
+// The click-to-load placeholder (embed@1): the whole box is the button.
+rule(
+  ".enid-embed-play",
+  "position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:transparent;font:inherit;color:inherit;cursor:pointer",
+);
+rule(".enid-embed-play:focus-visible", "outline-offset:-4px");
+rule(".enid-embed-poster", "position:absolute;inset:0;width:100%;height:100%;object-fit:cover");
+rule(
+  ".enid-embed-icon",
+  "position:absolute;top:50%;left:50%;width:4rem;height:4rem;margin:-2rem 0 0 -2rem;border-radius:50%;background:var(--enid-color-accent)",
+);
+rule(
+  ".enid-embed-icon::after",
+  'content:"";position:absolute;top:50%;left:50%;margin:-0.75rem 0 0 -0.4rem;border-style:solid;border-width:0.75rem 0 0.75rem 1.2rem;border-color:transparent transparent transparent var(--enid-color-accent-text)',
+);
+rule(".enid-embed-play:hover .enid-embed-icon", "filter:brightness(0.95)");
+rule(
+  ".enid-embed-title",
+  `position:absolute;left:${space(3)};right:${space(3)};bottom:${space(3)};padding:${space(1)} ${space(2)};text-align:left;background:var(--enid-color-surface);color:var(--enid-color-text);border-radius:var(--enid-radius);width:fit-content;max-width:calc(100% - ${space(6)})`,
+);
 rule(
   ".enid-testimonial",
   `margin:0;padding:${space(6)};background:var(--enid-color-surface);border:1px solid var(--enid-color-border);border-radius:var(--enid-radius)`,

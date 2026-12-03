@@ -6,15 +6,20 @@
  * allows providers with `embeds` (SitePolicy, the proxy's CSP); an embed for a provider it does
  * not allow fails compileTree, so a page never asks for a frame its policy blocks.
  *
- * The frame is lazy-loaded, sandboxed, sends only the origin as referrer, and sits in a fixed
- * 16:9 box so the page does not shift when it loads.
+ * The page carries a click-to-load placeholder (embed-player.tsx), not the player: a button named
+ * by the title, over the site's own poster image if one is given, so a visitor who never plays the
+ * video loads nothing from the player's host (A3.8: about 1 MB of script for YouTube). Pressed, it
+ * becomes the frame (embed-frame.ts): lazy-loaded, sandboxed, sending only the origin as referrer.
+ * Both sit in a fixed 16:9 box, so the page does not shift.
  */
 import { createElement } from "react";
 import { z } from "zod";
-import { defineComponent, PlainText } from "@enidjs/core";
+import { defineComponent, ImageUrl, PlainText } from "@enidjs/core";
 import { EMBED_HOSTS, EMBED_PROVIDERS, type EmbedProvider } from "./embed-hosts";
+import { EmbedPlayer } from "./embed-player";
 
 export { EMBED_HOSTS, EMBED_PROVIDERS, type EmbedProvider } from "./embed-hosts";
+export { EMBED_SANDBOX, embedFrame } from "./embed-frame";
 
 const ID_FORMAT: Readonly<Record<EmbedProvider, { pattern: RegExp; message: string }>> = {
   youtube: {
@@ -42,6 +47,8 @@ export const embed = defineComponent({
       title: PlainText(120).refine((t) => t.trim().length > 0, "Give the video a title: what it shows, for screen readers."),
       /** Where to start, in seconds. */
       start: z.number().int().min(0).max(86_400).optional(),
+      /** A still shown until the video is played: a same-site path or one of the site's image hosts. */
+      poster: ImageUrl.optional(),
     })
     .check((ctx) => {
       // Checks run even when another field failed: only an allowed provider with a string id is checked here.
@@ -53,14 +60,10 @@ export const embed = defineComponent({
     createElement(
       "div",
       { className: "enid-embed" },
-      createElement("iframe", {
+      createElement(EmbedPlayer, {
         src: embedSrc(p.provider, p.id, p.start),
         title: p.title,
-        loading: "lazy",
-        sandbox: "allow-scripts allow-same-origin allow-presentation",
-        referrerPolicy: "strict-origin-when-cross-origin",
-        allow: "encrypted-media; picture-in-picture; fullscreen",
-        allowFullScreen: true,
+        ...(p.poster ? { poster: p.poster } : {}),
       }),
     ),
 });

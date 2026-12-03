@@ -181,6 +181,18 @@ test("an embed renders only for a provider the site allows", () => {
   assert.equal(compileTree(registry, video("vimeo", "76979871"), { ...policy, embeds: ["youtube"] }, "test").ok, false);
 });
 
+test("an embed's poster (A3.8) loads only from this site or its image hosts, like any image", () => {
+  const video = (poster: string) => ({
+    main: [{ id: "v", component: "embed@1", props: { provider: "youtube", id: "dQw4w9WgXcQ", title: "Our work", poster } }],
+  });
+  const site = { ...policy, embeds: ["youtube"] as const };
+  assert.equal(compileTree(registry, video("/media/van.jpg"), site, "test").ok, true);
+  // Not the player's own thumbnail host: it is not in img-src, and the rules for frames are unchanged.
+  const refused = compileTree(registry, video("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"), site, "test");
+  assert.equal(refused.ok, false);
+  assert.match(!refused.ok ? (refused.findings[0]?.message ?? "") : "", /i\.ytimg\.com/);
+});
+
 test("nothing can inject a directive into the header", () => {
   const nonce = createNonce();
   for (const host of [

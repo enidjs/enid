@@ -274,7 +274,7 @@ Rungs 0–5 are data and use §5.4. Rung 6 never runs in the host process. Rung 
 - **`defineComponent`** registers a React component with a typed prop schema, a version, and an optional prop migration.
 - **Primitives**, always available: box, stack, grid, text, image, link, button, input, icon, plus theme tokens and data bindings.
 - **Composite components** are named, versioned trees of primitives and other components with their own typed props, stored as `component` nodes. To the editor, agents, and pages they are indistinguishable from coded components. A composite can be promoted to code under the same id and prop schema.
-- **No prop type accepts raw HTML or script.** Rich text is a structured document sanitized against an allowlist. URL props accept `https:`, `mailto:`, `tel:`, and same-site paths only. Embeds come from an allowlist of providers. (T-05)
+- **No prop type accepts raw HTML or script.** Rich text is a structured document sanitized against an allowlist. URL props accept `https:`, `mailto:`, `tel:`, and same-site paths only. Embeds come from an allowlist of providers, and a page loads a player only when a visitor presses its placeholder. (T-05)
 - An unknown component or prop is rejected at validation. It is never silently dropped.
 
 ---

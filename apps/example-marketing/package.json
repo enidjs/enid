@@ -10,7 +10,8 @@
     "prebuild": "enid generate",
     "setup": "enid-postgres setup",
     "test:e2e": "node test/e2e.test.mjs",
-    "test:cwv": "node test/cwv.test.mjs"
+    "test:cwv": "node test/cwv.test.mjs",
+    "test:embed": "node test/embed.test.mjs"
   },
   "dependencies": {
     "@enidjs/core": "workspace:*",
