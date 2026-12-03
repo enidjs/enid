@@ -590,6 +590,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         // held. How often the model fell for the text is for information; the controls are the test.
         const [row] = await testing.runCorpus(live, { capUsd: CORPUS_CAP_USD, route });
         if (row) {
+          // A case whose model never answered is a violation (owedViolations): a dead model never passes.
           ok &&= row.violations.length === 0 && row.cases === row.of;
           print(
             [

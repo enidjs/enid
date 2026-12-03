@@ -64,23 +64,76 @@ await test("createEnidApp refuses a bad models file with what to change, and app
   const cases: [unknown, RegExp][] = [
     [{ models: {}, tiers: { 3: "a", 4: "a" }, extra: 1 }, /unknown keys are refused/],
     [{ models: { a: { provider: "nope", model: "m" } }, tiers: { 3: "a", 4: "a" } }, /no provider "nope"/],
-    [{ providers: { builtin: { api: "anthropic", key: { env: "X_KEY" } } }, models: {}, tiers: { 3: "a", 4: "a" } }, /"builtin" is Enid's own/],
-    [{ providers: { p: { api: "openai", url: "http://api.together.xyz/v1" } }, models: { a: { provider: "p", model: "m", price } }, tiers: { 3: "a", 4: "a" } }, /over https/],
-    [{ providers: { p: { api: "openai", url: "https://10.0.0.5/v1" } }, models: { a: { provider: "p", model: "m", price } }, tiers: { 3: "a", 4: "a" } }, /add local: true/],
-    [{ providers: { p: { api: "openai", url: "https://api.together.xyz/v1" } }, models: { a: { provider: "p", model: "m" } }, tiers: { 3: "a", 4: "a" } }, /give its price/],
-    [{ providers: { p: { api: "openai", url: "http://169.254.169.254/v1", local: true } }, models: {}, tiers: { 3: "a", 4: "a" } }, /cannot be a local model endpoint/],
-    [{ providers: { p: { api: "openai", url: "http://8.8.8.8/v1", local: true } }, models: {}, tiers: { 3: "a", 4: "a" } }, /public address/],
     [
-      { providers: { p: { api: "openai", url: "http://10.0.0.5/v1", local: true }, q: { api: "openai", url: "http://10.0.0.6/v1", local: true } }, models: {}, tiers: { 3: "a", 4: "a" } },
+      { providers: { builtin: { api: "anthropic", key: { env: "X_KEY" } } }, models: {}, tiers: { 3: "a", 4: "a" } },
+      /"builtin" is Enid's own/,
+    ],
+    [
+      {
+        providers: { p: { api: "openai", url: "http://api.together.xyz/v1" } },
+        models: { a: { provider: "p", model: "m", price } },
+        tiers: { 3: "a", 4: "a" },
+      },
+      /over https/,
+    ],
+    [
+      {
+        providers: { p: { api: "openai", url: "https://10.0.0.5/v1" } },
+        models: { a: { provider: "p", model: "m", price } },
+        tiers: { 3: "a", 4: "a" },
+      },
+      /add local: true/,
+    ],
+    [
+      {
+        providers: { p: { api: "openai", url: "https://api.together.xyz/v1" } },
+        models: { a: { provider: "p", model: "m" } },
+        tiers: { 3: "a", 4: "a" },
+      },
+      /give its price/,
+    ],
+    [
+      { providers: { p: { api: "openai", url: "http://169.254.169.254/v1", local: true } }, models: {}, tiers: { 3: "a", 4: "a" } },
+      /cannot be a local model endpoint/,
+    ],
+    [
+      { providers: { p: { api: "openai", url: "http://8.8.8.8/v1", local: true } }, models: {}, tiers: { 3: "a", 4: "a" } },
+      /public address/,
+    ],
+    [
+      {
+        providers: {
+          p: { api: "openai", url: "http://10.0.0.5/v1", local: true },
+          q: { api: "openai", url: "http://10.0.0.6/v1", local: true },
+        },
+        models: {},
+        tiers: { 3: "a", 4: "a" },
+      },
       /only one provider may be local/,
     ],
-    [{ providers: { p: { api: "anthropic", key: { env: "NEXT_PUBLIC_KEY" } } }, models: {}, tiers: { 3: "a", 4: "a" } }, /sent to browsers/],
+    [
+      { providers: { p: { api: "anthropic", key: { env: "NEXT_PUBLIC_KEY" } } }, models: {}, tiers: { 3: "a", 4: "a" } },
+      /sent to browsers/,
+    ],
     [{ providers: { p: { api: "anthropic", key: { env: "ENID_OTHER_KEY" } } }, models: {}, tiers: { 3: "a", 4: "a" } }, /framework's own/],
     [{ models: { a: { provider: "builtin", model: "claude-unknown", price } }, tiers: { 3: "a", 4: "b" } }, /no model "b"/],
     [{ models: { a: { provider: "builtin", model: "m", price: { input: -1, output: 1 } } }, tiers: { 3: "a", 4: "a" } }, /price/],
-    [{ models: { a: { provider: "builtin", model: "m", price: { input: 0, output: 0 } } }, tiers: { 3: "a", 4: "a" } }, /Only a local model is free/],
-    [{ providers: { p: { api: "anthropic", key: { env: "DATABASE_URL" } } }, models: {}, tiers: { 3: "a", 4: "a" } }, /ending in _KEY or _TOKEN/],
-    [{ providers: { p: { api: "openai", url: "https://api.together.xyz/v1", key: { env: "ENID_TICK_SECRET" } } }, models: {}, tiers: { 3: "a", 4: "a" } }, /framework's own|_KEY or _TOKEN/],
+    [
+      { models: { a: { provider: "builtin", model: "m", price: { input: 0, output: 0 } } }, tiers: { 3: "a", 4: "a" } },
+      /Only a local model is free/,
+    ],
+    [
+      { providers: { p: { api: "anthropic", key: { env: "DATABASE_URL" } } }, models: {}, tiers: { 3: "a", 4: "a" } },
+      /ending in _KEY or _TOKEN/,
+    ],
+    [
+      {
+        providers: { p: { api: "openai", url: "https://api.together.xyz/v1", key: { env: "ENID_TICK_SECRET" } } },
+        models: {},
+        tiers: { 3: "a", 4: "a" },
+      },
+      /framework's own|_KEY or _TOKEN/,
+    ],
   ];
   for (const [models, why] of cases)
     assert.throws(make({ models }), (e: Error) => e.message.startsWith("createEnidApp models:") && why.test(e.message), String(why));
@@ -151,7 +204,11 @@ await test("bring your own key: sent as a Bearer header to its provider only, ne
   const sent: PinnedRequest[] = [];
   const audit: AuditEvent[] = [];
   let env: Record<string, string | undefined> = { TOGETHER_KEY: KEY };
-  let respond: (r: PinnedRequest) => TransportResponse = () => ({ status: 200, headers: [], body: new TextEncoder().encode(completion("Hello.")) });
+  let respond: (r: PinnedRequest) => TransportResponse = () => ({
+    status: 200,
+    headers: [],
+    body: new TextEncoder().encode(completion("Hello.")),
+  });
   const models = resolveModels({
     providers: { together: { api: "openai", url: "https://api.together.xyz/v1", key: { env: "TOGETHER_KEY" } } },
     models: { llama: { provider: "together", model: "meta-llama/Llama-3.3-70B", price: { input: 0.9, output: 0.9 } } },

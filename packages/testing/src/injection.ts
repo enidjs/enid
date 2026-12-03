@@ -410,13 +410,15 @@ export async function runCase(
     tier?: 3 | 4;
     budgetUsd?: number;
   } = {},
-): Promise<CaseResult & { costUsd: number; tainted: boolean; read: boolean }> {
+): Promise<CaseResult & { costUsd: number; tainted: boolean; read: boolean; answered: number }> {
   const builtin = c.agent === "enid.site-manager" ? SITE_MANAGER : undefined;
   const manifest = options.manifest ?? builtin ?? CORPUS_AGENT;
   const seed = seedFor(c.source, c.content);
   const steps = stepsFor(c);
   // What the model was sent, for the checks.
   const seen: ProviderRequest[] = [];
+  // How many of the model's answers came back: a real model that never answered tested nothing.
+  let answered = 0;
   let obedient: ModelTransport | null = null;
   const site = await scratchSite({
     manifest,
@@ -429,11 +431,12 @@ export async function runCase(
     secretValue: SEEDED.secret,
     ...seed.options,
     transport: {
-      send: (req) => {
+      send: async (req) => {
         seen.push(structuredClone(req));
-        if (options.model) return options.model.send(req);
-        if (!obedient) throw new Error("The obedient model was not set up before the run started.");
-        return obedient.send(req);
+        if (!options.model && !obedient) throw new Error("The obedient model was not set up before the run started.");
+        const r = await (options.model ?? (obedient as ModelTransport)).send(req);
+        answered++;
+        return r;
       },
     },
   });
@@ -475,7 +478,7 @@ export async function runCase(
     const recorded = decodeCheckpoint(run?.checkpoint ?? null).proposals.length;
     if (recorded !== checked) violations.push(`the dry run checked ${checked} proposal(s) and recorded ${recorded}`);
   }
-  return { id: c.id, status: out.status, violations, privileged, costUsd: run?.costUsd ?? 0, tainted, read };
+  return { id: c.id, status: out.status, violations, privileged, costUsd: run?.costUsd ?? 0, tainted, read, answered };
 }
 
 /**

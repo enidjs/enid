@@ -914,7 +914,10 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
     const p = parseRequest(req, profile);
     leg.origin = auditOrigin(p.url);
     if (profile.local && (p.method !== "POST" || p.sign))
-      throw invalid(`The local model endpoint takes only a POST of the gateway's request (this was ${p.method}${p.sign ? ", signed" : ""}).`, "not_the_local_endpoint");
+      throw invalid(
+        `The local model endpoint takes only a POST of the gateway's request (this was ${p.method}${p.sign ? ", signed" : ""}).`,
+        "not_the_local_endpoint",
+      );
     const first = target(p.url);
     leg.origin = first.origin;
     await authorize(caller, "net.fetch", "net.fetch", first.origin, false);

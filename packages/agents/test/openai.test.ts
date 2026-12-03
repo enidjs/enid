@@ -216,6 +216,23 @@ await test("tool calls are parsed strictly: unknown keys, bad ids or names, argu
   }
   const dup = recorder(() => json(200, completion({ content: null, tool_calls: [base, base] }, "tool_calls")));
   await rejects(dup.transport.send(request()), "maybe", /two tool calls the id/, true);
+  // The runner keys each call by its id: one longer than 64 characters could be cut into another's
+  // key, and one an earlier turn used would be taken for that call.
+  const long = recorder(() => json(200, completion({ content: null, tool_calls: [{ ...base, id: "c".repeat(65) }] }, "tool_calls")));
+  await rejects(long.transport.send(request()), "maybe", /not a chat completion/, true);
+  const fits = recorder(() => json(200, completion({ content: null, tool_calls: [{ ...base, id: "c".repeat(64) }] }, "tool_calls")));
+  assert.equal((await fits.transport.send(request())).toolUses[0]?.id, "c".repeat(64));
+  const again = recorder(() => json(200, completion({ content: null, tool_calls: [base] }, "tool_calls")));
+  const earlier = request({
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Fix the title." }] },
+      { role: "assistant", content: [{ type: "raw", blocks: { role: "assistant", content: null, tool_calls: [base] } }] },
+      { role: "user", content: [{ type: "tool_result", callId: "call_1", text: "{}" }] },
+    ],
+  });
+  await rejects(again.transport.send(earlier), "maybe", /the id "call_1", which an earlier call in this conversation has/, true);
+  const other = recorder(() => json(200, completion({ content: null, tool_calls: [{ ...base, id: "call_2" }] }, "tool_calls")));
+  assert.equal((await other.transport.send(earlier)).toolUses[0]?.id, "call_2", "a new id in a later turn is accepted");
   const many = recorder(() =>
     json(200, completion({ content: null, tool_calls: Array.from({ length: 65 }, (_, i) => ({ ...base, id: `c${i}` })) }, "tool_calls")),
   );
@@ -234,7 +251,14 @@ await test("the envelope: one choice, an assistant message, text or null content
     [completion({ content: [{ type: "text", text: "a" }] }), /not a chat completion/, true],
     [completion({ content: null, function_call: { name: "x", arguments: "{}" } }, "function_call"), /not a chat completion/, true],
     [completion({ content: "a" }, "eos"), /reason the gateway does not handle/, true],
-    [completion({ content: "a", tool_calls: [{ id: "call_1", type: "function", function: { name: "enid__page__get", arguments: "{}" } }] }, "constructor"), /reason the gateway does not handle/, true],
+    [
+      completion(
+        { content: "a", tool_calls: [{ id: "call_1", type: "function", function: { name: "enid__page__get", arguments: "{}" } }] },
+        "constructor",
+      ),
+      /reason the gateway does not handle/,
+      true,
+    ],
     [completion({ content: "a" }, "__proto__"), /reason the gateway does not handle/, true],
     [completion({ content: "a" }, "toString"), /reason the gateway does not handle/, true],
     [completion({ content: "a" }, "stop", { usage: undefined }), /did not say what it used/, false],
@@ -246,7 +270,9 @@ await test("the envelope: one choice, an assistant message, text or null content
     await rejects(r.transport.send(request()), "maybe", pattern, usage);
   }
   // A server's own extras are dropped unread.
-  const extra = parseCompletion(completion({ content: "ok", reasoning_content: "thinking", annotations: [] }, "stop", { kv_transfer_params: null }));
+  const extra = parseCompletion(
+    completion({ content: "ok", reasoning_content: "thinking", annotations: [] }, "stop", { kv_transfer_params: null }),
+  );
   assert.deepEqual(extra.raw, { role: "assistant", content: "ok" });
   // Not JSON at all: it may have run.
   const html = recorder(() => json(200, "<html>proxy</html>"));
@@ -277,7 +303,7 @@ await test("failures: a refused request is not billed, nor a guard refusal befor
     await rejects(r.transport.send(request()), "maybe", new RegExp(`answered ${status}: server says ${status}`));
   }
   const plain = recorder(() => json(502, "Bad gateway"));
-  await rejects(plain.transport.send(request()), "maybe", /answered 502\.$/);
+  await rejects(plain.transport.send(request()), "maybe", /answered 502$/);
   // A refused key: the server's text (which may quote the key) is never passed on.
   for (const status of [401, 403]) {
     const r = recorder(() => json(status, { error: { message: "Incorrect API key provided: sk-ab************wxyz" } }));
@@ -290,7 +316,15 @@ await test("failures: a refused request is not billed, nor a guard refusal befor
     e.code = code;
     return e;
   };
-  for (const code of ["denied", "destination_not_allowed", "address_blocked", "dns_failed", "circuit_open", "secret", "too_many_redirects"]) {
+  for (const code of [
+    "denied",
+    "destination_not_allowed",
+    "address_blocked",
+    "dns_failed",
+    "circuit_open",
+    "secret",
+    "too_many_redirects",
+  ]) {
     const r = recorder(() => Promise.reject(guard(code)));
     await rejects(r.transport.send(request()), "no", /could not be reached/);
   }
@@ -387,7 +421,10 @@ await test("tiers route to their own model, price, and adapter; the budget is re
 
 await test("taint, data slots, and the personal-data refusal hold for this adapter exactly as for any other", async () => {
   const r = recorder(() => json(200, completion({ content: "ok" })));
-  const gw = modelGateway({ tiers: { 3: { model: "qwen3:8b", price: { input: 0, output: 0 }, transport: r.transport } }, nonce: () => "n1" });
+  const gw = modelGateway({
+    tiers: { 3: { model: "qwen3:8b", price: { input: 0, output: 0 }, transport: r.transport } },
+    nonce: () => "n1",
+  });
   const a = run();
   await gw.complete({
     tier: 3,
@@ -419,7 +456,10 @@ await test("taint, data slots, and the personal-data refusal hold for this adapt
   const rogue = recorder(() =>
     json(
       200,
-      completion({ content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "enid__publish", arguments: "{}" } }] }, "tool_calls"),
+      completion(
+        { content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "enid__publish", arguments: "{}" } }] },
+        "tool_calls",
+      ),
     ),
   );
   const gw2 = modelGateway({ tiers: { 3: { model: "m", price: { input: 1, output: 1 }, transport: rogue.transport } } });

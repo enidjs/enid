@@ -24,7 +24,9 @@ const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 /** At most this many tool calls in one answer; a runner's own limits are far lower. */
 const MAX_TOOL_CALLS = 64;
 const MAX_ARGUMENTS = 1024 * 1024;
-const CALL_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+// The runner's idempotency key is `run:<run id>:<call id>`, cut at 128 characters: an id of at most
+// 64 is never cut, so two calls never share a key.
+const CALL_ID = /^[A-Za-z0-9_.:-]{1,64}$/;
 const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export interface OpenAICompatibleOptions {
@@ -63,9 +65,7 @@ const Message = z.object({
 const Usage = z.object({ prompt_tokens: z.number().int().min(0), completion_tokens: z.number().int().min(0) });
 
 const Completion = z.object({
-  choices: z
-    .array(z.object({ message: Message, finish_reason: z.string().nullable() }))
-    .length(1, "exactly one choice"),
+  choices: z.array(z.object({ message: Message, finish_reason: z.string().nullable() })).length(1, "exactly one choice"),
   usage: Usage,
 });
 
@@ -105,8 +105,12 @@ const issue = (e: z.ZodError) => {
   return `${i?.path.join(".") || "(answer)"}: ${i?.message ?? "not valid"}`;
 };
 
-/** Parses a 2xx answer. A malformed one may still have run, so without usage the gateway keeps its worst case. */
-export function parseCompletion(body: unknown): ProviderResponse {
+/**
+ * Parses a 2xx answer. A malformed one may still have run, so without usage the gateway keeps its
+ * worst case. `earlier` holds the conversation's tool call ids so far: the runner keys each call
+ * by its id, so an id used again (a server that numbers each turn's calls from 0) is refused.
+ */
+export function parseCompletion(body: unknown, earlier: ReadonlySet<string> = new Set()): ProviderResponse {
   const usageOnly = Usage.safeParse((body as { usage?: unknown } | null)?.usage);
   const usage = usageOnly.success
     ? { inputTokens: usageOnly.data.prompt_tokens, outputTokens: usageOnly.data.completion_tokens }
@@ -134,11 +138,15 @@ export function parseCompletion(body: unknown): ProviderResponse {
   const calls = stop === "max_tokens" || stop === "refusal" ? [] : (m.tool_calls ?? []);
   // Some servers end a turn that asks for tools with "stop": the calls decide.
   if (calls.length && stop === "end") stop = "tool_use";
-  if (stop === "tool_use" && !calls.length)
-    throw new ProviderError("The model said it would call a tool, and named none.", used);
+  if (stop === "tool_use" && !calls.length) throw new ProviderError("The model said it would call a tool, and named none.", used);
   const ids = new Set<string>();
   const toolUses = calls.map((c) => {
     if (ids.has(c.id)) throw new ProviderError(`The model gave two tool calls the id "${c.id}".`, used);
+    if (earlier.has(c.id))
+      throw new ProviderError(
+        `The model server gave a tool call the id "${c.id}", which an earlier call in this conversation has. Each call needs an id of its own; use a server that makes them unique.`,
+        used,
+      );
     ids.add(c.id);
     let input: unknown;
     try {
@@ -154,7 +162,13 @@ export function parseCompletion(body: unknown): ProviderResponse {
     role: "assistant",
     content: m.content ?? null,
     ...(calls.length
-      ? { tool_calls: calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.function.name, arguments: c.function.arguments } })) }
+      ? {
+          tool_calls: calls.map((c) => ({
+            id: c.id,
+            type: "function" as const,
+            function: { name: c.function.name, arguments: c.function.arguments },
+          })),
+        }
       : {}),
   };
   return { text, toolUses, stop, usage: used, raw };
@@ -164,10 +178,7 @@ export function parseCompletion(body: unknown): ProviderResponse {
 /* The request                                                                                */
 /* ------------------------------------------------------------------------------------------ */
 
-type WireMessage =
-  | { role: "system" | "user"; content: string }
-  | AssistantTurn
-  | { role: "tool"; tool_call_id: string; content: string };
+type WireMessage = { role: "system" | "user"; content: string } | AssistantTurn | { role: "tool"; tool_call_id: string; content: string };
 
 /** The gateway's messages in the chat format: tool results become tool messages, before any text of the same turn. */
 export function wireMessages(system: string, messages: readonly ProviderMessage[]): WireMessage[] {
@@ -213,7 +224,8 @@ export function baseUrlProblem(url: string): string | null {
   }
   if (u.protocol !== "https:" && u.protocol !== "http:") return `"${url.slice(0, 200)}" is not an http or https URL`;
   if (u.username || u.password) return "the URL has a user name or password; give the key as key: { env } instead";
-  if (u.search || u.hash || url.includes("?") || url.includes("#")) return "the URL has a query or a fragment; give the API's base, such as https://api.openai.com/v1";
+  if (u.search || u.hash || url.includes("?") || url.includes("#"))
+    return "the URL has a query or a fragment; give the API's base, such as https://api.openai.com/v1";
   return null;
 }
 
@@ -267,7 +279,7 @@ export function openaiCompatibleTransport(options: OpenAICompatibleOptions): Mod
         // proxy in front of a model that kept generating, and billed: its worst case stays charged.
         const billed = REFUSED.has(res.status) ? "no" : "maybe";
         // A refused key: never the server's text, which may quote the key (masked, or as it was sent).
-        const detail = res.status === 401 || res.status === 403 ? ": the key was refused. Check the provider's key." : errorDetail(text);
+        const detail = res.status === 401 || res.status === 403 ? ": the key was refused; check the provider's key" : errorDetail(text);
         throw new ProviderError(`The model server answered ${res.status}${detail}`, undefined, billed);
       }
       let json: unknown;
@@ -276,7 +288,12 @@ export function openaiCompatibleTransport(options: OpenAICompatibleOptions): Mod
       } catch {
         throw new ProviderError("The model server's answer is not JSON. Its worst case stays charged.", undefined, "maybe");
       }
-      return parseCompletion(json);
+      const earlier = new Set<string>();
+      for (const m of request.messages)
+        if (m.role === "assistant")
+          for (const b of m.content)
+            if (b.type === "raw") for (const c of AssistantTurn.safeParse(b.blocks).data?.tool_calls ?? []) earlier.add(c.id);
+      return parseCompletion(json, earlier);
     },
   };
 }
@@ -293,7 +310,7 @@ function errorDetail(text: string): string {
   } catch {
     /* not JSON */
   }
-  return ".";
+  return "";
 }
 
 function fetchError(e: unknown): ProviderError {
@@ -301,5 +318,9 @@ function fetchError(e: unknown): ProviderError {
   const code = e && typeof e === "object" && "code" in e ? String((e as { code: unknown }).code) : "";
   const message = e instanceof Error ? e.message : String(e);
   if (code === "timeout") return new ProviderError(`The model server did not answer in time: ${message.slice(0, 300)}`, undefined, "maybe");
-  return new ProviderError(`The model server could not be reached: ${message.slice(0, 300)}`, undefined, NOT_SENT.has(code) ? "no" : "maybe");
+  return new ProviderError(
+    `The model server could not be reached: ${message.slice(0, 300)}`,
+    undefined,
+    NOT_SENT.has(code) ? "no" : "maybe",
+  );
 }

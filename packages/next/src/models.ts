@@ -89,7 +89,12 @@ export function providerTransport(w: ModelWiring, p: ResolvedProvider): ModelTra
     url,
     ...(secrets ? { secrets, secret: sid } : {}),
   });
-  return openaiCompatibleTransport({ baseUrl: p.baseUrl, fetch: local.fetch as unknown as ProviderFetch, tokenLimit: p.tokenLimit, ...key });
+  return openaiCompatibleTransport({
+    baseUrl: p.baseUrl,
+    fetch: local.fetch as unknown as ProviderFetch,
+    tokenLimit: p.tokenLimit,
+    ...key,
+  });
 }
 
 /** The route for one model: its name at the provider, its price, and its provider's adapter (one per provider). */

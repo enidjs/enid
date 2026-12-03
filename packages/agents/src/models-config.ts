@@ -112,7 +112,10 @@ export function resolveModels(input: unknown): ResolvedModels {
   const parsed = Config.safeParse(input);
   if (!parsed.success) {
     const problems = parsed.error.issues.slice(0, 10).map((i) => `${i.path.join(".") || "(models)"}: ${i.message}.`);
-    throw new ModelsConfigError([...problems, "Write models as { providers, models, tiers: { 3: name, 4: name } }; unknown keys are refused."]);
+    throw new ModelsConfigError([
+      ...problems,
+      "Write models as { providers, models, tiers: { 3: name, 4: name } }; unknown keys are refused.",
+    ]);
   }
   const c = parsed.data;
   const problems: string[] = [];
@@ -132,7 +135,9 @@ export function resolveModels(input: unknown): ResolvedModels {
     if (p.key) {
       const env = p.key.env;
       if (!ENV_NAME.test(env))
-        problems.push(`${at}: key.env names the environment variable that holds the key, ending in _KEY or _TOKEN, such as ACME_OPENAI_KEY.`);
+        problems.push(
+          `${at}: key.env names the environment variable that holds the key, ending in _KEY or _TOKEN, such as ACME_OPENAI_KEY.`,
+        );
       else if (env.startsWith("NEXT_PUBLIC_")) problems.push(`${at}: ${env} would be sent to browsers. Use a name without NEXT_PUBLIC_.`);
       else if (env.startsWith("ENID_"))
         problems.push(`${at}: ENID_ variables are the framework's own. Name your key's variable something like ACME_OPENAI_KEY.`);

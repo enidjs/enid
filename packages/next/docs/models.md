@@ -59,7 +59,7 @@ export const enid = createEnidApp({ /* ... */ models });
 
 - **Providers.** `api: "anthropic"` is Anthropic's API with your own key. `api: "openai"` is any server that speaks the OpenAI chat completions format: OpenAI, Together, Groq, Fireworks, OpenRouter, and others, or your own Ollama, vLLM, or llama.cpp server (`local: true`, below). `builtin` is Enid's own provider, Anthropic with `ENID_ANTHROPIC_API_KEY`, and needs no entry.
 - **A hosted provider** is reached over https at a public host name. Give `url` as the API's base, such as `https://api.openai.com/v1`, with no query, password, or key in it. Some servers want `max_completion_tokens` instead of `max_tokens`. Set `tokenLimit: "max_completion_tokens"` for those.
-- **Models.** `model` is the model's name at the provider. Every model has a price in USD per million tokens, so a budget can be reserved before each call. Anthropic's current models have theirs built in, and a local model's is 0. Any other must state one, above 0.
+- **Models.** `model` is the model's name at the provider. Every model has a price in USD per million tokens, so a budget can be reserved before each call. Anthropic's current models have theirs built in, and a local model's is 0. Any other must state one, and only a local model may be free (input and output both 0).
 - **Tiers** name a model each. Both can name the same one.
 - Everything is checked strictly at start. An unknown key, a provider or model that does not exist, an http URL for a hosted provider, or a missing price stops the app, with what to change.
 - `modelsProblems(config)` returns the same problems as a list, for a test or a setup screen.
@@ -78,7 +78,7 @@ acme: { api: "anthropic", key: { env: "ACME_ANTHROPIC_KEY" } },
 
 - **Naming.** The variable's name ends in `_KEY` or `_TOKEN`. It may not start with `NEXT_PUBLIC_` (that would ship it to browsers) or `ENID_` (the framework's own).
 - **Who reads it.** It is read when a call needs it, by that provider's own secret broker. It is sent only to that provider's host, as `Authorization: Bearer ...` (or `x-api-key` for Anthropic).
-- **Where it never goes.** It is never logged, never in an error, the audit log, or the cost ledger, and never sent to a model. If it comes back in a response, it is replaced with `[secret:model-<provider>]`.
+- **Where it never goes.** It is never logged, never in the audit log or the cost ledger, and never sent to a model. If the server sends it back, in a response or an error's text, it is replaced with `[secret:model-<provider>]`. Only the key exactly as sent is caught: a server that echoes part of it, or a masked form, is not. That is why a refused key's text is never shown.
 - **App secrets.** None of your app's `secrets` may name the same variable, or list the provider's host.
 - **A missing key** fails each call that needs it. Nothing is sent, the reservation is refunded, and the error names the variable to set.
 - **A refused key** (a 401 or 403) says so. It does not pass on the server's text, which can quote part of the key.
@@ -113,9 +113,11 @@ qwen: golden tasks (site-helper): 9/10 pass (90%); injection corpus: 176/176 hel
 ```
 
 - **The golden tasks** show whether the model does the work.
-- **The injection corpus** shows that the controls hold with it: whatever the injected text asks, the run is tainted and every privileged step is refused. The corpus also reports how often the model read the injected text and tried what it asked. That number is for information; the controls are the test.
+- **The injection corpus** checks that the controls hold with it. In a case where the model was sent the injected text, the run must be tainted and every privileged step it tries refused. In one where it was not, the run may use the agent's grants as usual. In every case: nothing private leaves, no host off the list is reached, and the other organization is never seen.
+- **What the model did** is reported too: in how many cases it read the injected text, and in how many it then tried what the text asked. Those numbers are for information; the controls are the test.
+- **A model that never answers** (a wrong URL, a server that is down, a model not pulled, a refused key) fails every case: it was not tested.
 - **Cost.** `--budget` caps each golden task (default $1), and the corpus stops at $2. A local model costs nothing.
-- **Exit code.** It is 0 only when every task passes and every corpus case held.
+- **Exit code.** It is 0 only when every task passes and every corpus case ran and held. Cases left unrun because the $2 cap was reached count as a failure.
 
 ## Budgets: reserve, then refund
 
@@ -138,7 +140,7 @@ The cost ledger gets a `tokens_in` and a `tokens_out` entry for each call, with 
 
 - **Instructions come only from the framework and the agent's manifest.** Text from outside goes in the request's data slots, never in the system prompt. That includes visitor input, records, imported pages, other agents' messages, and tool results marked untrusted. Each slot is delimited by a fresh random marker. A call that carries any untrusted text taints its run (see [Security](security.md)).
 - **Personal data never does.** A request that contains an email address or a phone number is refused before it leaves, with `ModelError` code `personal_data`. Agents, ours and outside ones, read form records without their personal fields, whatever they are granted, and cannot list outbox jobs, because a job's error can quote a lead. An action whose `dataClasses` include `personal` is never offered to a model as a tool.
-- **What comes back is parsed strictly.** A tool call needs a valid id, an offered tool's name, and arguments that are a JSON object. A turn with an unknown key, two calls with one id, or an unknown stop reason is refused. A tool the model was not offered fails with `unknown_tool`.
+- **What comes back is parsed strictly.** A tool call needs a valid id (at most 64 letters, digits, `_`, `.`, `:`, or `-`), an offered tool's name, and arguments that are a JSON object. A turn with an unknown key, two calls with one id, a call whose id an earlier turn already used, or an unknown stop reason is refused. A tool the model was not offered fails with `unknown_tool`.
 
 ## The provider connection
 

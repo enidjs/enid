@@ -272,8 +272,7 @@ export function modelGateway(deps: GatewayDeps): ModelGateway {
           "unknown_model",
           `Model "${model}" has no price, so its cost cannot be budgeted. Add it to the gateway's prices.`,
         );
-      if (!transport)
-        throw new ModelError("unknown_model", `No model serves tier ${req.tier}. Map the tier to a model in enid/models.ts.`);
+      if (!transport) throw new ModelError("unknown_model", `No model serves tier ${req.tier}. Map the tier to a model in enid/models.ts.`);
 
       /* 2. Taint, before anything is sent. */
       const untrusted = turns.some(

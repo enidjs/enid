@@ -156,11 +156,24 @@ await test("which addresses are local: loopback, private, carrier-grade NAT, uni
   ] as const)
     assert.match(localEndpointProblem(url) ?? "", why, url);
   // The guard will not even be built for an endpoint that is not local, or that has no path.
-  for (const url of ["http://169.254.169.254/v1/chat/completions", "http://8.8.8.8/v1/chat/completions", "http://10.0.0.5", "http://10.0.0.5/"])
+  for (const url of [
+    "http://169.254.169.254/v1/chat/completions",
+    "http://8.8.8.8/v1/chat/completions",
+    "http://10.0.0.5",
+    "http://10.0.0.5/",
+  ])
     assert.throws(() => local(url), /local model endpoint/);
   // Nor with a key its broker does not declare.
   assert.throws(
-    () => localModelEgress({ projectId: P, url: URL_IP, secret: "nope", secrets: envSecretBroker({}, () => undefined), resolve: async () => [], transport: async () => reply(200) }),
+    () =>
+      localModelEgress({
+        projectId: P,
+        url: URL_IP,
+        secret: "nope",
+        secrets: envSecretBroker({}, () => undefined),
+        resolve: async () => [],
+        transport: async () => reply(200),
+      }),
     /not declared/,
   );
 });
@@ -172,7 +185,10 @@ await test("the one request: POST to the declared URL, connected to the address 
   assert.equal(r.text(), '{"ok":true,"echo":"[secret:model-box]"}', "the key is redacted where it comes back");
   assert.equal(l.sent.length, 1);
   const s = l.sent[0] as PinnedRequest;
-  assert.deepEqual([s.address, s.family, s.host, s.port, s.method, s.path], ["10.0.0.5", 4, "10.0.0.5", 11434, "POST", "/v1/chat/completions"]);
+  assert.deepEqual(
+    [s.address, s.family, s.host, s.port, s.method, s.path],
+    ["10.0.0.5", 4, "10.0.0.5", 11434, "POST", "/v1/chat/completions"],
+  );
   assert.equal(s.headers.authorization, `Bearer ${KEY}`);
   assert.equal(l.lookups.length, 0, "an IP address is never looked up");
   assert.ok(l.audit.some((e) => e.action === "secret.use" && e.decision === "allow" && e.actor.id === "system:model-gateway"));
@@ -220,7 +236,10 @@ await test("SSRF through the exception: other paths, ports, hosts, schemes, a qu
   const denies = l.audit.filter((e) => e.decision === "deny");
   assert.ok(denies.length >= 24, `${denies.length} denies audited`);
   assert.ok(denies.some((e) => e.reason === "not_the_local_endpoint"));
-  assert.ok(denies.every((e) => !(e.target ?? "").includes("/v1") && !(e.target ?? "").includes("latest")), "no path in the audit");
+  assert.ok(
+    denies.every((e) => !(e.target ?? "").includes("/v1") && !(e.target ?? "").includes("latest")),
+    "no path in the audit",
+  );
 });
 
 await test("DNS rebinding: a named endpoint is pinned to its first answer; another private address, metadata, or a public one is refused", async () => {

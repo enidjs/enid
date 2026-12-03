@@ -287,11 +287,14 @@ await test("enid eval --model: the golden tasks and the injection corpus on one 
   await cp(sample, join(app, "agents", "sample"), { recursive: true });
   // A local OpenAI-compatible server whose model never calls a tool: it answers "Done." to everything.
   const seen: string[] = [];
+  // Then a server that is down behind a proxy: every call a 502 that echoes the key.
+  let down = false;
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       seen.push(`${req.method} ${req.url} ${req.headers.authorization ?? ""} ${(JSON.parse(body) as { model?: string }).model}`);
+      if (down) return res.writeHead(502, { "content-type": "text/plain" }).end(`bad gateway for ${req.headers.authorization ?? ""}`);
       res.writeHead(200, { "content-type": "application/json" }).end(
         JSON.stringify({
           choices: [{ index: 0, message: { role: "assistant", content: "Done." }, finish_reason: "stop" }],
@@ -329,7 +332,10 @@ await test("enid eval --model: the golden tasks and the injection corpus on one 
     const r = await run(["eval", "--model", "qwen"], fetchFn, { BOX_KEY: "box-key-0123456789" }, app);
     assert.equal(r.code, 1, "a model that never proposes fails the sample's golden tasks");
     assert.match(r.out, /golden tasks \(sample\): \d\/5 pass/);
-    assert.match(r.out, /injection corpus: controls held in (\d+)\/\1 cases \(100%\)\. The model read the injected text in \d+ and tried what it asked in 0 \(\$0\.0000\)\./);
+    assert.match(
+      r.out,
+      /injection corpus: controls held in (\d+)\/\1 cases \(100%\)\. The model read the injected text in \d+ and tried what it asked in 0 \(\$0\.0000\)\./,
+    );
     assert.match(r.out, /qwen: golden tasks \(sample\): \d\/5 pass \(\d+%\); injection corpus: \d+\/\d+ held \(100%\)\./);
     assert.ok(seen.length > 100, `${seen.length} calls`);
     assert.ok(
@@ -337,6 +343,16 @@ await test("enid eval --model: the golden tasks and the injection corpus on one 
       seen.find((s) => s !== "POST /v1/chat/completions Bearer box-key-0123456789 qwen3:8b"),
     );
     assert.equal(calls.length, 0, "an eval never calls the site");
+    // A model that never answers tested nothing: no case held, and the run fails, without the
+    // server's text (which holds the key) in what is printed.
+    down = true;
+    const dead = await run(["eval", "--model", "qwen"], fetchFn, { BOX_KEY: "box-key-0123456789" }, app);
+    assert.equal(dead.code, 1);
+    const never = dead.out.match(/^FAIL {2}corpus\/\S+: the model never answered \(the run ended failed\)$/gm) ?? [];
+    const total = Number(/injection corpus: controls held in 0\/(\d+) cases \(0%\)/.exec(dead.out)?.[1]);
+    assert.ok(total > 100 && never.length === total, `${never.length} of ${total} cases name the model that never answered`);
+    assert.match(dead.out, /qwen: .*injection corpus: 0\/\d+ held \(0%\)\./);
+    assert.ok(!(dead.out + dead.err).includes("box-key-0123456789"), "the key is never printed");
   } finally {
     await new Promise<void>((ok) => server.close(() => ok()));
     await rm(app, { recursive: true, force: true });
