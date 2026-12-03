@@ -448,9 +448,12 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       "createEnidApp needs storage and auth in production: pass storage (postgresAdapter), and either set ENID_OWNER_SECRET to sign in with Enid Auth (passkeys) or pass an AuthAdapter backed by your own sign-in. The dev store and devAuth run only in development.",
     );
   }
-  // Built once the audit exists (below); the adapter reaches it only when a request arrives.
+  // Built on the first request, not at import: next build imports this with a placeholder address
+  // (one image serves every site), and Enid Auth refuses any origin but the served one.
   let enid: EnidAuth | undefined;
+  let makeEnid: (() => EnidAuth) | undefined;
   const enidOf = (): EnidAuth => {
+    if (!enid && makeEnid) enid = makeEnid();
     if (!enid) throw new Error("Enid Auth is not ready yet.");
     return enid;
   };
@@ -589,17 +592,18 @@ export function createEnidApp(options: EnidAppOptions = {}) {
             },
     });
     const host = new URL(resource);
-    enid = makeEnidAuth({
-      projectId,
-      store,
-      rp: { id: host.hostname, origins: [host.origin], name: host.hostname },
-      siteUrl: host.origin,
-      audit,
-      roleCapabilities: ROLE_CAPABILITIES,
-      ...(options.mailer ? { mailer: options.mailer } : {}),
-      ...(options.visitors ? { visitors: { signUp: options.visitors.signUp === true } } : {}),
-      ...(ownerSecret ? { ownerSecret } : {}),
-    });
+    makeEnid = () =>
+      makeEnidAuth({
+        projectId,
+        store,
+        rp: { id: host.hostname, origins: [host.origin], name: host.hostname },
+        siteUrl: host.origin,
+        audit,
+        roleCapabilities: ROLE_CAPABILITIES,
+        ...(options.mailer ? { mailer: options.mailer } : {}),
+        ...(options.visitors ? { visitors: { signUp: options.visitors.signUp === true } } : {}),
+        ...(ownerSecret ? { ownerSecret } : {}),
+      });
   }
   const redirectHosts = options.policy?.redirectHosts ?? [];
   // One rendering policy for pages and the monitor: image hosts, redirect hosts, and the embeds allowed.
@@ -1131,11 +1135,11 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     agentSwitch: agentSwitchService({ control: runStore, policy, audit }),
     tokens,
     ...(owner ? { owner } : {}),
-    ...(enid
+    ...(makeEnid
       ? {
           enidAuth: {
             handle: async (request: Request, context: { address: string }) =>
-              (await enidStorage()) ? (enid as EnidAuth).handle(request, context) : null,
+              (await enidStorage()) ? enidOf().handle(request, context) : null,
           },
         }
       : {}),

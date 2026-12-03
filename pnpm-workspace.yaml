@@ -5,3 +5,8 @@ packages:
 # Install scripts are off by default (T-26). Each allowed one is reviewed and listed here.
 allowBuilds:
   esbuild: true # postinstall only verifies the platform binary; needed by tsx
+
+# GHSA-ghv9-86vm-4v8m (critical; Windows batch-file command injection), reached through eslint and
+# the MCP SDK. 7.1.x has the same maintainer and dependencies as 7.0.6. Remove once they require it.
+overrides:
+  cross-spawn: ">=7.1.0 <8"
