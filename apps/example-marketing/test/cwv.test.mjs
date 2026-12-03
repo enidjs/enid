@@ -73,6 +73,13 @@ try {
       writeFileSync(join(process.env.CWV_REPORTS, `${side}${u.pathname.replace(/\//g, "_")}-${Date.now()}.json`), JSON.stringify(r.lhr));
     }
     if (r.lhr.runtimeError) throw new Error(`Lighthouse failed on ${url}: ${r.lhr.runtimeError.message}`);
+    // A run without the numbers it is compared on is a failed run, named as one, never an undefined median.
+    for (const id of ["largest-contentful-paint", "total-blocking-time", "cumulative-layout-shift"]) {
+      if (!Number.isFinite(a[id]?.numericValue))
+        throw new Error(
+          `Lighthouse measured no ${id} on ${url}: ${a[id]?.errorMessage ?? a[id]?.explanation ?? "the audit is missing"}. The page did not finish loading in this run; run the test again, and if it repeats, look at the report.`,
+        );
+    }
     return {
       lcp: a["largest-contentful-paint"].numericValue,
       tbt: a["total-blocking-time"].numericValue,
