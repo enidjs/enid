@@ -126,7 +126,8 @@ export function parseCompletion(body: unknown): ProviderResponse {
   if (typeof m.refusal === "string" && m.refusal.length)
     return { text: m.refusal, toolUses: [], stop: "refusal", usage: used, raw: { role: "assistant", content: m.refusal } };
   const reason = choice.finish_reason ?? "";
-  let stop = STOPS[reason];
+  // Own keys only: "constructor" or "__proto__" is not a reason.
+  let stop = Object.hasOwn(STOPS, reason) ? STOPS[reason] : undefined;
   if (!stop) throw new ProviderError(`The model stopped for a reason the gateway does not handle (${reason.slice(0, 40)}).`, used);
   // A call cut off at the output limit may have truncated arguments: the calls are dropped, from the
   // result and from the turn kept, so the next request stays consistent.
@@ -262,8 +263,12 @@ export function openaiCompatibleTransport(options: OpenAICompatibleOptions): Mod
       }
       const text = new TextDecoder().decode(res.body);
       if (res.status < 200 || res.status >= 300) {
-        // An error status: the server refused the request, and does not bill it.
-        throw new ProviderError(`The model server answered ${res.status}${errorDetail(text)}`, undefined, "no");
+        // A refusal of the request itself is not billed. A time out or a server error may come from a
+        // proxy in front of a model that kept generating, and billed: its worst case stays charged.
+        const billed = REFUSED.has(res.status) ? "no" : "maybe";
+        // A refused key: never the server's text, which may quote the key (masked, or as it was sent).
+        const detail = res.status === 401 || res.status === 403 ? ": the key was refused. Check the provider's key." : errorDetail(text);
+        throw new ProviderError(`The model server answered ${res.status}${detail}`, undefined, billed);
       }
       let json: unknown;
       try {
@@ -275,6 +280,9 @@ export function openaiCompatibleTransport(options: OpenAICompatibleOptions): Mod
     },
   };
 }
+
+/** Statuses that refuse the request before any generation, so the server does not bill it. */
+const REFUSED: ReadonlySet<number> = new Set([400, 401, 403, 404, 405, 409, 413, 415, 422, 429]);
 
 /** The server's own error message, short, when it gave one in the usual { error: { message } } shape. */
 function errorDetail(text: string): string {

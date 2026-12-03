@@ -78,6 +78,9 @@ await test("createEnidApp refuses a bad models file with what to change, and app
     [{ providers: { p: { api: "anthropic", key: { env: "ENID_OTHER_KEY" } } }, models: {}, tiers: { 3: "a", 4: "a" } }, /framework's own/],
     [{ models: { a: { provider: "builtin", model: "claude-unknown", price } }, tiers: { 3: "a", 4: "b" } }, /no model "b"/],
     [{ models: { a: { provider: "builtin", model: "m", price: { input: -1, output: 1 } } }, tiers: { 3: "a", 4: "a" } }, /price/],
+    [{ models: { a: { provider: "builtin", model: "m", price: { input: 0, output: 0 } } }, tiers: { 3: "a", 4: "a" } }, /Only a local model is free/],
+    [{ providers: { p: { api: "anthropic", key: { env: "DATABASE_URL" } } }, models: {}, tiers: { 3: "a", 4: "a" } }, /ending in _KEY or _TOKEN/],
+    [{ providers: { p: { api: "openai", url: "https://api.together.xyz/v1", key: { env: "ENID_TICK_SECRET" } } }, models: {}, tiers: { 3: "a", 4: "a" } }, /framework's own|_KEY or _TOKEN/],
   ];
   for (const [models, why] of cases)
     assert.throws(make({ models }), (e: Error) => e.message.startsWith("createEnidApp models:") && why.test(e.message), String(why));

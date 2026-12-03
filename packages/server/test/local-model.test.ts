@@ -128,11 +128,15 @@ await test("which addresses are local: loopback, private, carrier-grade NAT, uni
     "2002:a00:5::1",
     "172.32.0.1",
     "100.128.0.1",
+    "100.100.100.200",
+    "::ffff:100.100.100.200",
     "not-an-ip",
   ])
     assert.ok(localAddressProblem(a), `${a} is refused`);
   assert.match(localAddressProblem("169.254.169.254") ?? "", /cannot be a local model endpoint/);
   assert.match(localAddressProblem("fd00:ec2::254") ?? "", /metadata/);
+  assert.match(localAddressProblem("100.100.100.200") ?? "", /Alibaba Cloud's metadata/);
+  assert.equal(localAddressProblem("100.100.100.199"), null, "the rest of carrier-grade NAT stays local");
   assert.match(localAddressProblem("93.184.216.34") ?? "", /public address/);
   assert.equal(localEndpointProblem("http://10.0.0.5:11434/v1"), null);
   assert.equal(localEndpointProblem("http://ollama:11434/v1"), null);
@@ -233,6 +237,7 @@ await test("DNS rebinding: a named endpoint is pinned to its first answer; anoth
     [["127.0.0.1"], "address_blocked", /now resolves to 127\.0\.0\.1/],
     [["169.254.169.254"], "address_blocked", /cannot be a local model endpoint/],
     [["fd00:ec2::254"], "address_blocked", /metadata/],
+    [["100.100.100.200"], "address_blocked", /metadata/],
     [["93.184.216.34"], "address_blocked", /public address/],
     [["172.18.0.2", "93.184.216.34"], "address_blocked", /public address/],
     [[], "dns_failed", /no address/],

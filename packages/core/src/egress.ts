@@ -137,6 +137,9 @@ const IPV4_LOCAL: readonly [V4, number][] = [
   [[100, 64, 0, 0], 10],
 ];
 
+/** Cloud metadata services inside the local ranges: Alibaba Cloud's, in carrier-grade NAT. */
+const IPV4_METADATA: readonly V4[] = [[100, 100, 100, 200]];
+
 function inV4(a: V4, base: V4, bits: number): boolean {
   const mask = (~0 << (32 - bits)) >>> 0;
   return (v4Number(a) & mask) >>> 0 === (v4Number(base) & mask) >>> 0;
@@ -146,7 +149,8 @@ function inV4(a: V4, base: V4, bits: number): boolean {
  * Why an address may not be the declared local model endpoint's, or null. Only loopback, the
  * private ranges, carrier-grade NAT (where overlay networks such as Tailscale live), and IPv6
  * loopback and unique local addresses are local. Never link-local (cloud metadata), AWS's
- * fd00:ec2::254, unspecified, multicast, reserved, or documentation addresses, and never a public
+ * fd00:ec2::254, Alibaba Cloud's 100.100.100.200, unspecified, multicast, reserved, or
+ * documentation addresses, and never a public
  * address: a model server on a public address is a hosted provider, reached over https.
  */
 export function localAddressProblem(address: string): string | null {
@@ -169,6 +173,7 @@ export function localAddressProblem(address: string): string | null {
     }
   }
   if (!a) return `${address} is not an IP address`;
+  if (IPV4_METADATA.some((m) => inV4(a, m, 32))) return `${a.join(".")} is Alibaba Cloud's metadata service`;
   if (IPV4_LOCAL.some(([base, bits]) => inV4(a, base, bits))) return null;
   const why = blockedIpv4(a);
   return why

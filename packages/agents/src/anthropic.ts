@@ -92,7 +92,9 @@ function response(m: Anthropic.Message): ProviderResponse {
     inputTokens: m.usage.input_tokens + (m.usage.cache_creation_input_tokens ?? 0) + (m.usage.cache_read_input_tokens ?? 0),
     outputTokens: m.usage.output_tokens,
   };
-  const stop = STOPS[m.stop_reason ?? ""];
+  const reason = String(m.stop_reason ?? "");
+  // Own keys only: "constructor" or "__proto__" is not a reason.
+  const stop = Object.hasOwn(STOPS, reason) ? STOPS[reason] : undefined;
   if (!stop) throw new ProviderError(`The model stopped for a reason the gateway does not handle (${String(m.stop_reason)}).`, usage);
   const text = m.content.flatMap((c) => (c.type === "text" ? [c.text] : [])).join("");
   const toolUses = m.content.flatMap((c) => (c.type === "tool_use" ? [{ id: c.id, name: c.name, input: c.input }] : []));

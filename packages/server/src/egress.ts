@@ -593,8 +593,9 @@ const GATEWAY_CALLER: EgressCaller = Object.freeze({
  *   carrier-grade NAT, or unique local, never link-local, metadata, unspecified, multicast, or
  *   public. An IP address in the URL is connected to as it is, with no lookup. A host name is
  *   resolved, every address checked, and the connection pinned to a checked one; the addresses it
- *   first resolved to are kept, and a later answer with any other address is refused, so a
- *   rebinding cannot move it to another private address.
+ *   resolved to at the first call are kept, and a later answer with any other address is refused,
+ *   so a rebinding cannot move it to another private address. Whoever answers that first lookup
+ *   picks among the local addresses: write the IP address in the URL to leave DNS out entirely.
  * - Plain http is allowed here only, since a model server on the site's own network rarely has a
  *   certificate. Everything else is the guard's usual work: decide() for the gateway's caller,
  *   its secret only to this endpoint, redaction, one time limit, the body cap, the circuit breaker,
@@ -827,7 +828,7 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
         throw refusal(
           "address_blocked",
           "local_endpoint_moved",
-          `${t.host} now resolves to ${moved}, not to the address it had when the site started (${[...learned].join(", ")}). ` +
+          `${t.host} now resolves to ${moved}, not to the address it had at the site's first model call (${[...learned].join(", ")}). ` +
             "If the model server moved, restart the site; to fix its address for good, write the IP address in the endpoint's URL.",
         );
     }

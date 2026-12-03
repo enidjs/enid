@@ -26,7 +26,8 @@ export const BUILTIN_KEY_ENV = "ENID_ANTHROPIC_API_KEY";
 
 const PROVIDER_ID = /^[a-z][a-z0-9-]{0,31}$/;
 const MODEL_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-const ENV_NAME = /^[A-Z][A-Z0-9_]{0,127}$/;
+/** A key's variable: its name says it holds a key, so a provider is never sent DATABASE_URL or another setting. */
+const ENV_NAME = /^[A-Z][A-Z0-9_]{0,120}_(KEY|TOKEN)$/;
 
 const KeyRef = z.object({ env: z.string().max(128) }).strict();
 const Provider = z.discriminatedUnion("api", [
@@ -130,7 +131,8 @@ export function resolveModels(input: unknown): ResolvedModels {
     let keyEnv: string | null = null;
     if (p.key) {
       const env = p.key.env;
-      if (!ENV_NAME.test(env)) problems.push(`${at}: key.env is the name of an environment variable, such as ACME_OPENAI_KEY.`);
+      if (!ENV_NAME.test(env))
+        problems.push(`${at}: key.env names the environment variable that holds the key, ending in _KEY or _TOKEN, such as ACME_OPENAI_KEY.`);
       else if (env.startsWith("NEXT_PUBLIC_")) problems.push(`${at}: ${env} would be sent to browsers. Use a name without NEXT_PUBLIC_.`);
       else if (env.startsWith("ENID_"))
         problems.push(`${at}: ENID_ variables are the framework's own. Name your key's variable something like ACME_OPENAI_KEY.`);
@@ -204,6 +206,12 @@ export function resolveModels(input: unknown): ResolvedModels {
         continue;
       }
       price = m.price as ModelPrice;
+      if (provider.kind !== "local" && price.input === 0 && price.output === 0) {
+        problems.push(
+          `${at}: a hosted model's price is above 0, so a budget can stop it; give its real price in USD per million tokens. Only a local model is free.`,
+        );
+        continue;
+      }
     } else if (provider.kind === "anthropic") price = MODEL_PRICES[m.model];
     else if (provider.kind === "local") price = { input: 0, output: 0 };
     if (!price) {

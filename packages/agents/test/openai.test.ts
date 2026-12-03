@@ -234,6 +234,9 @@ await test("the envelope: one choice, an assistant message, text or null content
     [completion({ content: [{ type: "text", text: "a" }] }), /not a chat completion/, true],
     [completion({ content: null, function_call: { name: "x", arguments: "{}" } }, "function_call"), /not a chat completion/, true],
     [completion({ content: "a" }, "eos"), /reason the gateway does not handle/, true],
+    [completion({ content: "a", tool_calls: [{ id: "call_1", type: "function", function: { name: "enid__page__get", arguments: "{}" } }] }, "constructor"), /reason the gateway does not handle/, true],
+    [completion({ content: "a" }, "__proto__"), /reason the gateway does not handle/, true],
+    [completion({ content: "a" }, "toString"), /reason the gateway does not handle/, true],
     [completion({ content: "a" }, "stop", { usage: undefined }), /did not say what it used/, false],
     [completion({ content: "a" }, "stop", { usage: { prompt_tokens: -1, completion_tokens: 1 } }), /did not say what it used/, false],
     [completion({ content: "a" }, "stop", { usage: { prompt_tokens: 1.5, completion_tokens: 1 } }), /did not say what it used/, false],
@@ -262,14 +265,25 @@ await test("stops: length drops tool calls (their arguments may be cut off), con
   assert.deepEqual(refused.toolUses, []);
 });
 
-await test("failures: an error status is never billed, a guard refusal before sending is not, a time out or a cut connection may be", async () => {
-  for (const status of [400, 401, 404, 429, 500, 503]) {
+await test("failures: a refused request is not billed, nor a guard refusal before sending; a time out, a server error, or a cut connection may be", async () => {
+  for (const status of [400, 404, 422, 429]) {
     const r = recorder(() => json(status, { error: { message: `server says ${status}`, type: "x" } }));
     const e = await rejects(r.transport.send(request()), "no", new RegExp(`answered ${status}: server says ${status}`));
     assert.equal(e?.usage, undefined);
   }
+  // A proxy's time out or a server error: the model behind it may have run, and billed.
+  for (const status of [408, 500, 502, 503, 504, 524, 529]) {
+    const r = recorder(() => json(status, { error: { message: `server says ${status}`, type: "x" } }));
+    await rejects(r.transport.send(request()), "maybe", new RegExp(`answered ${status}: server says ${status}`));
+  }
   const plain = recorder(() => json(502, "Bad gateway"));
-  await rejects(plain.transport.send(request()), "no", /answered 502\.$/);
+  await rejects(plain.transport.send(request()), "maybe", /answered 502\.$/);
+  // A refused key: the server's text (which may quote the key) is never passed on.
+  for (const status of [401, 403]) {
+    const r = recorder(() => json(status, { error: { message: "Incorrect API key provided: sk-ab************wxyz" } }));
+    const e = await rejects(r.transport.send(request()), "no", new RegExp(`answered ${status}: the key was refused`));
+    assert.ok(!e?.message.includes("sk-ab"));
+  }
   const guard = (code: string) => {
     const e = new Error(`refused: ${code}`) as Error & { code: string };
     e.name = "EgressError";
