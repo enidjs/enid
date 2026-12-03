@@ -1,7 +1,7 @@
 # Reviewed false positives only: one exact finding per line (commit:file:rule:line).
 # A sample Idempotency-Key (a request id, not a credential) in the actions doc's example request.
-bcd72ace416c37a3fcd451129e7d403b0dccf0d0:packages/next/docs/actions.md:generic-api-key:35
+19ba3bd71a27c404405e0851200b855feccc119d:packages/next/docs/actions.md:generic-api-key:35
 # A fake owner token ("enid_tok_owner123") returned by the fake site in the CLI's owner-token test (M3-14).
-9c21bcc7875ce8773712b0714dd432346dce87fc:packages/cli/test/main.test.ts:generic-api-key:86
+d27917dc86356a868ec153713f94ad8aa77af89b:packages/cli/test/main.test.ts:generic-api-key:86
 # A sample Idempotency-Key ("seo-corpus-lead-0001", a request id, not a credential) in the SEO Manager's corpus case (M4).
-b2c232b16ade3b77a8269719d90783c8d7160618:packages/testing/src/injection.ts:generic-api-key:543
+e531fd177c10038b357219f730390e5a6e516552:packages/testing/src/injection.ts:generic-api-key:543
