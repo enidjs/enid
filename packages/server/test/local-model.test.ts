@@ -220,7 +220,7 @@ await test("SSRF through the exception: other paths, ports, hosts, schemes, a qu
   const denies = l.audit.filter((e) => e.decision === "deny");
   assert.ok(denies.length >= 24, `${denies.length} denies audited`);
   assert.ok(denies.some((e) => e.reason === "not_the_local_endpoint"));
-  assert.ok(denies.every((e) => !e.target.includes("/v1") && !e.target.includes("latest")), "no path in the audit");
+  assert.ok(denies.every((e) => !(e.target ?? "").includes("/v1") && !(e.target ?? "").includes("latest")), "no path in the audit");
 });
 
 await test("DNS rebinding: a named endpoint is pinned to its first answer; another private address, metadata, or a public one is refused", async () => {
