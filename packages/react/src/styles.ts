@@ -156,7 +156,7 @@ rule(".enid-embed-play:focus-visible", "outline-offset:-4px");
 rule(".enid-embed-poster", "position:absolute;inset:0;width:100%;height:100%;object-fit:cover");
 rule(
   ".enid-embed-icon",
-  "position:absolute;top:50%;left:50%;width:4rem;height:4rem;margin:-2rem 0 0 -2rem;border-radius:50%;background:var(--enid-color-accent)",
+  "position:absolute;top:50%;left:50%;width:4rem;height:4rem;margin:-2rem 0 0 -2rem;border-radius:50%;background:var(--enid-color-accent);box-shadow:0 0 0 3px var(--enid-color-surface)",
 );
 rule(
   ".enid-embed-icon::after",
@@ -165,7 +165,8 @@ rule(
 rule(".enid-embed-play:hover .enid-embed-icon", "filter:brightness(0.95)");
 rule(
   ".enid-embed-title",
-  `position:absolute;left:${space(3)};right:${space(3)};bottom:${space(3)};padding:${space(1)} ${space(2)};text-align:left;background:var(--enid-color-surface);color:var(--enid-color-text);border-radius:var(--enid-radius);width:fit-content;max-width:calc(100% - ${space(6)})`,
+  // At most two lines, so a long title never reaches the play button (the full title is the button's name).
+  `position:absolute;left:${space(3)};right:${space(3)};bottom:${space(3)};padding:${space(1)} ${space(2)};text-align:left;background:var(--enid-color-surface);color:var(--enid-color-text);border-radius:var(--enid-radius);width:fit-content;max-width:calc(100% - ${space(6)});display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden`,
 );
 rule(
   ".enid-testimonial",

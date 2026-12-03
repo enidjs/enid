@@ -46,7 +46,7 @@ Every `POST` under `/_enid` from a browser must come from the site's own pages: 
 
 Enid's proxy (`proxy.ts`, from `enidProxy`) sets a fresh nonce per request and a strict Content-Security-Policy, and issues the per-session token cookie. `create-enid-app` adds it; `enid init` adds it to an existing app only with `--with-proxy`, because the policy blocks inline scripts the app's own pages may use. Without it, Enid's pages still render safely (there is no HTML in the graph), and the CLI and MCP still work.
 
-Frames are refused (`frame-src 'none'`) unless the site allows video players with `embeds`, in both `createEnidApp` and `enidProxy`. Then `frame-src` names only those players' hosts. An `embed@1` holds a provider and a video id, never a URL: the frame's address is built from the two, and the frame is sandboxed and lazy-loaded.
+Frames are refused (`frame-src 'none'`) unless the site allows video players with `embeds`, in both `createEnidApp` and `enidProxy`. Then `frame-src` names only those players' hosts. An `embed@1` holds a provider and a video id, never a URL: the frame's address is built from the two, and the frame is sandboxed and lazy-loaded. A page carries only a placeholder button until a visitor presses it, so nothing is fetched from the player's host before then.
 
 ## Outbound requests
 

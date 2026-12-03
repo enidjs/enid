@@ -59,8 +59,17 @@ async function openPage(port) {
     await send("Page.navigate", { url });
     for (let i = 0; i < 300 && !events.includes("Page.loadEventFired"); i++) await sleep(50);
     assert.ok(events.includes("Page.loadEventFired"), `${url} loaded`);
-    // Idle: hydrated, and anything the page would fetch on its own has been asked for.
-    await sleep(3000);
+    // Hydrated: React has attached its props to the placeholder (a key press before then is lost).
+    let hydrated = false;
+    for (let i = 0; i < 300 && !hydrated; i++) {
+      hydrated = await evaluate(
+        `(() => { const b = document.querySelector(".enid-embed-play"); return !!b && Object.keys(b).some((k) => k.startsWith("__reactProps")); })()`,
+      );
+      if (!hydrated) await sleep(50);
+    }
+    assert.ok(hydrated, "the placeholder is hydrated");
+    // Idle: anything the page would fetch on its own has been asked for.
+    await sleep(2000);
   };
   const key = async (k, code, keyCode) => {
     const text = k === "Enter" ? { text: "\r" } : {};
