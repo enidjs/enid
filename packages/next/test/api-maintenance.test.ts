@@ -1,0 +1,301 @@
+/**
+ * The API Maintenance agent (BUILD_PLAN M4-13), installed in a whole app: the monitor finds a
+ * regression with no run and no tokens; the agent reproduces it on the failing and the good
+ * version, and proposes the restore as its own run, held for a person; a price page is left to a
+ * person (the floor); an action that starts throwing gets a regression test file and waits for a
+ * person's pull request; an action set to "none" is only recorded. The next run, with nothing new,
+ * starts nothing.
+ * Run: tsx test/api-maintenance.test.ts
+ */
+import assert from "node:assert/strict";
+import { z } from "zod";
+import { fakeTransport, textReply } from "@enidjs/agents";
+import { defineAction, type Conventions, type Operation } from "@enidjs/core";
+import { devStore } from "@enidjs/server";
+import { STARTER_EMBEDS, starterGraph } from "@enidjs/starter-marketing";
+import { createEnidApp } from "../src/app";
+
+let passed = 0;
+const test = async (name: string, fn: () => Promise<void>) => {
+  await fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+
+const P = "maint";
+const AGENT = "enid.api-maintenance";
+type G = Record<string, { type: string; data: Record<string, unknown> }>;
+
+const GRANTS = ["graph.read", "analytics.read", "pages.write", "data.write", "components.write", "modules.write"];
+function graph(): G {
+  const g = starterGraph({ demo: true }) as unknown as G;
+  g["agent:maint"] = { type: "agent", data: { agent: `${AGENT}@1.0.0`, grants: GRANTS, autonomy: "L1" } };
+  return g;
+}
+
+// Two actions that start failing when `broken` is set: one the agent maintains, one set to "none".
+let broken = false;
+const lookup = defineAction({
+  id: "site.lookup",
+  description: "Looks up a service area by state (test)",
+  input: z.object({ state: z.string().min(2).max(40) }).strict(),
+  requires: "graph.read",
+  output: z.object({ served: z.boolean() }).strict(),
+  monitor: { input: { state: "Texas" } },
+  run: () => {
+    if (broken) throw new Error("The areas service did not answer.");
+    return { served: true };
+  },
+});
+const ping = defineAction({
+  id: "site.ping",
+  description: "Answers a ping (test)",
+  input: z.object({}).strict(),
+  requires: "graph.read",
+  output: z.object({ ok: z.boolean() }).strict(),
+  monitor: { input: {} },
+  maintenance: { agent: "none" },
+  run: () => {
+    if (broken) throw new Error("Ping failed.");
+    return { ok: true };
+  },
+});
+const conventions: Conventions = {
+  components: [],
+  actions: [lookup, ping],
+  agents: [],
+  provides: { components: [], actions: [lookup.id, ping.id], agents: [] },
+};
+
+let now = Date.parse("2026-12-01T06:00:30Z");
+const store = await devStore();
+await store.setBudgetLimit(P, { scope: "project", period: "day", limitUsd: 5 }, "owner");
+await store.setBudgetLimit(P, { scope: "project", period: "month", limitUsd: 50 }, "owner");
+// Every model call is counted. The agent makes none here (each regression is diagnosed at tier 1);
+// the validation ladder's model review of its proposal is the gate's, and agrees.
+const models = fakeTransport((req) =>
+  JSON.stringify(req.system ?? "").includes("You check one proposed change")
+    ? textReply('{"verdict":"agrees"}', 300, 5)
+    : textReply(JSON.stringify({ choice }), 100, 5),
+);
+/** What the fake model chooses when asked which change caused a regression. */
+let choice = "none";
+/** The agent's own calls: choosing among suspects (tier 3). */
+const agentCalls = () => models.requests.filter((r) => JSON.stringify(r.system ?? "").includes("You choose which recent change")).length;
+const app = createEnidApp({
+  projectId: P,
+  storage: store,
+  inline: false,
+  clock: () => new Date(now),
+  initialGraph: () => graph() as never,
+  embeds: STARTER_EMBEDS,
+  modelTransport: models,
+  conventions,
+});
+await app.ready;
+
+const live = async () => (await store.getPublishedVersion(P, "production")) as string;
+const agentRuns = () => [...store.agentRuns.values()].filter((r) => r.projectId === P && r.agent === AGENT);
+const agentSets = () => [...store.sets.values()].filter((cs) => cs.projectId === P && cs.actor.id === AGENT);
+const cases = () => store.listMaintenanceCases(P, 50);
+const UNDER_TEST = ["route:/glossary", "route:/pricing", "route:/areas", "action:site.lookup", "action:site.ping"];
+const tickAt = async (iso: string) => {
+  now = Date.parse(iso);
+  await app.tick();
+};
+
+await test("a quiet run: the monitor passes, the agent starts no run and spends no tokens", async () => {
+  await tickAt("2026-12-01T06:00:30Z");
+  const runs = await store.listMonitorRuns(P, 5, "monitor");
+  assert.equal(runs.length, 1, "the monitor ran");
+  // What this test breaks passes now. (Here the form has no records key and the pages render
+  // without the host's React, so those fail from the start: never having passed, they are never
+  // a regression, which the cases below also show.)
+  const results = runs[0]?.results ?? [];
+  for (const target of UNDER_TEST) {
+    const mine = results.filter((r) => r.target === target);
+    assert.ok(mine.length, `the monitor checks ${target}`);
+    assert.ok(
+      mine.every((r) => r.ok),
+      `${target} passes: ${mine.flatMap((r) => r.problems).join(" / ")}`,
+    );
+  }
+  assert.equal(agentRuns().length, 0, "no run");
+  assert.equal(models.requests.length, 0, "no tokens");
+  assert.equal((await cases()).length, 0);
+});
+
+// A change published past the checks (as an older deployment's validator would have let it):
+// it removes the glossary and the price page, whose routes stay, and the actions start failing.
+const good = await live();
+let culprit = "";
+await test("a regression is found only after it fails in two monitor runs in a row", async () => {
+  culprit = await store.createChangeSet({
+    projectId: P,
+    baseVersion: good,
+    actor: { type: "person", id: "owner" },
+    intent: "Tidy up old pages",
+    ops: [
+      { op: "deleteNode", nodeId: "glossary" },
+      { op: "deleteNode", nodeId: "pricing" },
+    ],
+    status: "published",
+    classification: { rung: 2, riskClass: "content", destructive: true, touched: ["glossary", "pricing"] },
+    findings: [],
+    tainted: false,
+  });
+  const next = await store.commit(P, good, culprit, [
+    { op: "deleteNode", nodeId: "glossary" },
+    { op: "deleteNode", nodeId: "pricing" },
+  ]);
+  assert.ok(await store.publish(P, "production", next, good));
+  broken = true;
+  await tickAt("2026-12-01T06:15:30Z");
+  assert.equal(agentRuns().length, 0, "one failing run is not yet a regression (a flake)");
+  assert.equal((await cases()).length, 0);
+});
+
+await test("on the second failing run, the agent handles each regression once, as its own run, with no model call of its own", async () => {
+  await tickAt("2026-12-01T06:30:30Z");
+  const runs = agentRuns();
+  assert.equal(runs.length, 1, "one run for the batch");
+  assert.equal(runs[0]?.status, "succeeded", `the run: ${JSON.stringify(runs[0]?.error ?? null)}`);
+  assert.equal(agentCalls(), 0, "tier 1 only: the agent made no model call");
+  const byTarget = new Map((await cases()).map((c) => [c.target, c]));
+  assert.deepEqual(
+    [...byTarget.keys()].sort(),
+    ["action:site.lookup", "action:site.ping", "route:/glossary", "route:/pricing"],
+    "one case per regression",
+  );
+  for (const c of byTarget.values()) {
+    assert.equal(c.runId, runs[0]?.id, "recorded by the run");
+    assert.equal(c.failingVersion, await live());
+    assert.equal(c.goodVersion, good);
+  }
+
+  // The glossary: reproduced on both versions, and its restore proposed, held for a person.
+  const glossary = byTarget.get("route:/glossary");
+  assert.equal(glossary?.status, "proposed", `glossary: ${glossary?.status} ${glossary?.reason}`);
+  assert.equal(glossary.diagnosis.tier, 1);
+  assert.deepEqual(glossary.diagnosis.remedy, { kind: "restore", changeSetId: culprit, nodes: ["glossary"] });
+  assert.deepEqual(glossary.test, { kind: "probe", target: "route:/glossary", failsOn: await live(), passesOn: good });
+  const cs = agentSets().find((x) => x.id === glossary.changeSetId);
+  assert.ok(cs, "the change set is the agent's");
+  assert.equal(cs.actor.runId, runs[0]?.id, "proposed as the run, so decide() rules as for any agent");
+  assert.deepEqual(cs.evidence, [{ kind: "regression", key: glossary.key }]);
+  assert.deepEqual(
+    cs.ops.map((op) => [op.op, (op as { nodeId?: string }).nodeId]),
+    [["createNode", "glossary"]],
+  );
+  assert.equal(cs.status, "awaiting_approval", "waits for a person: the agent is at L1, and it publishes nothing by itself");
+
+  // The price page: the floor. Text that states a price is never restored by the agent.
+  const pricing = byTarget.get("route:/pricing");
+  assert.equal(pricing?.status, "needs_person");
+  assert.equal(pricing.reason, "consequential:money");
+  assert.equal(pricing.changeSetId, null);
+  assert.equal(agentSets().length, 1, "only the glossary was proposed");
+
+  // The action that throws: a regression test file from its monitor input, and a pull request that waits for a person.
+  const lookupCase = byTarget.get("action:site.lookup");
+  assert.equal(lookupCase?.status, "code_waiting");
+  assert.equal(lookupCase.reason, "fix_needed");
+  assert.equal(lookupCase.test?.kind, "file");
+  assert.match((lookupCase.test as { source: string }).source, /site\.lookup/);
+  assert.equal(lookupCase.fix, null, "no fix yet: that is the pull request's");
+
+  // The action set to "none": recorded, nothing else.
+  const pingCase = byTarget.get("action:site.ping");
+  assert.equal(pingCase?.status, "skipped");
+  assert.equal(pingCase.reason, "settings_none");
+
+  // decide() ruled on each step, as the run, and it is audited.
+  const steps = store.audit.filter((e) => e.projectId === P && e.actor.runId === runs[0]?.id).map((e) => `${e.action}:${e.decision}`);
+  assert.ok(steps.includes("maintenance.read_history:allow"), steps.join(", "));
+  assert.ok(steps.includes("maintenance.code_change:require_approval"), steps.join(", "));
+});
+
+await test("the next runs, with nothing new, start no run and propose nothing again", async () => {
+  const setsBefore = agentSets().length;
+  const callsBefore = models.requests.length;
+  await tickAt("2026-12-01T06:45:30Z");
+  await tickAt("2026-12-01T07:00:30Z");
+  assert.equal(agentRuns().length, 1, "no second run");
+  assert.equal(agentSets().length, setsBefore);
+  assert.equal((await cases()).length, 4);
+  assert.equal(models.requests.length, callsBefore, "no model call at all");
+});
+
+await test("with agents stopped, a new regression starts nothing until they are started again", async () => {
+  // A new regression: the glossary restore is still waiting, and now the areas page goes too.
+  const base = await live();
+  const id = await store.createChangeSet({
+    projectId: P,
+    baseVersion: base,
+    actor: { type: "person", id: "owner" },
+    intent: "Remove the areas page",
+    ops: [{ op: "deleteNode", nodeId: "areas" }],
+    status: "published",
+    classification: { rung: 2, riskClass: "content", destructive: true, touched: ["areas"] },
+    findings: [],
+    tainted: false,
+  });
+  const next = await store.commit(P, base, id, [{ op: "deleteNode", nodeId: "areas" }]);
+  assert.ok(await store.publish(P, "production", next, base));
+  await store.setAgentsStopped(P, true);
+  await tickAt("2026-12-01T07:15:30Z");
+  await tickAt("2026-12-01T07:30:30Z");
+  assert.equal(agentRuns().length, 1, "no run while agents are stopped");
+  await store.setAgentsStopped(P, false);
+  await tickAt("2026-12-01T07:45:30Z");
+  assert.equal(agentRuns().length, 2, "a run once they are started");
+  const areas = (await cases()).find((c) => c.target === "route:/areas");
+  assert.equal(areas?.status, "proposed", `areas: ${areas?.status} ${areas?.reason}`);
+});
+
+/** Publishes a change straight to the store, past the checks, as the person who made it. */
+async function publishPast(intent: string, ops: Operation[], touched: string[]): Promise<string> {
+  const base = await live();
+  const id = await store.createChangeSet({
+    projectId: P,
+    baseVersion: base,
+    actor: { type: "person", id: "owner" },
+    intent,
+    ops,
+    status: "published",
+    classification: { rung: 2, riskClass: "content", destructive: false, touched },
+    findings: [],
+    tainted: false,
+  });
+  assert.ok(await store.publish(P, "production", await store.commit(P, base, id, ops), base));
+  return id;
+}
+
+await test("a novel regression (two changes to what it needs): one tier-3 call chooses among them, and the run is tainted", async () => {
+  const runsBefore = agentRuns().length;
+  await publishPast(
+    "Retitle the terms",
+    [{ op: "setField", nodeId: "terms", path: ["title"], value: "Terms of service" }],
+    ["terms#title"],
+  );
+  const second = await publishPast("Remove the terms", [{ op: "deleteNode", nodeId: "terms" }], ["terms"]);
+  choice = second;
+  await tickAt("2026-12-01T08:00:30Z");
+  await tickAt("2026-12-01T08:15:30Z");
+  assert.equal(agentCalls(), 1, "one call, for the one novel regression");
+  const runs = agentRuns();
+  assert.equal(runs.length, runsBefore + 1);
+  const run = runs.at(-1);
+  assert.equal(run?.tainted, true, "the problems it read are untrusted: the run is tainted before the call");
+  assert.ok((run?.costUsd ?? 0) > 0, "the call is metered to the run");
+  const terms = (await cases()).find((c) => c.target === "route:/terms");
+  assert.equal(terms?.status, "proposed", `terms: ${terms?.status} ${terms?.reason}`);
+  assert.equal(terms.diagnosis.tier, 3);
+  assert.deepEqual(terms.diagnosis.remedy, { kind: "restore", changeSetId: second, nodes: ["terms"] });
+  assert.ok(terms.costUsd > 0);
+  const cs = agentSets().find((x) => x.id === terms.changeSetId);
+  assert.equal(cs?.tainted, true, "proposed by a tainted run: only a person may approve it");
+  assert.notEqual(cs.status, "published");
+});
+
+console.log(`\n${passed} tests passed`);

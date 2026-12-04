@@ -316,6 +316,53 @@ export function watchProbe(deps: Pick<MonitorDeps, "projectId" | "storage" | "fo
   };
 }
 
+const PROBED_BY_WATCH = /^(route|redirect|render|form):/;
+/** The types the monitor names "<type>:<id>" (KIND_OF, less routes); it names any other node by its bare id. */
+const NAMED = /^(tool|page|form|collection):(.+)$/s;
+
+/**
+ * The API Maintenance agent's reproduction (M4-13): a monitor result's target, run against one
+ * version, as the monitor runs it, with no model and no side effect. So a regression's failing
+ * test is the monitor's own check, on synthetic input: it fails on the version that broke it and
+ * passes on the last good one.
+ * - "route:", "redirect:", "render:", and "form:" as watchProbe runs them (a form by its dry run);
+ * - "tool:", "page:", "form:", "collection:", a bare node id (a component, a theme), and
+ *   "(version)" by the deployment's own check (checkAgainstHost) of that version's nodes, as the
+ *   monitor names its results. A target the version does not have gives no result, as in watchProbe.
+ */
+export function regressionProbe(deps: Pick<MonitorDeps, "projectId" | "storage" | "forms" | "pages" | "registry" | "provides">) {
+  const watched = watchProbe(deps);
+  return async (version: string, targets: readonly string[]): Promise<MonitorResult[]> => {
+    const results = await watched(
+      version,
+      targets.filter((t) => PROBED_BY_WATCH.test(t)),
+    );
+    const checked = targets.filter((t) => !/^(route|redirect|render|action):/.test(t));
+    if (!checked.length) return results;
+    const nodes = (await deps.storage.listNodes(deps.projectId, version, SCANNED)) as ScannedNode[];
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const errors = new Map<string, string[]>();
+    for (const f of checkAgainstHost(deps.registry, nodes, deps.provides ?? {}))
+      if (f.level === "error") {
+        const key = f.nodeId ?? "(version)";
+        errors.set(key, [...(errors.get(key) ?? []), f.message]);
+      }
+    for (const t of checked) {
+      // As the monitor names its results: "<type>:<id>" for a node of a named type, the bare id
+      // for any other node (so "component:hero" may be a component's own id), and "(version)".
+      const named = NAMED.exec(t);
+      const asNamed = named ? byId.get(named[2] as string) : undefined;
+      if (named && asNamed && asNamed.type === named[1]) {
+        results.push(record(KIND_OF[asNamed.type] ?? "page", t, errors.get(asNamed.id) ?? []));
+        continue;
+      }
+      const bare = byId.get(t);
+      if ((bare && !(bare.type in KIND_OF)) || t === "(version)") results.push(record("page", t, errors.get(t) ?? []));
+    }
+    return results;
+  };
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* SEO                                                                                        */
 /* ------------------------------------------------------------------------------------------ */

@@ -16,6 +16,7 @@ import {
   memoryIdempotencyStore,
   memoryLimiter,
   monitorService,
+  regressionProbe,
   sealedDrafts,
   seoScanner,
 } from "../src/index";
@@ -156,7 +157,8 @@ async function site(ops: Operation[], options: { keys?: boolean; actions?: AnyAc
     runs: store,
   });
   const seo = seoScanner({ projectId: P, storage: store, runs: store });
-  return { store, monitor, seo };
+  const probe = regressionProbe({ projectId: P, storage: store, registry, forms, pages });
+  return { store, monitor, seo, probe, version: v1 };
 }
 
 await test("a sound site: every check passes, in the monitor and the SEO scanner", async () => {
@@ -431,6 +433,70 @@ await test("operators: reading needs analytics.read; running now needs data.writ
       ["owner", "allow"],
     ],
   );
+});
+
+await test("M4-13: regressionProbe runs a monitor result's target on one version, as the monitor does", async () => {
+  const s = await site(SOUND);
+  const good = s.version;
+  // A broken version, straight into the store: a calculator whose test now fails, and a page its route still names.
+  const bad = await s.store.commit(P, good, "cs", [
+    { op: "setField", nodeId: "tool:total", path: ["tests"], value: [{ inputs: { price: 9.99, qty: 3 }, expect: { total: 30 } }] },
+    { op: "deleteNode", nodeId: "about" },
+  ] as Operation[]);
+  s.store.envs.set(`${P}:production`, bad);
+  const run = await s.monitor.run();
+  const failing = [...new Set(run.results.filter((r) => !r.ok).map((r) => r.target))].sort();
+  assert.ok(failing.includes("tool:tool:total") && failing.includes("route:/about"), failing.join(", "));
+  // Every target the monitor checked (but an action's, which is code) gives the same verdict, on the version it ran on.
+  for (const target of new Set(run.results.map((r) => r.target))) {
+    if (target.startsWith("action:")) continue;
+    const mine = await s.probe(bad, [target]);
+    assert.ok(mine.length, `a result for ${target}`);
+    assert.equal(
+      mine.every((r) => r.ok),
+      run.results.filter((r) => r.target === target).every((r) => r.ok),
+      `${target}: ${mine.flatMap((r) => r.problems).join(" / ")}`,
+    );
+  }
+  // The good version passes the same targets: the reproduction's other half.
+  const onGood = await s.probe(good, failing);
+  assert.ok(onGood.length >= failing.length);
+  assert.ok(
+    onGood.every((r) => r.ok),
+    JSON.stringify(onGood.filter((r) => !r.ok)),
+  );
+  assert.equal(onGood.find((r) => r.target === "tool:tool:total")?.kind, "calculator");
+});
+
+await test("M4-13: regressionProbe gives no result for a target it cannot run as the monitor named it", async () => {
+  const s = await site(SOUND);
+  const out = await s.probe(s.version, [
+    "action:site.hours", // code: the agent's regression test file, never a call from here
+    "tool:home", // home is a page, not a tool
+    "page:nope", // no such node
+    "home", // a page is named "page:home", never bare
+    "route:/nope", // no such route
+  ]);
+  assert.deepEqual(
+    out.map((r) => r.target),
+    [],
+  );
+  // A node of a type the monitor names bare (a component, an agent) is found by its bare id, colon
+  // and all, with the monitor's verdict: here an agent this deployment does not provide.
+  const withAgent = await s.store.commit(P, s.version, "cs", [
+    { op: "createNode", nodeId: "page:helper", type: "agent", data: { agent: "acme.helper@1.0.0", grants: [], autonomy: "L1" } },
+  ] as Operation[]);
+  const bare = await s.probe(withAgent, ["page:helper"]);
+  assert.deepEqual(
+    bare.map((r) => [r.kind, r.target]),
+    [["page", "page:helper"]],
+  );
+  s.store.envs.set(`${P}:production`, withAgent);
+  const run = await s.monitor.run();
+  const named = run.results.filter((r) => r.target === "page:helper");
+  assert.equal(named.length, 1, "the monitor names it the same way");
+  assert.equal(bare[0]?.ok, named[0]?.ok);
+  assert.equal(bare[0]?.ok, false, bare[0]?.problems.join(" / "));
 });
 
 console.log(`\n${passed} tests passed`);
