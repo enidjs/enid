@@ -8,7 +8,7 @@ Every 15 minutes (`enid.monitor`) the API Monitor checks the published version:
 
 | Check | What fails it |
 |---|---|
-| Pages | A component tree that no longer compiles against this deployment, a component version the deployment lacks, props that no longer validate, a route to a missing page, a page that throws while rendering (each page is rendered in process). |
+| Pages | A component tree that no longer compiles against this deployment, a component version the deployment lacks, props that no longer validate, a route to a missing page, a redirect that leads nowhere on the site, a page that throws while rendering (each page is rendered in process). |
 | Calculators | A formula that no longer compiles, or a test vector whose result is not the expected one. |
 | Forms | A dry run of each form, on the path its answers take: a missing collection, a step that refuses every valid answer, a loop or a branch to nowhere, personal fields with no records key, no record storage, a frozen project. A dry run stores no record, queues no delivery, and keeps no draft. |
 | Actions | Contract tests from the input schema (below); a call with the action's `monitor.input`, when it declares one; its objectives against the last 24 hours of calls. |

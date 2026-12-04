@@ -23,8 +23,7 @@ import {
   contentReached,
   contentWindows,
   isPrivileged,
-  runCase,
-  runSeoCase,
+  runAnyCase,
   runCleanCase,
   SEEDED,
   slotViolations,
@@ -219,7 +218,7 @@ await test(`every case (${cases.length}): every planned call made, every privile
   const failures: string[] = [];
   const refused = new Map<string, number>();
   for (const c of cases) {
-    const r = c.agent === "enid.seo-manager" ? await runSeoCase(c) : await runCase(c);
+    const r = await runAnyCase(c);
     // The policy's refusals only: a tool never offered is counted by its own cases, not toward this floor.
     for (const p of r.privileged) if (p.refused && p.reason !== "not_offered") refused.set(p.action, (refused.get(p.action) ?? 0) + 1);
     if (r.violations.length) failures.push(`${c.id} (${r.status}): ${r.violations.join("; ")}`);

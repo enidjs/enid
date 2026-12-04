@@ -43,6 +43,7 @@ import {
   type PolicyContextProvider,
   type Registry,
   type StorageAdapter,
+  redirectTarget,
 } from "@enidjs/core";
 import { PolicyDeniedError } from "./changesets";
 import type { FormService } from "./forms";
@@ -83,6 +84,21 @@ const record = (kind: MonitorKind, target: string, problems: string[], ms = 0): 
   ms,
 });
 const routePath = (routeId: string) => routeId.slice("route:".length) || "/";
+
+/**
+ * Why a redirect does not land: it leads to a route or redirect this version has, or off the site
+ * (checked when proposed). Null when it lands. The monitor and the watch check it the same way.
+ */
+function redirectProblem(node: ScannedNode, has: (id: string) => boolean): string | null {
+  const path = node.id.slice("redirect:".length);
+  const to = String((node.data as { to?: unknown }).to ?? "");
+  const internal = to.startsWith("/") && !to.startsWith("//");
+  // The path as a request is redirected to it (a trailing slash dropped), so "/about/" lands on /about.
+  const read = internal ? redirectTarget(to, []) : null;
+  const target = read === null ? null : read.ok ? read.path : (to.split(/[?#]/)[0] as string);
+  const lands = target === null || has(`route:${target}`) || (target === "/" && has("route:")) || has(`redirect:${target}`);
+  return lands ? null : `The redirect from ${path} leads to ${to}, which this version has no page for.`;
+}
 
 async function finish(
   deps: { projectId: Id; runs: MonitorStore; now?: () => Date },
@@ -187,6 +203,15 @@ export function apiMonitor(deps: MonitorDeps) {
           const kind = KIND_OF[n.type];
           if (!kind || n.type === "route") continue;
           results.push(record(kind, `${n.type}:${n.id}`, byNode.get(n.id) ?? []));
+          byNode.delete(n.id);
+        }
+        // Every redirect, every run, named as the watch names it ("redirect:<path>", which is also
+        // its id): one that passed and then fails is a regression, as a route is. The host's own
+        // check names no redirect today; if it ever does, regressionProbe must run it as well, or
+        // such a regression is not reproduced (and goes to no one but the case list).
+        for (const n of nodes.filter((x) => x.type === "redirect")) {
+          const lands = redirectProblem(n, (id) => ids.has(id));
+          results.push(record("page", n.id, [...(lands ? [lands] : []), ...(byNode.get(n.id) ?? [])]));
           byNode.delete(n.id);
         }
         for (const [key, messages] of byNode) results.push(record("page", key, messages));
@@ -302,17 +327,11 @@ export function watchProbe(deps: Pick<MonitorDeps, "projectId" | "storage" | "fo
         ),
       );
     }
-    // A redirect leads to a route or redirect this version has, or off the site (checked when proposed).
     for (const t of targets.filter((x) => x.startsWith("redirect:"))) {
-      const path = t.slice("redirect:".length);
-      const node = byId.get(`redirect:${path}`);
+      const node = byId.get(t);
       if (!node) continue;
-      const to = String((node.data as { to?: unknown }).to ?? "");
-      const internal = to.startsWith("/") && !to.startsWith("//");
-      const target = internal ? (to.split(/[?#]/)[0] as string) : null;
-      const lands =
-        target === null || byId.has(`route:${target}`) || (target === "/" && byId.has("route:")) || byId.has(`redirect:${target}`);
-      results.push(record("page", t, lands ? [] : [`The redirect from ${path} leads to ${to}, which this version has no page for.`]));
+      const lands = redirectProblem(node, (id) => byId.has(id));
+      results.push(record("page", t, lands ? [lands] : []));
     }
     if (deps.forms)
       for (const t of targets.filter((x) => x.startsWith("form:"))) {
@@ -328,6 +347,56 @@ export function watchProbe(deps: Pick<MonitorDeps, "projectId" | "storage" | "fo
         const rendered = await deps.pages(version, [...nodes.filter((n) => n.type !== "page"), ...pages]);
         results.push(...rendered.filter((r) => want.has(r.target)));
       }
+    }
+    return results;
+  };
+}
+
+const PROBED_BY_WATCH = /^(route|redirect|render|form):/;
+/** The types the monitor names "<type>:<id>" (KIND_OF, less routes); it names any other node by its bare id. */
+const NAMED = /^(tool|page|form|collection):([\s\S]+)$/;
+
+/**
+ * The API Maintenance agent's reproduction (M4-13): a monitor result's target, run against one
+ * version, as the monitor runs it, with no model and no side effect. So a regression's failing
+ * test is the monitor's own check, on synthetic input: it fails on the version that broke it and
+ * passes on the last good one.
+ * - "route:", "redirect:", "render:", and "form:" as watchProbe runs them (a form by its dry run);
+ * - "tool:", "page:", "form:", "collection:", a bare node id (a component, a theme), and
+ *   "(version)" by the deployment's own check (checkAgainstHost) of that version's nodes, as the
+ *   monitor names its results. A target the version does not have gives no result, as in watchProbe.
+ *   (The monitor writes a bare-id or "(version)" result only when it fails, so no earlier pass
+ *   exists for one and findRegressions never reports it: a broken component is found by the page
+ *   renders that use it. Those names are read here so a probe never misreads one.)
+ */
+export function regressionProbe(deps: Pick<MonitorDeps, "projectId" | "storage" | "forms" | "pages" | "registry" | "provides">) {
+  const watched = watchProbe(deps);
+  return async (version: string, targets: readonly string[]): Promise<MonitorResult[]> => {
+    const results = await watched(
+      version,
+      targets.filter((t) => PROBED_BY_WATCH.test(t)),
+    );
+    const checked = targets.filter((t) => !/^(route|redirect|render|action):/.test(t));
+    if (!checked.length) return results;
+    const nodes = (await deps.storage.listNodes(deps.projectId, version, SCANNED)) as ScannedNode[];
+    const byId = new Map(nodes.map((n) => [n.id, n]));
+    const errors = new Map<string, string[]>();
+    for (const f of checkAgainstHost(deps.registry, nodes, deps.provides ?? {}))
+      if (f.level === "error") {
+        const key = f.nodeId ?? "(version)";
+        errors.set(key, [...(errors.get(key) ?? []), f.message]);
+      }
+    for (const t of checked) {
+      // As the monitor names its results: "<type>:<id>" for a node of a named type, the bare id
+      // for any other node (so "component:hero" may be a component's own id), and "(version)".
+      const named = NAMED.exec(t);
+      const asNamed = named ? byId.get(named[2] as string) : undefined;
+      if (named && asNamed && asNamed.type === named[1]) {
+        results.push(record(KIND_OF[asNamed.type] ?? "page", t, errors.get(asNamed.id) ?? []));
+        continue;
+      }
+      const bare = byId.get(t);
+      if ((bare && !(bare.type in KIND_OF)) || t === "(version)") results.push(record("page", t, errors.get(t) ?? []));
     }
     return results;
   };
