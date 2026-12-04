@@ -84,7 +84,13 @@ try {
   assert.equal(home.status, 200, site.log());
   assert.match(homeHtml, /<title>Licensed plumbers \| Riverside Plumbing<\/title>/);
   assert.match(homeHtml, /Plumbing fixed right, the first time/);
-  assert.match(homeHtml, /<iframe [^>]*src="https:\/\/www\.youtube-nocookie\.com\/embed\/aqz-KE-bpKQ"/);
+  // The video is click-to-load (A3.8): the page carries its placeholder, named by its title, and no
+  // frame or player address until it is pressed (test/embed.test.mjs, in a browser).
+  assert.match(
+    homeHtml,
+    /<button type="button" class="enid-embed-play">[\s\S]*?<span class="enid-embed-title">An example video<\/span><\/button>/,
+  );
+  assert.doesNotMatch(homeHtml, /<iframe/);
   const csp = home.headers.get("content-security-policy") ?? "";
   assert.match(
     csp,

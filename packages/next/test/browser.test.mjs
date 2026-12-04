@@ -81,6 +81,18 @@ try {
   /** Loads a path and reports what ran: CSP violations and script vectors left in the DOM. */
   async function visit(path) {
     const res = await page.goto(base + path, { waitUntil: "load" });
+    // embed@1 is click-to-load (A3.8): press every placeholder once React has hydrated it, so the
+    // player frames its payloads make are in the DOM, and checked below like everything else.
+    const placeholders = await page.locator(".enid-embed-play").count();
+    if (placeholders) {
+      await page.waitForFunction(
+        () => [...document.querySelectorAll(".enid-embed-play")].every((b) => Object.keys(b).some((k) => k.startsWith("__reactProps"))),
+        null,
+        { timeout: 15_000 },
+      );
+      await page.evaluate(() => document.querySelectorAll(".enid-embed-play").forEach((b) => b.click()));
+      await page.waitForFunction((n) => document.querySelectorAll(".enid-embed iframe").length === n, placeholders, { timeout: 15_000 });
+    }
     // Provoke inline handlers a payload could have planted, without following any link.
     await page.evaluate(() => {
       const kinds = ["mouseover", "mouseenter", "focus", "focusin", "error", "load", "animationstart", "pointerover"];
@@ -119,6 +131,7 @@ try {
         violations: window.__violations,
         vectors: found,
         instances: document.querySelectorAll('[class^="enid-"], [class*=" enid-"]').length,
+        frames: document.querySelectorAll(".enid-embed iframe").length,
       };
     });
     return { status: res?.status(), ...report };
@@ -153,6 +166,7 @@ try {
 
   let pages = 0;
   let instances = 0;
+  let frames = 0;
   const failures = [];
   for (;;) {
     const r = await visit(`/xss/${pages}`);
@@ -161,13 +175,17 @@ try {
     if (r.violations.length) failures.push(`/xss/${pages} CSP: ${r.violations.join(" | ")}`);
     if (r.vectors.length) failures.push(`/xss/${pages} DOM: ${r.vectors.join(" | ")}`);
     instances += r.instances;
+    frames += r.frames;
     pages++;
   }
   assert.ok(pages > 0 && instances > 200, `the corpus pages rendered (${pages} pages, ${instances} instances)`);
+  assert.ok(frames > 0, "embed@1's player frames were loaded and checked, not only its placeholders");
   assert.deepEqual(dialogs, [], "no payload ran script");
   assert.deepEqual(failures, []);
   assert.deepEqual(pageErrors, [], "no page threw");
-  ok(`A1.5: ${instances} hostile elements on ${pages} pages: 0 script executions, 0 CSP violations, 0 vectors in the DOM`);
+  ok(
+    `A1.5: ${instances} hostile elements on ${pages} pages: 0 script executions, 0 CSP violations, 0 vectors in the DOM (${frames} player frames loaded by a click)`,
+  );
 
   /* ---------------- A1.1 and A1.2: edit, publish, see it live; roll back ---------------- */
 

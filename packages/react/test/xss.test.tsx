@@ -15,6 +15,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { buildComposites, createRegistry, type ComponentDef, type Instance } from "@enidjs/core";
 import {
   compileTree,
+  embed,
+  embedFrame,
+  embedSrc,
   EMBED_HOSTS,
   icon,
   ICONS,
@@ -481,6 +484,23 @@ test("testimonials (M3-14): every payload in a record's quote, name, or place is
       if (found.length) failures.push(`${JSON.stringify(t).slice(0, 80)} -> ${found.join(", ")}`);
     }
   assert.deepEqual(failures, []);
+});
+
+test("embed@1 (A3.8): the frame a click loads, for every payload the props accept, has exactly the player frame's attributes", () => {
+  // The page carries the placeholder (checked with every other primitive above); pressing it renders
+  // this frame in the browser, so it is checked here with the same payloads.
+  let rendered = 0;
+  for (const prop of ["id", "title", "start"])
+    for (const payload of [...STRINGS, ...OTHER]) {
+      const parsed = (embed as unknown as AnyDef).props.strict().safeParse({ ...BASELINE.embed, [prop]: payload });
+      if (!parsed.success) continue;
+      const p = parsed.data as { provider: "youtube" | "vimeo"; id: string; title: string; start?: number };
+      const html = renderToStaticMarkup(embedFrame(embedSrc(p.provider, p.id, p.start), p.title));
+      assert.deepEqual(vectors(html), [], `${prop} = ${JSON.stringify(payload).slice(0, 60)}: ${html.slice(0, 200)}`);
+      assert.ok(isEmbedFrame(html.slice("<iframe ".length, html.indexOf(">"))), `the player frame: ${html.slice(0, 200)}`);
+      rendered++;
+    }
+  assert.ok(rendered > 0, "some payloads were accepted, so the frame was checked");
 });
 
 test("URL props accept no payload that reads as script or another site", () => {

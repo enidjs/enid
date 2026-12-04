@@ -322,6 +322,65 @@ try {
   const direct = await fetch(`${base}/_enid/tick`, { method: "POST", headers: { "x-enid-tick-secret": values.ENID_TICK_SECRET } });
   assert.equal(direct.status, 200, await direct.text());
   ok("the tick service runs, and its calls are accepted");
+
+  /* ---------- a host's checks: the forms' dry run, and the switches' scopes ---------- */
+  // What a hosting control plane asks of a site, each with the narrowest owner token that works.
+  const scoped = async (scopes) => {
+    const r = await fetch(`${base}/_enid/api/owner/token`, {
+      method: "POST",
+      redirect: "error",
+      headers: { "content-type": "application/json", "x-enid-owner-secret": OWNER_SECRET },
+      body: JSON.stringify({ scopes, ttlSeconds: 300, label: "host check" }),
+    });
+    const body = await r.json();
+    assert.equal(r.status, 201, JSON.stringify(body));
+    return body.token;
+  };
+  const reader = await scoped(["analytics.read"]);
+  const dry = await get("/_enid/api/checks/forms", { authorization: `Bearer ${reader}` });
+  const dryBody = await dry.json();
+  assert.equal(dry.status, 200, JSON.stringify(dryBody));
+  assert.ok(dryBody.forms.length >= 1, JSON.stringify(dryBody));
+  assert.deepEqual(
+    dryBody.forms.filter((f) => f.problems.length),
+    [],
+    "every published form works",
+  );
+  const leadsAfter = await (await get("/_enid/api/records?collection=leads", { authorization: `Bearer ${token}` })).json();
+  assert.equal(leadsAfter.records?.length, 1, "the dry run stored no lead");
+  ok(`GET /_enid/api/checks/forms with an analytics.read token: ${dryBody.forms.length} form(s), each working; no lead stored`);
+
+  const switcher = await scoped(["policy.manage"]);
+  const post = (path, t, body) =>
+    fetch(`${base}/_enid/api/${path}`, {
+      method: "POST",
+      redirect: "error",
+      headers: { authorization: `Bearer ${t}`, "content-type": "application/json", origin: base },
+      body: JSON.stringify(body),
+    });
+  assert.equal((await post("freeze", reader, { frozen: true })).status, 403, "a reader cannot freeze");
+  for (const [path, body] of [
+    ["agents/stop", { stopped: true }],
+    ["freeze", { frozen: true }],
+  ]) {
+    const r = await post(path, switcher, body);
+    assert.equal(r.status, 200, `${path}: ${await r.text()}`);
+  }
+  const frozen = await (await get("/_enid/api/freeze", { authorization: `Bearer ${token}` })).json();
+  assert.equal(frozen.frozen, true, JSON.stringify(frozen));
+  // Lifting either is a security change: a token is never a fresh sign-in, so it cannot (step-up).
+  for (const [path, body] of [
+    ["freeze", { frozen: false }],
+    ["agents/stop", { stopped: false }],
+  ]) {
+    const r = await post(path, switcher, body);
+    const text = await r.text();
+    assert.equal(r.status, 403, `${path} lifted by a token: ${text}`);
+    assert.match(text, /step_up/, text);
+  }
+  ok(
+    "the switches need policy.manage only: a policy.manage token stops agents and freezes; a reader cannot; lifting needs step-up, which no token has",
+  );
 } finally {
   const down = compose("down", "-v", "--rmi", "local", "--remove-orphans");
   if (down.status !== 0) console.error(`docker compose down failed:\n${down.stderr}`);

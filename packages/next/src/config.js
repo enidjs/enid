@@ -23,6 +23,7 @@ const ENID_PACKAGES = [
   "@enidjs/next",
   "@enidjs/postgres",
   "@enidjs/starter-marketing",
+  "@enidjs/starter-blank",
 ];
 
 /** The front door's public addresses (M3-13). A page path is at most 120 characters; .md is added. */

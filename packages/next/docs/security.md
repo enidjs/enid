@@ -51,7 +51,7 @@ Every `POST` under `/_enid` from a browser must come from the site's own pages: 
 
 Enid's proxy (`proxy.ts`, from `enidProxy`) sets a fresh nonce per request and a strict Content-Security-Policy, and issues the per-session token cookie. `create-enid-app` adds it; `enid init` adds it to an existing app only with `--with-proxy`, because the policy blocks inline scripts the app's own pages may use. Without it, Enid's pages still render safely (there is no HTML in the graph), and the CLI and MCP still work.
 
-Frames are refused (`frame-src 'none'`) unless the site allows video players with `embeds`, in both `createEnidApp` and `enidProxy`. Then `frame-src` names only those players' hosts. An `embed@1` holds a provider and a video id, never a URL: the frame's address is built from the two, and the frame is sandboxed and lazy-loaded.
+Frames are refused (`frame-src 'none'`) unless the site allows video players with `embeds`, in both `createEnidApp` and `enidProxy`. Then `frame-src` names only those players' hosts. An `embed@1` holds a provider and a video id, never a URL: the frame's address is built from the two, and the frame is sandboxed and lazy-loaded. A page carries only a placeholder button until a visitor presses it, so nothing is fetched from the player's host before then.
 
 ## Outbound requests
 
@@ -74,6 +74,10 @@ A warning never stops a person. It stops an agent from publishing on its own, at
 ## The approvals page
 
 `/_enid/approvals` is for a person signed in to the site: a request with an `Authorization` header (an agent's or the CLI's token) is refused, and anyone not signed in is sent to sign in. Every string from a change set is rendered as text, and the page sends `Content-Security-Policy: default-src 'none'` (no script at all), `X-Frame-Options: DENY`, and `Cache-Control: no-store`. Its buttons are plain form posts: each carries the page's token in a hidden field, which must match the page's own `__Host-enid-approvals` cookie (`HttpOnly`, `SameSite=Lax`, so the page works when opened from the digest's link in mail or chat), and the post must come from this site (an `Origin`, and `Sec-Fetch-Site` when the browser sends it). A post with no browser signals, or with a field its button does not send, is refused. Who sees which buttons, and what a button may do, is decided by `decide()`, as for the API; a change that no longer validates is marked invalid only by someone who may decide it.
+
+## The site editor
+
+`/_enid/edit` follows the same rules as the approvals page: people only (no `Authorization` header), text only, no script, its own `__Host-enid-approvals` token on every post, each form's exact fields, and `decide()` for every button. Its policy is `default-src 'none'`, with styles by nonce and images from this site and the image hosts; the proxy leaves it in place. See [Site editor](site-editor.md).
 
 ## The watch and autonomy
 

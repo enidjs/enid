@@ -308,6 +308,11 @@ for (const frozen of [false, true]) {
       `${ref.type}:${ref.id} reading action metrics (frozen: ${frozen})`,
     );
     assert.equal(
+      await notFound(monitoring.formsDryRun(P, ref)),
+      await reads("analytics.read"),
+      `${ref.type}:${ref.id} dry-running the forms (frozen: ${frozen})`,
+    );
+    assert.equal(
       await notFound(monitoring.runNow(P, ref)),
       await reads("data.write"),
       `${ref.type}:${ref.id} running the monitor (frozen: ${frozen})`,

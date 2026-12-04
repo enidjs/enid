@@ -186,6 +186,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The home page's video loads only when asked for, by keyboard or click (A3.8), in the same Chrome.
+      - run: pnpm --filter example-marketing test:embed
       - run: pnpm --filter example-marketing test:cwv
         env:
           CWV_REPORTS: ${{ runner.temp }}/lighthouse

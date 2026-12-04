@@ -203,6 +203,17 @@ export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)
 `,
     "public/hero.svg": HERO_SVG,
     "actions/testimonials.ts": CITE_ACTION,
+    ...productionFiles(name, "marketing"),
+  };
+}
+
+/**
+ * The production setup the marketing and blank templates share: docker compose up runs the site
+ * on PostgreSQL 17, with the database setup and the tick. The template's own enid/site.ts uses the
+ * database in production only, as the files here expect.
+ */
+export function productionFiles(name: string, template: "marketing" | "blank"): Record<string, string> {
+  return {
     ".env.example": `# Copy this file to .env and fill in every value: docker compose up refuses to start until you do.
 # .env holds secrets. It is in .gitignore and .dockerignore, so it stays out of git and the image.
 # npm run dev reads it too, but keeps to the dev store and localhost.
@@ -216,7 +227,7 @@ ${VALUES.map((v) => `\n# ${v.how}\n${v.name}=`).join("\n")}
     ),
     // A checkout that turns line endings into CRLF would break the entrypoint under sh.
     ".gitattributes": "docker/entrypoint.sh text eol=lf\n",
-    Dockerfile: `# The site in production (create-enid-app --template marketing). docker compose up builds and runs it.
+    Dockerfile: `# The site in production (create-enid-app --template ${template}). docker compose up builds and runs it.
 FROM node:24-bookworm-slim AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
@@ -244,7 +255,7 @@ ENTRYPOINT ["sh", "docker/entrypoint.sh"]
 CMD ["start"]
 `,
     "docker/entrypoint.sh": `#!/bin/sh
-# The containers' entrypoint (create-enid-app --template marketing). One image, four jobs:
+# The containers' entrypoint (create-enid-app --template ${template}). One image, four jobs:
 #   check [all|setup|app]  list every value still to set, or not valid, and how to make it; exit 1
 #                          if there is one (setup and app: only the values that job needs)
 #   setup                  enid-postgres setup (migrations, the app's login, the organization and project)
@@ -325,7 +336,7 @@ case "\${1:-start}" in
     ;;
 esac
 `,
-    "compose.yaml": `# The site in production: docker compose up (create-enid-app --template marketing).
+    "compose.yaml": `# The site in production: docker compose up (create-enid-app --template ${template}).
 # First cp .env.example .env and fill in every value; then the site is on http://localhost:3000.
 # Values come from .env. One that is missing is blank here, and the check service lists it.
 

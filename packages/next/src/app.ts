@@ -136,6 +136,7 @@ import { pageProbe } from "./probe";
 import { createEnidSite } from "./site";
 import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
 import type { IdentityStore } from "@enidjs/identity";
+import type { PageTemplate } from "./editor";
 
 /** Storage that serves every part of the app: the Postgres adapter and the dev store both do. */
 export type AppStorage = StorageAdapter & ChangeSetStore & VersionHistory & GraphScanner & ProjectControl & TokenStore;
@@ -170,6 +171,11 @@ export interface EnidAppOptions {
    * same list to enidProxy, which opens frame-src to exactly those players. Default none.
    */
   embeds?: readonly EmbedProvider[];
+  /**
+   * Starting points the site editor (/_enid/edit) offers for a new page, besides a blank page and
+   * copies of existing pages: each one's main-slot instances, e.g. a starter's page templates.
+   */
+  pageTemplates?: readonly PageTemplate[];
   /**
    * The first content of a new project (M3-14), published in place of the welcome page as one change
    * set, e.g. starterGraph() from @enidjs/starter-marketing. A graph that does not validate stops
@@ -1107,6 +1113,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   });
   const site = createEnidSite({
     projectId,
+    ...(options.pageTemplates ? { pageTemplates: options.pageTemplates } : {}),
     executor: { tick },
     ...(tickSecret ? { tickSecret } : {}),
     storage: readyStorage,

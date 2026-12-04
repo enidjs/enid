@@ -18,7 +18,7 @@ npm run dev                  # http://localhost:3000, on the dev store
 | Forms | `form:quote`, a quote request in steps that branch on the service, and `form:testimonial`, with consent to publish. See [Forms](forms.md). |
 | Calculator | `tool:water-heater`, the cost of a new water heater, with its test vectors. See [Calculators](calculators.md). |
 | Facts | Each state page shows sourced facts. In the template they are drafts. See [Facts](facts.md). |
-| Embeds | `embed@1` for YouTube (`www.youtube-nocookie.com`) and Vimeo (`player.vimeo.com`), allowed in `enid/site.ts` and `proxy.ts`. |
+| Embeds | `embed@1` for YouTube (`www.youtube-nocookie.com`) and Vimeo (`player.vimeo.com`), allowed in `enid/site.ts` and `proxy.ts`. The home page's video loads only when a visitor presses play. |
 | Production | `Dockerfile`, `compose.yaml`, `.env.example`, and `docker/entrypoint.sh`. |
 
 The content is published once, on the first start, in place of the welcome page: `enid/seed.ts` passes `starterGraph()` to `createEnidApp({ initialGraph })`. After that the site changes only through change sets, and editing `enid/seed.ts` changes nothing on a site that has content.
