@@ -732,7 +732,7 @@ const JSON_LIMITS = { diagnosis: 16_384, test: 262_144, fix: 524_288 } as const;
 const MAX_COST_USD = 999_999;
 
 /**
- * What a store refuses in a new case, as fix instructions: the checks of migration 0022, so both
+ * What a store refuses in a new case, as fix instructions: the checks of migration 0023, so both
  * stores refuse the same cases, with the same words, before anything is written. Empty when the
  * case can be written.
  */
@@ -780,7 +780,7 @@ export function caseProblems(c: NewMaintenanceCase): string[] {
   return out;
 }
 
-/** What a store refuses in a person's decision, as fix instructions (0022's checks). */
+/** What a store refuses in a person's decision, as fix instructions (0023's checks). */
 export function decisionProblems(
   to: { status: "approved" | "declined"; decidedBy: string } | { status: "pr_opened"; pullRequest: string },
 ): string[] {

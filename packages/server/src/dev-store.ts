@@ -866,8 +866,8 @@ export class DevStore
   }
 
   async createMaintenanceCase(c: NewMaintenanceCase) {
-    // In the Postgres adapter's order: the checks of 0022, then the key (a duplicate writes nothing,
-    // whatever else it names), then the versions and change set (0022's composite keys).
+    // In the Postgres adapter's order: the checks of 0023, then the key (a duplicate writes nothing,
+    // whatever else it names), then the versions and change set (0023's composite keys).
     const problems = caseProblems(c);
     if (problems.length) throw new Error(`The maintenance case was not written. ${problems.join(" ")}`);
     for (const x of this.maintenanceCases.values()) if (x.projectId === c.projectId && x.key === c.key) return null;

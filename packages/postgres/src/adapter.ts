@@ -16,6 +16,8 @@
  * set's row (every write is a change set, AGENTS.md rule 2) and records the new version and the
  * inverse operations on it. It does not publish.
  */
+import type { IdentityStore } from "@enidjs/identity";
+import { postgresIdentityStore } from "./identity";
 import {
   applyOperations,
   caseProblems,
@@ -431,6 +433,8 @@ export interface PostgresStorageAdapter
     WatchStore,
     AutonomyStore,
     MaintenanceStore {
+  /** Enid Auth's records for one project of this organization (migration 0022). */
+  identity(projectId: Id): IdentityStore;
   /**
    * Creates a project's first version (an empty graph) and points staging and production at it.
    * Runs once per project; this genesis version is the base of the first change set.
@@ -444,6 +448,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
   return {
     // Form records, their outbox jobs, and drafts (M3-3): records.ts.
     ...recordMethods(run),
+
+    identity: (projectId) => postgresIdentityStore(storage, orgId, projectId),
 
     async bootstrap(projectId) {
       const project = uuid("projectId", projectId);

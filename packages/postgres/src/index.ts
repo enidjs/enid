@@ -49,3 +49,4 @@ export {
 export { postgresAdapter, CommitRefusedError, StorageError, type PostgresStorageAdapter } from "./adapter";
 export { RecordStorageError } from "./records";
 export { provisionDatabase, scramVerifier, ProvisionError, type ProvisionOptions, type ProvisionResult } from "./provision";
+export { postgresIdentityStore } from "./identity";

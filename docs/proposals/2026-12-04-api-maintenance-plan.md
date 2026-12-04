@@ -115,7 +115,7 @@ The agent adds nothing that bypasses it.
    - `maintenance.ts`, pure: `findRegressions`, `diagnose` (tier 1), `consequential`, `weakensCheck`, `restoreOps`, and the code test file.
    - `ActionDef.maintenance` (contracts.ts, type only, plus its check).
    - The `regression` evidence kind.
-2. **Storage:** `maintenance_cases` (migration 0022: `org_id`, RLS, a key unique per project, a status that only moves forward), with the dev store and the Postgres adapter. One row per regression: key, target, versions, diagnosis, test, status, change set or pull request, run, and cost.
+2. **Storage:** `maintenance_cases` (migration 0023: `org_id`, RLS, a key unique per project, a status that only moves forward), with the dev store and the Postgres adapter. One row per regression: key, target, versions, diagnosis, test, status, change set or pull request, run, and cost.
 3. **The agent:** `enid.api-maintenance` in `packages/agents/src/builtin`, wired in `createEnidApp` after `enid.monitor` and `enid.watch`, the way the SEO Manager is (a small change in `packages/next/src/app.ts`). Also `hold` on propose.
 4. **Code proposals:**
    - The `CodeChanges` port (`source(actionId)`, `openPullRequest(...)`).
@@ -137,7 +137,7 @@ The agent adds nothing that bypasses it.
 ## Security-critical changes (for human review)
 
 - `packages/core/src/contracts.ts`: `ActionDef` gains an optional `maintenance` field. `classify`, `decide`, `CAPABILITIES`, and `TAINT_REVOKED` are untouched.
-- `packages/postgres/migrations/0022_maintenance_cases.sql`.
+- `packages/postgres/migrations/0023_maintenance_cases.sql`.
 - The change-set service's propose gains `hold`, which only lowers `approved` to `awaiting_approval`.
 
 ## Out of scope

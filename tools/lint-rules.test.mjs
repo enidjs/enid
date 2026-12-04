@@ -33,6 +33,18 @@ await refuses("packages/core/src/probe.ts", `import { readFileSync } from "node:
 await refuses("packages/core/src/probe.ts", `import pg from "pg";\nexport const x = pg;`, /no storage driver/);
 ok("A0.3 core may not import next, node:*, or a database driver");
 
+/* ---------- Enid Identity: @enidjs/identity imports nothing ---------- */
+await refuses("packages/identity/src/probe.ts", `import { z } from "zod";\nexport const x = z;`, /imports nothing/);
+await refuses("packages/identity/src/probe.ts", `import { decide } from "@enidjs/core";\nexport const x = decide;`, /imports nothing/);
+await refuses(
+  "packages/identity/src/probe.ts",
+  `import { createHash } from "node:crypto";\nexport const x = createHash;`,
+  /imports nothing/,
+);
+await refuses("packages/identity/src/probe.ts", `import pg from "pg";\nexport const x = pg;`, /imports nothing/);
+await allows("packages/identity/src/probe.ts", `import { UNIFORM } from "./rules";\nexport const x = UNIFORM;`);
+ok("@enidjs/identity imports only its own files");
+
 /* ---------- M0-5: no queries outside withTenant ---------- */
 const DRIVER = /withTenant/;
 await refuses("packages/server/src/probe.ts", `import pg from "pg";\nexport const x = pg;`, DRIVER);

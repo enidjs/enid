@@ -371,7 +371,7 @@ try {
     ok("0020/0021: watches advance by compare-and-set and stay closed; outcomes and rejections are set once; class levels step atomically");
   }
 
-  /* ---------- M4-13 (0022): the API Maintenance agent's cases ---------- */
+  /* ---------- M4-13 (0023): the API Maintenance agent's cases ---------- */
   {
     const key = (n: number) => n.toString(16).padStart(32, "0");
     const diagnosis = { tier: 1 as const, remedy: { kind: "code" as const, action: "leads.refer" }, summary: "action:leads.refer failed." };
@@ -567,7 +567,7 @@ try {
     );
     assert.deepEqual(await store.breachedWatches(pA, "2026-12-02T00:00:00.000Z", 10), [], "nor one closed before since");
     assert.deepEqual(await storeB.breachedWatches(pA, "2000-01-01T00:00:00.000Z", 10), [], "nor another tenant's");
-    ok("0022: maintenance cases are written once per key; only a person's decision on a code case, then its pull request, changes them");
+    ok("0023: maintenance cases are written once per key; only a person's decision on a code case, then its pull request, changes them");
   }
 
   /* ---------- M4-2 (0016): a tainted change set's revisions are marked ---------- */

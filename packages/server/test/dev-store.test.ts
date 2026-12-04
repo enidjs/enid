@@ -172,7 +172,7 @@ await test("processes sharing a snapshot: a scheduled slot is claimed once among
   assert.equal((await stores[0]?.listTaskRuns(P, 5))?.[0]?.status, "succeeded", "every process sees how it ended");
 });
 
-await test("maintenance cases (M4-13): once per key, a person's decision only, the same refusals as 0022, and kept across a restart", async () => {
+await test("maintenance cases (M4-13): once per key, a person's decision only, the same refusals as 0023, and kept across a restart", async () => {
   let saved: string | null = null;
   const persistence = { load: () => saved, save: (t: string) => void (saved = t) };
   const st = await devStore({ persistence, nodeEnv: "development" });

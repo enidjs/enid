@@ -53,6 +53,9 @@ const actors: { ref: ActorRef; ctx: Omit<PolicyContext, "actor"> & { role?: "own
   { ref: { type: "external-agent", id: "visitor" }, ctx: { granted: ["graph.read", "data.write"] } },
   { ref: { type: "app", id: "partner.example" }, ctx: { granted: ["graph.read", "data.write", "publish"] } },
   { ref: { type: "system", id: "watch" }, ctx: { granted: [] } },
+  // A visitor's account (Enid Auth, plan P5), granted everything: decide() still refuses every
+  // write and every staff read, on every route.
+  { ref: { type: "visitor", id: "member" }, ctx: { granted: [...CAPABILITIES], stepUp: true } },
 ];
 for (const a of actors) dir.add(a.ref, a.ctx);
 const unknown: ActorRef = { type: "user", id: "stranger" };
@@ -91,11 +94,23 @@ const expectedSwitch = async (ref: ActorRef, unfreeze: boolean) => {
   const ctx = await dir.policyContext(P, ref);
   if (!ctx) return false;
   const classification: Classification = unfreeze ? SECURITY : { ...SECURITY, riskClass: "content" };
-  return decide({ ...ctx, projectFrozen: false, capability: "policy.manage", classification }).decision === "allow";
+  const allowed = decide({ ...ctx, projectFrozen: false, capability: "policy.manage", classification }).decision === "allow";
+  if (ref.type === "visitor") {
+    assert.equal(allowed, false, "decide() must refuse a visitor the kill switch");
+    return false;
+  }
+  return allowed;
 };
 const expected = async (ref: ActorRef, capability: Capability, frozen = false) => {
   const ctx = await dir.policyContext(P, ref);
-  return ctx ? decide({ ...ctx, capability, projectFrozen: frozen }).decision === "allow" : false;
+  const allowed = ctx ? decide({ ...ctx, capability, projectFrozen: frozen }).decision === "allow" : false;
+  // The visitor row's oracle is fixed, not decide(): granted everything with step-up, it is
+  // refused on every route here (plan P5, T-41), so a change to decide() cannot move both sides.
+  if (ref.type === "visitor") {
+    assert.equal(allowed, false, `decide() must refuse a visitor ${capability}`);
+    return false;
+  }
+  return allowed;
 };
 
 // The operator API (M2-1): reading the graph and change sets, preview, and publishing as the caller.

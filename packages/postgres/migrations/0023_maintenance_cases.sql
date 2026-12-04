@@ -1,4 +1,4 @@
--- Enid migration 0022: the API Maintenance agent's cases (BUILD_PLAN M4-13; SPEC §19.3, D19).
+-- Enid migration 0023: the API Maintenance agent's cases (BUILD_PLAN M4-13; SPEC §19.3, D19).
 -- Needs the owner's review.
 --
 -- One row per regression the agent handled, by its key (a hash of what failed, where, and on which
