@@ -94,6 +94,11 @@ const PER_RUN = 10;
 const WATCH_DAYS = 7;
 /** How many versions back the history is walked from the failing version to the good one. */
 const HISTORY_STEPS = 50;
+/** How many monitor runs are read: a day of them at one every 15 minutes. A regression whose last pass is older is left to a person. */
+const MONITOR_RUNS = 96;
+
+/** The agents were stopped or the project frozen during the run: it ends, and writes no case. */
+class Halted extends Error {}
 
 const Choice = z.object({ choice: z.string().min(1).max(64) }).strict();
 const SYSTEM = [
@@ -112,7 +117,7 @@ export interface MaintainedAction {
 
 export interface ApiMaintenanceDeps {
   projectId: Id;
-  storage: Pick<StorageAdapter, "getPublishedVersion"> & GraphScanner;
+  storage: Pick<StorageAdapter, "getPublishedVersion" | "readNode"> & GraphScanner;
   history: Pick<VersionHistory, "versionEntry">;
   changeSets: { propose(input: unknown, by: ActorRef): Promise<{ id: Id; status: string }> } & Pick<
     ChangeSetStore,
@@ -177,7 +182,7 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
       if ((await deps.agentSwitch.agentsStopped(P)) || (await deps.control.isFrozen(P))) return result;
 
       // The trigger: the monitoring's own records, read by the system, with no run.
-      const runs = await deps.monitorRuns.listMonitorRuns(P, 20, "monitor");
+      const runs = await deps.monitorRuns.listMonitorRuns(P, MONITOR_RUNS, "monitor");
       const since = new Date(now().getTime() - WATCH_DAYS * 86_400_000).toISOString();
       const found = findRegressions(runs, await deps.watches.breachedWatches(P, since, 50), live);
       if (!found.length) return result;
@@ -186,8 +191,16 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
         found.map((r) => r.key),
       );
       // A proposal whose case was never written (a crash between them) is not proposed again.
-      for (const cs of await deps.changeSets.listAgentChanges(P, since, 500))
-        if (cs.actor.id === API_MAINTENANCE.id) for (const e of cs.evidence) if (e.kind === "regression") known.add(e.key);
+      // Every page of the agents' change sets in the window, as the SEO Manager reads them.
+      let after = since;
+      for (let page = 0; page < 1000; page++) {
+        const batch = await deps.changeSets.listAgentChanges(P, after, 500);
+        for (const cs of batch)
+          if (cs.actor.id === API_MAINTENANCE.id) for (const e of cs.evidence) if (e.kind === "regression") known.add(e.key);
+        const last = batch[batch.length - 1];
+        if (batch.length < 500 || !last || last.createdAt === after) break;
+        after = last.createdAt;
+      }
       const fresh = found.filter((r) => !known.has(r.key));
       result.regressions = fresh.length;
       // Nothing new: no run, no tokens.
@@ -199,7 +212,8 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
         agent: API_MAINTENANCE.id,
         // Direct: the runner never runs it as a model agent.
         trigger: { type: "schedule", task: `${batch.length} regression(s) found by the monitoring.`, direct: true },
-        idempotencyKey: `maintenance:${install.id}:${hashKey(batch.map((r) => r.key).join(","))}`,
+        // One run per monitor run and batch: a run that failed does not block the next tick's.
+        idempotencyKey: `maintenance:${install.id}:${hashKey(`${runs[0]?.id ?? "-"}|${batch.map((r) => r.key).join(",")}`)}`,
       });
       result.runId = runId;
       const holder = globalThis.crypto.randomUUID();
@@ -209,6 +223,10 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
       let tainted = false;
       let cost = 0;
       let failed = 0;
+      /** The stop switch and the freeze, read again before each regression, model call, and proposal (T-09). */
+      const halt = async () => {
+        if ((await deps.agentSwitch.agentsStopped(P)) || (await deps.control.isFrozen(P))) throw new Halted();
+      };
 
       /** decide() for one step, as the run, now: the grants are read again every time, and audited. */
       const allowed = async (capability: Capability, action: string) => {
@@ -253,11 +271,11 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
         for (let i = 0; at && i < HISTORY_STEPS; i++) {
           if (at === good) return out;
           const entry = await deps.history.versionEntry(P, at);
-          if (!entry) return null;
-          if (entry.changeSetId) {
-            const cs = await deps.changeSets.getChangeSet(P, entry.changeSetId);
-            if (cs) out.push({ changeSetId: cs.id, touched: cs.classification.touched });
-          }
+          // A version with no change set (a rollback) or one not recorded: what changed is unknown, so a person decides.
+          if (!entry?.changeSetId) return null;
+          const cs = await deps.changeSets.getChangeSet(P, entry.changeSetId);
+          if (!cs) return null;
+          out.push({ changeSetId: cs.id, touched: cs.classification.touched });
           at = entry.parent;
         }
         return null;
@@ -272,7 +290,11 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
           await deps.runs.taintRun(P, runId);
           tainted = true;
         }
-        const list = suspects.map((s) => `- ${s.changeSetId}: changed ${s.touched.slice(0, 20).join(", ")}`).join("\n");
+        await halt();
+        // Only the change sets' ids (the server's own) go in the instruction; what each changed names
+        // fields and slots a proposer chose, so it is data, as the problems are.
+        const ids = suspects.map((s) => `- ${s.changeSetId}`).join("\n");
+        const changed = suspects.map((s) => `${s.changeSetId}: changed ${s.touched.slice(0, 20).join(", ")}`).join("\n");
         let res;
         try {
           res = await deps.gateway.complete({
@@ -281,8 +303,8 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
             turns: [
               {
                 role: "user",
-                text: `The ${r.kind} check of ${r.target} passed on version ${r.goodVersion} and fails on ${r.failingVersion}. The changes between them:\n${list}`,
-                untrusted: [r.problems.join("\n").slice(0, 4_000)],
+                text: `A ${r.kind} check passed on version ${r.goodVersion} and fails on ${r.failingVersion}. The changes between them:\n${ids}\nWhat failed, and what each change touched, follow as data.`,
+                untrusted: [`${r.target}\n${r.problems.join("\n")}`.slice(0, 4_000), changed.slice(0, 4_000)],
               },
             ],
             maxOutputTokens: 100,
@@ -325,6 +347,21 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
             reason: "denied:graph_read",
             changeSetId: null,
           });
+        // Reproduce first, before anything is spent: its own probe fails on the version it broke on,
+        // and passes on the good one. An action's failure is its code's, reproduced by a test file below.
+        const isAction = actionOf(r.target) !== null;
+        if (!isAction) {
+          const [onFailing, onGood] = await Promise.all([deps.probe(r.failingVersion, [r.target]), deps.probe(r.goodVersion, [r.target])]);
+          if (!onFailing.some((x) => !x.ok) || !onGood.length || onGood.some((x) => !x.ok))
+            return record(r, {
+              diagnosis: notDiagnosed(r, "it did not fail on the failing version and pass on the good one when probed again"),
+              test: null,
+              fix: null,
+              status: "not_reproduced",
+              reason: null,
+              changeSetId: null,
+            });
+        }
         const [failing, good, current] = (await Promise.all(
           [r.failingVersion, r.goodVersion, live].map((v) => deps.storage.listNodes(P, v, ALL_TYPES)),
         )) as [VersionNode[], VersionNode[], VersionNode[]];
@@ -338,7 +375,7 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
           spent = chosen.spent;
           if (chosen.pick) {
             const nodes = new Set(targetNodes(r.target, [failing, good]));
-            const hit = [...new Set(chosen.pick.touched.map((k) => k.split("#")[0] as string).filter((id) => nodes.has(id)))].sort();
+            const hit = [...new Set(chosen.pick.touched.map(nodeOf).filter((id) => nodes.has(id)))].sort();
             diagnosis = {
               tier: 3,
               remedy: { kind: "restore", changeSetId: chosen.pick.changeSetId, nodes: hit },
@@ -366,7 +403,15 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
             );
           return record(r, { diagnosis, test, fix: null, status: "code_waiting", reason: "fix_needed", changeSetId: null }, spent);
         }
-        // A restore, computed on the live graph, so a later change to the same nodes is not undone by it.
+        // A restore puts the nodes' good data back whole, so it undoes only the blamed change when no
+        // other change touched them: not another suspect between the good and the failing version,
+        // and nothing since. Otherwise a person decides what to keep.
+        const blamed = remedy.changeSetId;
+        const touches = (c: PublishedChange) => c.touched.some((k) => remedy.nodes.includes(nodeOf(k)));
+        if ((changes ?? []).some((c) => c.changeSetId !== blamed && touches(c))) return forPerson(r, diagnosis, "other_changes", spent);
+        const sinceFailing = await between(r.failingVersion, live);
+        if (!sinceFailing) return forPerson(r, diagnosis, "history_unknown", spent);
+        if (sinceFailing.some(touches)) return forPerson(r, diagnosis, "changed_since", spent);
         const targetIds = targetNodes(r.target, [current, good]);
         for (const id of remedy.nodes) {
           const why = consequential(id, { failing: current, good });
@@ -376,10 +421,14 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
         if (!ops) return forPerson(r, diagnosis, "tree_changed", spent);
         if (!ops.length) return forPerson(r, diagnosis, "nothing_to_restore", spent);
         if (weakensCheck(ops, current, targetIds)) return forPerson(r, diagnosis, "weakens_check", spent);
-        // Reproduce: its own probe fails on the version it broke on, and passes on the good one.
-        const [onFailing, onGood] = await Promise.all([deps.probe(r.failingVersion, [r.target]), deps.probe(r.goodVersion, [r.target])]);
-        if (!onFailing.some((x) => !x.ok) || !onGood.length || onGood.some((x) => !x.ok))
-          return record(r, { diagnosis, test: null, fix: null, status: "not_reproduced", reason: null, changeSetId: null }, spent);
+        // The data put back is the good version's: if a tainted run wrote it, so is this proposal
+        // (only a person publishes it), as the run is tainted first.
+        for (const id of remedy.nodes)
+          if (!tainted && (await deps.storage.readNode(P, r.goodVersion, id))?.tainted) {
+            await deps.runs.taintRun(P, runId);
+            tainted = true;
+          }
+        await halt();
         const test: RegressionTest = { kind: "probe", target: r.target, failsOn: r.failingVersion, passesOn: r.goodVersion };
         let proposed: { id: Id; status: string };
         try {
@@ -393,6 +442,9 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
               ops,
               base: live,
               evidence: [{ kind: "regression", key: r.key }],
+              // An action's settings reach a restore only when a data fix is blamed for an action's
+              // regression, which tier 1 never does today (it blames the action's code); kept so a
+              // later diagnosis that does cannot skip them.
               ...(settings?.agent === "propose" ? { hold: true } : {}),
             },
             by,
@@ -408,18 +460,25 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
         return record(r, { diagnosis, test, fix: null, status: "proposed", reason: null, changeSetId: proposed.id }, spent);
       };
 
+      let halted = false;
       try {
         for (const r of batch) {
           try {
+            await halt();
             await handle(r);
-          } catch {
+          } catch (e) {
+            // Stopped or frozen: the run ends here, and what is left waits for the next one.
+            if (e instanceof Halted) {
+              halted = true;
+              break;
+            }
             // One regression that fails never stops the others; with no case, the next run tries it again.
             failed++;
           }
         }
       } finally {
         await deps.runs.finishRun(P, runId, holder, {
-          status: failed ? "failed" : "succeeded",
+          status: halted ? "stopped" : failed ? "failed" : "succeeded",
           ...(failed ? { error: `${failed} regression(s) could not be handled.` } : {}),
           costUsd: cost,
         });
@@ -428,6 +487,9 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
     },
   };
 }
+
+/** The node a touched key names: "home#slot:main" is "home". */
+const nodeOf = (key: string): string => key.split("#")[0] as string;
 
 /** The diagnosis of a case the agent did not diagnose (its settings, or a refusal): for a person to read. */
 function notDiagnosed(r: Regression, why: string): Diagnosis {

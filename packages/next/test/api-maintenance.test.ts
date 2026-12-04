@@ -254,7 +254,7 @@ await test("with agents stopped, a new regression starts nothing until they are 
 });
 
 /** Publishes a change straight to the store, past the checks, as the person who made it. */
-async function publishPast(intent: string, ops: Operation[], touched: string[]): Promise<string> {
+async function publishPast(intent: string, ops: Operation[], touched: string[], tainted = false): Promise<string> {
   const base = await live();
   const id = await store.createChangeSet({
     projectId: P,
@@ -265,11 +265,14 @@ async function publishPast(intent: string, ops: Operation[], touched: string[]):
     status: "published",
     classification: { rung: 2, riskClass: "content", destructive: false, touched },
     findings: [],
-    tainted: false,
+    tainted,
   });
   assert.ok(await store.publish(P, "production", await store.commit(P, base, id, ops), base));
   return id;
 }
+
+const caseOf = async (target: string) => (await cases()).find((c) => c.target === target);
+const retarget = (path: string, page: string): Operation => ({ op: "setField", nodeId: `route:${path}`, path: ["page"], value: page });
 
 await test("a novel regression (two changes to what it needs): one tier-3 call chooses among them, and the run is tainted", async () => {
   const runsBefore = agentRuns().length;
@@ -278,7 +281,7 @@ await test("a novel regression (two changes to what it needs): one tier-3 call c
     [{ op: "setField", nodeId: "terms", path: ["title"], value: "Terms of service" }],
     ["terms#title"],
   );
-  const second = await publishPast("Remove the terms", [{ op: "deleteNode", nodeId: "terms" }], ["terms"]);
+  const second = await publishPast("Point the terms elsewhere", [retarget("/terms", "gone")], ["route:/terms#page"]);
   choice = second;
   await tickAt("2026-12-01T08:00:30Z");
   await tickAt("2026-12-01T08:15:30Z");
@@ -288,14 +291,93 @@ await test("a novel regression (two changes to what it needs): one tier-3 call c
   const run = runs.at(-1);
   assert.equal(run?.tainted, true, "the problems it read are untrusted: the run is tainted before the call");
   assert.ok((run?.costUsd ?? 0) > 0, "the call is metered to the run");
-  const terms = (await cases()).find((c) => c.target === "route:/terms");
+  const terms = await caseOf("route:/terms");
   assert.equal(terms?.status, "proposed", `terms: ${terms?.status} ${terms?.reason}`);
   assert.equal(terms.diagnosis.tier, 3);
-  assert.deepEqual(terms.diagnosis.remedy, { kind: "restore", changeSetId: second, nodes: ["terms"] });
+  assert.deepEqual(terms.diagnosis.remedy, { kind: "restore", changeSetId: second, nodes: ["route:/terms"] });
   assert.ok(terms.costUsd > 0);
   const cs = agentSets().find((x) => x.id === terms.changeSetId);
   assert.equal(cs?.tainted, true, "proposed by a tainted run: only a person may approve it");
   assert.notEqual(cs.status, "published");
+  assert.deepEqual(
+    cs.ops.map((op) => [op.op, (op as { nodeId?: string }).nodeId]),
+    [["setField", "route:/terms"]],
+    "only the chosen change is undone: the retitled page is left as it is",
+  );
+  // The instruction names only change-set ids; what each change touched is data.
+  const asked = models.requests.find((r) => JSON.stringify(r.system ?? "").includes("You choose which recent change"));
+  const text = JSON.stringify(asked?.messages ?? "");
+  assert.ok(text.includes(second), "the candidates are listed");
+});
+
+await test("review of b63bf78: a restore that would also undo another change to the same node waits for a person", async () => {
+  await publishPast(
+    "Retitle the privacy page",
+    [{ op: "setField", nodeId: "privacy", path: ["title"], value: "Your privacy" }],
+    ["privacy#title"],
+  );
+  choice = await publishPast("Remove the privacy page", [{ op: "deleteNode", nodeId: "privacy" }], ["privacy"]);
+  await tickAt("2026-12-01T08:30:30Z");
+  await tickAt("2026-12-01T08:45:30Z");
+  const privacy = await caseOf("route:/privacy");
+  assert.equal(privacy?.status, "needs_person");
+  assert.equal(privacy.reason, "other_changes", "restoring the page whole would undo the retitle too");
+  assert.equal(privacy.changeSetId, null);
+});
+
+await test("review of b63bf78: a restore of a node changed again since it broke waits for a person", async () => {
+  await publishPast(
+    "Point the drains page elsewhere",
+    [retarget("/services/drain-cleaning", "gone")],
+    ["route:/services/drain-cleaning#page"],
+  );
+  await tickAt("2026-12-01T09:00:30Z");
+  await publishPast("And elsewhere again", [retarget("/services/drain-cleaning", "gone-too")], ["route:/services/drain-cleaning#page"]);
+  await tickAt("2026-12-01T09:15:30Z");
+  const drains = await caseOf("route:/services/drain-cleaning");
+  assert.equal(drains?.diagnosis.tier, 1, "one change broke it");
+  assert.equal(drains.status, "needs_person");
+  assert.equal(drains.reason, "changed_since", "restoring it would also undo the later change");
+});
+
+await test("review of b63bf78: stopping the agents mid-run ends the run; what is left is handled once they start again", async () => {
+  await publishPast(
+    "Point two service pages elsewhere",
+    [retarget("/services/water-heaters", "gone"), retarget("/services/leak-detection", "gone")],
+    ["route:/services/water-heaters#page", "route:/services/leak-detection#page"],
+  );
+  const targets = ["route:/services/water-heaters", "route:/services/leak-detection"];
+  await tickAt("2026-12-01T09:30:30Z");
+  // The switch turns on as soon as the run has proposed its first fix.
+  const before = agentSets().length;
+  const stopped = store.agentsStopped.bind(store);
+  store.agentsStopped = async (p) => (agentSets().length > before ? true : stopped(p));
+  await tickAt("2026-12-01T09:45:30Z");
+  store.agentsStopped = stopped;
+  const run = agentRuns().at(-1);
+  assert.equal(run?.status, "stopped");
+  const handled = (await cases()).filter((c) => targets.includes(c.target));
+  assert.equal(handled.length, 1, "one handled before the switch; the other has no case, so it is tried again");
+  assert.equal(agentSets().length, before + 1);
+  await tickAt("2026-12-01T10:00:30Z");
+  assert.equal(agentRuns().at(-1)?.status, "succeeded", "a new run: the stopped one does not block it");
+  const after = (await cases()).filter((c) => targets.includes(c.target));
+  assert.deepEqual(after.map((c) => c.status).sort(), ["proposed", "proposed"]);
+});
+
+await test("review of b63bf78: putting back data a tainted run wrote taints the run, so only a person publishes it", async () => {
+  // A tainted run's change, approved and live: the FAQ route now points at the home page.
+  await publishPast("Point the FAQ at the home page", [retarget("/faq", "home")], ["route:/faq#page"], true);
+  await tickAt("2026-12-01T10:15:30Z");
+  await publishPast("Point the FAQ elsewhere", [retarget("/faq", "gone")], ["route:/faq#page"]);
+  await tickAt("2026-12-01T10:30:30Z");
+  await tickAt("2026-12-01T10:45:30Z");
+  const faq = await caseOf("route:/faq");
+  assert.equal(faq?.status, "proposed", `faq: ${faq?.status} ${faq?.reason}`);
+  assert.equal(faq.diagnosis.tier, 1, "no model call: the taint is the data's");
+  assert.equal(agentRuns().at(-1)?.tainted, true);
+  const cs = agentSets().find((x) => x.id === faq.changeSetId);
+  assert.equal(cs?.tainted, true, "the restored data keeps its taint");
 });
 
 console.log(`\n${passed} tests passed`);

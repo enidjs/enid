@@ -329,6 +329,9 @@ const NAMED = /^(tool|page|form|collection):(.+)$/s;
  * - "tool:", "page:", "form:", "collection:", a bare node id (a component, a theme), and
  *   "(version)" by the deployment's own check (checkAgainstHost) of that version's nodes, as the
  *   monitor names its results. A target the version does not have gives no result, as in watchProbe.
+ *   (The monitor writes a bare-id or "(version)" result only when it fails, so no earlier pass
+ *   exists for one and findRegressions never reports it: a broken component is found by the page
+ *   renders that use it. Those names are read here so a probe never misreads one.)
  */
 export function regressionProbe(deps: Pick<MonitorDeps, "projectId" | "storage" | "forms" | "pages" | "registry" | "provides">) {
   const watched = watchProbe(deps);

@@ -126,6 +126,24 @@ test("a regression fails in the newest runs since its last pass, at least twice 
   );
 });
 
+test("review of b63bf78: a key with two results (a form's own check and its dry run) fails if either fails", () => {
+  const form = (check: boolean, dry: boolean) => [
+    result("form", "form:quote", check),
+    result("form", "form:quote", dry, dry ? [] : ["the dry run failed"]),
+  ];
+  const r1 = run("r1", "v1", form(true, true));
+  const r2 = run("r2", "v2", form(true, false));
+  const r3 = run("r3", "v2", form(true, false));
+  const found = findRegressions([r3, r2, r1], [], "v2");
+  assert.equal(found.length, 1, "the dry run's failure is found, though the form's own check passes");
+  assert.deepEqual(found[0]?.problems, ["the dry run failed"]);
+  assert.equal(found[0]?.goodVersion, "v1");
+  assert.equal(found[0]?.failingVersion, "v2");
+  // Both failing: one regression, not two.
+  const both = run("r4", "v2", [result("form", "form:quote", false), result("form", "form:quote", false)]);
+  assert.equal(findRegressions([both, r3, r2, r1], [], "v2").length, 1);
+});
+
 test("problems are kept short: five, of 500 characters", () => {
   const long = Array.from({ length: 9 }, (_, i) => `${i}`.repeat(900));
   const [r] = findRegressions(

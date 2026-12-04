@@ -112,15 +112,34 @@ export function findRegressions(runs: readonly MonitorRun[], watches: readonly W
   const monitor = runs.filter((r) => r.source === "monitor" && r.version);
   const newest = monitor[0];
   if (newest?.version === live) {
+    // One verdict per key: a key can have more than one result in a run (a form's own check and
+    // its dry run), and it fails if any of them fails.
+    const verdicts = (run: MonitorRun) => {
+      const out = new Map<string, { ok: boolean; problems: string[] }>();
+      for (const x of run.results) {
+        const k = resultKey(x);
+        const v = out.get(k) ?? { ok: true, problems: [] };
+        out.set(k, { ok: v.ok && x.ok, problems: [...v.problems, ...x.problems] });
+      }
+      return out;
+    };
+    const byRun = new Map<MonitorRun, Map<string, { ok: boolean; problems: string[] }>>();
+    const of = (run: MonitorRun) => {
+      let v = byRun.get(run);
+      if (!v) byRun.set(run, (v = verdicts(run)));
+      return v;
+    };
     for (const r of newest.results) {
-      if (r.ok) continue;
       const k = resultKey(r);
+      const now = of(newest).get(k);
+      // Each failing key once, from its first result.
+      if (!now || now.ok || newest.results.find((x) => resultKey(x) === k) !== r) continue;
       // Back through the runs that also failed on it, to the last one it passed in.
       let firstFailing = newest;
       let failures = 1;
       let passed: MonitorRun | null = null;
       for (const earlier of monitor.slice(1)) {
-        const e = earlier.results.find((x) => resultKey(x) === k);
+        const e = of(earlier).get(k);
         if (!e) break;
         if (e.ok) {
           passed = earlier;
@@ -138,7 +157,7 @@ export function findRegressions(runs: readonly MonitorRun[], watches: readonly W
         foundBy: newest.id,
         failingVersion: firstFailing.version as VersionId,
         goodVersion: passed.version as VersionId,
-        problems: r.problems.slice(0, 5).map((p) => p.slice(0, 500)),
+        problems: now.problems.slice(0, 5).map((p) => p.slice(0, 500)),
       });
     }
   }
