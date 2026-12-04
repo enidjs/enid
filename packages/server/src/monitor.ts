@@ -337,7 +337,7 @@ export function watchProbe(deps: Pick<MonitorDeps, "projectId" | "storage" | "fo
 
 const PROBED_BY_WATCH = /^(route|redirect|render|form):/;
 /** The types the monitor names "<type>:<id>" (KIND_OF, less routes); it names any other node by its bare id. */
-const NAMED = /^(tool|page|form|collection):(.+)$/s;
+const NAMED = /^(tool|page|form|collection):([\s\S]+)$/;
 
 /**
  * The API Maintenance agent's reproduction (M4-13): a monitor result's target, run against one
