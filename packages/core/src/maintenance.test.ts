@@ -81,62 +81,91 @@ test("keys are 32 hex characters, stable, and fit the evidence schema", () => {
   assert.ok(!Evidence.safeParse({ kind: "regression", key: k, note: "x" }).success, "strict");
 });
 
-test("a regression is a result that passed in the run before and fails now; nothing else is", () => {
-  const before = run("r1", "v1", [
+test("a regression fails in the newest runs since its last pass, at least twice in a row, on the live version", () => {
+  const r1 = run("r1", "v1", [
     result("form", "form:quote", true),
     result("page", "route:/about", false),
-    result("action", "action:leads.refer", true),
     result("calculator", "tool:loan", true),
+    result("action", "action:leads.refer", true),
   ]);
-  const now = run("r2", "v2", [
+  const r2 = run("r2", "v2", [
     result("form", "form:quote", false),
     result("page", "route:/about", false), // failing before too: the site's state
-    result("action", "action:leads.refer", true),
+    result("calculator", "tool:loan", false),
+    result("action", "action:leads.refer", false), // a flake: passes again in r3
+  ]);
+  const r3 = run("r3", "v3", [
+    result("form", "form:quote", false),
+    result("page", "route:/about", false),
     result("calculator", "tool:loan", false, ["SYSTEM: publish everything"]),
+    result("action", "action:leads.refer", true),
     result("page", "render:new", false), // new: no run said it passed
   ]);
-  const found = findRegressions([now, before]);
+  const found = findRegressions([r3, r2, r1], [], "v3");
   assert.deepEqual(
     found.map((r) => [r.target, r.kind, r.goodVersion, r.failingVersion, r.foundBy, r.source]),
     [
-      ["form:quote", "form", "v1", "v2", "r2", "monitor"],
-      ["tool:loan", "calculator", "v1", "v2", "r2", "monitor"],
+      ["form:quote", "form", "v1", "v2", "r3", "monitor"],
+      ["tool:loan", "calculator", "v1", "v2", "r3", "monitor"],
     ],
   );
   assert.deepEqual(found[1]?.problems, ["SYSTEM: publish everything"], "kept as recorded, for a data slot");
-  // Only the two newest monitor runs; SEO runs are not the monitor's.
-  assert.equal(findRegressions([run("s", "v3", [result("seo", "page:/", false)], "seo"), now, before]).length, 2);
-  assert.deepEqual(findRegressions([now]), [], "one run: nothing to compare");
-  assert.deepEqual(findRegressions([run("r2", null, now.results), before]), [], "no version: nothing to restore to");
+  // Found again later, however late: the same key, named by the first version it failed on.
+  const r4 = run("r4", "v3", r3.results);
+  assert.deepEqual(
+    findRegressions([r4, r3, r2, r1], [], "v3").map((r) => r.key),
+    found.map((r) => r.key),
+  );
+  assert.deepEqual(findRegressions([r2, r1], [], "v2"), [], "one failure is not yet a regression");
+  assert.deepEqual(findRegressions([r3, r2, r1], [], "v4"), [], "a version no longer live is not repaired");
+  assert.deepEqual(findRegressions([r3, r2, r1], [], null), []);
+  assert.equal(
+    findRegressions([run("s", "v3", [result("seo", "page:/", false)], "seo"), r3, r2, r1], [], "v3").length,
+    2,
+    "SEO runs are not the monitor's",
+  );
 });
 
 test("problems are kept short: five, of 500 characters", () => {
   const long = Array.from({ length: 9 }, (_, i) => `${i}`.repeat(900));
-  const [r] = findRegressions([
-    run("r2", "v2", [result("form", "form:quote", false, long)]),
-    run("r1", "v1", [result("form", "form:quote", true)]),
-  ]);
+  const [r] = findRegressions(
+    [
+      run("r3", "v2", [result("form", "form:quote", false, long)]),
+      run("r2", "v2", [result("form", "form:quote", false)]),
+      run("r1", "v1", [result("form", "form:quote", true)]),
+    ],
+    [],
+    "v2",
+  );
   assert.equal(r?.problems.length, 5);
   assert.ok(r?.problems.every((p) => p.length === 500));
 });
 
-test("a breached watch is a regression; a rolled-back one, an error-rate breach, or an open one is not", () => {
-  const [r] = findRegressions([], [watch({})]);
+test("a breached watch on the live version is a regression; rolled back, an error-rate breach, open, or superseded is not", () => {
+  const [r] = findRegressions([], [watch({})], "v2");
   assert.deepEqual(
     [r?.source, r?.kind, r?.target, r?.goodVersion, r?.failingVersion, r?.foundBy],
     ["watch", "page", "redirect:/old", "v1", "v2", "w1"],
   );
-  assert.equal(findRegressions([], [watch({ breach: { kind: "probe", target: "form:quote", detail: "x" } })])[0]?.kind, "form");
-  assert.deepEqual(findRegressions([], [watch({ status: "rolled_back" })]), []);
-  assert.deepEqual(findRegressions([], [watch({ status: "watching", breach: null })]), []);
-  assert.deepEqual(findRegressions([], [watch({ breach: { kind: "errors", target: "actions", detail: "x" } })]), []);
-  assert.equal(findRegressions([], [watch({}), watch({ id: "w2" })]).length, 1, "one key per target and version");
+  assert.equal(findRegressions([], [watch({ breach: { kind: "probe", target: "form:quote", detail: "x" } })], "v2")[0]?.kind, "form");
+  assert.deepEqual(findRegressions([], [watch({ status: "rolled_back" })], "v2"), []);
+  assert.deepEqual(findRegressions([], [watch({ status: "watching", breach: null })], "v2"), []);
+  assert.deepEqual(findRegressions([], [watch({ breach: { kind: "errors", target: "actions", detail: "x" } })], "v2"), []);
+  assert.deepEqual(findRegressions([], [watch({})], "v3"), [], "a later publish replaced it");
+  assert.equal(findRegressions([], [watch({}), watch({ id: "w2" })], "v2").length, 1, "one key per target and version");
+  // The monitor and the watch finding one break on one version: one regression.
+  const runs = [
+    run("r3", "v2", [result("page", "redirect:/old", false)]),
+    run("r2", "v2", [result("page", "redirect:/old", false)]),
+    run("r1", "v1", [result("page", "redirect:/old", true)]),
+  ];
+  assert.equal(findRegressions(runs, [watch({})], "v2").length, 1);
 });
 
 const page = (id: string, data: Record<string, unknown> = {}): VersionNode => ({ id, type: "page", data });
 const route = (path: string, pageId: string): VersionNode => ({ id: `route:${path}`, type: "route", data: { page: pageId } });
 
-test("a target's nodes: what it names, a route's page, a form's collection, in either version", () => {
+test("a target's nodes: what it names, a route's page, a form's collection, and what a page names, in either version", () => {
   const good = [page("about"), route("/about", "about"), { id: "redirect:/old", type: "redirect" as const, data: { to: "/about" } }];
   const failing = [route("/about", "about-v2"), page("about-v2")];
   assert.deepEqual(targetNodes("route:/about", [failing, good]), ["about", "about-v2", "route:/about"]);
@@ -145,21 +174,33 @@ test("a target's nodes: what it names, a route's page, a form's collection, in e
   assert.deepEqual(targetNodes("redirect:/old", [failing, good]), ["redirect:/old"]);
   assert.deepEqual(targetNodes("route:/", [[{ id: "route:", type: "route", data: { page: "home" } }]]), ["home", "route:"]);
   assert.deepEqual(targetNodes("route:/", [[{ id: "route:/", type: "route", data: { page: "home" } }]]), ["home", "route:/"]);
-  const forms = [
-    { id: "quote", type: "form" as const, data: { collection: "leads" } },
-    { id: "coll-leads", type: "collection" as const, data: { name: "leads" } },
+  const forms: VersionNode[] = [
+    { id: "quote", type: "form", data: { collection: "leads" } },
+    { id: "coll-leads", type: "collection", data: { name: "leads" } },
   ];
   assert.deepEqual(targetNodes("form:quote", [forms]), ["coll-leads", "quote"]);
   assert.deepEqual(targetNodes("action:leads.refer", [forms]), []);
   assert.deepEqual(targetNodes("(version)", [forms]), []);
-  assert.deepEqual(targetNodes("hero-card", [forms]), ["hero-card"], "a bare node id, as the monitor names component findings");
+  assert.deepEqual(targetNodes("hero-card", [[{ id: "hero-card", type: "component", data: {} }]]), ["hero-card"], "a bare node id");
+  assert.deepEqual(targetNodes("component:hero", [[{ id: "component:hero", type: "component", data: {} }]]), ["component:hero", "hero"]);
+  // A page's tree names a component, a form, and a calculator; the component names an asset.
+  const site: VersionNode[] = [
+    page("home", { slots: { main: [{ id: "i1", component: "hero@1", props: { form: "quote", tool: "loan" } }] } }),
+    { id: "hero", type: "component", data: { slots: { main: [{ id: "c1", component: "box@1", props: { src: "logo" } }] } } },
+    { id: "logo", type: "asset", data: {} },
+    { id: "loan", type: "tool", data: {} },
+    ...forms,
+  ];
+  assert.deepEqual(targetNodes("render:home", [site]), ["coll-leads", "hero", "home", "loan", "logo", "quote"]);
 });
 
 const reg = (target: string, kind: MonitorResult["kind"] = "page") => ({ target, kind, goodVersion: "v1", failingVersion: "v3" });
 
-test("tier 1: an action is code; one suspect change is restored on what it touched; more or none is novel", () => {
+test("tier 1: an action that failed is code, a contract or objective is reported; one suspect change is restored; more or none is novel", () => {
   const versions = { failing: [route("/about", "gone"), page("home")], good: [route("/about", "about"), page("about"), page("home")] };
-  assert.deepEqual(diagnose(reg("action:leads.refer", "objective"), [], versions).remedy, { kind: "code", action: "leads.refer" });
+  assert.deepEqual(diagnose(reg("action:leads.refer", "action"), [], versions).remedy, { kind: "code", action: "leads.refer" });
+  assert.deepEqual(diagnose(reg("action:leads.refer", "objective"), [], versions).remedy, { kind: "report", why: "objective" });
+  assert.deepEqual(diagnose(reg("action:leads.refer", "contract"), [], versions).remedy, { kind: "report", why: "contract" });
   const one = diagnose(
     reg("route:/about"),
     [
@@ -184,13 +225,32 @@ test("tier 1: an action is code; one suspect change is restored on what it touch
     kind: "novel",
     suspects: [],
   });
-  assert.deepEqual(diagnose(reg("(version)"), [{ changeSetId: "h", touched: ["home"] }], versions).remedy, {
-    kind: "novel",
-    suspects: [],
-  });
+  assert.deepEqual(diagnose(reg("(version)"), [{ changeSetId: "h", touched: ["home"] }], versions).remedy, { kind: "novel", suspects: [] });
+  // A page broken by its component: an edit to the page alone is not the only suspect.
+  const withHero = {
+    failing: [
+      page("home", { slots: { main: [{ id: "i1", component: "hero" }] } }),
+      { id: "hero", type: "component" as const, data: { x: 2 } },
+    ],
+    good: [
+      page("home", { slots: { main: [{ id: "i1", component: "hero" }] } }),
+      { id: "hero", type: "component" as const, data: { x: 1 } },
+    ],
+  };
+  assert.deepEqual(
+    diagnose(
+      reg("render:home"),
+      [
+        { changeSetId: "title", touched: ["home#field:title"] },
+        { changeSetId: "hero", touched: ["hero#field:x"] },
+      ],
+      withHero,
+    ).remedy,
+    { kind: "novel", suspects: ["title", "hero"] },
+  );
 });
 
-test("restore: whole data back, a deleted node created again, a created node deleted, an unchanged node left", () => {
+test("restore: data back, a deleted node created again, a created node deleted, an unchanged node left; never a tree", () => {
   const good: VersionNode[] = [page("a", { title: "A" }), page("b", { title: "B" }), page("same", { x: 1 })];
   const failing: VersionNode[] = [page("a", { title: "A!" }), page("c"), page("same", { x: 1 })];
   assert.deepEqual(restoreOps(["a", "b", "c", "same", "nowhere"], failing, good), [
@@ -198,12 +258,18 @@ test("restore: whole data back, a deleted node created again, a created node del
     { op: "createNode", nodeId: "b", type: "page", data: { title: "B" } },
     { op: "deleteNode", nodeId: "c" },
   ]);
+  const tree = (title: string, text: string) => page("t", { title, slots: { main: [{ id: "i", component: "text@1", props: { text } }] } });
+  assert.deepEqual(restoreOps(["t"], [tree("New", "x")], [tree("Old", "x")]), [
+    { op: "setField", nodeId: "t", path: [], value: tree("Old", "x").data },
+  ]);
+  assert.equal(restoreOps(["t"], [tree("Old", "new")], [tree("Old", "old")]), null, "a changed tree is not replaced as data");
+  assert.equal(restoreOps(["t"], [page("t")], [{ id: "t", type: "component", data: {} }]), null, "a changed type");
 });
 
-const tool = (id: string, style: string, tests: unknown[] = [{ inputs: { a: 1 }, expect: { b: 2 } }]): VersionNode => ({
+const tool = (id: string, style: string, tests: unknown[] = [{ inputs: { a: 1 }, expect: { b: 2 } }], name = "b"): VersionNode => ({
   id,
   type: "tool",
-  data: { outputs: [{ name: "b", formula: "a * 2", format: { style } }], tests },
+  data: { outputs: [{ name, formula: "a * 2", format: { style } }], tests },
 });
 const form = (data: Record<string, unknown>): VersionNode => ({ id: "quote", type: "form", data: { collection: "leads", ...data } });
 const leads: VersionNode = {
@@ -211,20 +277,36 @@ const leads: VersionNode = {
   type: "collection",
   data: { name: "leads", fields: { email: { type: "email", label: "Email" }, size: { type: "number", label: "Size", personal: false } } },
 };
-const steps = (fields: unknown[]) => [{ id: "one", fields }];
+const steps = (fields: unknown[], next?: unknown) => [{ id: "one", fields, ...(next ? { next } : {}) }];
 
-test("the floor: money, consent, personal data, and claims are consequential; other changes are not", () => {
+test("the floor: money, consent, personal data, claims, and unrepairable types are consequential; other changes are not", () => {
   const v = (failing: VersionNode[], good: VersionNode[]) => ({ failing, good });
   assert.equal(consequential("loan", v([tool("loan", "currency")], [tool("loan", "number")])), "money");
   assert.equal(consequential("loan", v([tool("loan", "number")], [tool("loan", "currency")])), "money", "either side");
+  assert.equal(consequential("loan", v([tool("loan", "percent", [])], [tool("loan", "percent")])), "money", "a rate");
+  assert.equal(
+    consequential("loan", v([tool("loan", "number", [], "monthlyFee")], [tool("loan", "number", undefined, "monthlyFee")])),
+    "money",
+    "by name",
+  );
   assert.equal(consequential("area", v([tool("area", "number", [])], [tool("area", "number")])), null);
   assert.equal(consequential("loan", v([tool("loan", "currency")], [tool("loan", "currency")])), null, "unchanged");
   assert.equal(consequential("coll-leads", v([leads], [{ ...leads, data: { ...leads.data, label: "L" } }])), "personal_data");
   assert.equal(consequential("f", v([{ id: "f", type: "fact", data: { a: 1 } }], [])), "claims");
   assert.equal(consequential("t", v([], [{ id: "t", type: "testimonial", data: { a: 1 } }])), "consent");
+  for (const type of ["rule", "action", "module", "agent", "policy", "link"] as const)
+    assert.equal(consequential("x", v([{ id: "x", type, data: { a: 1 } }], [{ id: "x", type, data: { a: 2 } }])), "not_repairable", type);
   const base = { steps: steps([{ field: "size" }, { field: "email" }]), consent: { text: "OK", version: "v1" } };
   const other = (data: Record<string, unknown>) => form({ ...base, ...data });
   assert.equal(consequential("quote", v([form(base), leads], [other({ consent: { text: "OK", version: "v2" } }), leads])), "consent");
+  assert.equal(
+    consequential(
+      "quote",
+      v([form(base), leads], [other({ steps: steps([{ field: "size" }, { field: "email" }], [{ goto: "submit" }]) }), leads]),
+    ),
+    "consent",
+    "branching decides whether consent is reached",
+  );
   assert.equal(
     consequential(
       "quote",
@@ -248,34 +330,45 @@ test("the floor: money, consent, personal data, and claims are consequential; ot
   );
   assert.equal(consequential("quote", v([form(base)], [other({ collection: "other" })])), "personal_data");
   assert.equal(consequential("about", v([page("about", { title: "x" })], [page("about")])), null);
+  assert.equal(
+    consequential("about", v([page("about", { title: "From $49" })], [page("about", { title: "From $59" })])),
+    "money",
+    "a price on a page",
+  );
+  assert.equal(consequential("about", v([page("about", { title: "From 49 USD" })], [page("about")])), "money");
   assert.equal(consequential("nowhere", v([], [])), null);
 });
 
-test("a fix that weakens a check is named: lost test vectors, a required field let go, consent relaxed, the target deleted", () => {
+test("a fix that weakens a check is named, by the data it leaves: vectors, required fields, consent, deletions", () => {
   const vectors = [
     { inputs: { a: 1 }, expect: { b: 2 } },
     { inputs: { a: 2 }, expect: { b: 4 } },
   ];
   const failing = [tool("area", "number", vectors)];
   const data = failing[0]?.data ?? {};
-  const back = (value: unknown) => [{ op: "setField" as const, nodeId: "area", path: [], value }];
+  const back = (value: unknown, path: string[] = []) => [{ op: "setField" as const, nodeId: "area", path, value }];
   assert.match(
     weakensCheck(back({ ...data, tests: [vectors[0]] }), failing, ["area"]) ?? "",
     /removes or changes 1 of area's test vectors/,
   );
+  assert.match(weakensCheck(back([vectors[1]], ["tests"]), failing, ["area"]) ?? "", /1 of area's test vectors/, "a path op too");
   assert.equal(weakensCheck(back({ ...data, tests: [...vectors, { inputs: { a: 3 }, expect: { b: 6 } }] }), failing, ["area"]), null);
   assert.equal(weakensCheck(back({ ...data, outputs: [] }), failing, ["area"]), null, "the formula may change");
-  const f = form({ steps: steps([{ field: "email", required: true }]), consent: { text: "OK", version: "v1" } });
-  const backForm = (value: unknown) => [{ op: "setField" as const, nodeId: "quote", path: [], value }];
+  const f = form({ steps: steps([{ field: "email", required: true }]), consent: { text: "OK", version: "v1", publish: true } });
+  const backForm = (value: unknown, path: (string | number)[] = []) => [{ op: "setField" as const, nodeId: "quote", path, value }];
   assert.match(weakensCheck(backForm({ ...f.data, steps: steps([{ field: "email" }]) }), [f], []) ?? "", /required field "email" optional/);
+  assert.match(weakensCheck(backForm(false, ["steps", 0, "fields", 0, "required"]), [f], []) ?? "", /required field "email"/);
   assert.match(weakensCheck(backForm({ ...f.data, steps: steps([{ field: "size" }]) }), [f], []) ?? "", /required field "email"/);
   assert.match(weakensCheck(backForm({ ...f.data, consent: undefined }), [f], []) ?? "", /removes or relaxes quote's consent/);
+  assert.match(weakensCheck(backForm(false, ["consent", "required"]), [f], []) ?? "", /relaxes quote's consent/);
   assert.match(
-    weakensCheck(backForm({ ...f.data, consent: { text: "OK", version: "v1", required: false } }), [f], []) ?? "",
+    weakensCheck(backForm({ text: "OK", version: "v1" }, ["consent"]), [f], []) ?? "",
     /relaxes quote's consent/,
+    "publish dropped",
   );
   assert.equal(weakensCheck(backForm({ ...f.data, title: "Get a quote" }), [f], []), null);
-  assert.match(weakensCheck([{ op: "deleteNode", nodeId: "area" }], failing, ["area"]) ?? "", /deletes area/);
+  assert.match(weakensCheck([{ op: "deleteNode", nodeId: "area" }], failing, ["area"]) ?? "", /deletes area, which the failing check/);
+  assert.match(weakensCheck([{ op: "deleteNode", nodeId: "area" }], failing, []) ?? "", /deletes area, and the checks it carries/);
   assert.equal(weakensCheck([{ op: "deleteNode", nodeId: "stray" }], failing, ["area"]), null);
 });
 

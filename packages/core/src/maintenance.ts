@@ -80,6 +80,8 @@ export function hashKey(s: string): string {
 }
 
 const resultKey = (r: Pick<MonitorResult, "kind" | "target">) => `${r.kind}|${r.target}`;
+/** A regression's key: what failed, where, and the first version it failed on (whoever found it). */
+const regressionKey = (kind: MonitorKind, target: string, version: VersionId) => hashKey(`${kind}|${target}|${version}`);
 
 /** The kind a watch probe's target is checked as. */
 function probeKind(target: string): MonitorKind | null {
@@ -88,36 +90,64 @@ function probeKind(target: string): MonitorKind | null {
   return null;
 }
 
+/** Monitor runs it takes to call a failure a regression: it failed this many runs in a row, after a pass. */
+export const CONFIRMING_RUNS = 2;
+
 /**
- * The regressions in the newest monitor run (against the run before it) and in breached watches.
- * `runs` are the monitor's runs (source "monitor"), newest first; only the first two are compared.
- * A watch rolled back is repaired already; one breached is a person's change still live.
+ * The regressions the monitor and the watches found that are still live on `live` (the version in
+ * production now: a regression on a version no longer live is someone else's to repair, or gone).
+ *
+ * - Monitor: a result that fails in the newest run, and in every run back to the last run it
+ *   passed in, at least CONFIRMING_RUNS runs in a row (a single failure is a flake). Its key names
+ *   the first version it failed on, so later runs find the same regression, however late the
+ *   agent looks. `runs` are newest first; runs of other sources are ignored.
+ * - Watch: a watch closed as breached (a person's change, still live; an agent's is rolled back).
+ *   An error-rate breach names no target and is left to the monitor's objective checks.
+ *
+ * One regression per key: a failure the watch and the monitor both report is one.
  */
-export function findRegressions(runs: readonly MonitorRun[], watches: readonly Watch[] = []): Regression[] {
+export function findRegressions(runs: readonly MonitorRun[], watches: readonly Watch[], live: VersionId | null): Regression[] {
   const out: Regression[] = [];
-  const [now, before] = runs.filter((r) => r.source === "monitor");
-  if (now?.version && before?.version) {
-    const passed = new Map(before.results.map((r) => [resultKey(r), r.ok]));
-    for (const r of now.results) {
-      if (r.ok || passed.get(resultKey(r)) !== true) continue;
+  if (!live) return out;
+  const monitor = runs.filter((r) => r.source === "monitor" && r.version);
+  const newest = monitor[0];
+  if (newest?.version === live) {
+    for (const r of newest.results) {
+      if (r.ok) continue;
+      const k = resultKey(r);
+      // Back through the runs that also failed on it, to the last one it passed in.
+      let firstFailing = newest;
+      let failures = 1;
+      let passed: MonitorRun | null = null;
+      for (const earlier of monitor.slice(1)) {
+        const e = earlier.results.find((x) => resultKey(x) === k);
+        if (!e) break;
+        if (e.ok) {
+          passed = earlier;
+          break;
+        }
+        firstFailing = earlier;
+        failures++;
+      }
+      if (!passed || failures < CONFIRMING_RUNS) continue;
       out.push({
-        key: hashKey(`monitor|${r.kind}|${r.target}|${now.version}`),
+        key: regressionKey(r.kind, r.target, firstFailing.version as VersionId),
         source: "monitor",
         kind: r.kind,
         target: r.target,
-        foundBy: now.id,
-        failingVersion: now.version,
-        goodVersion: before.version,
+        foundBy: newest.id,
+        failingVersion: firstFailing.version as VersionId,
+        goodVersion: passed.version as VersionId,
         problems: r.problems.slice(0, 5).map((p) => p.slice(0, 500)),
       });
     }
   }
   for (const w of watches) {
-    if (w.status !== "breached" || !w.breach || w.breach.kind === "errors") continue;
+    if (w.status !== "breached" || !w.breach || w.version !== live) continue;
     const kind = probeKind(w.breach.target);
     if (!kind) continue;
     out.push({
-      key: hashKey(`watch|${kind}|${w.breach.target}|${w.version}`),
+      key: regressionKey(kind, w.breach.target, w.version),
       source: "watch",
       kind,
       target: w.breach.target,
@@ -142,9 +172,20 @@ export const actionOf = (target: string): string | null => (target.startsWith("a
 
 const NODE_PREFIXES = new Set(["page", "render", "form", "tool", "collection", "component", "fact", "asset", "theme"]);
 
+/** Every string in a JSON value. */
+function strings(value: unknown, out: Set<string>, depth = 0): Set<string> {
+  if (depth > 40 || value === null || value === undefined) return out;
+  if (typeof value === "string") out.add(value);
+  else if (Array.isArray(value)) for (const v of value) strings(v, out, depth + 1);
+  else if (typeof value === "object") for (const v of Object.values(value)) strings(v, out, depth + 1);
+  return out;
+}
+
 /**
  * The graph nodes a target depends on, in either version: the node it names, a route's page, a
- * form's collection. A target that names no node (an action, "(version)") has none.
+ * form's collection, and every node a page or component names in its data (a component, a form, a
+ * calculator, an asset, a fact), two levels deep. A target that names no node (an action,
+ * "(version)") has none.
  */
 export function targetNodes(target: string, versions: readonly (readonly VersionNode[])[]): string[] {
   if (actionOf(target) !== null || target === "(version)") return [];
@@ -154,17 +195,37 @@ export function targetNodes(target: string, versions: readonly (readonly Version
     const colon = target.indexOf(":");
     const prefix = colon > 0 ? target.slice(0, colon) : "";
     const rest = colon > 0 ? target.slice(colon + 1) : target;
-    let id: string;
-    if (prefix === "route") id = rest === "/" && !byId.has("route:/") ? "route:" : `route:${rest}`;
-    else if (prefix === "redirect") id = `redirect:${rest}`;
-    else if (NODE_PREFIXES.has(prefix)) id = rest;
-    else id = target;
-    out.add(id);
-    const node = byId.get(id);
-    if (node?.type === "route" && typeof node.data.page === "string") out.add(node.data.page);
-    if (node?.type === "form" && typeof node.data.collection === "string") {
-      const c = nodes.find((n) => n.type === "collection" && n.data.name === node.data.collection);
-      if (c) out.add(c.id);
+    const named = new Set<string>();
+    if (prefix === "route") named.add(rest === "/" && !byId.has("route:/") ? "route:" : `route:${rest}`);
+    else if (prefix === "redirect") named.add(`redirect:${rest}`);
+    else if (NODE_PREFIXES.has(prefix)) named.add(rest);
+    // A bare node id, as the monitor names some findings: kept whole as well (an id may hold a colon).
+    named.add(target);
+    for (const id of named) if (byId.has(id) || id !== target) out.add(id);
+    let level = [...named].filter((id) => byId.has(id));
+    for (let depth = 0; depth < 3 && level.length; depth++) {
+      const next: string[] = [];
+      for (const id of level) {
+        const node = byId.get(id);
+        if (!node) continue;
+        const refs: string[] = [];
+        if (node.type === "route" && typeof node.data.page === "string") refs.push(node.data.page);
+        if (node.type === "form" && typeof node.data.collection === "string") {
+          const c = nodes.find((n) => n.type === "collection" && n.data.name === node.data.collection);
+          if (c) refs.push(c.id);
+        }
+        if (node.type === "page" || node.type === "component")
+          for (const s of strings(node.data, new Set())) {
+            const ref = byId.has(s) ? s : s.replace(/@\d+$/, "");
+            if (ref !== id && byId.has(ref)) refs.push(ref);
+          }
+        for (const ref of refs)
+          if (!out.has(ref)) {
+            out.add(ref);
+            next.push(ref);
+          }
+      }
+      level = next;
     }
   }
   return [...out].sort();
@@ -182,6 +243,8 @@ export type Remedy =
   | { kind: "restore"; changeSetId: Id; nodes: string[] }
   /** The action's code: a pull request with a failing test and the fix. */
   | { kind: "code"; action: string }
+  /** Recorded for a person: nothing the agent can test or change (a contract or an objective). */
+  | { kind: "report"; why: "contract" | "objective" }
   /** Tier 1 found no single cause: the candidates a model may choose among. */
   | { kind: "novel"; suspects: Id[] };
 
@@ -195,9 +258,11 @@ export interface Diagnosis {
 const nodeOfKey = (k: string) => k.split("#")[0] as string;
 
 /**
- * Tier 1: no model, structured fields only. An action target is code. A graph target with exactly
- * one change in the window that touched what it depends on is that change, undone on those nodes.
- * Anything else is novel.
+ * Tier 1: no model, structured fields only.
+ * - An action that failed when called is code. A contract test (its input schema) or an objective
+ *   (latency, error rate) is recorded for a person: no synthetic test reproduces it as a failure.
+ * - A graph target with exactly one change in the window that touched what it depends on is that
+ *   change, undone on those nodes. Anything else is novel.
  */
 export function diagnose(
   r: Pick<Regression, "kind" | "target" | "goodVersion" | "failingVersion">,
@@ -205,8 +270,12 @@ export function diagnose(
   versions: { failing: readonly VersionNode[]; good: readonly VersionNode[] },
 ): Diagnosis {
   const action = actionOf(r.target);
-  if (action !== null)
-    return { tier: 1, remedy: { kind: "code", action }, summary: `${r.target} fails as an action: its code is the cause.` };
+  if (action !== null) {
+    if (r.kind === "action")
+      return { tier: 1, remedy: { kind: "code", action }, summary: `${r.target} failed when called: its code is the cause.` };
+    const why = r.kind === "objective" ? "objective" : "contract";
+    return { tier: 1, remedy: { kind: "report", why }, summary: `${r.target} misses its ${why}: recorded for a person.` };
+  }
   const nodes = new Set(targetNodes(r.target, [versions.failing, versions.good]));
   const suspects = changes.filter((c) => c.touched.some((k) => nodes.has(nodeOfKey(k))));
   if (nodes.size && suspects.length === 1) {
@@ -225,8 +294,14 @@ export function diagnose(
   };
 }
 
-/** The operations that put `nodes` back as they were on the good version. */
-export function restoreOps(nodes: readonly string[], failing: readonly VersionNode[], good: readonly VersionNode[]): Operation[] {
+const TREE: ReadonlySet<NodeType> = new Set<NodeType>(["page", "component"]);
+
+/**
+ * The operations that put `nodes` back as they were on the good version, or null when that cannot
+ * be done by replacing data: a page's or component's tree (its slots) changed, which only instance
+ * operations may do, so it is left to a person.
+ */
+export function restoreOps(nodes: readonly string[], failing: readonly VersionNode[], good: readonly VersionNode[]): Operation[] | null {
   const now = new Map(failing.map((n) => [n.id, n]));
   const then = new Map(good.map((n) => [n.id, n]));
   const ops: Operation[] = [];
@@ -234,7 +309,10 @@ export function restoreOps(nodes: readonly string[], failing: readonly VersionNo
     const a = now.get(id);
     const b = then.get(id);
     if (a && b) {
-      if (JSON.stringify(a.data) !== JSON.stringify(b.data)) ops.push({ op: "setField", nodeId: id, path: [], value: b.data });
+      if (a.type !== b.type) return null;
+      if (JSON.stringify(a.data) === JSON.stringify(b.data)) continue;
+      if (TREE.has(a.type) && JSON.stringify(a.data.slots) !== JSON.stringify(b.data.slots)) return null;
+      ops.push({ op: "setField", nodeId: id, path: [], value: b.data });
     } else if (b) ops.push({ op: "createNode", nodeId: id, type: b.type, data: b.data });
     else if (a) ops.push({ op: "deleteNode", nodeId: id });
   }
@@ -245,7 +323,18 @@ export function restoreOps(nodes: readonly string[], failing: readonly VersionNo
 /* The floor                                                                                  */
 /* ------------------------------------------------------------------------------------------ */
 
-export type Consequence = "money" | "consent" | "personal_data" | "claims";
+/**
+ * Why a change is consequential: money, consent, personal data, a sourced claim, or a node the
+ * agent never repairs at all (rules, actions, modules, agents, policies, links).
+ */
+export type Consequence = "money" | "consent" | "personal_data" | "claims" | "not_repairable";
+
+/** Types the agent may repair, subject to the checks below; every other type is never repaired. */
+const REPAIRABLE: ReadonlySet<NodeType> = new Set<NodeType>(["page", "component", "route", "redirect", "asset", "theme", "tool", "form"]);
+/** A calculator output that is money by its format or its name. */
+const MONEY_NAME = /price|fee|cost|rate|total|amount|pay|tax|discount|deposit|charge|salary|wage|interest|premium|budget|savings/i;
+/** Text that states a price. */
+const MONEY_TEXT = /[$€£¥₹]\s?\d|\d\s?(?:usd|eur|gbp|dollars?|euros?|pounds?)\b/i;
 
 const collectionFields = (nodes: readonly VersionNode[], name: unknown): Record<string, FieldSpec> => {
   const c = nodes.find((n) => n.type === "collection" && n.data.name === name);
@@ -260,67 +349,114 @@ const formFields = (data: Record<string, unknown> | undefined): Map<string, { re
       if (f && typeof f.field === "string") out.set(f.field, f);
   return out;
 };
+const branches = (data: Record<string, unknown> | undefined) =>
+  (Array.isArray(data?.steps) ? (data.steps as { id?: unknown; next?: unknown }[]) : []).map((s) => [s?.id, s?.next]);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * Whether changing a node from its failing data to its good data (either may be missing) changes
- * consequential semantics: a calculator with a currency output (money); a collection (personal
- * data); a form's consent, its collection, or a personal field on it; a fact (a sourced claim,
- * which may be a price) or a testimonial (a person's consent to be quoted). Null otherwise.
+ * consequential semantics, or touches a node the agent never repairs. Null otherwise.
+ * - money: a calculator with an output that is currency or a percentage, or is named like money
+ *   (price, fee, rate, total, ...); a page or component whose changed text states a price;
+ * - consent: a form's consent, or its branching (which decides whether consent is reached);
+ * - personal data: a collection; a form's collection, or a personal field on it (a field the
+ *   collection does not describe counts as personal);
+ * - claims: a fact; a testimonial is consent;
+ * - not_repairable: rules, actions, modules, agents, policies, links, and any type not listed.
  */
 export function consequential(id: string, versions: { failing: readonly VersionNode[]; good: readonly VersionNode[] }): Consequence | null {
   const a = versions.failing.find((n) => n.id === id);
   const b = versions.good.find((n) => n.id === id);
-  const types = new Set([a?.type, b?.type].filter(Boolean));
+  const types = new Set([a?.type, b?.type].filter((t): t is NodeType => Boolean(t)));
   if (!types.size || (a && b && a.type === b.type && same(a.data, b.data))) return null;
   if (types.has("collection")) return "personal_data";
   if (types.has("fact")) return "claims";
   if (types.has("testimonial")) return "consent";
+  if ([...types].some((t) => !REPAIRABLE.has(t))) return "not_repairable";
   if (types.has("tool")) {
     const money = (n?: VersionNode) =>
-      Array.isArray(n?.data.outputs) && (n.data.outputs as { format?: { style?: unknown } }[]).some((o) => o?.format?.style === "currency");
+      Array.isArray(n?.data.outputs) &&
+      (n.data.outputs as { name?: unknown; label?: unknown; format?: { style?: unknown } }[]).some(
+        (o) =>
+          o?.format?.style === "currency" ||
+          o?.format?.style === "percent" ||
+          MONEY_NAME.test(String(o?.name ?? "")) ||
+          MONEY_NAME.test(String(o?.label ?? "")),
+      );
     return money(a) || money(b) ? "money" : null;
   }
   if (types.has("form")) {
     if (!same(a?.data.consent, b?.data.consent)) return "consent";
+    if (!same(branches(a?.data), branches(b?.data))) return "consent";
     if (a?.data.collection !== b?.data.collection) return "personal_data";
     const fields = { ...collectionFields(versions.good, b?.data.collection), ...collectionFields(versions.failing, a?.data.collection) };
     const fa = formFields(a?.data);
     const fb = formFields(b?.data);
     for (const name of new Set([...fa.keys(), ...fb.keys()])) {
       const spec = fields[name];
-      // A field the collection does not describe counts as personal: the safe default.
       if ((!spec || isPersonal(spec)) && !same(fa.get(name), fb.get(name))) return "personal_data";
     }
+    return null;
   }
+  // Pages, components, and the rest: text that states a price, changed either way.
+  const before = strings(b?.data, new Set());
+  const after = strings(a?.data, new Set());
+  for (const s of [...before].filter((x) => !after.has(x)).concat([...after].filter((x) => !before.has(x))))
+    if (MONEY_TEXT.test(s)) return "money";
   return null;
 }
+
+/** `data` with `value` set at `path` (a copy). */
+function setAt(data: Record<string, unknown>, path: readonly (string | number)[], value: unknown): Record<string, unknown> {
+  if (!path.length) return (value && typeof value === "object" && !Array.isArray(value) ? value : {}) as Record<string, unknown>;
+  const root = structuredCloneJson(data);
+  let cur: Record<string | number, unknown> = root;
+  for (let i = 0; i < path.length - 1; i++) {
+    const k = path[i] as string | number;
+    const nxt = cur[k];
+    cur[k] = nxt && typeof nxt === "object" ? nxt : {};
+    cur = cur[k] as Record<string | number, unknown>;
+  }
+  cur[path[path.length - 1] as string | number] = value;
+  return root;
+}
+const structuredCloneJson = <T>(v: T): T => JSON.parse(JSON.stringify(v ?? {})) as T;
 
 /**
  * Why putting `ops` on the failing version would weaken a check, or null: it removes or changes a
  * calculator's test vector, makes a required form field optional or removes it, removes or relaxes
- * a form's consent, or deletes a node the failing check depends on.
+ * a form's consent (required, or publish), deletes a calculator or a form (and their checks), or
+ * deletes a node the failing check depends on. Every setField is judged by the data it leaves.
  */
 export function weakensCheck(ops: readonly Operation[], failing: readonly VersionNode[], targetIds: readonly string[]): string | null {
   const byId = new Map(failing.map((n) => [n.id, n]));
+  const after = new Map<string, Record<string, unknown>>();
   for (const op of ops) {
-    if (op.op === "deleteNode" && targetIds.includes(op.nodeId)) return `It deletes ${op.nodeId}, which the failing check depends on.`;
     const node = byId.get(op.nodeId);
-    if (!node || op.op !== "setField" || op.path.length) continue;
-    const next = (op.value && typeof op.value === "object" ? op.value : {}) as Record<string, unknown>;
+    if (op.op === "deleteNode") {
+      if (targetIds.includes(op.nodeId)) return `It deletes ${op.nodeId}, which the failing check depends on.`;
+      if (node?.type === "tool" || node?.type === "form") return `It deletes ${op.nodeId}, and the checks it carries.`;
+      continue;
+    }
+    if (!node || op.op !== "setField") continue;
+    after.set(op.nodeId, setAt(after.get(op.nodeId) ?? node.data, op.path, op.value));
+  }
+  for (const [id, next] of after) {
+    const node = byId.get(id) as VersionNode;
     if (node.type === "tool") {
       const kept = new Set((Array.isArray(next.tests) ? next.tests : []).map((t) => JSON.stringify(t)));
       const lost = (Array.isArray(node.data.tests) ? node.data.tests : []).filter((t) => !kept.has(JSON.stringify(t)));
-      if (lost.length) return `It removes or changes ${lost.length} of ${op.nodeId}'s test vectors.`;
+      if (lost.length) return `It removes or changes ${lost.length} of ${id}'s test vectors.`;
     }
     if (node.type === "form") {
       const then = formFields(next);
       for (const [name, f] of formFields(node.data))
         if (f.required === true && then.get(name)?.required !== true)
-          return `It makes ${op.nodeId}'s required field "${name}" optional or removes it.`;
-      const c = node.data.consent as { required?: boolean } | undefined;
-      const d = next.consent as { required?: boolean } | undefined;
-      if (c && (!d || (c.required !== false && d.required === false))) return `It removes or relaxes ${op.nodeId}'s consent.`;
+          return `It makes ${id}'s required field "${name}" optional or removes it.`;
+      const c = node.data.consent as { required?: boolean; publish?: boolean } | undefined;
+      const d = next.consent as { required?: boolean; publish?: boolean } | undefined;
+      if (c && (!d || (c.required !== false && d.required === false) || (c.publish === true && d.publish !== true)))
+        return `It removes or relaxes ${id}'s consent.`;
     }
   }
   return null;
@@ -385,4 +521,87 @@ export function actionRegressionTest(
     "",
   ].join("\n");
   return { action: def.id, path: `test/regressions/${safeName(def.id)}-${found.key.slice(0, 8)}.test.ts`, source };
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Cases                                                                                      */
+/* ------------------------------------------------------------------------------------------ */
+
+/**
+ * What became of a regression:
+ * - "proposed": a data fix went to a change set (it is published, or waits, as policy decides);
+ * - "needs_person": the floor, the guard, or a missing fixture stopped it (the reason says which);
+ * - "code_waiting": a pull request's contents wait for a person, who approves or declines them;
+ * - "approved", then "pr_opened": the host's code-change port opened it; "declined": a person said no;
+ * - "not_reproduced": the failing test did not fail on the failing version and pass on the good one;
+ * - "skipped": the action's settings say "none", or nothing could be done (the reason says which).
+ */
+export const CASE_STATUSES = [
+  "proposed",
+  "needs_person",
+  "code_waiting",
+  "approved",
+  "declined",
+  "pr_opened",
+  "not_reproduced",
+  "skipped",
+] as const;
+export type CaseStatus = (typeof CASE_STATUSES)[number];
+
+/** The failing regression test: a probe pair for data, a test file for code. Synthetic fixtures only. */
+export type RegressionTest =
+  /** The target's own zero-token probe: it fails on failsOn and passes on passesOn. */
+  | { kind: "probe"; target: string; failsOn: VersionId; passesOn: VersionId }
+  /** A test file for the repository (actionRegressionTest). */
+  | { kind: "file"; path: string; source: string };
+
+/** A code fix: files for a pull request, written by the model from the action's source. */
+export interface CodeFix {
+  files: { path: string; content: string }[];
+}
+
+export interface MaintenanceCase {
+  id: Id;
+  projectId: Id;
+  key: string;
+  source: Regression["source"];
+  kind: MonitorKind;
+  target: string;
+  foundBy: string;
+  failingVersion: VersionId;
+  goodVersion: VersionId;
+  diagnosis: Diagnosis;
+  test: RegressionTest | null;
+  fix: CodeFix | null;
+  status: CaseStatus;
+  /** A short code: "consequential:money", "weakens_check", "settings_none", "no_fixture", ... */
+  reason: string | null;
+  changeSetId: Id | null;
+  pullRequest: string | null;
+  runId: Id | null;
+  costUsd: number;
+  /** Who approved or declined a code case, as "type:id". */
+  decidedBy: string | null;
+  createdAt: string;
+}
+
+export type NewMaintenanceCase = Omit<MaintenanceCase, "id" | "createdAt" | "decidedBy" | "pullRequest">;
+
+export interface MaintenanceStore {
+  /** Writes a case, once per key: null, writing nothing, when the key has one already. */
+  createMaintenanceCase(c: NewMaintenanceCase): Promise<Id | null>;
+  getMaintenanceCase(projectId: Id, id: Id): Promise<MaintenanceCase | null>;
+  /** Newest first, at most 200. */
+  listMaintenanceCases(projectId: Id, limit: number): Promise<MaintenanceCase[]>;
+  /** Which of these keys already have a case. */
+  maintenanceKeys(projectId: Id, keys: readonly string[]): Promise<Set<string>>;
+  /**
+   * A person's decision on a code case: code_waiting to approved or declined (setting decidedBy),
+   * or approved to pr_opened (setting pullRequest). False, changing nothing, from any other status.
+   */
+  decideMaintenanceCase(
+    projectId: Id,
+    id: Id,
+    to: { status: "approved" | "declined"; decidedBy: string } | { status: "pr_opened"; pullRequest: string },
+  ): Promise<boolean>;
 }
