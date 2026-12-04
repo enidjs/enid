@@ -89,7 +89,7 @@ await test("login: a code approved in the dashboard; the token is kept private a
       {
         code: "ABCD-EFGH",
         poll: "P".repeat(43),
-        approveUrl: `${CLOUD}/dashboard/cli?code=ABCD-EFGH`,
+        approveUrl: `${CLOUD}/dashboard/cli`,
         intervalSeconds: 3,
         expiresInSeconds: 600,
       },
@@ -101,8 +101,8 @@ await test("login: a code approved in the dashboard; the token is kept private a
   });
   const r = await run(["login", "--cloud", "https://cloud.example/"], fetchFn, cwd, config);
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.opened, [`${CLOUD}/dashboard/cli?code=ABCD-EFGH`]);
-  assert.match(r.err, /ABCD-EFGH/);
+  assert.deepEqual(r.opened, [`${CLOUD}/dashboard/cli`]);
+  assert.match(r.err, /Type this code there: ABCD-EFGH/);
   assert.match(r.out, /Signed in to https:\/\/cloud\.example as alice@a\.example/);
   assert.ok(!`${r.out}${r.err}`.includes(OWNER), "the token is never printed");
   assert.match(String((calls[0]?.body as { label: string }).label), /^enid CLI on /);

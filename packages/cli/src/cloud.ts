@@ -2,7 +2,7 @@
  * `enid login`, `enid logout`, and `enid deploy`: publish a site to a hosting service that runs
  * the owner API (the hosted service's /owner-api), like `vercel deploy` for an Enid app.
  *
- * - login: the service gives a code; the owner approves it in their dashboard, signed in there;
+ * - login: the service gives a code; the owner types it in their dashboard, signed in there, and approves;
  *   the CLI collects an owner token and keeps it in <config>/enid/cloud.json (mode 0600). The token
  *   is never printed and never a flag. The service's address comes from --cloud or ENID_CLOUD_URL
  *   once, and is kept with the token.
@@ -208,7 +208,7 @@ export async function login(io: CloudIo, cloudFlag: string | undefined): Promise
   const approve = ownLink(cloud, start.json.approveUrl, "sign-in link");
   const poll = start.json.poll;
   io.err(`Approve this sign-in in your browser: ${approve}`);
-  io.err(`Check that it shows the code ${plain(start.json.code, 20)}. Waiting...`);
+  io.err(`Type this code there: ${plain(start.json.code, 20)}. Waiting...`);
   openLink(io, approve);
   const every = Math.max(1, Math.min(30, Number(start.json.intervalSeconds) || 3)) * 1000;
   const tries = Math.ceil((Math.max(60, Math.min(3600, Number(start.json.expiresInSeconds) || 600)) * 1000) / every);
