@@ -5,9 +5,7 @@
 d27917dc86356a868ec153713f94ad8aa77af89b:packages/cli/test/main.test.ts:generic-api-key:86
 # A sample Idempotency-Key ("seo-corpus-lead-0001", a request id, not a credential) in the SEO Manager's corpus case (M4).
 e531fd177c10038b357219f730390e5a6e516552:packages/testing/src/injection.ts:generic-api-key:543
-# CI checks out every branch (fetch-depth: 0), so a finding on another open branch fails this one too.
-# These two are on claude/api-maintenance (PR #8, M4-13), reviewed December 4:
-# A fixed test value ("0123456789abcdef..." repeated) as a maintenance case's key in its unit test, not a credential.
-1b5c16b26a4ea513cfefacd19c8f89f61d820124:packages/core/src/maintenance.test.ts:generic-api-key:434
-# A sample Idempotency-Key ("maintenance-corpus-lead-0001", a request id, not a credential) in the maintenance corpus case.
+# A sample Idempotency-Key ("maintenance-corpus-lead-0001", a request id, not a credential) in the API Maintenance agent's corpus cases (M4-13, enid#8).
 72355fe62abfbb300c4eb8583fe4cfe686d50fbe:packages/testing/src/injection.ts:generic-api-key:666
+# A test case's dedupe key ("0123456789abcdef...", a hex sample, not a credential) in the maintenance case schema test (M4-13, enid#8).
+1b5c16b26a4ea513cfefacd19c8f89f61d820124:packages/core/src/maintenance.test.ts:generic-api-key:434
