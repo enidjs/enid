@@ -42,7 +42,10 @@ Then:
   Add the maintainers to the npm organization.
 - **GitHub:** require two-factor authentication in the organization. Protect `main` (CI must
   pass). Turn on private vulnerability reporting (Settings, Security). Create the environment
-  `npm` with a required reviewer, and allow only tags `v*` to deploy to it.
+  `npm` with a required reviewer, and allow only tags `v*` to deploy to it. Create the
+  environment `site-image` the same way, allowing tags `v*` and the branch `main` (the site
+  image's workflow, [ops/site-image](ops/site-image/README.md)). In the organization's package
+  settings, let members' workflows create packages.
 - **Disclosure address:** create the mailbox (for example `security@` your domain) and put it
   in SECURITY.md as a `mailto:` link, replacing `<disclosure address>`.
 
@@ -104,6 +107,11 @@ exist yet, so 0.1.0 goes out with a short-lived token:
 ## 5. Check what was published
 
 - Each package's npm page shows provenance from the repository's `release.yml`.
+- The tag also ran `site-image.yml`. Approve its `site-image` environment, and copy the
+  `ENID_CLOUD_IMAGE=ghcr.io/enidjs/site@sha256:…` line from the run's summary. After the first
+  push only: open the `site` package's settings on GitHub, set its visibility to public (hosts
+  pull it without a credential), and check that it is linked to this repository.
+  `gh attestation verify oci://ghcr.io/enidjs/site@sha256:<digest> --owner enidjs` checks it.
 - In a fresh app, `npm audit signatures` verifies the signatures and attestations.
 - `npx create-enid-app my-site` and the quickstart work from the registry.
 

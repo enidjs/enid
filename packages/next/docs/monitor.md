@@ -54,7 +54,7 @@ npx enid monitor run             # run both now (exits 1 if anything failed)
 npx enid metrics --hours 168     # per-action calls, errors, p95, and cost
 ```
 
-- **Over HTTP:** `GET /_enid/api/checks` lists runs, `POST /_enid/api/checks/run` runs both now, and `GET /_enid/api/actions/metrics` gives the per-action numbers. See the [operator API](operator-api.md).
+- **Over HTTP:** `GET /_enid/api/checks` lists runs, `POST /_enid/api/checks/run` runs both now, and `GET /_enid/api/actions/metrics` gives the per-action numbers. `GET /_enid/api/checks/forms` dry-runs every published form and records nothing (no record, delivery, draft, email, or run), for a host's check after it updates a site. See the [operator API](operator-api.md).
 - **Who may:** reading needs `analytics.read`. Running the checks now needs `data.write`, because it calls monitored actions, and it is audited.
 - Each week's checks are summed up in the [weekly report](report.md).
 - **Names reserved:** `enid.monitor`, `enid.seo`, and `enid.report` are the framework's own schedules. An app's schedules may not use the `enid.` prefix.

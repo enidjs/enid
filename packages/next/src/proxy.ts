@@ -27,6 +27,9 @@ export interface EnidProxyOptions {
   reportPath?: string;
 }
 
+/** Paths whose responses carry their own Content-Security-Policy. */
+const OWN_POLICY = /^\/_enid\/edit(\/|$)/;
+
 export function enidProxy(options: EnidProxyOptions = {}) {
   return function proxy(request: NextRequest): NextResponse {
     // Uploaded files (M3-6) carry their own stricter policy (default-src 'none'; sandbox) and no
@@ -44,7 +47,9 @@ export function enidProxy(options: EnidProxyOptions = {}) {
     requestHeaders.set("x-nonce", nonce);
     requestHeaders.set("Content-Security-Policy", csp);
     const response = NextResponse.next({ request: { headers: requestHeaders } });
-    response.headers.set("Content-Security-Policy", csp);
+    // The site editor sends its own, stricter policy (no script at all; its styles carry this
+    // nonce): a policy set here would replace it.
+    if (!OWN_POLICY.test(request.nextUrl.pathname)) response.headers.set("Content-Security-Policy", csp);
     if (!request.cookies.get(CSRF_COOKIE)) {
       response.cookies.set(CSRF_COOKIE, newCsrfToken(), { path: "/", secure: true, sameSite: "strict" });
     }

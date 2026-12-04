@@ -6,7 +6,9 @@
  * The API Monitor:
  * - every component tree, calculator (its test vectors), collection, and form against this
  *   deployment (checkAgainstHost, as `enid check`), and every route against its page;
- * - every form by a dry run (FormService.dryRun): no record, no delivery, no draft;
+ * - every form by a dry run (FormService.dryRun): no record, no delivery, no draft. The same dry
+ *   run, of every published form and nothing else, is GET /_enid/api/checks/forms (dryRunForms):
+ *   a host's check after it updates a site (a rollout) asks it, and it records nothing at all;
  * - every page rendered in process, when the host gives a page probe;
  * - every action: its contract tests (generated from its input schema), a call with its monitor
  *   input when it declares one, and its objectives against the last 24 hours of telemetry.
@@ -168,6 +170,21 @@ export function apiMonitor(deps: MonitorDeps) {
   }
 
   return {
+    /**
+     * Every published form, by the monitor's dry run, and nothing else: no record, delivery,
+     * draft, email, or model call, and no MonitorRun either. Problems say what to fix; a form
+     * with none works.
+     */
+    async dryRunForms(): Promise<FormsDryRun> {
+      const version = await deps.storage.getPublishedVersion(deps.projectId, "production");
+      if (!version || !deps.forms) return { version, forms: [] };
+      // At most FORMS_DRY_RUN_LIMIT, so one request stays small; a site with more is told so.
+      const forms = (await deps.storage.listNodes(deps.projectId, version, ["form"])) as ScannedNode[];
+      const out: FormsDryRun["forms"] = [];
+      for (const f of forms.slice(0, FORMS_DRY_RUN_LIMIT))
+        out.push({ id: f.id, problems: await deps.forms.dryRun(deps.projectId, f.id, version) });
+      return { version, forms: out, ...(forms.length > FORMS_DRY_RUN_LIMIT ? { truncated: forms.length } : {}) };
+    },
     async run(): Promise<MonitorRun> {
       const version = await deps.storage.getPublishedVersion(deps.projectId, "production");
       const results: MonitorResult[] = [];
@@ -474,8 +491,19 @@ export function seoScanner(deps: Pick<MonitorDeps, "projectId" | "storage" | "ru
 
 const READ: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
 
+/** The most forms one dry-run request checks. */
+export const FORMS_DRY_RUN_LIMIT = 200;
+
+/** Every published form's dry run: the version checked, and each form's problems (none: it works). */
+export interface FormsDryRun {
+  version: string | null;
+  forms: { id: string; problems: string[] }[];
+  /** Set when the site has more forms than FORMS_DRY_RUN_LIMIT: how many it has (the first ones were checked). */
+  truncated?: number;
+}
+
 export interface MonitorServiceDeps {
-  monitor: { run(): Promise<MonitorRun> };
+  monitor: { run(): Promise<MonitorRun>; dryRunForms?(): Promise<FormsDryRun> };
   seo: { run(): Promise<MonitorRun> };
   runs: MonitorStore;
   metrics?: ActionMetricsStore;
@@ -504,6 +532,23 @@ export function monitorService(deps: MonitorServiceDeps) {
       const source = query.source === "monitor" || query.source === "seo" ? query.source : undefined;
       const limit = Math.min(Math.max(Number.isInteger(query.limit) ? (query.limit as number) : 20, 1), 200);
       return { runs: await deps.runs.listMonitorRuns(projectId, limit, source) };
+    },
+    /**
+     * GET /_enid/api/checks/forms: every published form's dry run (analytics.read, audited).
+     * It stores nothing: no record, no delivery, no draft, no MonitorRun, and it spends nothing.
+     */
+    async formsDryRun(projectId: Id, by: ActorRef): Promise<FormsDryRun> {
+      const { ctx, d } = await allowed(projectId, by, "analytics.read");
+      await deps.audit({
+        at: now().toISOString(),
+        projectId,
+        actor: ctx?.actor ?? { type: by.type, id: by.id },
+        action: "monitor.forms_dry_run",
+        decision: d.decision === "allow" ? "allow" : "deny",
+        reason: d.reason,
+      });
+      if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
+      return deps.monitor.dryRunForms ? deps.monitor.dryRunForms() : { version: null, forms: [] };
     },
     async runNow(projectId: Id, by: ActorRef): Promise<{ runs: MonitorRun[] }> {
       const { ctx, d } = await allowed(projectId, by, "data.write");

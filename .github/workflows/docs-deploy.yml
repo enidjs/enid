@@ -3,10 +3,13 @@ name: docs-deploy
 # Deploys the docs site (apps/docs, built from the docs bundled in @enidjs/next) to GitHub Pages on
 # every push to main, at enidjs.org (launch automation §3).
 #
-# DISABLED until a target exists: enidjs.org is not bought yet, and GitHub Pages is not turned on
-# (a private repository on the free plan cannot use it). Until then every run skips the deploy job.
+# The custom domain is enidjs.org. A deploy from Actions ignores a CNAME file, so the domain is the
+# Pages setting in step 2, not a file in the artifact.
+#
+# DISABLED until enidjs.org's DNS points at GitHub Pages, and GitHub Pages is not turned on yet (a
+# private repository on the free plan cannot use it). Until then every run skips the deploy job.
 # To turn it on, the owner:
-#   1. buys enidjs.org and points it at GitHub Pages (A records, or an ALIAS, for the apex),
+#   1. points enidjs.org at GitHub Pages (A records, or an ALIAS, for the apex),
 #   2. once the repository is public, sets Settings > Pages > Source to "GitHub Actions" and the
 #      custom domain to enidjs.org, with "Enforce HTTPS",
 #   3. limits the github-pages environment to the main branch, and

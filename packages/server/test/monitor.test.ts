@@ -536,4 +536,38 @@ await test("M4-13: regressionProbe gives no result for a target it cannot run as
   assert.equal(bare[0]?.ok, false, bare[0]?.problems.join(" / "));
 });
 
+await test("GET /_enid/api/checks/forms: every published form's dry run; it stores and sends nothing; analytics.read, audited", async () => {
+  const s = await site([...SOUND, { op: "createNode", nodeId: "form:orphan", type: "form", data: { ...quote, collection: "ghosts" } }]);
+  const dir = new Directory();
+  const owner = dir.add({ type: "user", id: "owner" }, { role: "owner", granted: ["analytics.read"] });
+  const stranger = dir.add({ type: "user", id: "stranger" }, { role: "viewer", granted: [] });
+  const service = monitorService({
+    monitor: s.monitor,
+    seo: s.seo,
+    runs: s.store,
+    metrics: s.store,
+    policy: dir,
+    audit: (e) => s.store.appendAudit(e),
+  });
+  const before = { runs: (await s.store.listMonitorRuns(P, 100)).length, records: s.store.records.length, drafts: s.store.drafts.size };
+  const out = await service.formsDryRun(P, owner);
+  assert.ok(out.version, "the published version");
+  const byId = new Map(out.forms.map((f) => [f.id, f.problems]));
+  assert.deepEqual(byId.get("form:quote"), [], "a working form has no problems");
+  assert.match((byId.get("form:orphan") ?? []).join(" "), /does not build/, "a broken one says what to fix");
+  assert.deepEqual(
+    { runs: (await s.store.listMonitorRuns(P, 100)).length, records: s.store.records.length, drafts: s.store.drafts.size },
+    before,
+    "no monitor run, no record, no draft",
+  );
+  await assert.rejects(service.formsDryRun(P, stranger), (e: unknown) => e instanceof PolicyDeniedError);
+  assert.deepEqual(
+    s.store.audit.filter((e) => e.action === "monitor.forms_dry_run").map((e) => [e.actor.id, e.decision]),
+    [
+      ["owner", "allow"],
+      ["stranger", "deny"],
+    ],
+  );
+});
+
 console.log(`\n${passed} tests passed`);
