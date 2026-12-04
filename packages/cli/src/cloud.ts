@@ -1,11 +1,12 @@
 /**
- * `enid login`, `enid logout`, and `enid deploy`: publish a site to a hosting service that runs
- * the owner API (the hosted service's /owner-api), like `vercel deploy` for an Enid app.
+ * `enid login`, `enid logout`, and `enid deploy`: publish a site to Nidlo, or to any other hosting
+ * service that runs the owner API (/owner-api), like `vercel deploy` for an Enid app.
  *
  * - login: the service gives a code; the owner types it in their dashboard, signed in there, and approves;
  *   the CLI collects an owner token and keeps it in <config>/enid/cloud.json (mode 0600). The token
- *   is never printed and never a flag. The service's address comes from --cloud or ENID_CLOUD_URL
- *   once, and is kept with the token.
+ *   is never printed and never a flag. The service's address comes from --cloud, ENID_CLOUD_URL, or
+ *   the saved sign-in, in that order, and is Nidlo's (DEFAULT_HOSTING) when none is given. It is
+ *   kept with the token.
  * - deploy: refuses a project with custom code (components/, actions/, agents/: the service runs
  *   sites without it in v1). On the first run it starts the site through the service's checkout
  *   and waits for it to run. Then it mints a short-lived token on the site, turns the local graph
@@ -100,6 +101,9 @@ function openLink(io: CloudIo, url: string): void {
     // The link is printed: the owner can open it.
   }
 }
+
+/** The hosting service `enid login` signs in to when no address is given. */
+export const DEFAULT_HOSTING = { name: "Nidlo", url: "https://cloud.nidlo.io" } as const;
 
 /** The service's address: https, or http to this machine only. */
 function serviceOrigin(raw: string): string {
@@ -196,13 +200,7 @@ async function writePrivate(file: string, data: unknown): Promise<void> {
 /** enid login [--cloud <url>] */
 export async function login(io: CloudIo, cloudFlag: string | undefined): Promise<number> {
   const saved = await readConfig(io);
-  const raw = cloudFlag ?? io.env.ENID_CLOUD_URL ?? saved?.cloud;
-  if (!raw)
-    throw new CloudExit(
-      2,
-      "Which hosting service? Pass its address once: enid login --cloud https://cloud.example (or set ENID_CLOUD_URL).",
-    );
-  const cloud = serviceOrigin(raw);
+  const cloud = serviceOrigin(cloudFlag || io.env.ENID_CLOUD_URL || saved?.cloud || DEFAULT_HOSTING.url);
   const start = await request(io, `${cloud}/owner-api/login`, "POST", undefined, { label: label() });
   if (start.status !== 201 || typeof start.json.code !== "string" || typeof start.json.poll !== "string") throw failed(start);
   const approve = ownLink(cloud, start.json.approveUrl, "sign-in link");
@@ -296,7 +294,7 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
   }
   // 3. Signed in, and which site.
   const c = await readConfig(io);
-  if (!c) throw new CloudExit(2, "Sign in first: enid login --cloud <your hosting service's address>.");
+  if (!c) throw new CloudExit(2, `Sign in first: enid login (${DEFAULT_HOSTING.name}), or enid login --cloud <address> for another hosting service.`);
   const owner = (path: string, method: "GET" | "POST" = "GET", body?: unknown) =>
     request(io, `${c.cloud}/owner-api/${path}`, method, c.token, body);
   const linkPath = join(io.cwd, LINK_FILE);

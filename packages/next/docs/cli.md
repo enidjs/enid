@@ -9,7 +9,7 @@
 | `ENID_URL` | The site, e.g. `https://example.com` or `http://localhost:3000`. `--url` overrides it. |
 | `ENID_TOKEN` | An operator token. Never a flag, so it stays out of shell history; never printed. |
 | `ENID_TICK_SECRET` | For `enid worker`: the site's tick secret. Never a flag; never printed. |
-| `ENID_CLOUD_URL` | For `enid login`: the hosting service. `--cloud` overrides it. |
+| `ENID_CLOUD_URL` | For `enid login`: the hosting service, when it isn't Nidlo (`https://cloud.nidlo.io`, the default). `--cloud` overrides it. |
 | `ENID_CONFIG_DIR` | Where `enid login` keeps its sign-in (default `$XDG_CONFIG_HOME/enid`, or `~/.config/enid`). |
 
 Tokens are sent only over `https:`, or `http:` to this machine. Every command takes `--json` for machine-readable output.
@@ -77,13 +77,13 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | `enid metrics [--hours <n>]` | Per-action calls, error rate, p95 latency, and cost (default: the last 24 hours). |
 | `enid worker [--every <seconds>] [--once]` | Runs the site's due work (form deliveries and scheduled tasks) by calling `POST /_enid/tick` every `--every` seconds (default 30, from 5 to 3600) until stopped. Errors are retried with growing delays, never fatal. `--once` runs one tick and exits 1 if it failed, for cron. Needs `ENID_TICK_SECRET`, sent only over `https:` (or `http:` to this machine). See [Scheduled work](configuration.md#scheduled-work). |
 
-## Deploy to a hosting service
+## Deploy to Nidlo, or another hosting service
 
-These commands work with a hosting service that offers the owner API. They send the graph only: a project with its own code in `components/`, `actions/`, or `agents/` can't be deployed this way yet, and `enid deploy` says so before it contacts anything.
+These commands work with Nidlo, the hosting service for Enid sites, and with any other hosting service that offers the owner API. They send the graph only: a project with its own code in `components/`, `actions/`, or `agents/` can't be deployed this way yet, and `enid deploy` says so before it contacts anything.
 
 | Command | Does |
 |---|---|
-| `enid login [--cloud <url>]` | Signs this computer in to the service (`--cloud` or `ENID_CLOUD_URL`; https, or http only to this machine). Prints a code and opens the service's dashboard; type the code there and approve. The sign-in is saved in `enid/cloud.json` in the config directory, readable only by you, and can be revoked from the dashboard. |
+| `enid login [--cloud <url>]` | Signs this computer in to the service: Nidlo (`https://cloud.nidlo.io`) unless `--cloud`, `ENID_CLOUD_URL`, or an earlier sign-in names another (https, or http only to this machine). Prints a code and opens the service's dashboard; type the code there and approve. The sign-in is saved in `enid/cloud.json` in the config directory, readable only by you, and can be revoked from the dashboard. |
 | `enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune]` | Sends the graph in `dir` (default `graph/`, from `enid pull`) to your site as one change set and prints the site's address and a preview link. The first deploy of a new `--site` starts it through the service's checkout (`--plan` picks the plan when there are several) and waits until it is running. The site is remembered in `.enid/deploy.json`. `--prod` also publishes. A deploy removes from the site only what you removed here since the last deploy. With no earlier deploy recorded here, pages and data found only on the site are kept and listed; `--prune` removes them. A conflict means the site changed since: run `enid pull` and deploy again. |
 | `enid logout` | Revokes this computer's sign-in on the service and forgets it. |
 

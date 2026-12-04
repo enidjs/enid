@@ -29,7 +29,7 @@ import {
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
-import { CloudExit, deploy, login, logout } from "./cloud";
+import { CloudExit, DEFAULT_HOSTING, deploy, login, logout } from "./cloud";
 import { DOCS_PATH, installedEnid, updateAgentsMd } from "./agents-md";
 import { visualDiff, VisualError } from "./visual";
 
@@ -70,8 +70,9 @@ Change it
   freeze  |  unfreeze                          the kill switch
   stop-agents  |  resume-agents                stop every agent run of the project, or let agents run again
 
-Deploy to a hosting service
-  login [--cloud <url>]                        sign in: approve a code in your dashboard (or ENID_CLOUD_URL)
+Deploy to ${DEFAULT_HOSTING.name}, or another hosting service with the owner API
+  login [--cloud <url>]                        sign in: approve a code in your dashboard
+                                               (--cloud or ENID_CLOUD_URL; default ${DEFAULT_HOSTING.url})
   deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune]
                                                send the graph in dir (default: graph, from enid pull) to
                                                your site as one change set, and print a preview link;

@@ -3,6 +3,7 @@
  * Run: tsx test/cloud.test.ts
  */
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,9 +80,17 @@ await test("login: a code approved in the dashboard; the token is kept private a
   const cwd = await project();
   const config = join(cwd, "config");
   const none = fake({});
-  assert.equal((await run(["login"], none.fetchFn, cwd, config)).code, 2, "which service?");
   assert.equal((await run(["login", "--cloud", "http://cloud.example"], none.fetchFn, cwd, config)).code, 2, "https only");
   assert.equal(none.calls.length, 0);
+  // No address: Nidlo's. ENID_CLOUD_URL, then --cloud, take its place.
+  await run(["login"], none.fetchFn, cwd, config);
+  assert.equal(none.calls[0]?.key, "POST cloud.nidlo.io/owner-api/login");
+  await run(["login"], none.fetchFn, cwd, config, { ENID_CLOUD_URL: "https://other.example" });
+  assert.equal(none.calls[1]?.key, "POST other.example/owner-api/login");
+  await run(["login", "--cloud", "https://flag.example"], none.fetchFn, cwd, config, { ENID_CLOUD_URL: "https://other.example" });
+  assert.equal(none.calls[2]?.key, "POST flag.example/owner-api/login");
+  assert.ok(!existsSync(join(config, "cloud.json")), "a failed sign-in saves nothing");
+  none.calls.length = 0;
 
   const { calls, fetchFn } = fake({
     "POST cloud.example/owner-api/login": () => [
