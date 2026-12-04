@@ -9,3 +9,6 @@ e531fd177c10038b357219f730390e5a6e516552:packages/testing/src/injection.ts:gener
 72355fe62abfbb300c4eb8583fe4cfe686d50fbe:packages/testing/src/injection.ts:generic-api-key:666
 # A test case's dedupe key ("0123456789abcdef...", a hex sample, not a credential) in the maintenance case schema test (M4-13, enid#8).
 1b5c16b26a4ea513cfefacd19c8f89f61d820124:packages/core/src/maintenance.test.ts:generic-api-key:434
+# The same two findings again in the squash merge of enid#8 onto main (a7b46b7), which gave them a new commit and new lines.
+a7b46b71bcfafa5c2b4601f24474096bb43119aa:packages/testing/src/injection.ts:generic-api-key:694
+a7b46b71bcfafa5c2b4601f24474096bb43119aa:packages/core/src/maintenance.test.ts:generic-api-key:467

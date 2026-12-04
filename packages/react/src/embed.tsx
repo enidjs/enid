@@ -21,6 +21,15 @@ import { EmbedPlayer } from "./embed-player";
 export { EMBED_HOSTS, EMBED_PROVIDERS, type EmbedProvider } from "./embed-hosts";
 export { EMBED_SANDBOX, embedFrame } from "./embed-frame";
 
+/**
+ * The components in this package that run in the browser: React client components, which use
+ * hooks. Code that evaluates a tree by calling each component as a plain function, outside React's
+ * renderer (the API Monitor's page probe), must not call these: a hook there has no renderer to
+ * run in. Add every new client component here; packages/next/test/probe.test.ts checks the list
+ * against the "use client" files.
+ */
+export const CLIENT_COMPONENTS: ReadonlySet<unknown> = new Set<unknown>([EmbedPlayer]);
+
 const ID_FORMAT: Readonly<Record<EmbedProvider, { pattern: RegExp; message: string }>> = {
   youtube: {
     pattern: /^[A-Za-z0-9_-]{11}$/,
