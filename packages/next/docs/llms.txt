@@ -9,6 +9,9 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Overview](index.md): what Enid is, the doc map, and the rules that always hold
 - [Quickstart](quickstart.md): create an app or add Enid to one, mint a token, make and publish a first change from files or from an agent
 - [Marketing starter](starter.md): create-enid-app --template marketing, its pages, components, forms, and calculator, the seed content and its draft facts, docker compose up with PostgreSQL, the values in .env, and the owner sign-in
+- [Publish your first site](publish-your-first-site.md): the owner's journey on Nidlo, the hosting service, with no code: signing up, the live address, editing pages, previewing and publishing, a custom domain, leads, rolling back, and billing, with what is not released yet
+- [Deploy with the CLI](deploy-with-the-cli.md): create-enid-app and its templates, building locally, enid login and enid deploy to Nidlo (not released yet), pushing to a site you can reach, preview links, and your own domain
+- [Host it yourself](host-it-yourself.md): an Enid app as a Next.js app on any host or on Vercel: PostgreSQL and its setup, the tick, every value in the environment, and who holds each
 - [Concepts](concepts.md): the graph, versions and environments, change sets, authorization and roles, freeze, drift
 - [Pages and operations](pages-and-operations.md): page and route data, every operation with examples, and the size limits
 - [Components](components.md): the thirteen primitives and their props, icons, URL and rich-text rules, the theme tokens, composite components as data, and writing components in components/
