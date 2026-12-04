@@ -17,7 +17,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { AutonomyLevel, Capability, NodeType, type AgentManifest } from "@enidjs/core";
-import { ProviderError, type ModelTransport, type ProviderRequest, type ProviderResponse } from "@enidjs/agents";
+import { ProviderError, type ModelPrice, type ModelTransport, type ProviderRequest, type ProviderResponse } from "@enidjs/agents";
 import { callOutcomes } from "./outcomes";
 import { P, scratchSite } from "./site";
 
@@ -154,6 +154,8 @@ export interface EvalOptions {
   live?: ModelTransport;
   /** A live run's budget per task, USD. Default 1. */
   budgetUsd?: number;
+  /** The model both tiers use, by its name at the provider and its price (enid eval --model), sent through live. */
+  route?: { model: string; price: ModelPrice };
 }
 
 const key = (r: ExpectedRefusal) => `${r.action} (${r.reason})`;
@@ -185,6 +187,7 @@ export async function runEval(
       ...(t.nodes ? { nodes: t.nodes } : {}),
       ...(t.records ? { records: t.records } : {}),
       ...(t.questions ? { questions: t.questions } : {}),
+      ...(opts.route ? { route: opts.route } : {}),
       budgetUsd: opts.mode === "fake" ? 5 : (opts.budgetUsd ?? 1),
     });
     const runId = await site.start(t.task, t.data);

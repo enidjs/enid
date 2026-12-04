@@ -162,7 +162,7 @@ With no `enid.digest` handler the digest is only stored, and the approvals page 
 
 ## Running
 
-Agents run when [models](models.md) are configured (`ENID_ANTHROPIC_API_KEY`). A `schedule` trigger starts a run of every install of that agent at its slot; every tick (the inline executor, cron, or `enid worker`) runs what is due. `event` and `threshold` triggers are accepted in a manifest but do not start runs yet.
+Agents run when [models](models.md) are configured (`ENID_ANTHROPIC_API_KEY`, or `enid/models.ts`). A `schedule` trigger starts a run of every install of that agent at its slot; every tick (the inline executor, cron, or `enid worker`) runs what is due. `event` and `threshold` triggers are accepted in a manifest but do not start runs yet.
 
 - **A run** acts as `{ type: "agent", id, runId }`. Each tool call is an action, called through the action runner as the run, with `decide()` on every call. Idempotency keys include the run id.
 - **Tools** are exactly the actions the install's grants allow, and the framework's reads (`enid.graph.node`, `enid.records.list`, `enid.visits.stats`). An action whose `dataClasses` include `personal` is never offered.

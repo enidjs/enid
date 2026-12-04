@@ -5,3 +5,4 @@ export * from "./sweep";
 export * from "./eval";
 export * from "./outcomes";
 export * from "./load";
+export * from "./corpus";

@@ -12,6 +12,10 @@
  *
  * Every hostname and id is checked again here, so nothing that reaches the file can change its
  * structure: hostnames are lowercase letters, digits, hyphens, and dots only.
+ *
+ * A site's own hostname (<id>.<platform domain>) answers with HSTS and includeSubDomains: sites can
+ * share a registrable domain with the host's dashboard, and every name under them is HTTPS only. A
+ * custom domain gets no HSTS from here: includeSubDomains there would bind the owner's other names.
  */
 import { NAMES } from "@enidjs/core";
 import { HostingError, Hostname, SiteId } from "./schemas";
@@ -31,7 +35,12 @@ export interface CaddyOptions {
   email?: string;
   /** Issue certificates from Caddy's own CA instead of a public one: for tests only. */
   internalCa?: boolean;
+  /** Site hostnames are <id>.<platformDomain>; those answer with HSTS (includeSubDomains). */
+  platformDomain?: string;
 }
+
+/** What a site's own hostname answers with: a year, every name under it included. */
+export const SITE_HSTS = "max-age=31536000; includeSubDomains";
 
 export const ASK_PORT = 5555;
 const EMAIL = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}$/;
@@ -69,6 +78,13 @@ export function caddyfile(sites: readonly CaddySite[], options: CaddyOptions = {
       "invalid_input",
       `The certificate email "${options.email}" is not an email address. Give one such as ops@example.com.`,
     );
+  if (options.platformDomain !== undefined && !Hostname.safeParse(options.platformDomain).success)
+    throw new HostingError(
+      "invalid_input",
+      `The platform domain "${options.platformDomain}" is not a hostname. Give one such as sites.example.com.`,
+    );
+  const platform = options.platformDomain ? `.${options.platformDomain}` : undefined;
+  const own = (s: CaddySite) => (platform ? [...s.hostnames].filter((h) => h.endsWith(platform)).sort() : []);
   const approved = approvedHostnames(sites);
   const sorted = [...sites].sort((a, b) => (a.id < b.id ? -1 : 1));
   const variable = `${NAMES.cli}_approved`;
@@ -105,6 +121,10 @@ export function caddyfile(sites: readonly CaddySite[], options: CaddyOptions = {
       "\ttls {",
       "\t\ton_demand",
       "\t}",
+      // HSTS on the site's own names only, set as the response is written, so it is always this one.
+      ...(own(s).length
+        ? [`\t@own host ${own(s).join(" ")}`, "\theader @own {", `\t\tStrict-Transport-Security "${SITE_HSTS}"`, "\t\tdefer", "\t}"]
+        : []),
       // Compressed at the edge: next start leaves route handlers' responses (the theme stylesheet,
       // which blocks rendering) uncompressed. encode skips what is already encoded.
       ...(s.suspended
