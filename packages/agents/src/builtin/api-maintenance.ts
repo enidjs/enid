@@ -545,6 +545,11 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
       let halted = false;
       try {
         for (const r of batch) {
+          // A code fix is modules.write, which a tainted run never holds (TAINT_REVOKED): once this
+          // run has read untrusted text (a failure sent to the model, or a tainted node put back), an
+          // action's regression is left with no case for the next, clean run, which handles it as
+          // the first. (Its setting "none" needs no decision, so it is recorded here.)
+          if (tainted && r.kind === "action" && settingsOf(r.target)?.agent !== "none") continue;
           try {
             await halt();
             await handle(r);

@@ -25,7 +25,7 @@ export const refer = defineAction({
 - `requires`: the capability the caller must hold (see [Security](security.md)).
 - `expose`: who may call it. `private` (the default) means signed-in callers only. `anonymous` lets anyone call it, and lists it on the public MCP endpoint. New actions should stay `private` unless they are meant for the public.
 - `output`, `objectives`, `monitor`: the action's contract. An exposed action must declare an output schema and objectives (`{ p95Ms, errorRate }`); `monitor.input` lets the API Monitor call it. See [Monitoring](monitor.md#action-contracts).
-- `maintenance`: what [the API Maintenance agent](agents.md#the-api-maintenance-agent) may do when this action regresses. `{ agent: "propose" }` (the default) holds every proposal for a person; `{ agent: "data" }` lets a data fix publish as policy allows; `{ agent: "none" }` has it only record the regression. A code fix is always a pull request that a person approves, whatever the setting. Declare `monitor.input` as well: without it there is no fixture to write a failing test from, and the regression goes to a person.
+- `maintenance`: what [the API Maintenance agent](agents.md#the-api-maintenance-agent) does when this action regresses. `{ agent: "none" }` has it only record the regression. `{ agent: "propose" }` (the default) and `{ agent: "data" }` behave the same today: an action that fails is its code, so the agent writes a failing test (and a fix, with a code-change port) for a person to approve as a pull request. They will differ once the agent proposes data fixes for actions. Declare `monitor.input` as well: without it there is no fixture to write the test from, and the regression goes to a person.
 
 ## Calling an action
 

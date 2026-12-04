@@ -163,7 +163,7 @@ async function site(extra: G, actions: AnyAction[] = []) {
       }),
       { params: Promise.resolve({ path }) },
     );
-  return { store, app, live, publishPast, breakWith, caseOf, runs, agentCalls, afterRestore, api, pulls, models, untaintedCalls };
+  return { store, app, live, tick, publishPast, breakWith, caseOf, runs, agentCalls, afterRestore, api, pulls, models, untaintedCalls };
 }
 
 /** An action that throws once `broken.now` is set. */
@@ -249,6 +249,34 @@ await test("golden: an action that throws gets a failing test and a fix, and a p
     s.pulls[0]?.files.map((f) => f.path),
     [c.test?.kind === "file" ? c.test.path : "", "actions/site.lookup.ts"],
   );
+});
+
+await test("golden: two actions that throw: a run that wrote one fix is tainted, so the next, clean run takes the other", async () => {
+  const a = throwing("site.lookup", "The areas service did not answer.");
+  const b = throwing("site.quote", "The prices service did not answer.");
+  const s = await site({}, [a.action, b.action]);
+  await s.breakWith(async () => {
+    a.broken.now = true;
+    b.broken.now = true;
+  });
+  const first = [await s.caseOf("action:site.lookup"), await s.caseOf("action:site.quote")];
+  assert.deepEqual(
+    first.map((c) => c?.status ?? "none").sort(),
+    ["code_waiting", "none"],
+    "one handled; the other left with no case, not refused",
+  );
+  await s.tick("2026-12-04T06:45:30Z");
+  const both = [await s.caseOf("action:site.lookup"), await s.caseOf("action:site.quote")];
+  assert.deepEqual(
+    both.map((c) => [c?.status, c?.reason]),
+    [
+      ["code_waiting", "fix_ready"],
+      ["code_waiting", "fix_ready"],
+    ],
+  );
+  assert.equal(s.runs().length, 2, "one run each");
+  assert.ok(s.runs().every((r) => r.tainted));
+  assert.equal(s.agentCalls(), 2, "one fix each");
 });
 
 /* ------------------------------------------------------------------------------------------ */
