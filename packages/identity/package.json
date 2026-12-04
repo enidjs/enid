@@ -1,7 +1,6 @@
 {
   "name": "@enidjs/identity",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "license": "Apache-2.0",
   "files": [
     "src",
@@ -18,5 +17,17 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
     "test": "tsx src/rules.test.ts",
     "test:security": "tsx src/rules.test.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/enidjs/enid.git",
+    "directory": "packages/identity"
+  },
+  "homepage": "https://enidjs.org",
+  "bugs": {
+    "url": "https://github.com/enidjs/enid/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

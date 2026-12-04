@@ -6,7 +6,7 @@ trusted publishing, by maintainers whose accounts use two-factor authentication.
 `tools/pack-install.test.mjs`, and `.github/workflows/release.yml`; `tools/release.test.mjs` tests
 the tools themselves.
 
-Every directory in `packages/` is published, dependencies first: twelve packages for 0.1.0, eleven
+Every directory in `packages/` is published, dependencies first: fifteen packages for 0.1.0, fourteen
 under `@enidjs` and the unscoped `create-enid-app`.
 
 Steps 1 and 2 happen once. Steps marked **(you)** need an account, a purchase, or a legal
@@ -53,8 +53,8 @@ Then:
   image's workflow, [ops/site-image](ops/site-image/README.md)). In the organization's package
   settings, let members' workflows create packages.
 - **Disclosure and conduct addresses:** SECURITY.md names `security@enidjs.org` and
-  CODE_OF_CONDUCT.md names `conduct@enidjs.org`. Before the tag, make both deliver (Cloudflare
-  Email Routing on `enidjs.org`) and send a test message to each.
+  CODE_OF_CONDUCT.md names `conduct@enidjs.org`. Before the tag, set up the mailboxes (the owner
+  uses an iCloud+ custom email domain) and send a test message to each.
 
 ## 3. Prepare the release
 
@@ -89,7 +89,7 @@ before anything is packed; a run by hand still rehearses.
 exist yet, so 0.1.0 goes out with a short-lived token:
 
 1. On npmjs.com, create a granular access token with the shortest expiry that can create and
-   publish all twelve packages: the `@enidjs` scope and also the unscoped `create-enid-app`,
+   publish all fifteen packages: the `@enidjs` scope and also the unscoped `create-enid-app`,
    which a token limited to the scope does not cover (if npm will not let you select a package
    that does not exist yet, give it read and write on all packages). Turn on "Bypass two-factor
    authentication": the workflow cannot answer a 2FA prompt. Add it as the secret `NPM_TOKEN` of
@@ -104,7 +104,7 @@ exist yet, so 0.1.0 goes out with a short-lived token:
    git push origin v0.1.0
    ```
 
-3. For each of the twelve packages on npmjs.com: add a trusted publisher (GitHub Actions, your
+3. For each of the fifteen packages on npmjs.com: add a trusted publisher (GitHub Actions, your
    organization and repository, workflow `release.yml`, environment `npm`), then set
    publishing access to "Require two-factor authentication and disallow tokens".
 4. Revoke the token on npmjs.com and delete the `NPM_TOKEN` secret.

@@ -1,7 +1,6 @@
 {
   "name": "@enidjs/identity-react",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "license": "Apache-2.0",
   "files": [
     "src",
@@ -30,5 +29,17 @@
     "@types/react-dom": "19.3.0",
     "react": "^19.3.1",
     "react-dom": "19.3.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/enidjs/enid.git",
+    "directory": "packages/identity-react"
+  },
+  "homepage": "https://enidjs.org",
+  "bugs": {
+    "url": "https://github.com/enidjs/enid/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
