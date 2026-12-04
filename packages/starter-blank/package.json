@@ -1,7 +1,6 @@
 {
   "name": "@enidjs/starter-blank",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "license": "Apache-2.0",
   "description": "The blank starter: one page with a heading and a short text, and the theme, as the seed content of a new site.",
   "files": [
@@ -29,5 +28,17 @@
     "@types/react-dom": "19.3.0",
     "react": "^19.3.1",
     "react-dom": "19.3.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/enidjs/enid.git",
+    "directory": "packages/starter-blank"
+  },
+  "homepage": "https://enidjs.org",
+  "bugs": {
+    "url": "https://github.com/enidjs/enid/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

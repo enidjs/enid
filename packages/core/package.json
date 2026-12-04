@@ -1,7 +1,6 @@
 {
   "name": "@enidjs/core",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "license": "Apache-2.0",
   "files": [
     "src",
@@ -21,5 +20,17 @@
   },
   "dependencies": {
     "zod": "^4.1.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/enidjs/enid.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://enidjs.org",
+  "bugs": {
+    "url": "https://github.com/enidjs/enid/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

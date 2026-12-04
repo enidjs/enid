@@ -6,13 +6,19 @@ trusted publishing, by maintainers whose accounts use two-factor authentication.
 `tools/pack-install.test.mjs`, and `.github/workflows/release.yml`; `tools/release.test.mjs` tests
 the tools themselves.
 
-Every directory in `packages/` is published, dependencies first: eleven packages for 0.1.0, ten
+Every directory in `packages/` is published, dependencies first: twelve packages for 0.1.0, eleven
 under `@enidjs` and the unscoped `create-enid-app`.
 
 Steps 1 and 2 happen once. Steps marked **(you)** need an account, a purchase, or a legal
 decision, and are not automated.
 
 ## 1. Close open item O1: the name (you)
+
+**Closed on 2026-12-04 by the owner.** The framework is Enid: the npm organization `enidjs`,
+the GitHub organization `enidjs` with the repository `enidjs/enid` (public), and the docs at
+`enidjs.org`. The hosted platform is Nidlo (`nidlo.io`). The ENID filings in class 42 by DLB
+Designs remain a known risk, accepted by the owner pending counsel (O6). The record below is
+kept for reference.
 
 Checked on 2026-11-23, without accounts:
 
@@ -46,13 +52,14 @@ Then:
   environment `site-image` the same way, allowing tags `v*` and the branch `main` (the site
   image's workflow, [ops/site-image](ops/site-image/README.md)). In the organization's package
   settings, let members' workflows create packages.
-- **Disclosure address:** create the mailbox (for example `security@` your domain) and put it
-  in SECURITY.md as a `mailto:` link, replacing `<disclosure address>`.
+- **Disclosure and conduct addresses:** SECURITY.md names `security@enidjs.org` and
+  CODE_OF_CONDUCT.md names `conduct@enidjs.org`. Before the tag, make both deliver (Cloudflare
+  Email Routing on `enidjs.org`) and send a test message to each.
 
 ## 3. Prepare the release
 
 ```bash
-node tools/release-prepare.mjs --version 0.1.0 --repo enidjs/enid
+node tools/release-prepare.mjs --version 0.1.0 --repo enidjs/enid --homepage https://enidjs.org
 ```
 
 This sets the version on every package, makes them publishable, and names the repository
@@ -82,7 +89,7 @@ before anything is packed; a run by hand still rehearses.
 exist yet, so 0.1.0 goes out with a short-lived token:
 
 1. On npmjs.com, create a granular access token with the shortest expiry that can create and
-   publish all eleven packages: the `@enidjs` scope and also the unscoped `create-enid-app`,
+   publish all twelve packages: the `@enidjs` scope and also the unscoped `create-enid-app`,
    which a token limited to the scope does not cover (if npm will not let you select a package
    that does not exist yet, give it read and write on all packages). Turn on "Bypass two-factor
    authentication": the workflow cannot answer a 2FA prompt. Add it as the secret `NPM_TOKEN` of
@@ -97,7 +104,7 @@ exist yet, so 0.1.0 goes out with a short-lived token:
    git push origin v0.1.0
    ```
 
-3. For each of the eleven packages on npmjs.com: add a trusted publisher (GitHub Actions, your
+3. For each of the twelve packages on npmjs.com: add a trusted publisher (GitHub Actions, your
    organization and repository, workflow `release.yml`, environment `npm`), then set
    publishing access to "Require two-factor authentication and disallow tokens".
 4. Revoke the token on npmjs.com and delete the `NPM_TOKEN` secret.

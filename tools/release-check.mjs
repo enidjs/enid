@@ -139,6 +139,11 @@ if (publish) {
         `${path}: repository.url must be exactly this repository for npm provenance`,
       );
     assert.equal(m.repository?.directory, `packages/${dir}`, `${path}: set repository.directory to "packages/${dir}"`);
+    assert.match(
+      m.homepage ?? "",
+      /^https:\/\/\S+$/,
+      `${path}: set "homepage" to an https address (tools/release-prepare.mjs --homepage https://<site>).`,
+    );
     if (m.name.startsWith("@")) assert.equal(m.publishConfig?.access, "public", `${path}: set publishConfig.access to "public"`);
   }
   const security = read("SECURITY.md");

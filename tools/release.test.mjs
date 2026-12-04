@@ -74,6 +74,7 @@ try {
         files: ["src"],
         engines: { node: ">=24" },
         repository: { type: "git", url: "git+https://github.com/enidjs/enid.git", directory: `packages/${dir}` },
+        ...(change.noHomepage ? {} : { homepage: "https://enidjs.org" }),
         publishConfig: { access: "public" },
       };
       write(root, `packages/${dir}/package.json`, JSON.stringify(manifest));
@@ -122,6 +123,45 @@ try {
   assert.match(pushed.out, /enidjs\/enid is private.*Make it public/);
   assert.equal(check(priv, "workflow_dispatch").status, 0, "a hand-run rehearsal of a private repository is allowed");
   ok("release-check --publish refuses a tag push from a private repository, and allows the rehearsal");
+
+  const bare = check(fixture("no-homepage", { noHomepage: true }));
+  assert.notEqual(bare.status, 0);
+  assert.match(bare.out, /packages\/cli\/package\.json: set "homepage" to an https address/);
+  ok("release-check --publish refuses a package without an https homepage");
+
+  /* ---------- release-prepare: version, repository, and --homepage on every package ---------- */
+  const prep = join(scratch, "prepare");
+  write(prep, "packages/a/package.json", JSON.stringify({ name: "@x/a", version: "0.0.0", private: true }));
+  write(prep, "packages/b/package.json", JSON.stringify({ name: "create-x", version: "0.0.0", private: true }));
+  mkdirSync(join(prep, "tools"), { recursive: true });
+  copyFileSync(join(repo, "tools/release-prepare.mjs"), join(prep, "tools/release-prepare.mjs"));
+  const prepare = (...args) =>
+    spawnSync(process.execPath, [join(prep, "tools/release-prepare.mjs"), "--version", "0.1.0", "--repo", "enidjs/enid", ...args], {
+      encoding: "utf8",
+    });
+  assert.equal(prepare("--homepage", "http://enidjs.org").status, 2, "a homepage that is not https is refused");
+  assert.equal(prepare("--homepage", "https://enidjs.org").status, 0);
+  const a = JSON.parse(readFileSync(join(prep, "packages/a/package.json"), "utf8"));
+  const b = JSON.parse(readFileSync(join(prep, "packages/b/package.json"), "utf8"));
+  assert.deepEqual(
+    { version: a.version, private: a.private, homepage: a.homepage, access: a.publishConfig?.access, repository: a.repository },
+    {
+      version: "0.1.0",
+      private: undefined,
+      homepage: "https://enidjs.org",
+      access: "public",
+      repository: { type: "git", url: "git+https://github.com/enidjs/enid.git", directory: "packages/a" },
+    },
+  );
+  assert.equal(b.homepage, "https://enidjs.org");
+  assert.equal(b.publishConfig, undefined, "an unscoped package is public already");
+  assert.equal(prepare().status, 0);
+  assert.equal(
+    JSON.parse(readFileSync(join(prep, "packages/a/package.json"), "utf8")).homepage,
+    "https://github.com/enidjs/enid/tree/main/packages/a#readme",
+    "without --homepage, each package's README on GitHub",
+  );
+  ok("release-prepare sets the version, repository, and access, and --homepage (https only) on every package");
 
   /* ---------- release.yml: rehearse by hand, publish only from a tag ---------- */
   const wf = parseYaml(readFileSync(join(repo, ".github/workflows/release.yml"), "utf8"));

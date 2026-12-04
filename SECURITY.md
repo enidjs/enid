@@ -10,7 +10,7 @@ Do not open a public issue, discussion, or pull request for a security problem.
 
 Report it privately, either way:
 
-- by email to <disclosure address>, or
+- by email to [security@enidjs.org](mailto:security@enidjs.org), or
 - through GitHub's private vulnerability reporting ("Report a vulnerability" on the
   repository's **Security** tab).
 

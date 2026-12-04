@@ -1,7 +1,6 @@
 {
   "name": "@enidjs/agents",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "license": "Apache-2.0",
   "description": "The ModelGateway (the only path to a model, with budgets reserved before every call) and its Anthropic adapter.",
   "files": [
@@ -29,5 +28,17 @@
   },
   "devDependencies": {
     "@enidjs/server": "workspace:*"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/enidjs/enid.git",
+    "directory": "packages/agents"
+  },
+  "homepage": "https://enidjs.org",
+  "bugs": {
+    "url": "https://github.com/enidjs/enid/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
