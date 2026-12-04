@@ -162,10 +162,12 @@ export function apiMonitor(deps: MonitorDeps) {
     async dryRunForms(): Promise<FormsDryRun> {
       const version = await deps.storage.getPublishedVersion(deps.projectId, "production");
       if (!version || !deps.forms) return { version, forms: [] };
+      // At most FORMS_DRY_RUN_LIMIT, so one request stays small; a site with more is told so.
       const forms = (await deps.storage.listNodes(deps.projectId, version, ["form"])) as ScannedNode[];
       const out: FormsDryRun["forms"] = [];
-      for (const f of forms) out.push({ id: f.id, problems: await deps.forms.dryRun(deps.projectId, f.id, version) });
-      return { version, forms: out };
+      for (const f of forms.slice(0, FORMS_DRY_RUN_LIMIT))
+        out.push({ id: f.id, problems: await deps.forms.dryRun(deps.projectId, f.id, version) });
+      return { version, forms: out, ...(forms.length > FORMS_DRY_RUN_LIMIT ? { truncated: forms.length } : {}) };
     },
     async run(): Promise<MonitorRun> {
       const version = await deps.storage.getPublishedVersion(deps.projectId, "production");
@@ -420,10 +422,15 @@ export function seoScanner(deps: Pick<MonitorDeps, "projectId" | "storage" | "ru
 
 const READ: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
 
+/** The most forms one dry-run request checks. */
+export const FORMS_DRY_RUN_LIMIT = 200;
+
 /** Every published form's dry run: the version checked, and each form's problems (none: it works). */
 export interface FormsDryRun {
   version: string | null;
   forms: { id: string; problems: string[] }[];
+  /** Set when the site has more forms than FORMS_DRY_RUN_LIMIT: how many it has (the first ones were checked). */
+  truncated?: number;
 }
 
 export interface MonitorServiceDeps {
