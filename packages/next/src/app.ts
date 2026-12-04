@@ -128,9 +128,12 @@ import {
   type AgentRunner,
   type InstallSource,
   type ModelTransport,
+  type ModelsConfig,
+  resolveModels,
+  type ResolvedModels,
 } from "@enidjs/agents";
 import { nodeResolve, nodeTransport } from "./egress";
-import { buildModelGateway, registerAgentRunner, registerModelGateway } from "./models";
+import { buildModelGateway, MODEL_KEY_ENV, registerAgentRunner, registerModelGateway } from "./models";
 import { snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
 import { createEnidSite } from "./site";
@@ -241,6 +244,12 @@ export interface EnidAppOptions {
    * ENID_ANTHROPIC_API_KEY is set, else no models.
    */
   modelTransport?: ModelTransport;
+  /**
+   * The site's models (the AI options design): providers, named models, and the model each tier
+   * uses, from enid/models.ts (export default defineModels({ providers, models, tiers })). Without
+   * it, both tiers use the built-in provider when ENID_ANTHROPIC_API_KEY is set. See Models in the docs.
+   */
+  models?: ModelsConfig;
   /**
    * Outbound requests (M3-9): the hosts delivery handlers and scheduled tasks may call, through
    * the fetch they are given: "api.example.com", "*.example.com" (subdomains), or
@@ -427,7 +436,21 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   if (scheduleIssues.length) throw new Error(`createEnidApp schedules: ${scheduleIssues.join(" ")}`);
   const allow = options.egress?.allow ?? [];
   const secretDeclarations = options.secrets ?? {};
-  const egressIssues = [...(options.egress ? egressProblems(options.egress.allow) : []), ...secretProblems(secretDeclarations, allow)];
+  let siteModels: ResolvedModels | undefined;
+  if (options.models !== undefined) {
+    try {
+      siteModels = resolveModels(options.models);
+    } catch (e) {
+      throw new Error(`createEnidApp ${(e as Error).message}`, { cause: e });
+    }
+  }
+  const egressIssues = [
+    ...(options.egress ? egressProblems(options.egress.allow) : []),
+    ...secretProblems(secretDeclarations, allow, {
+      hosts: siteModels?.providerHosts ?? [],
+      keyEnvs: siteModels?.keyEnvs ?? [MODEL_KEY_ENV],
+    }),
+  ];
   if (egressIssues.length) throw new Error(`createEnidApp egress: ${egressIssues.join(" ")}`);
   const priceIssues = options.prices === undefined ? [] : pricesProblems(options.prices);
   if (priceIssues.length) throw new Error(`createEnidApp ${priceIssues.join(" ")}`);
@@ -791,7 +814,17 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   };
   // Outbound requests (M3-9): app code calls out only through the guard; secrets stay in the broker.
   const secrets = envSecretBroker(secretDeclarations, (name) => env()[name]);
-  const guard = options.egress ? egressGuard({ projectId, allow, resolve: nodeResolve, transport: nodeTransport(), secrets, audit }) : null;
+  const guard = options.egress
+    ? egressGuard({
+        projectId,
+        allow,
+        resolve: nodeResolve,
+        transport: nodeTransport(),
+        secrets,
+        audit,
+        refuseHosts: siteModels?.providerHosts ?? [],
+      })
+    : null;
   const appFetch = (meter: Meter) => (guard ? guard.fetchFor(APP_CALLER, { meter }) : noEgress);
   // Models (M4-1): the gateway has its own guard and key; app code is never given it.
   const gateway = buildModelGateway({
@@ -800,6 +833,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     resolve: nodeResolve,
     transport: nodeTransport(),
     audit,
+    ...(siteModels ? { models: siteModels } : {}),
     ...(options.modelTransport ? { modelTransport: options.modelTransport } : {}),
   });
   // Budgets (M3-10): limits are the owner's, read from storage on every run.

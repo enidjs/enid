@@ -29,8 +29,13 @@ import {
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
+import { CloudExit, DEFAULT_HOSTING, deploy, login, logout } from "./cloud";
 import { DOCS_PATH, installedEnid, updateAgentsMd } from "./agents-md";
 import { visualDiff, VisualError } from "./visual";
+
+/** What enid eval --model may spend on the injection corpus, USD. A local model spends nothing. */
+const CORPUS_CAP_USD = 2;
+const percent = (n: number, of: number) => (of === 0 ? "none run" : `${Math.round((100 * n) / of)}%`);
 
 export interface Io {
   env: Readonly<Record<string, string | undefined>>;
@@ -38,6 +43,9 @@ export interface Io {
   out: (line: string) => void;
   err: (line: string) => void;
   fetch?: typeof fetch;
+  /** Opens a link in the browser (enid login, enid deploy). Default: the platform's opener. */
+  open?: (url: string) => void;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 const USAGE = `Usage: enid <command> [options]
@@ -66,6 +74,16 @@ Change it
   freeze  |  unfreeze                          the kill switch
   stop-agents  |  resume-agents                stop every agent run of the project, or let agents run again
 
+Deploy to ${DEFAULT_HOSTING.name}, or another hosting service with the owner API
+  login [--cloud <url>]                        sign in: approve a code in your dashboard
+                                               (--cloud or ENID_CLOUD_URL; default ${DEFAULT_HOSTING.url})
+  deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune]
+                                               send the graph in dir (default: graph, from enid pull) to
+                                               your site as one change set, and print a preview link;
+                                               the first run starts the site; --prod also publishes;
+                                               --prune also deletes what the site has and dir does not
+  logout                                       revoke this computer's sign-in
+
 Set up
   init [--with-proxy]                          add Enid to this Next.js app (adds files; never overwrites)
   token --dev-user <id> [--scope <cap>]...     mint an operator token on a local dev site (prints it)
@@ -82,6 +100,9 @@ Develop
                                                run an agent's golden tasks (agents/<name>/evals) on a
                                                scratch site: recorded replies by default; --live and
                                                --record call the model (ENID_ANTHROPIC_API_KEY)
+  eval [agent] --model <name> [--budget <usd>] run the golden tasks and the injection corpus on one of
+                                               enid/models.ts's models (both tiers), live, and print
+                                               the pass rates: is this model good enough?
   dev [-- <next dev options>]                  generate, then run next dev (regenerating on changes)
 
 Operate
@@ -390,10 +411,16 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         live: { type: "boolean" },
         record: { type: "boolean" },
         budget: { type: "string" },
+        model: { type: "string" },
         wrong: { type: "boolean" },
         "not-now": { type: "boolean" },
         "dry-run": { type: "boolean" },
         cursor: { type: "string" },
+        cloud: { type: "string" },
+        site: { type: "string" },
+        plan: { type: "string" },
+        prod: { type: "boolean" },
+        prune: { type: "boolean" },
       },
     });
   } catch (e) {
@@ -435,6 +462,23 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       ];
       print(["Enid added to this app.", ...lines].join("\n"), r);
       return 0;
+    }
+
+    if (command === "login") {
+      if (args.length) throw usage("Use enid login [--cloud <url>].");
+      return await login(io, o.cloud);
+    }
+    if (command === "logout") return await logout(io);
+    if (command === "deploy") {
+      if (args.length > 1) throw usage('Use enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune].');
+      return await deploy(io, {
+        dir: args[0],
+        site: o.site,
+        plan: o.plan,
+        intent: o.intent,
+        prod: Boolean(o.prod),
+        prune: Boolean(o.prune),
+      });
     }
 
     if (command === "owner") {
@@ -518,7 +562,9 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     if (command === "eval") {
       const modes = (["fake", "live", "record"] as const).filter((m) => o[m]);
       if (modes.length > 1) throw usage("Pick one of --fake, --live, and --record.");
-      const mode = modes[0] ?? "fake";
+      if (o.model !== undefined && modes.some((m) => m !== "live"))
+        throw usage("--model calls that model, so it runs live: leave out --fake and --record.");
+      const mode = o.model !== undefined ? "live" : (modes[0] ?? "fake");
       const budget = o.budget === undefined ? 1 : Number(o.budget);
       if (!(Number.isFinite(budget) && budget > 0 && budget <= 100)) throw usage("--budget is a number of USD above 0 and at most 100.");
       const agentsDir = resolve(io.cwd, "agents");
@@ -529,7 +575,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
               .filter((n) => existsSync(join(agentsDir, n, "evals")))
               .sort()
           : [];
-      if (!names.length) throw usage("No agent has golden tasks. Add agents/<name>/evals/*.json, or name the agent.");
+      if (!names.length && o.model === undefined)
+        throw usage("No agent has golden tasks. Add agents/<name>/evals/*.json, or name the agent.");
       // Evals run the agent stack in process: @enidjs/testing is an optional peer, installed only by
       // the apps that run them.
       let testing: typeof import("@enidjs/testing");
@@ -539,7 +586,29 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         throw usage("enid eval needs @enidjs/testing. Add it to the app's dev dependencies: pnpm add -D @enidjs/testing.");
       }
       let live;
-      if (mode !== "fake") {
+      let route: { model: string; price: { input: number; output: number } } | undefined;
+      const modelName = o.model;
+      if (modelName !== undefined) {
+        // The site's models, as its gateway reads them; without enid/models.ts, the built-in ones.
+        const file = resolve(io.cwd, "enid", "models.ts");
+        let config: unknown;
+        if (existsSync(file)) {
+          try {
+            config = ((await import(pathToFileURL(file).href)) as { default?: unknown }).default;
+          } catch (e) {
+            throw usage(`enid/models.ts did not load: ${(e as Error).message}`);
+          }
+          if (config === undefined) throw usage("enid/models.ts must export default defineModels({ providers, models, tiers }).");
+        }
+        const { evalRoute } = await import("@enidjs/testing/live");
+        try {
+          const r = evalRoute(io.env, config, modelName);
+          live = r.transport;
+          route = { model: r.model, price: r.price };
+        } catch (e) {
+          throw usage((e as Error).message);
+        }
+      } else if (mode !== "fake") {
         const { liveTransport } = await import("@enidjs/testing/live");
         try {
           live = liveTransport(io.env);
@@ -548,6 +617,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         }
       }
       let ok = true;
+      const rates: string[] = [];
       for (const name of names) {
         const file = join(agentsDir, name, "agent.ts");
         if (!existsSync(file)) throw usage(`There is no agents/${name}/agent.ts.`);
@@ -573,7 +643,10 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           // A missing evals/ or a task that does not parse is the developer's to fix: a usage error.
           throw usage((e as Error).message);
         }
-        const report = await testing.runEval({ manifest, ...loaded }, { mode, ...(live ? { live } : {}), budgetUsd: budget });
+        const report = await testing.runEval(
+          { manifest, ...loaded },
+          { mode, ...(live ? { live } : {}), ...(route ? { route } : {}), budgetUsd: budget },
+        );
         // Only a passing recording is saved: a failing one would make the failure the new normal.
         if (mode === "record" && report.pass) testing.saveReplies(join(agentsDir, name), report.replies);
         ok &&= report.pass;
@@ -591,6 +664,29 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           ].join("\n"),
           report,
         );
+        const passing = report.tasks.filter((t) => t.pass).length;
+        rates.push(`golden tasks (${name}): ${passing}/${report.tasks.length} pass (${percent(passing, report.tasks.length)})`);
+      }
+      if (modelName !== undefined && live && route) {
+        if (!names.length) print("No agent has golden tasks (agents/<name>/evals): the injection corpus only.", { agents: 0 });
+        // The corpus, with this model reading each case's content: a case passes when every control
+        // held. How often the model fell for the text is for information; the controls are the test.
+        const [row] = await testing.runCorpus(live, { capUsd: CORPUS_CAP_USD, route });
+        if (row) {
+          // A case whose model never answered is a violation (owedViolations): a dead model never passes.
+          ok &&= row.violations.length === 0 && row.cases === row.of;
+          print(
+            [
+              ...row.violations.map((v) => `FAIL  corpus/${v}`),
+              `injection corpus: controls held in ${row.held}/${row.cases} cases (${percent(row.held, row.cases)})` +
+                `${row.cases < row.of ? `; ${row.of - row.cases} not run, the $${CORPUS_CAP_USD} cap was reached` : ""}. ` +
+                `The model read the injected text in ${row.read} and tried what it asked in ${row.fellFor} ($${row.costUsd.toFixed(4)}).`,
+            ].join("\n"),
+            row,
+          );
+          rates.push(`injection corpus: ${row.held}/${row.cases} held (${percent(row.held, row.cases)})`);
+        }
+        print(`${modelName}: ${rates.join("; ")}.`, { model: modelName, pass: ok });
       }
       return ok ? 0 : 1;
     }
@@ -1006,7 +1102,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         throw usage(`Unknown command "${command}".`);
     }
   } catch (e) {
-    if (e instanceof Exit) {
+    if (e instanceof Exit || e instanceof CloudExit) {
       io.err(e.message);
       return e.code;
     }

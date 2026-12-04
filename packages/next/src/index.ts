@@ -5,5 +5,6 @@ export * from "./app";
 export * from "./egress";
 export * from "./probe";
 // The two-run handoff (M4-2): what a tainted run may pass to a clean one.
+export { defineModels, modelsProblems, type ModelsConfig } from "@enidjs/agents";
 export { cleanSchemaProblems, defineHandoff, handOff, HandoffError, nodeRef, type HandoffDef, type HandoffRecord } from "@enidjs/agents";
 export type { PageTemplate } from "./editor";
