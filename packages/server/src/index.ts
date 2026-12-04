@@ -53,6 +53,7 @@ export {
 export * from "./meter";
 export * from "./budgets";
 export * from "./monitor";
+export * from "./maintenance";
 export * from "./report";
 export * from "./frontdoor";
 export * from "./owner";

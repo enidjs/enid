@@ -13,16 +13,21 @@ The CLI and agents authenticate with operator tokens.
 
 Mint one while signed in with `POST /_enid/api/tokens` and `{"scopes": ["graph.read", "pages.write", "publish"]}`, or on a dev site with `enid token --dev-user owner`.
 
-## The token-only owner sign-in
+## Enid Auth and the owner secret
 
-A site with no sign-in of its own, such as the marketing starter under `docker compose up`, can run in production with the token-only owner sign-in. `createEnidApp` uses it when it runs in production with no `auth` and `ENID_OWNER_SECRET` set (32 or more characters, e.g. `openssl rand -base64 32`). A host that passes its own `auth` never gets it.
+A site with no sign-in of its own, such as the marketing starter under `docker compose up`, signs people in with Enid Auth (passkeys) when it runs in production with no `auth` and `ENID_OWNER_SECRET` set (32 or more characters, e.g. `openssl rand -base64 32`). A host that passes its own `auth` never gets either. See [Sign-in](auth.md) for passkeys, sessions, step-up, and recovery.
 
-- No browser session signs in. The only principal is the user `owner`, with the owner role's grants, reached only through operator tokens.
-- `enid owner token` sends the secret in `X-Enid-Owner-Secret` to `POST /_enid/api/owner/token` and prints a short-lived owner token with the scopes asked for.
-- The secret is compared in constant time. Ten attempts a minute per address are allowed, then `429`. Every attempt is audited as `owner.token`, allow or deny, never with the secret.
-- A token is never a recent sign-in, so what needs step-up (unfreezing, setting budgets) needs a real sign-in. For those, give the app an `auth` of your own.
-- The per-address limit reads the first `X-Forwarded-For` entry unless the site sets `clientAddress`. Behind a proxy, set `clientAddress` to the address your proxy reports; reached directly, a client can claim any address, so the limit across all addresses (30 a minute) is what holds.
-- Keep the secret like a password: in the server's environment only, never in git, a URL, or a log.
+The owner secret does two things, each sent in `X-Enid-Owner-Secret`:
+
+- `enid owner invite` (`POST /_enid/auth/owner/invite`) gets a one-time link, valid for an hour, that makes an owner's passkey.
+- `enid owner token` (`POST /_enid/api/owner/token`) mints a short-lived owner token for the CLI, the operator API, and MCP, acting as the principal `owner`, with the owner role's grants.
+
+For both:
+
+- The secret is compared in constant time. Ten attempts a minute per address are allowed, then `429`. Every attempt is audited (`owner.token`, `auth.owner_invite`), allow or deny, never with the secret.
+- A token is never a recent sign-in, so what needs step-up (unfreezing, setting budgets) needs a passkey sign-in at `/_enid/sign-in`.
+- The per-address limit reads the first `X-Forwarded-For` entry unless the site sets `clientAddress`. Behind a proxy, set `clientAddress` to the address your proxy reports; reached directly, a client can claim any address, so the limit across all addresses is what holds.
+- Whoever holds the secret can mint owner tokens and owner passkeys. Keep it like a password: in the server's environment only, never in git, a URL, or a log.
 
 ## Capabilities
 
@@ -54,7 +59,7 @@ App code calls out only through the egress guard (the `fetch` given to delivery 
 
 ## Models
 
-The ModelGateway is the only path to a model, and your code is never given it. It has its own egress guard: only `api.anthropic.com`, pinned, with no redirects. Its key, `ENID_ANTHROPIC_API_KEY`, goes in its own secret broker and is never your app's secret. Your app's guard refuses Anthropic's API even when it is allowed. Every call reserves its worst case from the run's budgets first. Text from outside goes only in data slots, and personal data never reaches a model: requests that carry an email address or a phone number are refused, and agents read records without personal fields. See [Models](models.md).
+The ModelGateway is the only path to a model, and your code is never given it. Each provider has its own egress guard, which reaches only that provider, pinned, with no redirects, and its own secret broker, which holds only its key (`ENID_ANTHROPIC_API_KEY`, or the variable `enid/models.ts` names) and is never your app's. Your app's guard refuses every model provider even when it is allowed. A self-hosted model server is the one declared local endpoint: only the gateway reaches it, only as one POST to one URL, only at a local address, with no redirects. Every call reserves its worst case from the run's budgets first. Text from outside goes only in data slots, and personal data never reaches a model: requests that carry an email address or a phone number are refused, and agents read records without personal fields. See [Models](models.md).
 
 ## Validation
 

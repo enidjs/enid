@@ -32,6 +32,8 @@ export const Evidence = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("watch"), watchId: Ref }).strict(),
   z.object({ kind: z.literal("metric"), name: z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/) }).strict(),
   z.object({ kind: z.literal("owner_request") }).strict(),
+  /** A regression the API Maintenance agent is repairing (M4-13): its key. */
+  z.object({ kind: z.literal("regression"), key: Ref }).strict(),
 ]);
 export type Evidence = z.infer<typeof Evidence>;
 export const EvidenceList = z.array(Evidence).max(20);
@@ -147,6 +149,11 @@ export interface WatchStore {
   dueWatches(projectId: Id, at: string, limit: number): Promise<Watch[]>;
   /** Open watches on one environment. */
   openWatches(projectId: Id, env: WatchEnv): Promise<Watch[]>;
+  /**
+   * Watches closed as breached at or after `since` (a person's change broke a probe and was not
+   * rolled back), newest first, at most 100 (M4-13: the API Maintenance agent's second trigger).
+   */
+  breachedWatches(projectId: Id, since: string, limit: number): Promise<Watch[]>;
   /**
    * Applies `update` only while the watch is open and has done `checksDone` checks: two ticks
    * cannot both act on one check. False, changing nothing, otherwise.

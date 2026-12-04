@@ -43,7 +43,11 @@ import {
   destinationAllowed,
   entryCovered,
   hostListed,
+  localAddressProblem,
+  localEndpointProblem,
   normalHost,
+  parseIpv4,
+  parseIpv6,
   type Actor,
   type AuditEvent,
   type Capability,
@@ -210,8 +214,16 @@ export function egressProblems(allow: unknown): string[] {
   });
 }
 
-/** Problems with declared secrets, each a sentence that says what to change. */
-export function secretProblems(declared: Readonly<Record<string, SecretDeclaration>>, allow: readonly string[]): string[] {
+/**
+ * Problems with declared secrets, each a sentence that says what to change. modelHosts are the
+ * hosted model providers the site configured, which no app secret may cover (they are the
+ * gateway's), and modelKeyEnvs the variables that hold its model keys, which no app secret may name.
+ */
+export function secretProblems(
+  declared: Readonly<Record<string, SecretDeclaration>>,
+  allow: readonly string[],
+  models: { hosts?: readonly string[]; keyEnvs?: readonly string[] } = {},
+): string[] {
   const out: string[] = [];
   const own = `${NAMES.cli.toUpperCase()}_`;
   for (const [id, d] of Object.entries(declared)) {
@@ -225,6 +237,8 @@ export function secretProblems(declared: Readonly<Record<string, SecretDeclarati
       out.push(`${at}: env is the name of an environment variable, such as CRM_API_KEY.`);
     else if (d.env.startsWith("NEXT_PUBLIC_")) out.push(`${at}: ${d.env} would be sent to browsers. Use a name without NEXT_PUBLIC_.`);
     else if (d.env.startsWith(own)) out.push(`${at}: ${own} variables are the framework's own. Use another name.`);
+    else if (models.keyEnvs?.includes(d.env))
+      out.push(`${at}: ${d.env} holds a model key, which only the ModelGateway uses. Give the app's secret its own variable.`);
     if (!Array.isArray(d.hosts) || d.hosts.length === 0) {
       out.push(`${at}: list the hosts it may be sent to, e.g. hosts: ["api.example.com"].`);
       continue;
@@ -232,9 +246,9 @@ export function secretProblems(declared: Readonly<Record<string, SecretDeclarati
     for (const h of d.hosts) {
       const p = allowlistEntryProblem(h);
       if (p) out.push(`${at}: ${p}`);
-      else if (MODEL_PROVIDER_HOSTS.some((m) => hostListed(m, [h])))
+      else if ([...MODEL_PROVIDER_HOSTS, ...(models.hosts ?? []).map(hostOnly)].some((m) => hostListed(m, [h])))
         out.push(
-          `${at}: "${h}" covers a model provider. Model calls go through the ModelGateway, which has its own key (${own}ANTHROPIC_API_KEY); remove this secret.`,
+          `${at}: "${h}" covers a model provider. Model calls go through the ModelGateway, which holds the provider's key itself (${own}ANTHROPIC_API_KEY, or the key: { env } in enid/models.ts); remove this secret.`,
         );
       else if (!entryCovered(h, allow)) out.push(`${at}: "${h}" is not on the egress allowlist. Add it to egress.allow as well.`);
     }
@@ -278,6 +292,9 @@ export function envSecretBroker(
   };
 }
 
+/** An allowlist entry's host, without its port. */
+const hostOnly = (entry: string) => entry.replace(/:\d+$/, "");
+
 /* ------------------------------------------------------------------------------------------ */
 /* Circuit breakers                                                                           */
 /* ------------------------------------------------------------------------------------------ */
@@ -318,6 +335,11 @@ export interface EgressGuardDeps {
   transport: Transport;
   secrets?: EnvSecretBroker;
   audit?: (event: AuditEvent) => Promise<void>;
+  /**
+   * The hosted model providers the site configured (enid/models.ts): refused like the built-in
+   * provider, whatever the allowlist says, so app code cannot call a model around the gateway.
+   */
+  refuseHosts?: readonly string[];
   /** Failures in a row before a destination's circuit opens. Default 5. */
   breakerThreshold?: number;
   /** How long an open circuit refuses calls before one trial call. Default 30 000. */
@@ -332,11 +354,28 @@ export interface EgressGuardDeps {
  */
 export const MODEL_PROVIDER_HOSTS: readonly string[] = Object.freeze(["api.anthropic.com"]);
 
+/** The declared local model endpoint: the one request a local guard sends. */
+interface LocalEndpoint {
+  /** The exact URL, as declared (normalized by URL). */
+  href: string;
+  protocol: "http:" | "https:";
+  /** Lowercase, without brackets for IPv6. */
+  host: string;
+  port: number;
+  path: string;
+  /** The host is an IP address: connect to it, with no name resolution at all. */
+  literal: 4 | 6 | null;
+  /** The secret id of its key, or null. */
+  secret: string | null;
+}
+
 /** What a guard allows per request, and which hosts it refuses whatever its allowlist says. */
 interface Profile {
   maxTimeoutMs: number;
   maxRedirects: number;
   refuseHosts: readonly string[];
+  /** Set only for the local model endpoint's guard: then it is the only destination. */
+  local?: LocalEndpoint;
 }
 const APP_PROFILE: Profile = {
   maxTimeoutMs: EGRESS_LIMITS.timeoutMs.max,
@@ -523,7 +562,8 @@ async function hmacHex(key: string, message: Uint8Array<ArrayBuffer>): Promise<s
 
 /** The app's guard: its allowlist, the usual limits, and never a model provider. */
 export function egressGuard(deps: EgressGuardDeps) {
-  return makeGuard(deps, APP_PROFILE);
+  const refuse = (deps.refuseHosts ?? []).map((h) => normalHost(hostOnly(h)));
+  return makeGuard(deps, { ...APP_PROFILE, refuseHosts: [...MODEL_PROVIDER_HOSTS, ...refuse] });
 }
 
 /**
@@ -532,8 +572,70 @@ export function egressGuard(deps: EgressGuardDeps) {
  * resolution, secrets only to their declared hosts). Its secrets are the gateway's own, never the
  * app's. Not for app code: the gateway is the only caller.
  */
-export function providerEgress(deps: Omit<EgressGuardDeps, "allow">) {
-  return makeGuard({ ...deps, allow: [...MODEL_PROVIDER_HOSTS] }, MODEL_PROFILE);
+export function providerEgress(deps: Omit<EgressGuardDeps, "allow" | "refuseHosts"> & { hosts?: readonly string[] }) {
+  const { hosts, ...rest } = deps;
+  return makeGuard({ ...rest, allow: [...(hosts ?? MODEL_PROVIDER_HOSTS)] }, MODEL_PROFILE);
+}
+
+/** The gateway's caller: the system, with no grant of its own (decide() allows the system's own requests). */
+const GATEWAY_CALLER: EgressCaller = Object.freeze({
+  actor: Object.freeze({ type: "system", id: "system:model-gateway" }) as Actor,
+  granted: [],
+});
+
+/**
+ * The declared local model endpoint (the AI options design, A4): the egress guard's one exception
+ * to "public addresses only", and nothing else. Security-critical: change only with tests.
+ *
+ * - The site names one endpoint (enid/models.ts, a provider with local: true). Its guard sends one
+ *   request shape only: POST to exactly that URL (scheme, host, port, path; no query), no redirects.
+ * - Its addresses must be local (core/egress.ts localAddressProblem): loopback, private,
+ *   carrier-grade NAT, or unique local, never link-local, metadata, unspecified, multicast, or
+ *   public. An IP address in the URL is connected to as it is, with no lookup. A host name is
+ *   resolved, every address checked, and the connection pinned to a checked one; the addresses it
+ *   resolved to at the first call are kept, and a later answer with any other address is refused,
+ *   so a rebinding cannot move it to another private address. Whoever answers that first lookup
+ *   picks among the local addresses: write the IP address in the URL to leave DNS out entirely.
+ * - Plain http is allowed here only, since a model server on the site's own network rarely has a
+ *   certificate. Everything else is the guard's usual work: decide() for the gateway's caller,
+ *   its secret only to this endpoint, redaction, one time limit, the body cap, the circuit breaker,
+ *   and an audit entry for every refusal.
+ * - It is never in the app's reach: no fetchFor(caller). Only the gateway's wiring builds one, and
+ *   the fetch it returns is bound to the gateway's caller. The app's guard is unchanged: it still
+ *   refuses every private address, so an agent's tool, a webhook, a form's delivery, or a link
+ *   cannot reach the endpoint.
+ */
+export function localModelEgress(
+  deps: Omit<EgressGuardDeps, "allow" | "refuseHosts"> & {
+    /** The exact URL the gateway posts to, such as http://10.0.0.5:11434/v1/chat/completions. */
+    url: string;
+    /** The secret id of the endpoint's key (declared in deps.secrets), when it takes one. */
+    secret?: string;
+  },
+) {
+  const { url, secret, ...rest } = deps;
+  const problem = localEndpointProblem(url);
+  if (problem) throw new Error(`The local model endpoint: ${problem}.`);
+  const u = new URL(url);
+  if (u.pathname.length < 2) throw new Error("The local model endpoint needs its path, such as /v1/chat/completions.");
+  const host = u.hostname.startsWith("[") ? u.hostname.slice(1, -1) : normalHost(u.hostname);
+  const endpoint: LocalEndpoint = {
+    href: u.href,
+    protocol: u.protocol as "http:" | "https:",
+    host,
+    port: u.port === "" ? (u.protocol === "https:" ? 443 : 80) : Number(u.port),
+    path: u.pathname,
+    literal: parseIpv4(host) ? 4 : parseIpv6(host) ? 6 : null,
+    secret: secret ?? null,
+  };
+  if (secret !== undefined && rest.secrets?.hostsOf(secret) == null)
+    throw new Error(`The local model endpoint's key "${secret}" is not declared in its secret broker.`);
+  const guard = makeGuard({ ...rest, allow: [] }, { ...MODEL_PROFILE, local: endpoint });
+  return {
+    /** The gateway's fetch: the one request shape above, decided for the gateway's caller. */
+    fetch: guard.fetchFor(GATEWAY_CALLER),
+    circuits: guard.circuits,
+  };
 }
 
 function makeGuard(deps: EgressGuardDeps, profile: Profile) {
@@ -544,6 +646,8 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
   const threshold = deps.breakerThreshold ?? 5;
   const openMs = deps.breakerOpenMs ?? 30_000;
   const circuits = new Map<string, Circuit>();
+  /** The local endpoint's addresses as its name first resolved; any other later is refused. */
+  let learned: ReadonlySet<string> | null = null;
   /** Refusals already audited by the check that made them (decide(), a secret's host), so none is audited twice. */
   const audited = new WeakSet<EgressError>();
 
@@ -584,6 +688,30 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
       url = new URL(raw);
     } catch {
       throw invalid(`"${raw.slice(0, 200)}" is not an absolute URL.`, "not_a_url");
+    }
+    const local = profile.local;
+    if (local) {
+      // The one destination: the declared URL exactly. Nothing else, on any scheme, port, or path.
+      const host = url.hostname.startsWith("[") ? url.hostname.slice(1, -1) : normalHost(url.hostname);
+      const port = url.port === "" ? (url.protocol === "https:" ? 443 : url.protocol === "http:" ? 80 : -1) : Number(url.port);
+      if (
+        url.protocol !== local.protocol ||
+        host !== local.host ||
+        port !== local.port ||
+        url.pathname !== local.path ||
+        url.search !== "" ||
+        url.hash !== "" ||
+        raw.includes("?") ||
+        raw.includes("#") ||
+        url.username !== "" ||
+        url.password !== ""
+      )
+        throw refusal(
+          "destination_not_allowed",
+          "not_the_local_endpoint",
+          `This guard sends only POST ${local.href}, the declared local model endpoint.`,
+        );
+      return { url, host, port, origin: `${local.protocol === "http:" ? "http://" : ""}${host}:${port}` };
     }
     if (url.protocol !== "https:") throw invalid(`Only https:// URLs are fetched; this one is ${url.protocol}//.`, "not_https");
     if (url.username || url.password)
@@ -641,6 +769,7 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
   }
 
   async function pin(t: Target, signal: AbortSignal): Promise<ResolvedAddress> {
+    if (profile.local) return pinLocal(profile.local, t, signal);
     let addresses: ResolvedAddress[];
     try {
       addresses = await Promise.race([
@@ -661,6 +790,46 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
         throw new EgressError(
           "address_blocked",
           `${t.host} resolves to ${a.address}, which is blocked: ${why}. Requests go only to public addresses.`,
+        );
+    }
+    return addresses[0] as ResolvedAddress;
+  }
+
+  /** The local endpoint's address: the literal as written, or a checked answer for its name that it first resolved to. */
+  async function pinLocal(local: LocalEndpoint, t: Target, signal: AbortSignal): Promise<ResolvedAddress> {
+    if (local.literal) {
+      const why = localAddressProblem(local.host);
+      if (why) throw new EgressError("address_blocked", `${why}.`);
+      return { address: local.host, family: local.literal };
+    }
+    let addresses: ResolvedAddress[];
+    try {
+      addresses = await Promise.race([
+        deps.resolve(t.host),
+        new Promise<never>((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+      ]);
+    } catch (e) {
+      if (signal.aborted) throw e;
+      throw new EgressError("dns_failed", `${t.host} could not be resolved. Check the local model endpoint's host name.`);
+    }
+    if (!Array.isArray(addresses) || addresses.length === 0) throw new EgressError("dns_failed", `${t.host} resolved to no address.`);
+    for (const a of addresses) {
+      const why = localAddressProblem(a.address);
+      if (why) throw refusal("address_blocked", "not_local", `${t.host} resolves to ${a.address}, which is refused: ${why}.`);
+    }
+    const now = addresses.map((a) => a.address.toLowerCase());
+    if (learned === null) learned = new Set(now);
+    else {
+      const moved = now.find((a) => !(learned as ReadonlySet<string>).has(a));
+      if (moved !== undefined)
+        throw refusal(
+          "address_blocked",
+          "local_endpoint_moved",
+          `${t.host} now resolves to ${moved}, not to the address it had at the site's first model call (${[...learned].join(", ")}). ` +
+            "If the model server moved, restart the site; to fix its address for good, write the IP address in the endpoint's URL.",
         );
     }
     return addresses[0] as ResolvedAddress;
@@ -744,6 +913,11 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
   async function attempt(caller: EgressCaller, req: EgressRequest, meter: Meter | undefined, leg: Leg): Promise<EgressResponse> {
     const p = parseRequest(req, profile);
     leg.origin = auditOrigin(p.url);
+    if (profile.local && (p.method !== "POST" || p.sign))
+      throw invalid(
+        `The local model endpoint takes only a POST of the gateway's request (this was ${p.method}${p.sign ? ", signed" : ""}).`,
+        "not_the_local_endpoint",
+      );
     const first = target(p.url);
     leg.origin = first.origin;
     await authorize(caller, "net.fetch", "net.fetch", first.origin, false);
@@ -761,7 +935,9 @@ function makeGuard(deps: EgressGuardDeps, profile: Profile) {
         audited.add(e);
         throw e;
       }
-      if (!hostListed(first.host, hosts)) {
+      // The local endpoint's key goes to that endpoint only; there, host lists (names only) do not apply.
+      const listed = profile.local ? id === profile.local.secret : hostListed(first.host, hosts);
+      if (!listed) {
         await audit(caller, "secret.use", what, "deny", "host_not_listed");
         const e = new EgressError(
           "secret",

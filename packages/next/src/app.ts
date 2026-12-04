@@ -23,6 +23,7 @@ import {
   pricesProblems,
   type BudgetStore,
   type ActionMetricsStore,
+  type MaintenanceStore,
   type MonitorStore,
   type ReportSources,
   type ReportStore,
@@ -38,6 +39,7 @@ import {
   type StoredRecord,
   type AuthAdapter,
   type ChangeSetStore,
+  type CodeChanges,
   type Conventions,
   type GraphScanner,
   type Id,
@@ -86,16 +88,20 @@ import {
   budgetService,
   type Meter,
   apiMonitor,
+  regressionProbe,
   watchProbe,
   watchService,
   WATCH_ACTOR,
+  maintenanceService,
   monitorService,
   seoScanner,
   reportService,
   weeklyReporter,
   frontDoor as makeFrontDoor,
+  OWNER_PRINCIPAL,
   ownerSignIn,
   ownerTokenAuth,
+  ROLE_CAPABILITIES,
   unavailableRecords,
   type KeyProvider,
   actionRunner,
@@ -115,7 +121,15 @@ import {
   digestReader,
   digestService,
 } from "@enidjs/server";
-import { BUILTIN_AGENTS, SEO_MANAGER, SITE_MANAGER, seoManager, siteManagerAsk } from "@enidjs/agents/builtin";
+import {
+  API_MAINTENANCE,
+  BUILTIN_AGENTS,
+  SEO_MANAGER,
+  SITE_MANAGER,
+  apiMaintenance,
+  seoManager,
+  siteManagerAsk,
+} from "@enidjs/agents/builtin";
 import {
   AgentInstall,
   agentRunner,
@@ -126,12 +140,17 @@ import {
   type AgentRunner,
   type InstallSource,
   type ModelTransport,
+  type ModelsConfig,
+  resolveModels,
+  type ResolvedModels,
 } from "@enidjs/agents";
 import { nodeResolve, nodeTransport } from "./egress";
-import { buildModelGateway, registerAgentRunner, registerModelGateway } from "./models";
+import { buildModelGateway, MODEL_KEY_ENV, registerAgentRunner, registerModelGateway } from "./models";
 import { snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
 import { createEnidSite } from "./site";
+import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
+import type { IdentityStore } from "@enidjs/identity";
 import type { PageTemplate } from "./editor";
 
 /** Storage that serves every part of the app: the Postgres adapter and the dev store both do. */
@@ -145,8 +164,19 @@ export interface EnidAppOptions {
   conventions?: Conventions;
   /** Default in development: the dev store at .enid/dev-store.json. Required in production. */
   storage?: AppStorage | (() => AppStorage | Promise<AppStorage>);
-  /** Who is signed in, and what they may do. Default in development: devAuth. Required in production. */
+  /**
+   * Who is signed in, and what they may do. Default in production: Enid Auth (passkeys, with the
+   * owner enrolled from ENID_OWNER_SECRET), on the PostgreSQL storage. Default in development: devAuth.
+   * Pass your own adapter to keep your app's sign-in; Enid Auth's routes are then off.
+   */
   auth?: AuthAdapter & PolicyContextProvider;
+  /**
+   * Enid Auth's mail (sign-in and sign-up links, recovery, invites): your code sends each message.
+   * Without one, people sign in with passkeys and recovery codes only.
+   */
+  mailer?: Mailer;
+  /** Enid Auth for the app's own customers: whether they may sign up by email (off by default). */
+  visitors?: { signUp?: boolean };
   /** This deployment's address, the audience of its operator tokens. Default ENID_RESOURCE, else http://localhost:$PORT. */
   resource?: string;
   /** Rendering policy: allowed image hosts. */
@@ -226,6 +256,17 @@ export interface EnidAppOptions {
    * ENID_ANTHROPIC_API_KEY is set, else no models.
    */
   modelTransport?: ModelTransport;
+  /**
+   * The host's code-change port (M4-13): reads an action's module, and opens a pull request when a
+   * person approves an API Maintenance case. It never merges. Without one, code cases wait.
+   */
+  codeChanges?: CodeChanges;
+  /**
+   * The site's models (the AI options design): providers, named models, and the model each tier
+   * uses, from enid/models.ts (export default defineModels({ providers, models, tiers })). Without
+   * it, both tiers use the built-in provider when ENID_ANTHROPIC_API_KEY is set. See Models in the docs.
+   */
+  models?: ModelsConfig;
   /**
    * Outbound requests (M3-9): the hosts delivery handlers and scheduled tasks may call, through
    * the fetch they are given: "api.example.com", "*.example.com" (subdomains), or
@@ -412,7 +453,21 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   if (scheduleIssues.length) throw new Error(`createEnidApp schedules: ${scheduleIssues.join(" ")}`);
   const allow = options.egress?.allow ?? [];
   const secretDeclarations = options.secrets ?? {};
-  const egressIssues = [...(options.egress ? egressProblems(options.egress.allow) : []), ...secretProblems(secretDeclarations, allow)];
+  let siteModels: ResolvedModels | undefined;
+  if (options.models !== undefined) {
+    try {
+      siteModels = resolveModels(options.models);
+    } catch (e) {
+      throw new Error(`createEnidApp ${(e as Error).message}`, { cause: e });
+    }
+  }
+  const egressIssues = [
+    ...(options.egress ? egressProblems(options.egress.allow) : []),
+    ...secretProblems(secretDeclarations, allow, {
+      hosts: siteModels?.providerHosts ?? [],
+      keyEnvs: siteModels?.keyEnvs ?? [MODEL_KEY_ENV],
+    }),
+  ];
   if (egressIssues.length) throw new Error(`createEnidApp egress: ${egressIssues.join(" ")}`);
   const priceIssues = options.prices === undefined ? [] : pricesProblems(options.prices);
   if (priceIssues.length) throw new Error(`createEnidApp ${priceIssues.join(" ")}`);
@@ -429,17 +484,43 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const registry = createRegistry([...PRIMITIVES, ...(conventions?.components ?? [])]);
   const actions = conventions?.actions ?? [];
 
-  // The token-only owner sign-in (M3-14): in production with no auth of the host's, and a secret set.
+  // Enid Auth (D9 as amended by I1) in production with no auth of the host's and a secret set: the
+  // owner enrolls a passkey from a link the secret mints, and the secret still mints owner tokens
+  // for the CLI and the control plane (M3-14).
   const ownerSecret = env().ENID_OWNER_SECRET?.trim() || undefined;
   const ownerOnly = production && !options.auth && ownerSecret !== undefined;
   if (production && (!options.storage || (!options.auth && !ownerOnly))) {
     throw new Error(
-      "createEnidApp needs storage and auth in production: pass storage (postgresAdapter) and an AuthAdapter backed by your sign-in, or set ENID_OWNER_SECRET to run with the token-only owner sign-in. The dev store and devAuth run only in development.",
+      "createEnidApp needs storage and auth in production: pass storage (postgresAdapter), and either set ENID_OWNER_SECRET to sign in with Enid Auth (passkeys) or pass an AuthAdapter backed by your own sign-in. The dev store and devAuth run only in development.",
     );
   }
+  // Built on the first request, not at import: next build imports this with a placeholder address
+  // (one image serves every site), and Enid Auth refuses any origin but the served one.
+  let enid: EnidAuth | undefined;
+  let makeEnid: (() => EnidAuth) | undefined;
+  const enidOf = (): EnidAuth => {
+    if (!enid && makeEnid) enid = makeEnid();
+    if (!enid) throw new Error("Enid Auth is not ready yet.");
+    return enid;
+  };
+  const ownerTokens = ownerTokenAuth();
+  // Enid Auth needs storage that keeps its records (postgresAdapter's identity()). Other storage keeps
+  // the owner-token sign-in alone, as before Enid Auth: no browser session signs in, and the paths are off.
+  const enidStorage = (): Promise<boolean> => raw().then((s) => typeof (s as Partial<{ identity: unknown }>).identity === "function");
+  const enidDefault: (AuthAdapter & PolicyContextProvider) | undefined = ownerOnly
+    ? {
+        authenticate: async (request) => ((await enidStorage()) ? enidOf().adapter.authenticate(request) : null),
+        stepUpUrl: (request) => enidOf().adapter.stepUpUrl?.(request) ?? null,
+        // The principal the secret's owner tokens act as ("owner", never an account's UUID), then Enid Auth's accounts.
+        policyContext: (project, actor, classification) =>
+          actor.type === OWNER_PRINCIPAL.type && actor.id === OWNER_PRINCIPAL.id
+            ? ownerTokens.policyContext(project, actor, classification)
+            : enidStorage().then((on) => (on ? enidOf().adapter.policyContext(project, actor, classification) : null)),
+      }
+    : undefined;
   const auth =
     options.auth ??
-    (ownerOnly ? ownerTokenAuth() : undefined) ??
+    enidDefault ??
     devAuth({
       users: [
         { id: "owner", role: "owner", stepUp: true },
@@ -505,6 +586,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     getWatch: async (p, id) => (await stateOf()).getWatch(p, id),
     dueWatches: async (p, at, limit) => (await stateOf()).dueWatches(p, at, limit),
     openWatches: async (p, env) => (await stateOf()).openWatches(p, env),
+    breachedWatches: async (p, since, limit) => (await stateOf()).breachedWatches(p, since, limit),
     advanceWatch: async (p, id, n, u) => (await stateOf()).advanceWatch(p, id, n, u),
   };
   const policy = tokenScoped(runPolicy(people, { runs: runStore, installs, autonomy: autonomyStore }), storage);
@@ -527,6 +609,49 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     review: (input: { added: string[]; facts: string[]; published: string[] }) => review.review(input),
   };
   const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
+  if (ownerOnly) {
+    // Enid Auth's records live in the app's own PostgreSQL (migration 0022), opened with the storage.
+    let identity: Promise<IdentityStore> | undefined;
+    const identityStore = (): Promise<IdentityStore> => {
+      if (identity) return identity;
+      const attempt = raw().then((s) => {
+        const of = (s as Partial<{ identity(projectId: string): IdentityStore }>).identity;
+        if (typeof of !== "function")
+          throw new PermanentFailure("Enid Auth needs the PostgreSQL storage (postgresAdapter from @enidjs/postgres).");
+        return of.call(s, projectId);
+      });
+      identity = attempt;
+      // A failure is tried again next time; only this attempt is forgotten, never a newer one.
+      attempt.catch(() => {
+        if (identity === attempt) identity = undefined;
+      });
+      return attempt;
+    };
+    const store = new Proxy({} as IdentityStore, {
+      get: (_t, prop) =>
+        prop === "then"
+          ? undefined
+          : async (...args: unknown[]) => {
+              const s = (await identityStore()) as unknown as Record<PropertyKey, (...a: unknown[]) => unknown>;
+              const fn = s[prop];
+              if (typeof fn !== "function") throw new Error(`Enid Auth's store has no ${String(prop)}.`);
+              return fn.apply(s, args);
+            },
+    });
+    const host = new URL(resource);
+    makeEnid = () =>
+      makeEnidAuth({
+        projectId,
+        store,
+        rp: { id: host.hostname, origins: [host.origin], name: host.hostname },
+        siteUrl: host.origin,
+        audit,
+        roleCapabilities: ROLE_CAPABILITIES,
+        ...(options.mailer ? { mailer: options.mailer } : {}),
+        ...(options.visitors ? { visitors: { signUp: options.visitors.signUp === true } } : {}),
+        ...(ownerSecret ? { ownerSecret } : {}),
+      });
+  }
   const redirectHosts = options.policy?.redirectHosts ?? [];
   // One rendering policy for pages and the monitor: image hosts, redirect hosts, and the embeds allowed.
   const sitePolicy: SitePolicy = { ...(options.policy ?? { imageHosts: [] }), embeds: options.embeds ?? options.policy?.embeds ?? [] };
@@ -707,7 +832,17 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   };
   // Outbound requests (M3-9): app code calls out only through the guard; secrets stay in the broker.
   const secrets = envSecretBroker(secretDeclarations, (name) => env()[name]);
-  const guard = options.egress ? egressGuard({ projectId, allow, resolve: nodeResolve, transport: nodeTransport(), secrets, audit }) : null;
+  const guard = options.egress
+    ? egressGuard({
+        projectId,
+        allow,
+        resolve: nodeResolve,
+        transport: nodeTransport(),
+        secrets,
+        audit,
+        refuseHosts: siteModels?.providerHosts ?? [],
+      })
+    : null;
   const appFetch = (meter: Meter) => (guard ? guard.fetchFor(APP_CALLER, { meter }) : noEgress);
   // Models (M4-1): the gateway has its own guard and key; app code is never given it.
   const gateway = buildModelGateway({
@@ -716,6 +851,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     resolve: nodeResolve,
     transport: nodeTransport(),
     audit,
+    ...(siteModels ? { models: siteModels } : {}),
     ...(options.modelTransport ? { modelTransport: options.modelTransport } : {}),
   });
   // Budgets (M3-10): limits are the owner's, read from storage on every run.
@@ -828,6 +964,44 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     control: readyStorage,
     gateway,
     budget: (runId) => meter({ projectId, scope: `agent:${SEO_MANAGER.id}`, runId, budgets, ledger, prices }),
+    ...(options.clock ? { now: options.clock } : {}),
+  });
+  // The API Maintenance agent (M4-13): built-in, runs only when installed, after each monitor run.
+  const casesOf = async (): Promise<MaintenanceStore> => {
+    const s = (await raw()) as Partial<MaintenanceStore>;
+    if (typeof s.createMaintenanceCase !== "function")
+      throw new Error("This storage keeps no maintenance cases. Use the Postgres adapter or the dev store.");
+    return s as MaintenanceStore;
+  };
+  const maintenanceCases: MaintenanceStore = {
+    createMaintenanceCase: async (c) => (await casesOf()).createMaintenanceCase(c),
+    getMaintenanceCase: async (p, id) => (await casesOf()).getMaintenanceCase(p, id),
+    listMaintenanceCases: async (p, limit) => (await casesOf()).listMaintenanceCases(p, limit),
+    maintenanceKeys: async (p, keys) => (await casesOf()).maintenanceKeys(p, keys),
+    decideMaintenanceCase: async (p, id, to) => (await casesOf()).decideMaintenanceCase(p, id, to),
+  };
+  const maintenance = apiMaintenance({
+    projectId,
+    storage: readyStorage,
+    history: readyStorage,
+    changeSets: {
+      propose: (input, by) => apiChangeSets.propose(input, by),
+      getChangeSet: (p, id) => readyStorage.getChangeSet(p, id),
+      listAgentChanges: (p, since, limit) => readyStorage.listAgentChanges(p, since, limit),
+    },
+    monitorRuns,
+    watches: watchStore,
+    cases: maintenanceCases,
+    runs: runStore,
+    policy,
+    audit: audit0,
+    agentSwitch: runStore,
+    control: readyStorage,
+    probe: regressionProbe({ projectId, storage: readyStorage, registry, provides, forms, pages: pageProbe(registry, sitePolicy) }),
+    actions,
+    code: options.codeChanges ?? null,
+    gateway,
+    budget: (runId) => meter({ projectId, scope: `agent:${API_MAINTENANCE.id}`, runId, budgets, ledger, prices }),
     ...(options.clock ? { now: options.clock } : {}),
   });
   // One version service: the site's rollbacks and the watch's. A rollback marks the change set
@@ -968,7 +1142,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     tasks: {
       ...schedules,
       ...agentTasks,
-      "enid.monitor": { cron: "*/15 * * * *", timeoutMs: 120_000, run: async () => void (await monitor.run()) },
+      // The monitor, then (when it is installed) the API Maintenance agent: zero tokens with no new regression.
+      "enid.monitor": {
+        cron: "*/15 * * * *",
+        timeoutMs: 120_000,
+        run: async () => {
+          await monitor.run();
+          await maintenance.run();
+        },
+      },
       // The scan, then (when it is installed) the SEO Manager's proposals: zero tokens on a day with nothing new.
       "enid.seo": {
         cron: "0 6 * * *",
@@ -1010,7 +1192,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   }
 
   const tokens = tokenService({ tokens: storage, policy, control: storage, audience: resource, audit });
-  // Only when this app runs on the token-only owner sign-in: never next to a host's own sign-in.
+  // Only on Enid Auth with the owner secret (no sign-in of the host's): never next to a host's own sign-in.
   const owner = ownerOnly ? ownerSignIn({ secret: ownerSecret, tokens, audit }) : null;
   // The operator API's change sets, and actions' ctx.propose: one service, after the setup.
   const apiChangeSets = changeSetService({
@@ -1058,6 +1240,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     agentSwitch: agentSwitchService({ control: runStore, policy, audit }),
     tokens,
     ...(owner ? { owner } : {}),
+    ...(makeEnid
+      ? {
+          enidAuth: {
+            handle: async (request: Request, context: { address: string }) =>
+              (await enidStorage()) ? enidOf().handle(request, context) : null,
+          },
+        }
+      : {}),
     changeSets: apiChangeSets,
     uploads: uploadService({ blobs, policy, control: readyStorage, audit, budgets, ledger, prices }),
     blobs,
@@ -1068,6 +1258,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     records: recordsSvc,
     budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
     monitor: monitorService({ monitor, seo: seoScan, runs: monitorRuns, metrics, policy, audit }),
+    maintenance: maintenanceService({ cases: maintenanceCases, policy, control: readyStorage, audit, code: options.codeChanges ?? null }),
     reports: reportService({ reporter, store: reportStore, policy }),
     digests: digestReader({ digests: digestStore, policy }),
     digestDelivered: Boolean(deliveries[DIGEST_JOB]),

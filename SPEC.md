@@ -87,6 +87,11 @@ packages/
   server/             Web-standard handlers (Request -> Response): API, forms, ask, MCP,
                       A2A, links, tick. Depends on core and adapter interfaces only.
   postgres/           StorageAdapter and SQL migrations (schema.sql is migration 0001).
+  identity/           Enid Auth's types and rules: accounts, passkeys, sessions, email links,
+                      recovery codes, step-up. Pure TypeScript with no dependencies at all.
+  auth/               Enid Auth: WebAuthn verification, sessions, email links, recovery codes,
+                      the default AuthAdapter, and the sign-in pages. Web-standard, like server.
+  identity-react/     Sign-in components for apps that build their own sign-in page.
   react/              Primitives, page-tree renderer, defineComponent bindings.
   next/               Host adapter: withEnid, route mounting, cache tags, preview.
   runner/             Executor implementations: inline (dev), tick (cron), queue (later).
@@ -151,6 +156,8 @@ Mounted by the adapter under one prefix:
 | `GET, POST /_enid/api/freeze` | Read or flip the kill switch; unfreezing needs step-up; `enid freeze \| unfreeze` | Owner session or scoped token |
 | `POST /_enid/api/actions/:id` | Call an action | Owner session or scoped token |
 | `/_enid/preview/:changeSetId/*` | Preview render; `noindex`; authenticated | Owner |
+| `/_enid/sign-in`, `/_enid/sign-in/email`, `/_enid/sign-in/enroll`, `/_enid/account` | Enid Auth's pages: sign in (passkey, email link, recovery code), where links land, and the account (passkeys, sessions, recovery codes) | People |
+| `POST /_enid/auth/*`, `GET /_enid/auth/me` | Enid Auth's routes (§12): passkey sign-in and registration, enrollment, email links, recovery codes, sessions, invites; `owner/invite` with the owner secret | People; the owner secret for `owner/invite` |
 | `/_enid/mcp` | Operator MCP server: full action set under policy. MCP 2026-07-28 and 2025-11-25 over Streamable HTTP, JSON responses | Operator token (`Authorization: Bearer`) only |
 | `/_enid/mcp/public` | Front-door MCP server: exposed actions and `ask` only | Any agent, by tier |
 | `GET, POST /_enid/tokens`, `POST /_enid/tokens/revoke` | List, mint, and revoke operator tokens: one project, one deployment (audience), scopes within the user's current grants, 24 hours at most, stored as a hash | Signed-in session (minting); session or the token's own user (revoking) |
@@ -298,6 +305,8 @@ Rungs 0–5 are data and use §5.4. Rung 6 never runs in the host process. Rung 
 All authorization goes through `decide()` (reference implementation and tests in `contracts.ts`).
 
 - **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication for rung 3 and above and for security-class changes.
+- **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own.
+- **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted and refuses every other capability, whatever is granted. What a visitor may read of their own comes with per-collection grants (Enid Identity Phase 3).
 - **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
 - **Autonomy levels** per agent and per change class:
 
@@ -415,7 +424,7 @@ Agent visits are recorded (`agent_visits`): tier, surface, question, whether it 
 - `withEnid(nextConfig)` and one catch-all route. Existing routes are untouched; a team adopts route by route.
 - The Next.js project is a thin, stable host. It supplies the runtime, the adapter, and coded components. Routes left as ordinary Next.js code keep the normal deploy cycle.
 - The adapter implements `HostAdapter` (purge, warm), mounts the `server` handlers, and provides preview.
-- The framework does not own authentication. An `AuthAdapter` maps the host's session to an `Actor` with a role. Default implementations cover the common providers. Its optional `stepUpUrl` is the step-up hook: refusals for `step_up_required` carry it, so a UI or the CLI can send the user to re-authenticate.
+- Sign-in is built in (D9 as amended by I1). Enid Auth (`@enidjs/auth`, rules in `@enidjs/identity`) is the default `AuthAdapter`: passkeys first, email links and recovery codes as fallbacks, sessions kept in the app's own PostgreSQL under row-level security. It signs in the app's staff (the four roles) and, when the app turns it on, the app's own visitors, each an `Actor` that `decide()` evaluates. An app that already has sign-in passes its own `AuthAdapter`, which maps the host's session to an `Actor`; Enid Auth's routes are then off. An adapter that keeps sessions names the session in each `Session` (`sessionId`), and the policy context re-reads it on every decision, so a revoked session stops at once and step-up is never cached. The optional `stepUpUrl` is the step-up hook: refusals for `step_up_required` carry it, so a UI or the CLI can send the user to re-authenticate.
 - Every mutation route checks cross-site requests before anything else: a browser request must be same-origin (Sec-Fetch-Site and Origin) and, when it carries cookies, must echo the per-session token the proxy issues in the `__Host-enid-csrf` cookie as the `X-Enid-CSRF` header. The CLI and MCP use bearer tokens instead.
 - The adapter boundary is the mitigation for platform risk. A second adapter is built only when a real user needs one.
 
@@ -482,6 +491,8 @@ my-site/
 | I6 | A lead and its delivery job commit in one transaction |
 | I7 | A signed cross-app request cannot be replayed |
 
+Migration 0022 adds Enid Auth's six tables, under the same rules: `auth_accounts`, `auth_passkeys`, `auth_sessions`, `auth_email_tokens`, `auth_recovery_codes`, and `auth_challenges`. Secrets are stored only as SHA-256 hashes; each ending (revoked, consumed, used, disabled) is set once; a passkey's counter never goes back; lifetimes are capped in the database (a session 30 days, an email token 72 hours, a challenge 5 minutes); ended sessions, links, and challenges are pruned without a delete grant.
+
 The application connects as `enid_app`, never as a superuser or table owner, and sets the tenant per transaction. The open-source framework requires only standard PostgreSQL.
 
 ---
@@ -543,7 +554,7 @@ The reference application and first hosted product. Built only on public APIs.
 | D6 | All authorization goes through `decide()`. New sites start at autonomy L1 |
 | D7 | The edge speaks open protocols only: MCP, A2A, ARD, an NLWeb-style ask endpoint. Nothing proprietary on the wire |
 | D8 | App identity is Ed25519; requests are signed with RFC 9421 |
-| D9 | The framework does not own authentication; an `AuthAdapter` maps host sessions to actors |
+| D9 | Enid Auth is built in and is the default `AuthAdapter`; an app that brings its own sign-in keeps it through the adapter (I1, approved December 1, 2026, in `docs/proposals/2026-12-01-enid-identity.md`). It replaces "the framework does not own authentication" |
 | D10 | One model path, the `ModelGateway`, with budget checks before every call |
 | D11 | Executors: `inline` and `tick` first; `queue` with Cloud |
 | D12 | Visual editor: adopt an MIT-licensed editor behind own types after a spike in M6. Not in the first twelve weeks |

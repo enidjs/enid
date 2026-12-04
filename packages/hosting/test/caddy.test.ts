@@ -26,6 +26,31 @@ assert.doesNotMatch(file, /local_certs/);
 assert.match(caddyfile(sites, { internalCa: true }), /\tlocal_certs\n/);
 ok("each live site proxies to its loopback port with on-demand TLS; a suspended one answers paused");
 
+// HSTS: a site's own names (under the platform domain) only, matched exactly; never a custom domain.
+const withPlatform = caddyfile(sites, { platformDomain: "sites.test" });
+assert.match(
+  withPlatform,
+  /site-a\.sites\.test, www\.riverside\.example \{\n\ttls \{\n\t\ton_demand\n\t\}\n\t@own host site-a\.sites\.test\n\theader @own \{\n\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n\t\tdefer\n\t\}\n\tencode zstd gzip\n/,
+);
+assert.match(
+  withPlatform,
+  /site-b\.sites\.test \{\n\ttls \{\n\t\ton_demand\n\t\}\n\t@own host site-b\.sites\.test\n\theader @own \{[\s\S]*?\}\n\trespond "This site is paused\." 503/,
+  "paused too",
+);
+assert.doesNotMatch(withPlatform, /@own host[^\n]*riverside/, "a custom domain gets no includeSubDomains");
+assert.doesNotMatch(file, /Strict-Transport-Security/, "without a platform domain, nothing is assumed");
+const custom = caddyfile([{ id: "site-c", port: 20002, hostnames: ["shop.example.com"], suspended: false }], {
+  platformDomain: "sites.test",
+});
+assert.doesNotMatch(custom, /Strict-Transport-Security/);
+assert.doesNotMatch(
+  caddyfile([{ id: "site-d", port: 20003, hostnames: ["site-d.notsites.test"], suspended: false }], { platformDomain: "sites.test" }),
+  /Strict-Transport/,
+  "a suffix, not a label, is no match",
+);
+await refuses(() => caddyfile(sites, { platformDomain: "sites.test {\n}" }), "invalid_input", /not a hostname/);
+ok("a site's own hostnames answer with HSTS and includeSubDomains, set last; custom domains and lookalikes get none");
+
 const empty = caddyfile([]);
 assert.match(empty, /map \{query\.domain\} \{enid_approved\} \{\n\t\tdefault no\n\t\}/);
 ok("with no sites, nothing is approved");

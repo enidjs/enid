@@ -14,8 +14,11 @@
  */
 const ENID_PACKAGES = [
   "@enidjs/core",
+  "@enidjs/identity",
   "@enidjs/react",
   "@enidjs/server",
+  "@enidjs/auth",
+  "@enidjs/identity-react",
   "@enidjs/agents",
   "@enidjs/next",
   "@enidjs/postgres",

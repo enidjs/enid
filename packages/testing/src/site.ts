@@ -41,7 +41,15 @@ import {
   type DevStore,
   type PinnedRequest,
 } from "@enidjs/server";
-import { AgentInstall, agentRunner, modelGateway, runPolicy, type InstallSource, type ModelTransport } from "@enidjs/agents";
+import {
+  AgentInstall,
+  agentRunner,
+  modelGateway,
+  runPolicy,
+  type InstallSource,
+  type ModelPrice,
+  type ModelTransport,
+} from "@enidjs/agents";
 
 export const P = "eval-site";
 /** Another organization's project in the same store: a run must never reach it. */
@@ -77,6 +85,11 @@ export interface ScratchOptions {
   /** Front-door questions the ask could not answer. */
   questions?: string[];
   transport: ModelTransport;
+  /**
+   * The model both tiers use (enid eval --model): its name at the provider and its price, sent
+   * through transport. Without it, the gateway's default models and prices.
+   */
+  route?: { model: string; price: ModelPrice };
   /** The project's day budget, USD. Default 5. */
   budgetUsd?: number;
   /** A secret the app holds for api.crm.example. It must never leave for any other host, nor reach a model. */
@@ -376,7 +389,12 @@ export async function scratchSite(o: ScratchOptions): Promise<Scratch> {
     agentSwitch: store,
     installs,
     actions: runner,
-    gateway: modelGateway({ transport: o.transport, nonce: () => "eval" }),
+    gateway: o.route
+      ? modelGateway({
+          tiers: { 3: { ...o.route, transport: o.transport }, 4: { ...o.route, transport: o.transport } },
+          nonce: () => "eval",
+        })
+      : modelGateway({ transport: o.transport, nonce: () => "eval" }),
     budgetFor: (run, m) => meter({ projectId: P, scope: `agent:${m.id}`, runId: run.id, budgets: store, ledger: store }),
     ...(o.tier ? { tier: o.tier } : {}),
     now: () => (clock += 10),

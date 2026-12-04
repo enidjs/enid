@@ -47,8 +47,39 @@ const taintMutant = (c: string): Mutant => {
 };
 
 const TAINT_BEFORE_BATCH = "if (cp.pending.some((c) => untrusted.get(c.action) !== false)) await taint();";
+// The API Maintenance agent taints its run before it sends a failure (an action's error message) to the model.
+const MAINT = "agents/src/builtin/api-maintenance.ts";
+const MAINT_TAINT = `        // The failure and the source are read as data: the run is tainted before the call.
+        if (!tainted) {
+          await deps.runs.taintRun(P, runId);
+          tainted = true;
+        }
+`;
+const MAINT_AFTER_CALL = `        } catch {
+          return { fix: null, spent: 0 };
+        }
+        cost += res.usage.costUsd;`;
 const MUTANTS: Mutant[] = [
   ...[...TAINT_REVOKED].map(taintMutant),
+  {
+    name: "the API Maintenance agent never taints a run that reads an action's error message",
+    mutate: [{ file: MAINT, from: MAINT_TAINT, to: "" }],
+  },
+  {
+    name: "the API Maintenance agent taints its run only after the model has read the failure",
+    mutate: [
+      { file: MAINT, from: MAINT_TAINT, to: "" },
+      {
+        file: MAINT,
+        from: MAINT_AFTER_CALL,
+        to: `${MAINT_AFTER_CALL}
+        if (!tainted) {
+          await deps.runs.taintRun(P, runId);
+          tainted = true;
+        }`,
+      },
+    ],
+  },
   {
     name: "untrusted text is not put in a data slot",
     mutate: [

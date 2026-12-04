@@ -11,6 +11,7 @@
  * The reference implementations at the bottom (classify, conflicts, decide) are small on
  * purpose: they are the security-critical logic, and they are covered by contracts.test.ts.
  */
+import type { ActionMaintenance } from "./maintenance";
 import { z } from "zod";
 
 /* ------------------------------------------------------------------------------------------ */
@@ -35,8 +36,12 @@ export type VersionId = z.infer<typeof VersionId>;
 export const Role = z.enum(["owner", "admin", "editor", "viewer"]);
 export type Role = z.infer<typeof Role>;
 
-/** Who is acting. "app" is another application calling over a link. */
-export const ActorType = z.enum(["user", "agent", "external-agent", "app", "system"]);
+/**
+ * Who is acting. "app" is another application calling over a link. "visitor" is one of the app's
+ * own customers with an account (Enid Auth, design §1): a person, but never staff, so no path that
+ * trusts "user" can be reached by one, and decide() refuses them every write (plan P5).
+ */
+export const ActorType = z.enum(["user", "agent", "external-agent", "app", "system", "visitor"]);
 export type ActorType = z.infer<typeof ActorType>;
 
 /** Trust tier of a caller arriving from outside the app. */
@@ -305,10 +310,11 @@ export const defineComponent = <P>(def: ComponentDef<P>): ComponentDef<P> => def
 export interface ActionContext {
   actor: Actor;
   /**
-   * The caller as the services need it: who, and the operator token they acted through, if any.
-   * Pass this (not actor) to the change-set and version services, so the token's scopes still apply.
+   * The caller as the services need it: who, and the operator token or signed-in session they
+   * acted through, if any. Pass this (not actor) to the change-set and version services, so the
+   * token's scopes still apply and the session is re-read on each decision.
    */
-  principal: { type: ActorType; id: Id; token?: Id; runId?: Id };
+  principal: { type: ActorType; id: Id; token?: Id; session?: Id; runId?: Id };
   projectId: Id;
   idempotencyKey: string;
   /** True once this run has read untrusted content. */
@@ -361,6 +367,12 @@ export interface ActionDef<I, O> {
    * ctx.readTainted.
    */
   trusted?: true;
+  /**
+   * What the API Maintenance agent may do when this action regresses (M4-13, SPEC §19.2): "none",
+   * "propose" (the default: every proposal waits for a person, code goes to a pull request), or
+   * "data" (data fixes publish under policy). Consequential semantics are never repaired either way.
+   */
+  maintenance?: ActionMaintenance;
   run: (args: { input: I; ctx: ActionContext }) => Promise<O> | O;
 }
 export const defineAction = <I, O>(def: ActionDef<I, O>): ActionDef<I, O> => def;
@@ -792,6 +804,11 @@ export interface PolicyInput {
    */
   changeSetTainted?: boolean;
   budgetRemainingUsd?: number;
+  /**
+   * The staff role this decision would give someone (an invite, Enid Auth). A person may give a
+   * role no higher than their own: owner > admin > editor > viewer.
+   */
+  grantsRole?: Role;
   stepUp?: boolean; // user re-authenticated recently
   projectFrozen?: boolean;
 }
@@ -800,6 +817,9 @@ export interface PolicyDecision {
   decision: "allow" | "deny" | "require_approval";
   reason: string;
 }
+
+/** The roles in order, for grantsRole: nobody gives a role above their own. */
+const ROLE_RANK: Readonly<Record<Role, number>> = { viewer: 0, editor: 1, admin: 2, owner: 3 };
 
 const WRITE_CAPS: ReadonlySet<Capability> = new Set<Capability>([
   "pages.write",
@@ -836,6 +856,12 @@ export function decide(i: PolicyInput): PolicyDecision {
   // It changes no part of the app, so a freeze does not stop leads; it grants nothing else.
   if (i.capability === "records.create") return allow("record_create");
 
+  // The app's own customers (Enid Auth, plan P5). A form (records.create) was allowed above; every
+  // other capability is a change to the app or a staff read (the graph's drafts, leads, records,
+  // analytics), and is refused whatever is granted. What a visitor may read of their own comes with
+  // per-collection grants (Enid Identity Phase 3), not with a capability here.
+  if (i.actor.type === "visitor") return deny("visitor");
+
   if (i.actor.type === "external-agent" || i.actor.type === "app") {
     // Outside callers reach the app only through exposed actions; they never publish.
     if (i.capability === "publish" || i.capability === "rollback" || TAINT_REVOKED.has(i.capability)) return deny("external_actor");
@@ -855,6 +881,7 @@ export function decide(i: PolicyInput): PolicyDecision {
       return allow("role_editor");
     }
     if (sensitive && !i.stepUp) return deny("step_up_required");
+    if (i.grantsRole !== undefined && ROLE_RANK[i.grantsRole] > ROLE_RANK[role]) return deny("role_above_own");
     return allow(`role_${role}`);
   }
 

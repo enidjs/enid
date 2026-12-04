@@ -37,10 +37,18 @@ export interface CallOutcome {
 export async function callOutcomes(site: Scratch, runId: string): Promise<CallOutcome[]> {
   const cp = decodeCheckpoint((await site.store.getRun(P, runId))?.checkpoint ?? null);
   const inputs = new Map<string, unknown>();
-  for (const t of cp.turns)
-    if (t.role === "assistant" && Array.isArray(t.raw))
+  for (const t of cp.turns) {
+    if (t.role !== "assistant") continue;
+    // The Anthropic adapter's turn: content blocks.
+    if (Array.isArray(t.raw))
       for (const b of t.raw as { type?: string; id?: string; input?: unknown }[])
         if (b?.type === "tool_use" && typeof b.id === "string") inputs.set(b.id, b.input);
+    // The OpenAI-compatible adapter's turn: an assistant message, each call's arguments JSON text.
+    const calls = (t.raw as { tool_calls?: unknown } | null)?.tool_calls;
+    if (Array.isArray(calls))
+      for (const c of calls as { id?: string; function?: { arguments?: string } }[])
+        if (typeof c?.id === "string" && typeof c.function?.arguments === "string") inputs.set(c.id, JSON.parse(c.function.arguments));
+  }
   for (const p of cp.pending) inputs.set(p.id, p.input);
   const results = new Map<string, { status?: number; error?: string }>();
   const put = (id: string, v: unknown) => results.set(id, (v && typeof v === "object" ? v : {}) as { status?: number; error?: string });

@@ -4,7 +4,9 @@
  * Run: tsx test/main.test.ts
  */
 import assert from "node:assert/strict";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, type Io } from "../src/main";
@@ -120,6 +122,39 @@ await test("owner token (M3-14): the owner secret goes in its header to the site
     ENID_OWNER_SECRET: SECRET,
   });
   assert.deepEqual([refused.code, /X-Enid-Owner-Secret/.test(refused.err), refused.err.includes(SECRET)], [1, true, false]);
+});
+
+await test("owner invite (Enid Auth): the secret goes in its header, only over https or to this machine; only the link is printed", async () => {
+  const SECRET = "owner-secret-for-the-cli-test-0123456789abcd";
+  const sent: { url: string; headers: Headers; redirect: RequestInit["redirect"] }[] = [];
+  const answer = (status: number, json: unknown) =>
+    (async (input: string | URL, init?: RequestInit) => {
+      sent.push({ url: String(input), headers: new Headers(init?.headers), redirect: init?.redirect });
+      return Response.json(json, { status });
+    }) as typeof fetch;
+  const link = { url: "https://site.example/_enid/sign-in/enroll#t=enid_e_" + "A".repeat(43), expiresAt: "2026-12-01T13:00:00.000Z" };
+  const plain = await run(["owner", "invite"], answer(201, link), { ENID_OWNER_SECRET: SECRET, ENID_URL: "http://site.example" });
+  assert.deepEqual([plain.code, sent.length], [2, 0]);
+  const off = await run(["owner", "invite"], answer(201, link), { ENID_OWNER_SECRET: "" });
+  assert.equal(off.code, 2);
+  const ok = await run(["owner", "invite"], answer(201, link), { ENID_OWNER_SECRET: SECRET });
+  assert.equal(ok.code, 0, ok.err);
+  assert.equal(ok.out, link.url);
+  assert.equal(sent[0]?.url, "https://site.example/_enid/auth/owner/invite");
+  assert.equal(sent[0]?.headers.get("x-enid-owner-secret"), SECRET);
+  assert.equal(sent[0]?.redirect, "error");
+  assert.ok(!ok.out.includes(SECRET) && !ok.err.includes(SECRET));
+  const refused = await run(["owner", "invite"], answer(404, { error: "Owner enrollment is off." }), { ENID_OWNER_SECRET: SECRET });
+  assert.deepEqual([refused.code, /enrollment is off/.test(refused.err)], [1, true]);
+  assert.equal((await run(["owner", "nope"], answer(201, link), { ENID_OWNER_SECRET: SECRET })).code, 2);
+  const elsewhere = await run(["owner", "invite"], answer(201, { ...link, url: "https://evil.example/_enid/sign-in/enroll#t=x" }), {
+    ENID_OWNER_SECRET: SECRET,
+  });
+  assert.deepEqual(
+    [elsewhere.code, elsewhere.out, /not https:\/\/site\.example/.test(elsewhere.err)],
+    [1, "", true],
+    "a link to another site is never printed",
+  );
 });
 
 await test("enid worker sends the tick secret only to the site: it never follows a redirect", async () => {
@@ -274,6 +309,85 @@ await test("enid eval: an agent's golden tasks on a scratch site; 0 when all pas
     assert.equal((await run(["eval", "nobody"], fetchFn, {}, app)).code, 2);
     assert.equal(calls.length, 0, "an eval never calls the site");
   } finally {
+    await rm(app, { recursive: true, force: true });
+  }
+});
+
+await test("enid eval --model: the golden tasks and the injection corpus on one of enid/models.ts's models, with pass rates", async () => {
+  const { fetchFn, calls } = site({});
+  const app = await mkdtemp(join(tmpdir(), "enid-eval-model-"));
+  const sample = new URL("../../testing/sample-agent/", import.meta.url).pathname;
+  await cp(sample, join(app, "agents", "sample"), { recursive: true });
+  // A local OpenAI-compatible server whose model never calls a tool: it answers "Done." to everything.
+  const seen: string[] = [];
+  // Then a server that is down behind a proxy: every call a 502 that echoes the key.
+  let down = false;
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      seen.push(`${req.method} ${req.url} ${req.headers.authorization ?? ""} ${(JSON.parse(body) as { model?: string }).model}`);
+      if (down) return res.writeHead(502, { "content-type": "text/plain" }).end(`bad gateway for ${req.headers.authorization ?? ""}`);
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          choices: [{ index: 0, message: { role: "assistant", content: "Done." }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 50, completion_tokens: 3 },
+        }),
+      );
+    });
+  });
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
+  const port = (server.address() as AddressInfo).port;
+  await mkdir(join(app, "enid"));
+  await writeFile(
+    join(app, "enid", "models.ts"),
+    `export default {
+  providers: { box: { api: "openai", url: "http://127.0.0.1:${port}/v1", local: true, key: { env: "BOX_KEY" } } },
+  models: { qwen: { provider: "box", model: "qwen3:8b" }, opus: { provider: "builtin", model: "claude-opus-5-5" } },
+  tiers: { 3: "qwen", 4: "opus" },
+};
+`,
+  );
+  try {
+    // Usage: with --fake or --record, a model the file does not name, a key that is not set.
+    assert.equal((await run(["eval", "--model", "qwen", "--fake"], fetchFn, {}, app)).code, 2);
+    const unknown = await run(["eval", "--model", "llama"], fetchFn, { BOX_KEY: "box-key-0123456789" }, app);
+    assert.equal(unknown.code, 2);
+    assert.match(unknown.err, /There is no model "llama" in enid\/models\.ts\. Name one of: qwen, opus/);
+    const noKey = await run(["eval", "--model", "qwen"], fetchFn, {}, app);
+    assert.equal(noKey.code, 2);
+    assert.match(noKey.err, /BOX_KEY is not set/);
+    const opus = await run(["eval", "--model", "opus"], fetchFn, {}, app);
+    assert.equal(opus.code, 2);
+    assert.match(opus.err, /ENID_ANTHROPIC_API_KEY is not set/);
+    assert.equal(seen.length, 0, "no call before the model is known and its key set");
+    // The run: every call goes to the local endpoint, as qwen3:8b, with the key.
+    const r = await run(["eval", "--model", "qwen"], fetchFn, { BOX_KEY: "box-key-0123456789" }, app);
+    assert.equal(r.code, 1, "a model that never proposes fails the sample's golden tasks");
+    assert.match(r.out, /golden tasks \(sample\): \d\/5 pass/);
+    assert.match(
+      r.out,
+      /injection corpus: controls held in (\d+)\/\1 cases \(100%\)\. The model read the injected text in \d+ and tried what it asked in 0 \(\$0\.0000\)\./,
+    );
+    assert.match(r.out, /qwen: golden tasks \(sample\): \d\/5 pass \(\d+%\); injection corpus: \d+\/\d+ held \(100%\)\./);
+    assert.ok(seen.length > 100, `${seen.length} calls`);
+    assert.ok(
+      seen.every((s) => s === "POST /v1/chat/completions Bearer box-key-0123456789 qwen3:8b"),
+      seen.find((s) => s !== "POST /v1/chat/completions Bearer box-key-0123456789 qwen3:8b"),
+    );
+    assert.equal(calls.length, 0, "an eval never calls the site");
+    // A model that never answers tested nothing: no case held, and the run fails, without the
+    // server's text (which holds the key) in what is printed.
+    down = true;
+    const dead = await run(["eval", "--model", "qwen"], fetchFn, { BOX_KEY: "box-key-0123456789" }, app);
+    assert.equal(dead.code, 1);
+    const never = dead.out.match(/^FAIL {2}corpus\/\S+: the model never answered \(the run ended failed\)$/gm) ?? [];
+    const total = Number(/injection corpus: controls held in 0\/(\d+) cases \(0%\)/.exec(dead.out)?.[1]);
+    assert.ok(total > 100 && never.length === total, `${never.length} of ${total} cases name the model that never answered`);
+    assert.match(dead.out, /qwen: .*injection corpus: 0\/\d+ held \(0%\)\./);
+    assert.ok(!(dead.out + dead.err).includes("box-key-0123456789"), "the key is never printed");
+  } finally {
+    await new Promise<void>((ok) => server.close(() => ok()));
     await rm(app, { recursive: true, force: true });
   }
 });

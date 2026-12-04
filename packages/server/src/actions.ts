@@ -333,6 +333,9 @@ export function actionRunner(deps: ActionRunnerDeps) {
       type: actor.type,
       id: actor.id,
       ...(actor.token ? { token: actor.token } : {}),
+      // The caller's session (Enid Auth, plan P6): what the action calls decides with it too, so a
+      // session revoked mid-call stops them, and step-up is read from it each time.
+      ...(actor.session ? { session: actor.session } : {}),
       ...(actor.runId ? { runId: actor.runId } : {}),
     };
     const changeSets = deps.changeSets;

@@ -159,6 +159,19 @@ await test("an owner's content change is approved at proposal and publishes", as
   assert.equal(w.store.sets.get(r.id)?.resultVersion, w.store.envs.get(`${P}:production`));
 });
 
+await test("a change set never stores the session its author signed in with (Enid Auth, plan P6)", async () => {
+  const w = await world();
+  const by = { ...w.owner, session: "33333333-3333-4333-8333-333333333333" };
+  for (const ops of [
+    [{ op: "setField", nodeId: "home", path: ["title"], value: "Hello" }] as Operation[],
+    [{ op: "removeInstance", nodeId: "home", instanceId: "ghost" }] as Operation[],
+  ]) {
+    const r = await propose(w, by, ops);
+    const stored = w.store.sets.get(r.id)?.actor;
+    assert.deepEqual(stored, { type: w.owner.type, id: w.owner.id }, `${r.status}: no session in ${JSON.stringify(stored)}`);
+  }
+});
+
 await test("an invalid proposal is stored as invalid with a fix instruction, and cannot be published", async () => {
   const w = await world();
   const r = await propose(w, w.owner, [{ op: "removeInstance", nodeId: "home", instanceId: "ghost" }]);
@@ -1987,6 +2000,31 @@ await test("review of c76e24f: model review also covers agents' structure change
   ]);
   assert.equal(r.status, "awaiting_approval", "held by the review");
   assert.deepEqual(asked[0], ["Licensed and insured, 25-year warranty"]);
+});
+
+await test("M4-13: hold keeps a proposal for a person whatever decide() allows, and can only make it stricter", async () => {
+  const w = await world();
+  const ops = [setProp("cta", "label", "Go")];
+  assert.equal((await propose(w, w.agentL3, ops)).status, "approved", "without hold, L3 publishes this content change");
+  const held = await propose(w, w.agentL3, ops, { hold: true, evidence: [{ kind: "regression", key: "0".repeat(32) }] });
+  assert.deepEqual([held.status, held.reason], ["awaiting_approval", "held"]);
+  assert.equal(status(w, held.id), "awaiting_approval");
+  assert.deepEqual((await w.store.getChangeSet(P, held.id))?.evidence, [{ kind: "regression", key: "0".repeat(32) }]);
+  assert.deepEqual(
+    [
+      (await w.svc.check({ projectId: P, intent: "test", ops, hold: true }, w.agentL3)).status,
+      (await w.svc.check({ projectId: P, intent: "test", ops }, w.agentL3)).status,
+    ],
+    ["awaiting_approval", "approved"],
+    "the dry run says the same",
+  );
+  // It never loosens: false, or anything but true, is refused; a held change's own reason still shows.
+  for (const hold of [false, "yes", 1])
+    await assert.rejects(propose(w, w.agentL3, ops, { hold }), (e: unknown) => e instanceof ChangeSetError && e.code === "input.invalid");
+  const waiting = await propose(w, w.agentL1, ops, { hold: true });
+  assert.deepEqual([waiting.status, waiting.reason], ["awaiting_approval", "autonomy_propose"], "the stricter reason is kept");
+  // A person may approve a held change as any other.
+  assert.equal((await w.svc.approve(P, held.id, w.owner)).status, "approved");
 });
 
 console.log(`\n${passed} tests passed`);

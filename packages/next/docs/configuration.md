@@ -20,7 +20,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `conventions` | none | From `enid.gen.ts`: your components, actions, and agents. |
 | `projectId` | `"site"` | The project this deployment serves. |
 | `storage` | the dev store (development only) | Where the graph lives. Required in production. |
-| `auth` | development sign-in (development only) | Who is signed in, and what they may do. Required in production. |
+| `auth` | development sign-in in development; Enid Auth in production when `ENID_OWNER_SECRET` is set | Who is signed in, and what they may do. Pass your own to keep your app's sign-in. |
 | `resource` | `ENID_RESOURCE`, else `http://localhost:$PORT` | This deployment's address; operator tokens are bound to it. Set it to the public URL in production. |
 | `policy` | `{ imageHosts: [] }` | `imageHosts`: the hosts `image@1` may load `https:` images from, e.g. `["cdn.example.com"]`. `redirectHosts`: the hosts redirect nodes may send visitors to, e.g. `["shop.example.com"]` (default none: redirects stay on this site). |
 | `embeds` | none: no video frames | The video players `embed@1` may use: `"youtube"` (from youtube-nocookie.com) and `"vimeo"`. Pass the same list to `enidProxy({ embeds })` in `proxy.ts`, which opens the Content-Security-Policy's `frame-src` to exactly those players on every page. An `embed@1` for a provider not listed fails validation. |
@@ -37,6 +37,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `prices` | every price 0 | `{ computeMsUsd, egressGbUsd, storageGbUsd }` in USD, for the cost ledger and budgets. See [Budgets](budgets.md). |
 | `frontDoor` | on | `false` turns off the [front door](front-door.md): llms.txt, pages as Markdown, the agent card and catalog, ask, and the public MCP `ask` tool. It uses `seo.siteName` and `seo.defaultDescription` as the site's name and description, and `resource` as its address. |
 | `secrets` | none | Secrets by id: the environment variable that holds each, and the hosts it may be sent to. See [Outbound requests](#outbound-requests). |
+| `models` | the built-in models, when `ENID_ANTHROPIC_API_KEY` is set | The site's models, from `enid/models.ts`: providers (your own keys, an OpenAI-compatible server, one local endpoint), models with their prices, and the model for each tier. See [Models](models.md#choosing-a-model). |
 
 ## Development
 
@@ -68,8 +69,8 @@ export const enid = createEnidApp({
 - Set `ENID_RESOURCE` (or `resource`) to the site's public URL.
 - Set `ENID_RECORDS_KEY` if any form collects personal data (`openssl rand -base64 32`). It is read on the server only. See [Forms](forms.md#encryption).
 - Set `ENID_TICK_SECRET` and run due work on a schedule (see below).
-- To let agents use models, set `ENID_ANTHROPIC_API_KEY`; without it there are none, and nothing else changes. See [Models](models.md).
-- Without a sign-in of your own, set `ENID_OWNER_SECRET` instead of passing `auth`: the site runs with the token-only owner sign-in, and you operate it with `enid owner token`. See [Security](security.md#the-token-only-owner-sign-in).
+- To let agents use models, set `ENID_ANTHROPIC_API_KEY`, or pass `models` from `enid/models.ts` and set the keys it names. Without either there are none, and nothing else changes. See [Models](models.md).
+- Without a sign-in of your own, set `ENID_OWNER_SECRET` instead of passing `auth`: the site signs people in with Enid Auth (passkeys). Make the owner's passkey with `enid owner invite`, and mint CLI and MCP tokens with `enid owner token`. Pass `mailer` to turn on email links and `visitors: { signUp: true }` for your customers. See [Sign-in](auth.md).
 
 ## Scheduled work
 
@@ -137,7 +138,7 @@ export const enid = createEnidApp({
 - **Signatures.** `sign` adds `X-Enid-Signature: t=<unix seconds>,v1=<hex>`, the HMAC-SHA256 of `<t>.<body>` under the secret. The receiver recomputes it with the shared secret, compares in constant time, and rejects old timestamps.
 - **`webhook(url, options)`** is a delivery handler that POSTs `{ id, kind, record }` as JSON, with the job id as `Idempotency-Key`, optionally signed. A job with no record (`enid.digest`, `enid.urgent`) is sent as `{ id, kind, record: null, payload }`, where `payload` holds `text` and `json`. A 2xx answer delivers the job; anything else is retried.
 - **Circuit breaker.** After 5 failures in a row to one host (a network error, a time out, or a 5xx answer), calls to it are refused for 30 seconds with an error that says until when; then one call is let through, and its result closes the circuit or opens it again. A 4xx answer is not a failure of the host. `enid.circuits()` lists hosts with failures.
-- **Model providers.** `api.anthropic.com` is refused, even when it is allowed: models are called only through the ModelGateway, with its own key and budget. See [Models](models.md).
+- **Model providers.** `api.anthropic.com` and every hosted provider in `enid/models.ts` are refused, even when they are allowed, and so is the declared local model endpoint (a private address, like any other): models are called only through the ModelGateway, with its own keys and budget. No secret may name a model key's variable or list a provider's host. See [Models](models.md).
 - Errors are `EgressError`s with a `code` (`destination_not_allowed`, `address_blocked`, `timeout`, `too_large`, `circuit_open`, `secret`, …) and a message that says what to change.
 
 ## next.config

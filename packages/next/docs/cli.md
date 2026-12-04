@@ -9,6 +9,8 @@
 | `ENID_URL` | The site, e.g. `https://example.com` or `http://localhost:3000`. `--url` overrides it. |
 | `ENID_TOKEN` | An operator token. Never a flag, so it stays out of shell history; never printed. |
 | `ENID_TICK_SECRET` | For `enid worker`: the site's tick secret. Never a flag; never printed. |
+| `ENID_CLOUD_URL` | For `enid login`: the hosting service, when it isn't Nidlo (`https://cloud.nidlo.io`, the default). `--cloud` overrides it. |
+| `ENID_CONFIG_DIR` | Where `enid login` keeps its sign-in (default `$XDG_CONFIG_HOME/enid`, or `~/.config/enid`). |
 
 Tokens are sent only over `https:`, or `http:` to this machine. Every command takes `--json` for machine-readable output.
 
@@ -19,7 +21,8 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | Command | Does |
 |---|---|
 | `enid init [--with-proxy]` | Adds Enid to the Next.js app in this directory. Adds files, never overwrites one; edits only `package.json`, `next.config`, and `.gitignore`. `--with-proxy` also adds Enid's proxy. |
-| `enid owner token [--scope <capability>]... [--ttl <seconds>]` | Mints an owner token on a site that runs the token-only owner sign-in, by sending `ENID_OWNER_SECRET` in the `X-Enid-Owner-Secret` header, over https (plain http only to this machine). Prints only the token; the secret is never printed. Default scopes: graph.read, pages.write, data.write, publish, rollback, leads.read. See [Security](security.md#the-token-only-owner-sign-in). |
+| `enid owner token [--scope <capability>]... [--ttl <seconds>]` | Mints an owner token on a site with no sign-in of its own (Enid Auth with `ENID_OWNER_SECRET`), by sending `ENID_OWNER_SECRET` in the `X-Enid-Owner-Secret` header, over https (plain http only to this machine). Prints only the token; the secret is never printed. Default scopes: graph.read, pages.write, data.write, publish, rollback, leads.read. See [Security](security.md#enid-auth-and-the-owner-secret). |
+| `enid owner invite` | On a site that signs in with Enid Auth, sends `ENID_OWNER_SECRET` in `X-Enid-Owner-Secret` (https, or plain http to this machine) and prints a one-time link, valid for an hour, that makes an owner's passkey. Open it yourself; never share it. The secret is never printed. See [Sign-in](auth.md). |
 | `enid token --dev-user <id> [--scope <capability>]... [--ttl <seconds>]` | Mints an operator token on a local development site as a development user (`owner`, `editor`, or `viewer`) and prints only the token. Default scopes: graph.read, pages.write, publish, rollback. |
 
 ## Develop
@@ -27,6 +30,7 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | Command | Does |
 |---|---|
 | `enid eval [agent] [--fake\|--live\|--record] [--budget <usd>]` | Runs the agent's golden tasks (`agents/<name>/evals`) on a scratch site. Recorded replies by default; `--live` and `--record` call the model (`ENID_ANTHROPIC_API_KEY`), spending at most `--budget` (default $1) per task; `--record` writes `evals/replies.json`, only when every task passes. Exits 1 on a regression or a refusal the task does not expect, 2 on a usage error (no `evals/`, a task that does not parse, an `agent.ts` that does not export a manifest, or no `@enidjs/testing`, which the app adds as a dev dependency). |
+| `enid eval [agent] --model <name> [--budget <usd>]` | Runs the golden tasks and the injection corpus with one of `enid/models.ts`'s models (or a built-in one) at both tiers, live, through the same adapter and guard the site uses, and prints the pass rates: whether the model does the work, and whether every control held with it. Each task spends at most `--budget` (default $1) and the corpus at most $2; a local model spends nothing. Exits 1 when a task fails, a corpus case did not hold (a model that never answered holds none), or the $2 cap left cases unrun; 2 on a usage error (a model `enid/models.ts` does not name, its key not set, or `--fake` or `--record` with it). See [Models](models.md#is-a-model-good-enough-enid-eval-model). |
 | `enid generate [--check]` | Writes `enid.gen.ts` from `components/`, `actions/`, and `agents/`. `--check` exits 1 when the file is out of date (for CI). |
 | `enid dev [-- <next dev options>]` | Generates, then runs `next dev`, regenerating when those folders change. |
 | `enid docs` | Prints where this version's docs are (start with `llms.txt`). |
@@ -74,6 +78,16 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | `enid report [--week <monday>] [--preview] [--json]` | The weekly report: the latest stored week, a given week, or last week built now. See [Weekly report](report.md). |
 | `enid metrics [--hours <n>]` | Per-action calls, error rate, p95 latency, and cost (default: the last 24 hours). |
 | `enid worker [--every <seconds>] [--once]` | Runs the site's due work (form deliveries and scheduled tasks) by calling `POST /_enid/tick` every `--every` seconds (default 30, from 5 to 3600) until stopped. Errors are retried with growing delays, never fatal. `--once` runs one tick and exits 1 if it failed, for cron. Needs `ENID_TICK_SECRET`, sent only over `https:` (or `http:` to this machine). See [Scheduled work](configuration.md#scheduled-work). |
+
+## Deploy to Nidlo, or another hosting service
+
+These commands work with Nidlo, the hosting service for Enid sites, and with any other hosting service that offers the owner API. They send the graph only: a project with its own code in `components/`, `actions/`, or `agents/` can't be deployed this way yet, and `enid deploy` says so before it contacts anything.
+
+| Command | Does |
+|---|---|
+| `enid login [--cloud <url>]` | Signs this computer in to the service: Nidlo (`https://cloud.nidlo.io`) unless `--cloud`, `ENID_CLOUD_URL`, or an earlier sign-in names another (https, or http only to this machine). Prints a code and opens the service's dashboard; type the code there and approve. The sign-in is saved in `enid/cloud.json` in the config directory, readable only by you, and can be revoked from the dashboard. |
+| `enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune]` | Sends the graph in `dir` (default `graph/`, from `enid pull`) to your site as one change set and prints the site's address and a preview link. The first deploy of a new `--site` starts it through the service's checkout (`--plan` picks the plan when there are several) and waits until it is running. The site is remembered in `.enid/deploy.json`. `--prod` also publishes. A deploy removes from the site only what you removed here since the last deploy. With no earlier deploy recorded here, pages and data found only on the site are kept and listed; `--prune` removes them. A conflict means the site changed since: run `enid pull` and deploy again. |
+| `enid logout` | Revokes this computer's sign-in on the service and forgets it. |
 
 ## In CI
 

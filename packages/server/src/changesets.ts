@@ -135,6 +135,11 @@ export const ProposeInput = z
     base: VersionId.optional(),
     /** What prompted it (M4-6): typed references (a monitor run, a scanner finding, a watch, a metric, an owner's request), no free text. */
     evidence: EvidenceList.optional(),
+    /**
+     * Wait for a person whatever decide() allows (M4-13: an action whose maintenance settings say
+     * "propose"). It can only make a proposal stricter: true or absent, never false.
+     */
+    hold: z.literal(true).optional(),
   })
   .strict();
 export type ProposeInput = z.infer<typeof ProposeInput>;
@@ -252,6 +257,16 @@ const stored = (c: Classification): StoredClassification => ({
  * The approver as stored in decidedBy: "type:id", with "#token" when they acted through an operator
  * token ("#" is not allowed in ids), so publish decides again with that token's scopes.
  */
+/**
+ * The author as a change set stores it: never the session it came from (Enid Auth, plan P6). A
+ * later decision about the change set reads no step-up from an old session.
+ */
+const storedActor = (a: ActorRef): ActorRef => ({
+  type: a.type,
+  id: a.id,
+  ...(a.token ? { token: a.token } : {}),
+  ...(a.runId ? { runId: a.runId } : {}),
+});
 const principalKey = (a: ActorRef): string => `${actorKey(a)}${a.token ? `#${a.token}` : ""}`;
 const parseActorKey = (key: string): ActorRef => {
   const [identity = "", token] = key.split("#");
@@ -1291,7 +1306,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         const id = await changeSets.createChangeSet({
           projectId,
           baseVersion: base,
-          actor: by,
+          actor: storedActor(by),
           intent,
           ops,
           status: "invalid",
@@ -1316,14 +1331,15 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       // Step 4, model review: its warning holds the change like any other (and is kept with it).
       const reviewed = await modelReviewFinding(projectId, base, ops, by, c);
       if (reviewed.length) v.warnings.push(...reviewed);
-      // Can the author publish it themselves? If not, it waits for someone who can.
+      // Can the author publish it themselves? If not, or if it asked to be held, it waits for someone who can.
       const pub = decideFor(ctx, "publish", c, tainted, v.warnings);
-      const status: ChangeSetStatus = write.decision === "allow" && pub.decision === "allow" ? "approved" : "awaiting_approval";
-      const reason = write.decision !== "allow" ? write.reason : pub.reason;
+      const held = parsed.data.hold === true;
+      const status: ChangeSetStatus = !held && write.decision === "allow" && pub.decision === "allow" ? "approved" : "awaiting_approval";
+      const reason = write.decision !== "allow" ? write.reason : pub.decision !== "allow" ? pub.reason : held ? "held" : pub.reason;
       const id = await changeSets.createChangeSet({
         projectId,
         baseVersion: base,
-        actor: by,
+        actor: storedActor(by),
         intent,
         ops,
         status,
@@ -1386,8 +1402,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       }
       v.warnings.push(...(await modelReviewFinding(projectId, base, ops, by, c)));
       const pub = decideFor(ctx, "publish", c, tainted, v.warnings);
-      const status: ChangeSetStatus = write.decision === "allow" && pub.decision === "allow" ? "approved" : "awaiting_approval";
-      const reason = write.decision !== "allow" ? write.reason : pub.reason;
+      const held = parsed.data.hold === true;
+      const status: ChangeSetStatus = !held && write.decision === "allow" && pub.decision === "allow" ? "approved" : "awaiting_approval";
+      const reason = write.decision !== "allow" ? write.reason : pub.decision !== "allow" ? pub.reason : held ? "held" : pub.reason;
       await audit(projectId, ctx, by, "change.check", { decision: "allow", reason: `would_be_${status}` });
       return { status, findings: v.warnings, reason };
     },

@@ -144,6 +144,8 @@ import {
   BudgetError,
   type BudgetService,
   type MonitorService,
+  MaintenanceError,
+  type MaintenanceService,
   ReportError,
   type ReportService,
   UploadError,
@@ -216,6 +218,11 @@ export interface EnidSiteConfig {
    * recording nothing).
    */
   monitor?: MonitorService;
+  /**
+   * The API Maintenance agent's cases (M4-13): GET /_enid/api/maintenance and /_enid/api/maintenance/<id>,
+   * and POST /_enid/api/maintenance/<id>/approve or /decline for a code case's pull request.
+   */
+  maintenance?: MaintenanceService;
   /** Weekly reports (M3-12): GET /_enid/api/reports, /_enid/api/reports/<week> (?format=md), /_enid/api/reports/preview?week=. */
   reports?: ReportService;
   /** Uploads (M3-6): POST /_enid/api/uploads for signed-in callers. */
@@ -262,10 +269,16 @@ export interface EnidSiteConfig {
    */
   testimonials?: Pick<RecordStore, "getRecord">;
   /**
-   * The token-only owner sign-in (M3-14): POST /_enid/api/owner/token with X-Enid-Owner-Secret mints
-   * an owner token. createEnidApp sets it only in production with no AuthAdapter of the host's.
+   * Owner tokens from the owner secret (M3-14): POST /_enid/api/owner/token with X-Enid-Owner-Secret
+   * mints an owner token. createEnidApp sets it only in production with no AuthAdapter of the host's.
    */
   owner?: OwnerSignIn;
+  /**
+   * Enid Auth (Enid Identity Phase 1): its routes under /_enid/auth/ and its pages (/_enid/sign-in,
+   * /_enid/sign-in/email, /_enid/sign-in/enroll, /_enid/account). Set when `auth` is Enid Auth's
+   * adapter; a host with its own sign-in leaves it unset and these paths are off.
+   */
+  enidAuth?: { handle(request: Request, context: { address: string }): Promise<Response | null> };
   /** The front door (M3-13): llms.txt, Markdown pages, the agent card and catalog, ask, and the public MCP ask tool. */
   frontDoor?: FrontDoor;
   /** Starting points the site editor offers for a new page (/_enid/edit/new-page), besides a blank page and copies. */
@@ -636,7 +649,13 @@ export function createEnidSite(config: EnidSiteConfig) {
     // No request is ever the system: the system actors are in-process only (the watch, the setup).
     if (session?.actor.type === "system")
       return { response: json(403, { error: "A request cannot act as the system. Sign in as a person.", reason: "system_session" }) };
-    return { ref: session ? { type: session.actor.type, id: session.actor.id } : null };
+    // The session's id travels with the caller, so a session-aware policy (Enid Auth) re-reads it on
+    // every decision: revocation stops it at once, and step-up is never cached (plan P6).
+    return {
+      ref: session
+        ? { type: session.actor.type, id: session.actor.id, ...(session.sessionId ? { session: session.sessionId } : {}) }
+        : null,
+    };
   };
   /** The signed-in caller for an operator route, or the response that refuses the request. */
   const operator = async (request: Request, enabled: boolean, message: string): Promise<ActorRef | Response> => {
@@ -689,9 +708,15 @@ export function createEnidSite(config: EnidSiteConfig) {
       };
     }
     if (session.actor.type === "system") return { response: textPage(403, "A request cannot act as the system. Sign in as a person.") };
+    // A visitor's account is a customer's, never staff (plan P5); decide() would refuse it too.
+    if (session.actor.type === "visitor")
+      return { response: textPage(403, "The approvals page is for this site's staff. Sign in with a staff account.") };
     // Who may read, and who may act on each change, is decided by the service through decide().
     const role = session.actor.role;
-    return { by: { type: session.actor.type, id: session.actor.id }, who: `${role ?? "person"} ${session.actor.id}` };
+    return {
+      by: { type: session.actor.type, id: session.actor.id, ...(session.sessionId ? { session: session.sessionId } : {}) },
+      who: `${role ?? "person"} ${session.actor.id}`,
+    };
   };
   /**
    * The page's token for its forms: its own __Host-enid-approvals cookie (SameSite=Lax, so it is
@@ -1013,6 +1038,14 @@ export function createEnidSite(config: EnidSiteConfig) {
 
     if (route.startsWith("assets/")) return assetRoute(route.slice("assets/".length));
 
+    if (route === "sign-in" || route.startsWith("sign-in/") || route === "account" || route.startsWith("auth/")) {
+      const answered = await config.enidAuth?.handle(request, { address: addressOf(request) });
+      if (answered) return answered;
+      return json(404, {
+        error: config.enidAuth ? `No Enid handler at /_enid/${route}.` : "Sign-in is this site's own: Enid Auth is off.",
+      });
+    }
+
     if (route === "approvals") return approvalsPage(request, url.searchParams.get("cursor"), doneNotice(url.searchParams.get("done")));
     if (route === "edit" || route.startsWith("edit/")) return editor.get(request, route.split("/").slice(1));
 
@@ -1141,6 +1174,25 @@ export function createEnidSite(config: EnidSiteConfig) {
         return json(200, await config.monitor.metrics(config.projectId, by, hours ? Number(hours) : 24));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+
+    if (route === "api/maintenance" || route.startsWith("api/maintenance/")) {
+      const by = await operator(request, Boolean(config.maintenance), "Sign in to read the maintenance cases.");
+      if (by instanceof Response || !config.maintenance) return by as Response;
+      try {
+        const id = route.slice("api/maintenance/".length);
+        if (route === "api/maintenance") {
+          const limit = url.searchParams.get("limit");
+          return json(200, await config.maintenance.list(config.projectId, by, limit ? { limit: Number(limit) } : {}));
+        }
+        if (!/^[A-Za-z0-9-]{1,64}$/.test(id))
+          return json(404, { error: "Use /_enid/api/maintenance or /_enid/api/maintenance/<case id>." });
+        return json(200, await config.maintenance.get(config.projectId, by, id));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof MaintenanceError) return json(e.status, { error: e.message });
         throw e;
       }
     }
@@ -1482,6 +1534,13 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route0 === "forms") return formRoute(request, ((await context.params).path ?? []).slice(1).join("/") || undefined);
     // The approvals page's forms carry the session token in a field; their check is checkFormToken.
     if (route0 === "approvals") return approvalsPost(request, ((await context.params).path ?? []).slice(1));
+    // Enid Auth's routes make their own cross-site check, first, and their own limits.
+    if (route0 === "auth") {
+      const answered = await config.enidAuth?.handle(request, { address: addressOf(request) });
+      return (
+        answered ?? json(404, { error: config.enidAuth ? "No Enid Auth route here." : "Sign-in is this site's own: Enid Auth is off." })
+      );
+    }
     // So do the site editor's forms (multipart when they carry an image).
     if (route0 === "edit") return editor.post(request, ((await context.params).path ?? []).slice(1));
     const crossSite = checkCrossSite(request, { allowedOrigins: config.allowedOrigins ?? [] });
@@ -1589,6 +1648,20 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof UploadError) return json(e.status, { error: e.message });
+        throw e;
+      }
+    }
+    if (first === "maintenance") {
+      const verb = rest[0];
+      if (!id || !/^[A-Za-z0-9-]{1,64}$/.test(id) || rest.length !== 1 || (verb !== "approve" && verb !== "decline"))
+        return json(404, { error: "Use POST /_enid/api/maintenance/<case id>/approve or /decline." });
+      const by = await operator(request, Boolean(config.maintenance), "Sign in to decide a maintenance case.");
+      if (by instanceof Response || !config.maintenance) return by as Response;
+      try {
+        return json(200, await config.maintenance.decide(config.projectId, by, id, verb));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof MaintenanceError) return json(e.status, { error: e.message });
         throw e;
       }
     }

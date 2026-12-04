@@ -24,13 +24,14 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Front door](front-door.md): what outside agents read (llms.txt, pages as Markdown, the agent card and AI catalog), ask with quoted sources and no model, rate limits, and visits
 - [Weekly report](report.md): what the weekly report says (checks, changes and what followed them, leads, spend, actions against objectives), when it is built, and reading it
 - [Monitoring](monitor.md): the API Monitor (pages, calculators, form dry runs, actions), the SEO scanner, action contracts with objectives and generated contract tests, and per-action telemetry
-- [Models](models.md): the ModelGateway, ENID_ANTHROPIC_API_KEY, tiers and their models and prices, reserving a call's worst case and refunding the rest, what never reaches a model (instructions from outside, personal data), the gateway's own egress, errors, and outages
+- [Models](models.md): the ModelGateway, ENID_ANTHROPIC_API_KEY, tiers and their models and prices, choosing a model in enid/models.ts (Anthropic, OpenAI-compatible servers), bringing your own key, self-hosting a model at the one local endpoint, enid eval --model, reserving a call's worst case and refunding the rest, what never reaches a model (instructions from outside, personal data), the gateway's own egress, errors, and outages
 - [Budgets](budgets.md): the cost ledger, budget limits by scope and period, the run meter and budget_stopped, estimates that wait for approval, and prices
 - [Actions](actions.md): defineAction, exposure, idempotency keys, and calling actions over HTTP and MCP
 - [Agents](agents.md): defineAgent manifests, installing an agent as a security change set, running (tools, limits, leases, ticks, stop agents, egress), taint and what it revokes, tainted change sets, and handing off to a clean run, and evals: golden tasks and enid eval
 - [CLI](cli.md): every enid command, its options, environment variables, and exit codes
 - [Operator API](operator-api.md): the HTTP routes under /_enid/api, their bodies, responses, and status codes
 - [MCP](mcp.md): the operator and public MCP endpoints, connecting a client, the tools, and a typical agent flow
+- [Sign-in](auth.md): Enid Auth, built in: passkeys, the owner's first passkey from enid owner invite, email links, recovery codes, sessions and step-up, staff invites, and visitors' accounts
 - [Security](security.md): operator tokens, capabilities, step-up, freeze, cross-site protection, the Content-Security-Policy proxy, and outbound requests
 - [Configuration](configuration.md): enid/site.ts, createEnidApp options, development defaults, production with PostgreSQL and your own sign-in, scheduled work, and outbound requests with secrets
 
