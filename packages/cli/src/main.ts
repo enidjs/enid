@@ -72,10 +72,11 @@ Change it
 
 Deploy to a hosting service
   login [--cloud <url>]                        sign in: approve a code in your dashboard (or ENID_CLOUD_URL)
-  deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod]
+  deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune]
                                                send the graph in dir (default: graph, from enid pull) to
                                                your site as one change set, and print a preview link;
-                                               the first run starts the site; --prod also publishes
+                                               the first run starts the site; --prod also publishes;
+                                               --prune also deletes what the site has and dir does not
   logout                                       revoke this computer's sign-in
 
 Set up
@@ -365,6 +366,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         site: { type: "string" },
         plan: { type: "string" },
         prod: { type: "boolean" },
+        prune: { type: "boolean" },
       },
     });
   } catch (e) {
@@ -414,8 +416,15 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     }
     if (command === "logout") return await logout(io);
     if (command === "deploy") {
-      if (args.length > 1) throw usage('Use enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod].');
-      return await deploy(io, { dir: args[0], site: o.site, plan: o.plan, intent: o.intent, prod: Boolean(o.prod) });
+      if (args.length > 1) throw usage('Use enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune].');
+      return await deploy(io, {
+        dir: args[0],
+        site: o.site,
+        plan: o.plan,
+        intent: o.intent,
+        prod: Boolean(o.prod),
+        prune: Boolean(o.prune),
+      });
     }
 
     if (command === "owner") {

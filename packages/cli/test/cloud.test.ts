@@ -209,7 +209,11 @@ await test("deploy: the first run starts the site through checkout, waits, and p
   assert.ok(cs.ops.length > 0);
   assert.ok(!cs.ops.some((op) => op.nodeId === "policy:site"), "the site's own policy is left alone");
   assert.equal(calls.filter((c) => c.key.endsWith("/publish")).length, 0, "not published without --prod");
-  assert.deepEqual(JSON.parse(await readFile(join(cwd, ".enid", "deploy.json"), "utf8")), { cloud: CLOUD, site: "new-site" });
+  assert.deepEqual(JSON.parse(await readFile(join(cwd, ".enid", "deploy.json"), "utf8")), {
+    cloud: CLOUD,
+    site: "new-site",
+    pending: "cs-1",
+  });
   assert.ok(!`${r.out}${r.err}`.includes(SITE_TOKEN) && !`${r.out}${r.err}`.includes(OWNER), "no token is printed");
   await rm(cwd, { recursive: true, force: true });
 });
@@ -292,6 +296,76 @@ await test("deploy: nothing to send, a site that takes no deploys, and a checkou
   assert.equal(w.code, 2);
   assert.match(w.err, /--site <name>: one of yours \(same, other\)/);
   assert.equal((await run(["deploy", "--site", "Bad_Name"], which.fetchFn, cwd, config)).code, 2);
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("deploy: with no earlier deploy, the site's own pages stay unless --prune; a published change set becomes the base", async () => {
+  const cwd = await project();
+  const config = join(cwd, "config");
+  await signedIn(config);
+  await writeSnapshot(join(cwd, "graph"), "local-1", [page("Mine"), ROUTE]);
+  const site = { url: "https://kept.sites.example", api: "https://kept.sites.example/_enid/api" };
+  const ownersPage = { id: "about", type: "page", data: { title: "About", slots: { main: [] } } };
+  const { calls, fetchFn } = fake({
+    "GET cloud.example/owner-api/sites/kept": () => [200, { id: "kept", status: "running", ...site }],
+    "POST cloud.example/owner-api/sites/kept/token": () => [201, { token: SITE_TOKEN, site: { id: "kept", ...site } }],
+    "GET kept.sites.example/_enid/api/graph/nodes": (_b, url) => [
+      200,
+      { version: url.searchParams.get("version") ?? "v5", nodes: [page("Theirs"), ROUTE, ownersPage] },
+    ],
+    "POST kept.sites.example/_enid/api/change-sets": () => [201, { id: "cs-9", status: "approved" }],
+    "POST kept.sites.example/_enid/api/change-sets/cs-9/preview": () => [200, { url: "/_enid/preview?version=v6", version: "v6" }],
+    "GET kept.sites.example/_enid/api/change-sets/cs-9": () => [200, { id: "cs-9", status: "published", resultVersion: "v6" }],
+  });
+  const deletes = () =>
+    ((calls.filter((c) => c.key.endsWith("/change-sets")).at(-1)?.body as { ops: { op: string; nodeId: string }[] }).ops ?? []).filter(
+      (op) => op.op === "deleteNode",
+    );
+  const r = await run(["deploy", "--site", "kept"], fetchFn, cwd, config);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(deletes(), [], "the owner's About page stays");
+  assert.match(r.err, /Kept on the site, not in .*: about\. To delete them too: enid deploy --prune/);
+  // The change set was published from the site since: the next deploy is based on its version.
+  calls.length = 0;
+  const next = await run(["deploy"], fetchFn, cwd, config);
+  assert.equal(next.code, 0, next.err);
+  assert.equal(calls.find((c) => c.key.endsWith("/graph/nodes"))?.search, "?version=v6");
+  assert.equal((calls.find((c) => c.key.endsWith("/change-sets"))?.body as { base: string }).base, "v6");
+  const link = JSON.parse(await readFile(join(cwd, ".enid", "deploy.json"), "utf8"));
+  assert.equal(link.deployed, "v6");
+  // Explicitly asked: --prune deletes it.
+  await writeFile(join(cwd, ".enid", "deploy.json"), JSON.stringify({ cloud: CLOUD, site: "kept" }));
+  calls.length = 0;
+  assert.equal((await run(["deploy", "--prune"], fetchFn, cwd, config)).code, 0);
+  assert.deepEqual(deletes(), [{ op: "deleteNode", nodeId: "about" }]);
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("deploy: a version the site no longer has falls back, and the service's words are printed without terminal escapes", async () => {
+  const cwd = await project();
+  const config = join(cwd, "config");
+  await signedIn(config);
+  await mkdir(join(cwd, ".enid"), { recursive: true });
+  await writeFile(join(cwd, ".enid", "deploy.json"), JSON.stringify({ cloud: CLOUD, site: "gone", deployed: "v1" }));
+  await writeSnapshot(join(cwd, "graph"), "local-1", [page("New"), ROUTE]);
+  const site = { url: "https://gone.sites.example", api: "https://gone.sites.example/_enid/api" };
+  const { fetchFn } = fake({
+    "GET cloud.example/owner-api/sites/gone": () => [200, { id: "gone", status: "running", ...site }],
+    "POST cloud.example/owner-api/sites/gone/token": () => [201, { token: SITE_TOKEN, site: { id: "gone", ...site } }],
+    "GET gone.sites.example/_enid/api/graph/nodes": (_b, url) =>
+      url.searchParams.get("version")
+        ? [404, { error: "No such version.", code: "version.missing" }]
+        : [200, { version: "v4", nodes: [page("Old"), ROUTE] }],
+    "POST gone.sites.example/_enid/api/change-sets": () => [
+      422,
+      { id: "cs-x", status: "invalid", findings: [{ message: "bad \u001b[31mred\u001b[0m" }] },
+    ],
+  });
+  const r = await run(["deploy"], fetchFn, cwd, config);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /no longer has version v1/);
+  assert.match(r.err, /bad {2}\[31mred \[0m/);
+  assert.ok(!r.err.includes("\u001b"), "no escape character reaches the terminal");
   await rm(cwd, { recursive: true, force: true });
 });
 

@@ -17,7 +17,7 @@
  *   site since is a conflict for the site to report, never overwritten.
  */
 import { spawn } from "node:child_process";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { diffGraphs, GRAPH_LIMITS, NAMES, type Graph, type GraphNode } from "@enidjs/core";
@@ -63,6 +63,13 @@ const SITE_NAME = /^[a-z](?:[a-z0-9]|-(?!-)){1,22}[a-z0-9]$/;
 const OWNER_TOKEN = /^eco_[A-Za-z0-9_-]{43}$/;
 const LINK_FILE = join(".enid", "deploy.json");
 const WAIT_FOR_SITE_MS = 30 * 60_000;
+const REQUEST_MS = 30_000;
+/** A string from the service or the site, printed: no control characters (no terminal escapes), and short. */
+const plain = (v: unknown, max = 500) =>
+  String(v)
+    // eslint-disable-next-line no-control-regex -- matching control characters is the point: they are replaced
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .slice(0, max);
 
 const configFile = (io: CloudIo) => {
   const base = io.env.ENID_CONFIG_DIR ?? join(io.env.XDG_CONFIG_HOME ?? join(io.env.HOME ?? io.env.USERPROFILE ?? ".", ".config"), "enid");
@@ -118,7 +125,8 @@ function ownLink(origin: string, raw: unknown, what: string): string {
     ok = false;
   }
   if (!ok) throw new CloudExit(1, `${origin} gave a ${what} outside its own address. Check --cloud, or ENID_CLOUD_URL.`);
-  return s;
+  // Normalized: what is printed and opened is the parsed link, never the raw string.
+  return new URL(s).href;
 }
 
 async function request(
@@ -134,6 +142,8 @@ async function request(
       method,
       // A redirect would carry the token to wherever it points: refuse it.
       redirect: "error",
+      // A stalled server must not hang the CLI: the waits above are bounded only if each call is.
+      signal: AbortSignal.timeout(REQUEST_MS),
       headers: {
         accept: "application/json",
         ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -142,7 +152,7 @@ async function request(
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch (e) {
-    throw new CloudExit(1, `Could not reach ${new URL(url).origin} (${(e as Error).message}).`);
+    throw new CloudExit(1, `Could not reach ${new URL(url).origin} (${plain((e as Error).message, 200)}).`);
   }
   const text = await res.text();
   let json: Json;
@@ -155,7 +165,7 @@ async function request(
 }
 
 const failed = (r: { status: number; json: Json }) =>
-  new CloudExit(1, typeof r.json.error === "string" ? r.json.error : `HTTP ${r.status}`);
+  new CloudExit(1, typeof r.json.error === "string" ? plain(r.json.error) : `HTTP ${r.status}`);
 
 interface Config {
   cloud: string;
@@ -174,10 +184,13 @@ async function readConfig(io: CloudIo): Promise<Config | null> {
   return { cloud: serviceOrigin(c.cloud), token: c.token, email: String(c.email ?? "") };
 }
 
+/** Written whole or not at all, readable only by the owner from the first byte (a new file, then renamed). */
 async function writePrivate(file: string, data: unknown): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-  await writeFile(file, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-  await chmod(file, 0o600);
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  await chmod(temp, 0o600);
+  await rename(temp, file);
 }
 
 /** enid login [--cloud <url>] */
@@ -195,17 +208,23 @@ export async function login(io: CloudIo, cloudFlag: string | undefined): Promise
   const approve = ownLink(cloud, start.json.approveUrl, "sign-in link");
   const poll = start.json.poll;
   io.err(`Approve this sign-in in your browser: ${approve}`);
-  io.err(`Check that it shows the code ${start.json.code}. Waiting...`);
+  io.err(`Check that it shows the code ${plain(start.json.code, 20)}. Waiting...`);
   openLink(io, approve);
   const every = Math.max(1, Math.min(30, Number(start.json.intervalSeconds) || 3)) * 1000;
   const tries = Math.ceil((Math.max(60, Math.min(3600, Number(start.json.expiresInSeconds) || 600)) * 1000) / every);
+  let hiccups = 0;
   for (let i = 0; i < tries; i++) {
     await sleep(io, every);
-    const r = await request(io, `${cloud}/owner-api/login/poll`, "POST", undefined, { poll });
+    // A dropped connection or a server error while waiting is tried again, a few times.
+    const r = await request(io, `${cloud}/owner-api/login/poll`, "POST", undefined, { poll }).catch((e: unknown) => {
+      if (++hiccups > 3) throw e;
+      return { status: 503, json: {} as Json };
+    });
     if (r.status === 202) continue;
+    if (r.status >= 500 && ++hiccups <= 3) continue;
     if (r.status !== 200 || typeof r.json.token !== "string" || !OWNER_TOKEN.test(r.json.token)) throw failed(r);
     await writePrivate(configFile(io), { cloud, token: r.json.token, email: r.json.email });
-    io.out(`Signed in to ${cloud} as ${String(r.json.email)}. Next: enid deploy --site <name>.`);
+    io.out(`Signed in to ${cloud} as ${plain(r.json.email, 254)}. Next: enid deploy --site <name>.`);
     return 0;
   }
   throw new CloudExit(1, "The sign-in was not approved in time. Run enid login again.");
@@ -213,7 +232,11 @@ export async function login(io: CloudIo, cloudFlag: string | undefined): Promise
 
 /** enid logout: the token is revoked on the service and forgotten here. */
 export async function logout(io: CloudIo): Promise<number> {
-  const c = await readConfig(io);
+  // A sign-in that can no longer be used (an address this CLI now refuses) is still forgotten.
+  const c = await readConfig(io).catch(async () => {
+    await writePrivate(configFile(io), {});
+    return null;
+  });
   if (!c) {
     io.out("Not signed in.");
     return 0;
@@ -234,9 +257,11 @@ export interface DeployOptions {
   plan: string | undefined;
   intent: string | undefined;
   prod: boolean;
+  /** Also delete the site's pages and data that the local graph does not have, on a deploy with no earlier one to compare with. */
+  prune: boolean;
 }
 
-/** enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] */
+/** enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune] */
 export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
   // 1. Custom code does not run on the service in v1: say so before anything else.
   let code: string[];
@@ -244,7 +269,7 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
     code = (await scanConventions(io.cwd)).map((f) => f.file);
   } catch (e) {
     if (!(e instanceof GenerateError)) throw e;
-    code = ["agents/"];
+    code = [e.message];
   }
   if (code.length)
     throw new CloudExit(
@@ -275,7 +300,8 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
   const owner = (path: string, method: "GET" | "POST" = "GET", body?: unknown) =>
     request(io, `${c.cloud}/owner-api/${path}`, method, c.token, body);
   const linkPath = join(io.cwd, LINK_FILE);
-  let link: { cloud?: string; site?: string; deployed?: string } = {};
+  // deployed: the version this project last published there; pending: its change set not yet known to be published.
+  let link: { cloud?: string; site?: string; deployed?: string; pending?: string } = {};
   try {
     link = JSON.parse(await readFile(linkPath, "utf8")) as typeof link;
   } catch {
@@ -335,6 +361,7 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
   if (t.status !== 201 || typeof t.json.token !== "string") throw failed(t);
   const token = t.json.token;
   const info = (t.json.site ?? {}) as { url?: unknown; api?: unknown };
+  // The service says where the site is; the site token goes there (https only), and nowhere else.
   const api = typeof info.api === "string" && info.api.startsWith("https://") ? info.api.replace(/\/+$/, "") : undefined;
   const url = typeof info.url === "string" ? info.url : undefined;
   if (!api || !url) throw new CloudExit(1, `${c.cloud} did not say where ${siteId} is.`);
@@ -345,12 +372,48 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
     if (r.status === 409 || r.status === 422) return { ...r.json, httpStatus: r.status };
     throw failed(r);
   };
-  const base = await site(`graph/nodes${link.deployed ? `?version=${encodeURIComponent(link.deployed)}` : ""}`);
+  // A change set from an earlier deploy that was published since (from the site, or after approval): its version is the base now.
+  if (link.pending) {
+    const r = await request(io, `${api}/change-sets/${encodeURIComponent(link.pending)}`, "GET", token);
+    const published = r.status === 200 && r.json.status === "published" && typeof r.json.resultVersion === "string";
+    if (published) link = { ...link, deployed: String(r.json.resultVersion) };
+    if (published || r.status === 404 || ["rejected", "invalid", "conflict"].includes(String(r.json.status))) delete link.pending;
+  }
+  let base: Json;
+  if (link.deployed) {
+    const r = await request(io, `${api}/graph/nodes?version=${encodeURIComponent(link.deployed)}`, "GET", token);
+    if (r.status === 200) base = r.json;
+    else if (r.status === 404) {
+      io.err(
+        `${siteId} no longer has version ${plain(link.deployed, 80)}, which this project last published: comparing with the site as it is now.`,
+      );
+      delete link.deployed;
+      base = await site("graph/nodes");
+    } else throw failed(r);
+  } else base = await site("graph/nodes");
   const pick = (g: Graph): Graph => new Map([...g].filter(([, n]) => DEPLOYABLE.has(n.type)));
   const remote: Graph = new Map(
     ((base.nodes as SnapshotNode[] | undefined) ?? []).map((n) => [n.id, { type: n.type, data: n.data } as GraphNode]),
   );
-  const ops = diffGraphs(pick(remote), pick(local.graph));
+  // Deletions are for what this project removed since it last published. With no earlier deploy to
+  // compare with, the site's own pages and data (an owner's or an agent's) stay unless --prune; and a
+  // node the local graph has as a type a deploy does not send is never deleted.
+  const all = diffGraphs(pick(remote), pick(local.graph));
+  const created = new Set(all.filter((op) => op.op === "createNode").map((op) => op.nodeId));
+  const kept: string[] = [];
+  const ops = all.filter((op) => {
+    if (op.op !== "deleteNode" || created.has(op.nodeId)) return true;
+    if (local.graph.has(op.nodeId)) return false;
+    if (!link.deployed && !o.prune) {
+      kept.push(op.nodeId);
+      return false;
+    }
+    return true;
+  });
+  if (kept.length)
+    io.err(
+      `Kept on the site, not in ${dir}: ${kept.slice(0, 10).join(", ")}${kept.length > 10 ? ` and ${kept.length - 10} more` : ""}. To delete them too: enid deploy --prune.`,
+    );
   const skipped = new Map<string, number>();
   for (const n of local.graph.values()) if (!DEPLOYABLE.has(n.type)) skipped.set(n.type, (skipped.get(n.type) ?? 0) + 1);
   if (skipped.size)
@@ -372,7 +435,7 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
     base: String(base.version),
   });
   const id = String(cs.id ?? "");
-  const findings = ((cs.findings as { message: string }[] | undefined) ?? []).map((f) => `  ${f.message}`);
+  const findings = ((cs.findings as { message: string }[] | undefined) ?? []).slice(0, 20).map((f) => `  ${plain(f.message)}`);
   if (cs.status === "conflict")
     throw new CloudExit(
       1,
@@ -385,15 +448,19 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
   if (cs.status !== "approved" && cs.status !== "awaiting_approval")
     throw new CloudExit(
       1,
-      [`The site refused the deploy (${String(cs.status)}${cs.reason ? `: ${String(cs.reason)}` : ""}):`, ...findings].join("\n"),
+      [`The site refused the deploy (${plain(cs.status, 40)}${cs.reason ? `: ${plain(cs.reason, 200)}` : ""}):`, ...findings].join("\n"),
     );
   const preview = await site(`change-sets/${encodeURIComponent(id)}/preview`, "POST", {});
-  const previewUrl = typeof preview.url === "string" && preview.url.startsWith("/") ? `${origin}${preview.url}` : undefined;
+  const previewUrl =
+    typeof preview.url === "string" && preview.url.startsWith("/") && !preview.url.startsWith("//")
+      ? new URL(preview.url, origin).href
+      : undefined;
   const lines = [
     `${siteId}: ${url}`,
-    `Change set ${id}: ${ops.length} operation${ops.length === 1 ? "" : "s"}, ${String(cs.status).replace("_", " ")}.`,
+    `Change set ${plain(id, 80)}: ${ops.length} operation${ops.length === 1 ? "" : "s"}, ${String(cs.status).replace("_", " ")}.`,
   ];
   if (previewUrl) lines.push(`Preview: ${previewUrl}`, "  (open it in a browser where you are signed in to your site)");
+  if (cs.status === "awaiting_approval" || !o.prod) await writePrivate(linkPath, { ...link, pending: id });
   if (cs.status === "awaiting_approval") {
     lines.push("It waits for approval on the site before it can go live.");
     io.out(lines.join("\n"));
@@ -406,11 +473,14 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
   }
   const pub = await site(`change-sets/${encodeURIComponent(id)}/publish`, "POST", {});
   if (pub.status !== "published") {
-    lines.push(`Not published: ${typeof pub.error === "string" ? pub.error : String(pub.reason ?? pub.status ?? "refused")}.`);
+    await writePrivate(linkPath, { ...link, pending: id });
+    lines.push(`Not published: ${plain(typeof pub.error === "string" ? pub.error : (pub.reason ?? pub.status ?? "refused"), 300)}.`);
     io.out(lines.join("\n"));
     return 1;
   }
-  await writePrivate(linkPath, { ...link, deployed: String(pub.version) });
+  const done = { ...link, deployed: String(pub.version) };
+  delete done.pending;
+  await writePrivate(linkPath, done);
   lines.push(`Live: ${url} (version ${String(pub.version)}).`);
   io.out(lines.join("\n"));
   return 0;
