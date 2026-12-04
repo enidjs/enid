@@ -17,6 +17,7 @@ These docs ship inside the `@enidjs/next` package, so they always match the vers
 - [Forms](forms.md): collections, multi-step forms, encryption, and delivery.
 - [Calculators](calculators.md): calculators as data, with formulas and test vectors.
 - [Facts](facts.md): sourced statements, regulated terms, and programmatic pages.
+- [Site editor](site-editor.md): change, preview, publish, and roll back the site in forms at `/_enid/edit`.
 - [Uploads](uploads.md): images, re-made on the server and published as asset nodes.
 - [SEO](seo.md): metadata, canonical URLs, structured data, the sitemap.
 - [Actions](actions.md): typed, permissioned functions in `actions/`.
