@@ -90,6 +90,9 @@
 - name: "pkg: starter-marketing"
   color: c5def5
   description: The marketing starter
+- name: "pkg: starter-blank"
+  color: c5def5
+  description: The blank starter
 - name: "app: docs"
   color: bfdadc
   description: The docs site (apps/docs)
