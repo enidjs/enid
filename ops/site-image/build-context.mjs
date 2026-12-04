@@ -73,7 +73,10 @@ try {
       overrides: pinnedTo(packs),
     }),
   );
-  run("npm", ["install", "--no-package-lock", "--loglevel=error"], gen);
+  // Only the generator, from its tarball; its few dependencies held to the same 14 days, and no
+  // install scripts run on the release runner.
+  const before = new Date(Date.now() - MIN_AGE_DAYS * 86_400_000).toISOString();
+  run("npm", ["install", "--no-package-lock", "--ignore-scripts", "--loglevel=error", `--before=${before}`], gen);
   // create-enid-app names the package after the directory: create it as "site", then move it.
   const made = join(work, "site");
   run(process.execPath, [join(gen, "node_modules/create-enid-app/bin/create-enid-app.mjs"), made, "--template", "marketing"], gen);
@@ -91,7 +94,6 @@ try {
   pkg.overrides = pinned;
   pkg.scripts = { build: pkg.scripts.build, start: pkg.scripts.start };
   writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
-  const before = new Date(Date.now() - MIN_AGE_DAYS * 86_400_000).toISOString();
   run("npm", ["install", "--package-lock-only", "--ignore-scripts", "--loglevel=error", `--before=${before}`], app);
 
   /* 4. The hosted entrypoint and Dockerfile; no compose files. */

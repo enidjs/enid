@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { createServer } from "node:net";
 
 const { fetch, setTimeout } = globalThis;
 
@@ -126,7 +127,28 @@ const waitForHome = async (name, port) => {
     await sleep(500);
   }
 };
-const freePort = () => 40_000 + Math.floor(Math.random() * 10_000);
+/** A port the system says is free now (Docker publishes it a moment later). */
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const s = createServer().once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const { port } = s.address();
+      s.close(() => resolve(port));
+    });
+  });
+/** Until the container's log matches, or a minute has passed. */
+const waitForLog = async (name, pattern) => {
+  for (let i = 0; i < 120 && !pattern.test(logs(name)); i++) await sleep(500);
+  return logs(name);
+};
+
+// A cancelled run (Ctrl-C, a cancelled CI job) removes what it made, as a finished one does.
+for (const signal of ["SIGINT", "SIGTERM"])
+  process.on(signal, () => {
+    for (const name of started.reverse()) docker("rm", "-f", "-v", name);
+    docker("network", "rm", net);
+    process.exit(130);
+  });
 
 try {
   must("network", "create", net);
@@ -157,7 +179,7 @@ try {
   ok("start refuses with every missing value named, and an unknown ENID_STARTER; tick refuses without its secret");
 
   /* ---------- the marketing starter, as the driver runs it ---------- */
-  const port = freePort();
+  const port = await freePort();
   const web = `enid-smoke-web-${tag}`;
   run(web, "web", siteEnv(setUp(), port), port);
   const home = await waitForHome(web, port);
@@ -168,7 +190,7 @@ try {
   ok("start, read-only and unprivileged, serves the marketing starter and says AI is off without a model key");
 
   /* ---------- blank ---------- */
-  const blankPort = freePort();
+  const blankPort = await freePort();
   const blank = `enid-smoke-blank-${tag}`;
   run(blank, "web", siteEnv(setUp(), blankPort, { ENID_STARTER: "blank" }), blankPort);
   const welcome = await waitForHome(blank, blankPort);
@@ -181,10 +203,10 @@ try {
   run(tick, "tick", { ENID_TICK_SECRET: TICK_SECRET, ENID_TICK_URL: `http://${web}:3000/_enid/tick` });
   const wrong = `enid-smoke-wrong-${tag}`;
   run(wrong, "tick", { ENID_TICK_SECRET: randomBytes(32).toString("base64"), ENID_TICK_URL: `http://${web}:3000/_enid/tick` });
-  await sleep(5000);
+  assert.match(await waitForLog(tick, /tick: accepted/), /tick: accepted/, `the tick is accepted:\n${logs(tick)}`);
+  assert.doesNotMatch(logs(tick), /tick: the site answered|tick: (?!accepted)/, `no tick failed:\n${logs(tick)}`);
   assert.equal(must("inspect", "--format", "{{.State.Running}}", tick), "true", logs(tick));
-  assert.doesNotMatch(logs(tick), /tick: /, `the tick is accepted:\n${logs(tick)}`);
-  assert.match(logs(wrong), /tick: the site answered 4\d\d/, logs(wrong));
+  assert.match(await waitForLog(wrong, /tick: the site answered 4\d\d/), /tick: the site answered 4\d\d/, logs(wrong));
   assert.equal(must("inspect", "--format", "{{.State.Running}}", wrong), "true", "a refused tick does not stop the loop");
   assert.ok(!logs(wrong).includes(TICK_SECRET), "the tick never logs a secret");
   ok("tick posts to the site and is accepted; a refused tick is logged and the loop goes on");

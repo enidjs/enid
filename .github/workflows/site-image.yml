@@ -3,8 +3,8 @@ name: site image
 # The Enid site image (ops/site-image/README.md): the one image every hosted site runs, built from
 # this checkout's packages (the release's, at a v* tag) as the marketing starter's app. A pushed
 # tag v<x.y.z> builds it, smoke-tests it as the hosting driver runs it, pushes it by digest to
-# ghcr.io/enidjs/site, smoke-tests the pushed digest, attests its build provenance (signed with
-# Sigstore), and only then tags it v<x.y.z>. Running it by hand builds and smoke-tests; it pushes
+# ghcr.io/enidjs/site, smoke-tests the pushed digest, attests its build provenance and its SBOM
+# (both signed with Sigstore), and only then tags it v<x.y.z>. Running it by hand builds and smoke-tests; it pushes
 # only with "push" ticked, tagged sha-<commit>. Never "latest": sites use the image by the digest
 # this workflow prints (ENID_CLOUD_IMAGE=ghcr.io/enidjs/site@sha256:...).
 # The only credential is GITHUB_TOKEN, and only the publish job, behind the site-image environment,
@@ -45,9 +45,9 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        # No dependency cache: a release builds from a clean install, and shares no store with other workflows.
         with:
           node-version: 24
-          cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: The build context (the marketing starter's app, from the packed packages)
         id: context
@@ -58,6 +58,10 @@ jobs:
           version=$(node ops/site-image/build-context.mjs "$RUNNER_TEMP/site")
           if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "v$version" ]; then
             echo "::error::The tag is $REF_NAME, but the packages are version $version. Tag the commit that release-prepare made (RELEASING.md)."
+            exit 1
+          fi
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::The packages' version \"$version\" is not a semver version. Fix packages/next/package.json."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -87,7 +91,8 @@ jobs:
   publish:
     name: push, smoke-test, attest, and tag
     needs: build
-    if: github.event_name == 'push' || inputs.push
+    # Only from a v* tag or main, whatever the environment's settings say.
+    if: (github.event_name == 'push' || inputs.push) && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Add a required reviewer to this environment, and allow only v* tags and main (RELEASING.md).
@@ -130,7 +135,8 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ needs.build.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
-          cache-from: type=gha,scope=site-image
+          # No cache from the build job: the pushed image's layers are built here.
+          no-cache: true
       - name: Smoke-test the pushed image
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -143,6 +149,25 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
+      - name: The SBOM BuildKit made, as a file to sign
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{ json .SBOM }}' > "$RUNNER_TEMP/sbom-raw.json"
+          # One platform: the SBOM itself; several: one per platform (only linux/amd64 is built).
+          node -e '
+            const fs = require("fs");
+            const raw = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const spdx = raw.SPDX ?? raw["linux/amd64"]?.SPDX;
+            if (!spdx?.spdxVersion) { console.error("::error::The pushed image has no SPDX SBOM."); process.exit(1); }
+            fs.writeFileSync(process.argv[2], JSON.stringify(spdx));
+          ' "$RUNNER_TEMP/sbom-raw.json" "$RUNNER_TEMP/sbom.spdx.json"
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom.spdx.json
+          push-to-registry: true
       - name: Tag it, and print the digest
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -151,8 +176,14 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           if [ "$REF_TYPE" = tag ]; then tag="$REF_NAME"; else tag="sha-${SHA:0:12}"; fi
+          digest_of() { docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.parse(s).digest))'; }
+          # A release tag never moves: a re-run that built a different image stops here.
+          if existing=$(digest_of "$IMAGE:$tag" 2>/dev/null) && [ -n "$existing" ] && [ "$existing" != "$DIGEST" ]; then
+            echo "::error::$IMAGE:$tag already points to $existing. A tag is never moved: use the new image by its digest, $DIGEST."
+            exit 1
+          fi
           docker buildx imagetools create --tag "$IMAGE:$tag" "$IMAGE@$DIGEST"
-          tagged=$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{json .Manifest}}' | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.parse(s).digest))')
+          tagged=$(digest_of "$IMAGE:$tag")
           if [ "$tagged" != "$DIGEST" ]; then
             echo "::error::$IMAGE:$tag points to $tagged, not the tested $DIGEST. Use the digest, not the tag."
             exit 1
@@ -164,6 +195,6 @@ jobs:
             echo "ENID_CLOUD_IMAGE=$IMAGE@$DIGEST"
             echo '```'
             echo
-            echo "Also tagged \`$IMAGE:$tag\`. Check its provenance with \`gh attestation verify oci://$IMAGE@$DIGEST --owner enidjs\`."
+            echo "Also tagged \`$IMAGE:$tag\`. Check its provenance and SBOM with \`gh attestation verify oci://$IMAGE@$DIGEST --owner enidjs\` (add \`--predicate-type https://spdx.dev/Document/v2.3\` for the SBOM)."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "ENID_CLOUD_IMAGE=$IMAGE@$DIGEST"

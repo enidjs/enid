@@ -10,6 +10,7 @@ if (!url || !secret) {
 }
 
 let running = false;
+let accepted = false;
 const tick = async () => {
   if (running) return; // A slow tick is still going: skip this one rather than pile up.
   running = true;
@@ -21,6 +22,11 @@ const tick = async () => {
       signal: AbortSignal.timeout(55_000),
     });
     if (!r.ok) console.error(`tick: the site answered ${r.status}`);
+    else if (!accepted) {
+      // Once, so the log shows the loop works; later ticks are logged only when they fail.
+      accepted = true;
+      console.log("tick: accepted");
+    }
     await r.body?.cancel();
   } catch (e) {
     console.error(`tick: ${e instanceof Error ? e.message : String(e)}`);
