@@ -294,7 +294,11 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
   }
   // 3. Signed in, and which site.
   const c = await readConfig(io);
-  if (!c) throw new CloudExit(2, `Sign in first: enid login (${DEFAULT_HOSTING.name}), or enid login --cloud <address> for another hosting service.`);
+  if (!c)
+    throw new CloudExit(
+      2,
+      `Sign in first: enid login (${DEFAULT_HOSTING.name}), or enid login --cloud <address> for another hosting service.`,
+    );
   const owner = (path: string, method: "GET" | "POST" = "GET", body?: unknown) =>
     request(io, `${c.cloud}/owner-api/${path}`, method, c.token, body);
   const linkPath = join(io.cwd, LINK_FILE);
