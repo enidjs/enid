@@ -15,6 +15,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Forms](forms.md): collections and their field types, multi-step forms with branching, consent, save and resume, the grace window, spam protection, and records
 - [Calculators](calculators.md): tool nodes with typed inputs, formulas in the expression language and its functions, output formats, test vectors, and how visitors use them
 - [Facts](facts.md): sourced, reviewed fact nodes shown with fact@1, the content policy's regulated terms, and the guardrails for programmatic combination pages
+- [Site editor](site-editor.md): /_enid/edit, the form editor for people: pages, sections from the components' prop schemas, the theme, drafts, preview, publish, roll back, leads, page templates, and who may do what
 - [Uploads](uploads.md): uploading images, what the server does to them, asset nodes, and how files are served
 - [SEO](seo.md): site settings in code, each page's seo fields, canonical URLs, the closed set of structured data types, the sitemap, and robots.txt
 - [Front door](front-door.md): what outside agents read (llms.txt, pages as Markdown, the agent card and AI catalog), ask with quoted sources and no model, rate limits, and visits
