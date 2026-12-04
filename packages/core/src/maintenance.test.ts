@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import type { MonitorResult, MonitorRun } from "./action-contracts";
 import {
   actionRegressionTest,
+  caseProblems,
   consequential,
   diagnose,
   findRegressions,
@@ -406,7 +407,7 @@ test("the failing test for code: the monitor input as its only fixture, and noth
   assert.equal(t.source.split("*/").length, 2, "one comment, closed once");
 });
 
-test("repository paths: relative, plain, and never .git or .github", () => {
+test("repository paths: relative, plain, and never the repository's machinery, hooks, or CI (in any case)", () => {
   for (const ok of ["actions/lookup.ts", "test/regressions/site.lookup-0f.test.ts", "src/a-b_c.d.ts", ".env.example"])
     assert.equal(repoPathProblem(ok), null, ok);
   for (const bad of [
@@ -419,12 +420,43 @@ test("repository paths: relative, plain, and never .git or .github", () => {
     "a/",
     ".git/config",
     ".github/workflows/ci.yml",
+    ".GITHUB/workflows/ci.yml",
+    ".Git/config",
+    ".gitlab-ci.yml",
+    ".circleci/config.yml",
+    ".husky/pre-commit",
     "a b.ts",
     "a\\b.ts",
     "x".repeat(201),
     42,
   ])
     assert.ok(repoPathProblem(bad), String(bad));
+});
+
+test("a case a store cannot hold: a NUL or an unpaired surrogate anywhere, as PostgreSQL refuses them", () => {
+  const ok = {
+    key: "0".repeat(32),
+    source: "monitor",
+    kind: "action",
+    target: "action:site.lookup",
+    foundBy: "run-1",
+    failingVersion: "v2",
+    goodVersion: "v1",
+    diagnosis: { tier: 1, remedy: { kind: "code", action: "site.lookup" }, summary: "s" },
+    test: { kind: "file", path: "test/regressions/x.test.ts", source: "x" },
+    fix: { files: [{ path: "actions/lookup.ts", content: "export const a = '😀';" }] },
+    status: "code_waiting",
+    reason: "fix_ready",
+    changeSetId: null,
+    runId: null,
+    costUsd: 0,
+  } as Parameters<typeof caseProblems>[0];
+  assert.deepEqual(caseProblems(ok), [], "a surrogate pair is a character");
+  for (const content of ["\u0000", "\ud83d", "a\ude00b", "\ude00\ud83d"])
+    assert.ok(
+      caseProblems({ ...ok, fix: { files: [{ path: "actions/lookup.ts", content }] } }).some((p) => /surrogate/.test(p)),
+      JSON.stringify(content),
+    );
 });
 
 test("a pull request: only for an approved code case; the test and the fix, with no untrusted text in the body", () => {

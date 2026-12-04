@@ -447,6 +447,13 @@ await test("the case API: a viewer reads the cases; an editor cannot approve; th
     );
   }
   assert.equal(pulls.length, 0);
+  // Review of 1b5c16b: a frozen project refuses the owner's approval, as the app's wiring reads the freeze.
+  await store.setFrozen(P, true);
+  const frozen = await api("owner", ["api", "maintenance", lookup.id, "approve"], "POST");
+  assert.equal(frozen.status, 403);
+  assert.equal(((await frozen.json()) as { reason?: string }).reason, "project_frozen");
+  await store.setFrozen(P, false);
+  assert.equal(pulls.length, 0, "a frozen project opens no pull request");
   const approved = await api("owner", ["api", "maintenance", lookup.id, "approve"], "POST");
   assert.equal(approved.status, 200, await approved.clone().text());
   const body = (await approved.json()) as { status: string; pullRequest: string };

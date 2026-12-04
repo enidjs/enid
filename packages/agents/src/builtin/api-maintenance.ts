@@ -468,12 +468,21 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
               { diagnosis, test, fix: null, status: "needs_person", reason: `denied:${d.reason}`.slice(0, 100), changeSetId: null },
               spent,
             );
+          // The case must be one a store can hold before a model is paid to write its fix: a test the
+          // store refuses (a monitor input too large to keep) goes to a person without it, and costs
+          // no tokens, now or on any later tick.
+          const bare: CaseBody = { diagnosis, test, fix: null, status: "code_waiting", reason: "fix_needed", changeSetId: null };
+          if (caseProblems(caseOf(r, bare, spent)).length)
+            return record(
+              r,
+              { diagnosis, test: null, fix: null, status: "needs_person", reason: "test_unstorable", changeSetId: null },
+              spent,
+            );
           const written = await writeFix(r, def.id, test.source);
           spent += written.spent;
-          const body: CaseBody = { diagnosis, test, fix: written.fix, status: "code_waiting", reason: "fix_ready", changeSetId: null };
+          const body: CaseBody = { ...bare, fix: written.fix, reason: "fix_ready" };
           // A fix too large to keep (or otherwise refused) is dropped: the test alone still goes to a person.
-          if (!written.fix || caseProblems(caseOf(r, body, spent)).length)
-            return record(r, { ...body, fix: null, reason: "fix_needed" }, spent);
+          if (!written.fix || caseProblems(caseOf(r, body, spent)).length) return record(r, { ...bare }, spent);
           return record(r, body, spent);
         }
         // A restore puts the nodes' good data back whole, so it undoes only the blamed change when no

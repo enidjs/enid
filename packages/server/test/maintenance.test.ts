@@ -2,8 +2,9 @@
  * The API Maintenance agent's cases, for people (BUILD_PLAN M4-13): reading needs analytics.read;
  * deciding a code case is modules.write on a rung-6 change through decide() (an editor, a viewer,
  * an agent, a token, a frozen project, and an owner without step-up are refused), and every
- * decision is audited. Approving opens the pull request through the host's port, once; a port that
- * fails or is missing leaves the case approved, and approving again retries.
+ * decision is audited. Approving opens the pull request through the host's port, once, even when
+ * two approvals arrive together; a port that fails, answers a bad address, or is missing leaves the
+ * case approved, and approving again retries. The port's own error text is never echoed.
  * Run: tsx test/maintenance.test.ts
  */
 import assert from "node:assert/strict";
@@ -59,17 +60,25 @@ const token = { type: "user", id: "owner", token: "tok-1" } as unknown as ActorR
 
 const opened: PullRequestDraft[] = [];
 let failNext = false;
+let badUrlNext = false;
+let slow: Promise<void> | null = null;
 const port = {
   async openPullRequest(draft: PullRequestDraft) {
+    if (slow) await slow;
     if (failNext) {
       failNext = false;
-      throw new Error("GitHub answered 502");
+      throw new Error("GitHub answered 502 for https://x-access-token:ghs_SECRET@github.com/acme/site");
+    }
+    if (badUrlNext) {
+      badUrlNext = false;
+      return { url: "http://github.com/acme/site/pull/0" };
     }
     opened.push(draft);
     return { url: `https://github.com/acme/site/pull/${opened.length}` };
   },
 };
-const service = maintenanceService({ cases: store, policy: dir, audit: (e) => store.appendAudit(e), code: port });
+const deps = { cases: store, policy: dir, control: store, audit: (e: Parameters<typeof store.appendAudit>[0]) => store.appendAudit(e) };
+const service = maintenanceService({ ...deps, code: port });
 const audits = (id: string) => store.audit.filter((e) => e.target === id).map((e) => `${e.actor.id}:${e.action}:${e.decision}`);
 
 await test("reading: analytics.read; a list gives files by path, a case whole", async () => {
@@ -112,12 +121,14 @@ await test("deciding: only a person with modules.write and a recent sign-in; eve
     "enid.api-maintenance:maintenance.approve:require_approval",
     "owner:maintenance.approve:deny",
   ]);
-  dir.frozen = true;
+  // The freeze is read from the project's own control, as every other write reads it.
+  await store.setFrozen(P, true);
   await assert.rejects(
     service.decide(P, owner, id, "approve"),
     (e: unknown) => e instanceof PolicyDeniedError && e.reason === "project_frozen",
   );
-  dir.frozen = false;
+  await store.setFrozen(P, false);
+  assert.equal((await store.getMaintenanceCase(P, id))?.status, "code_waiting", "a frozen project decides nothing");
 });
 
 await test("approving opens the pull request once: the failing test and the fix, on a new branch", async () => {
@@ -143,8 +154,22 @@ await test("approving opens the pull request once: the failing test and the fix,
 await test("a port that fails, or none, leaves the case approved; approving again retries", async () => {
   const id = await codeCase({ fix: null, reason: "fix_needed" });
   failNext = true;
-  await assert.rejects(service.decide(P, owner, id, "approve"), (e: unknown) => e instanceof MaintenanceError && e.status === 502);
+  await assert.rejects(
+    service.decide(P, owner, id, "approve"),
+    (e: unknown) => e instanceof MaintenanceError && e.status === 502 && !e.message.includes("SECRET") && !e.message.includes("github.com"),
+    "the port's own error text is not echoed",
+  );
   assert.equal((await store.getMaintenanceCase(P, id))?.status, "approved");
+  assert.ok(!JSON.stringify(store.audit).includes("SECRET"), "nor audited");
+  badUrlNext = true;
+  await assert.rejects(service.decide(P, owner, id, "approve"), (e: unknown) => e instanceof MaintenanceError && e.status === 502);
+  assert.equal((await store.getMaintenanceCase(P, id))?.status, "approved", "a bad address is not stored");
+  assert.deepEqual(audits(id).slice(-4), [
+    "owner:maintenance.approve:allow",
+    "owner:maintenance.pr_failed:deny",
+    "owner:maintenance.approve:allow",
+    "owner:maintenance.pr_failed:deny",
+  ]);
   const retried = await service.decide(P, owner, id, "approve");
   assert.equal(retried.status, "pr_opened");
   assert.deepEqual(
@@ -154,10 +179,30 @@ await test("a port that fails, or none, leaves the case approved; approving agai
   );
   assert.match(opened.at(-1)?.body ?? "", /No fix/);
 
-  const portless = maintenanceService({ cases: store, policy: dir, audit: (e) => store.appendAudit(e) });
+  const portless = maintenanceService(deps);
   const other = await codeCase();
   await assert.rejects(portless.decide(P, owner, other, "approve"), (e: unknown) => e instanceof MaintenanceError && e.status === 409);
   assert.equal((await store.getMaintenanceCase(P, other))?.status, "approved", "it waits for a port");
+});
+
+await test("two approvals at once open one pull request", async () => {
+  const id = await codeCase();
+  const before = opened.length;
+  let release = () => {};
+  slow = new Promise((r) => (release = r));
+  const first = service.decide(P, owner, id, "approve");
+  const second = service.decide(P, owner, id, "approve");
+  const settled = Promise.allSettled([first, second]);
+  await new Promise((r) => setTimeout(r, 10));
+  release();
+  slow = null;
+  const [a, b] = await settled;
+  assert.equal(opened.length, before + 1, "the port was called once");
+  const ok = [a, b].filter((r) => r.status === "fulfilled");
+  const refused = [a, b].filter((r) => r.status === "rejected") as PromiseRejectedResult[];
+  assert.equal(ok.length, 1);
+  assert.ok(refused[0]?.reason instanceof MaintenanceError && refused[0].reason.status === 409, String(refused[0]?.reason));
+  assert.equal((await store.getMaintenanceCase(P, id))?.status, "pr_opened");
 });
 
 await test("declining: a code case only, once; a data case cannot be approved or declined", async () => {

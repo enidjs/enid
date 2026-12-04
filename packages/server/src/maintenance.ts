@@ -8,11 +8,15 @@
  * - Deciding is modules.write on a rung-6 code change, through decide(): an editor is refused,
  *   an owner or admin needs a recent sign-in (step-up), and an agent is never allowed (decide()
  *   asks for a person's approval, which is not this). Every decision is audited, refusals too.
+ * - A frozen project refuses every decision, as every other write does (frozenAware).
  * - Nothing here merges or deploys. The port opens a pull request from a new branch; a person
  *   reviews and merges it.
+ * - One opening at a time per case in this process; across processes the port's contract holds
+ *   (CodeChanges.openPullRequest is idempotent per branch, and a case's branch is fixed by its key).
  */
 import {
   decide,
+  decisionProblems,
   listLimit,
   pullRequestDraft,
   type ActorRef,
@@ -23,9 +27,10 @@ import {
   type MaintenanceCase,
   type MaintenanceStore,
   type PolicyContextProvider,
+  type ProjectControl,
 } from "@enidjs/core";
 import { PolicyDeniedError } from "./changesets";
-import { tokenGuard } from "./policy";
+import { frozenAware } from "./policy";
 
 const READ: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
 /** Opening a pull request changes the site's code: a module is rung 6, and its class is code. */
@@ -45,6 +50,8 @@ export class MaintenanceError extends Error {
 export interface MaintenanceServiceDeps {
   cases: MaintenanceStore;
   policy: PolicyContextProvider;
+  /** Where the freeze is read, on every decision. */
+  control: ProjectControl;
   audit: (event: AuditEvent) => Promise<void>;
   /** The host's code-change port. Without one, an approved case waits until there is one. */
   code?: Pick<CodeChanges, "openPullRequest"> | null;
@@ -64,8 +71,10 @@ const summary = (c: MaintenanceCase): CaseSummary => ({
 });
 
 export function maintenanceService(deps: MaintenanceServiceDeps) {
-  const policy = tokenGuard(deps.policy);
+  const policy = frozenAware(deps.policy, deps.control);
   const now = deps.now ?? (() => new Date());
+  /** Cases whose pull request this process is opening now: a second approval waits for none. */
+  const opening = new Set<string>();
 
   async function read(projectId: Id, by: ActorRef) {
     const ctx = await policy.policyContext(projectId, by, READ);
@@ -86,20 +95,41 @@ export function maintenanceService(deps: MaintenanceServiceDeps) {
     const draft = pullRequestDraft(c);
     if (!draft)
       throw new MaintenanceError(409, "This case has no pull request to open: only an approved code case with a test file has one.");
-    let url: string;
+    const slot = `${projectId}|${c.id}`;
+    if (opening.has(slot))
+      throw new MaintenanceError(409, "This case's pull request is being opened now. Read the case again in a moment.");
+    opening.add(slot);
     try {
-      ({ url } = await deps.code.openPullRequest(draft));
-    } catch (e) {
-      throw new MaintenanceError(
-        502,
-        `The pull request was not opened (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}). The case stays approved: approve it again to retry.`,
-      );
+      const failed = async (reason: string, message: string) => {
+        await deps.audit({
+          at: now().toISOString(),
+          projectId,
+          actor,
+          action: "maintenance.pr_failed",
+          target: c.id,
+          decision: "deny",
+          reason,
+        });
+        return new MaintenanceError(502, `${message} The case stays approved: approve it again to retry.`);
+      };
+      let url: unknown;
+      try {
+        ({ url } = await deps.code.openPullRequest(draft));
+      } catch {
+        // The port's own error text can carry an upstream response or an address with credentials:
+        // it is not returned or audited. The host's logs have it.
+        throw await failed("port_error", "The code-change port did not open the pull request.");
+      }
+      const address = { status: "pr_opened" as const, pullRequest: typeof url === "string" ? url : "" };
+      if (decisionProblems(address).length)
+        throw await failed("port_bad_url", "The code-change port answered without an https:// address of at most 500 characters.");
+      if (!(await deps.cases.decideMaintenanceCase(projectId, c.id, address)))
+        throw new MaintenanceError(409, "The case changed while its pull request was opened. Read it again.");
+      await deps.audit({ at: now().toISOString(), projectId, actor, action: "maintenance.pr_opened", target: c.id, decision: "allow" });
+      return (await deps.cases.getMaintenanceCase(projectId, c.id)) ?? c;
+    } finally {
+      opening.delete(slot);
     }
-    // The store refuses anything but an https:// URL of at most 500 characters.
-    if (!(await deps.cases.decideMaintenanceCase(projectId, c.id, { status: "pr_opened", pullRequest: url })))
-      throw new MaintenanceError(409, "The case changed while its pull request was opened. Read it again.");
-    await deps.audit({ at: now().toISOString(), projectId, actor, action: "maintenance.pr_opened", target: c.id, decision: "allow" });
-    return (await deps.cases.getMaintenanceCase(projectId, c.id)) ?? c;
   }
 
   return {

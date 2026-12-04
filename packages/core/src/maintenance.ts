@@ -606,9 +606,31 @@ export interface PullRequestDraft {
 export interface CodeChanges {
   /** The module that defines the action, or null when the host cannot read it. What it says is data. */
   source(actionId: string): Promise<CodeFile | null>;
-  /** Opens a pull request from a new branch, and returns its https:// URL. It never merges. */
+  /**
+   * Opens a pull request from the draft's branch, and returns its https:// URL. It never merges.
+   * Idempotent per branch: when the branch or its pull request already exists (an earlier attempt,
+   * or another process approving the same case), it returns that pull request's URL rather than
+   * opening a second one. A case's branch is fixed by its key.
+   */
   openPullRequest(draft: PullRequestDraft): Promise<{ url: string }>;
 }
+
+/**
+ * Top-level entries that hold the repository's machinery, hooks, or CI: a pull request's files never
+ * go there (compared without case, as some file systems do). Fix files come from the host's
+ * source(), never from the model; this is a second line.
+ */
+const CI_PATHS = [
+  ".git",
+  ".github",
+  ".gitlab",
+  ".gitlab-ci.yml",
+  ".circleci",
+  ".husky",
+  ".buildkite",
+  ".travis.yml",
+  "azure-pipelines.yml",
+];
 
 /** Why a path is not a plain relative path inside the repository, or null when it is. */
 export function repoPathProblem(path: unknown): string | null {
@@ -616,8 +638,8 @@ export function repoPathProblem(path: unknown): string | null {
   if (!/^[A-Za-z0-9._/-]+$/.test(path)) return "use letters, digits, and . _ - / only.";
   if (path.startsWith("/") || path.split("/").some((seg) => seg === "" || seg === "." || seg === ".."))
     return "it must be relative to the repository's root, with no empty, '.', or '..' segment.";
-  if (path.split("/")[0] === ".git" || path.startsWith(".github/"))
-    return "it may not write to .git or .github (the repository's own machinery and workflows).";
+  const first = (path.split("/")[0] as string).toLowerCase();
+  if (CI_PATHS.includes(first)) return `it may not write to ${first} (the repository's own machinery, hooks, or CI workflows).`;
   return null;
 }
 
@@ -641,7 +663,7 @@ export function pullRequestDraft(c: MaintenanceCase): PullRequestDraft | null {
       "",
       `- Failing test: \`${c.test.path}\`. It calls the action with its synthetic monitor input and checks that it neither throws nor breaks its output schema.`,
       c.fix
-        ? `- A fix to \`${c.fix.files.map((f) => f.path).join("`, `")}\`, written by a model from the action's source. Review it as you would any outside contribution.`
+        ? `- A fix to \`${c.fix.files.map((f) => f.path).join("`, `")}\`, written by a model from the action's source. Review it as you would any outside contribution. The test reads the action's input and output schemas from that module: check the fix does not loosen or remove them.`
         : "- No fix: the test is here for a person to make pass.",
       "",
       `Case ${c.id}, approved by ${c.decidedBy ?? "a person"}. Nothing is merged or deployed until a person does it.`,
@@ -682,16 +704,18 @@ const MONITOR_KINDS: readonly string[] = ["form", "calculator", "page", "action"
 
 /** Characters as PostgreSQL's length() counts them: code points, not UTF-16 units. */
 const chars = (s: string) => [...s].length;
-/** A NUL anywhere: PostgreSQL stores none, in text or in jsonb. */
-const hasNul = (v: unknown, depth = 0): boolean =>
+/** A NUL, or a UTF-16 surrogate without its pair: PostgreSQL stores neither, in text or in jsonb. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const unstorable = (s: string) => s.includes("\u0000") || LONE_SURROGATE.test(s);
+const hasUnstorable = (v: unknown, depth = 0): boolean =>
   depth > 64
     ? true
     : typeof v === "string"
-      ? v.includes("\u0000")
+      ? unstorable(v)
       : Array.isArray(v)
-        ? v.some((x) => hasNul(x, depth + 1))
+        ? v.some((x) => hasUnstorable(x, depth + 1))
         : v !== null && typeof v === "object"
-          ? Object.entries(v).some(([k, x]) => k.includes("\u0000") || hasNul(x, depth + 1))
+          ? Object.entries(v).some(([k, x]) => unstorable(k) || hasUnstorable(x, depth + 1))
           : false;
 const isObject = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
 /** UTF-8 bytes of compact JSON, counted by hand: core has no host's encoder. */
@@ -752,7 +776,7 @@ export function caseProblems(c: NewMaintenanceCase): string[] {
         else if (typeof (f as { content?: unknown }).content !== "string") out.push("A fix file's content must be text.");
       }
   }
-  if (hasNul(c)) out.push("The case holds a NUL character, which cannot be stored; remove it.");
+  if (hasUnstorable(c)) out.push("The case holds a NUL character or an unpaired UTF-16 surrogate, which cannot be stored; remove it.");
   return out;
 }
 

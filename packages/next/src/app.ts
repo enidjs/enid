@@ -1125,7 +1125,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     records: recordsSvc,
     budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
     monitor: monitorService({ monitor, seo: seoScan, runs: monitorRuns, metrics, policy, audit }),
-    maintenance: maintenanceService({ cases: maintenanceCases, policy, audit, code: options.codeChanges ?? null }),
+    maintenance: maintenanceService({ cases: maintenanceCases, policy, control: readyStorage, audit, code: options.codeChanges ?? null }),
     reports: reportService({ reporter, store: reportStore, policy }),
     digests: digestReader({ digests: digestStore, policy }),
     digestDelivered: Boolean(deliveries[DIGEST_JOB]),
