@@ -33,6 +33,7 @@ import {
   type WatchUpdate,
   caseProblems,
   decisionProblems,
+  listLimit,
   type MaintenanceCase,
   type MaintenanceStore,
   type NewMaintenanceCase,
@@ -844,6 +845,17 @@ export class DevStore
       .map((w) => structuredClone(w));
   }
 
+  async breachedWatches(project: Id, since: string, limit: number) {
+    const t = Date.parse(since);
+    return [...this.watches.values()]
+      .filter((w) => w.projectId === project && w.status === "breached" && w.closedAt !== null && Date.parse(w.closedAt) >= t)
+      .sort((a, b) =>
+        (a.closedAt ?? "") === (b.closedAt ?? "") ? (a.id < b.id ? 1 : -1) : (a.closedAt ?? "") < (b.closedAt ?? "") ? 1 : -1,
+      )
+      .slice(0, listLimit(limit, 100))
+      .map((w) => structuredClone(w));
+  }
+
   async advanceWatch(project: Id, id: Id, checksDone: number, update: WatchUpdate) {
     const w = this.watches.get(id);
     if (!w || w.projectId !== project || w.status !== "watching" || w.checksDone !== checksDone || update.checksDone < checksDone)
@@ -854,17 +866,26 @@ export class DevStore
   }
 
   async createMaintenanceCase(c: NewMaintenanceCase) {
-    // The checks of migration 0022, so development refuses what PostgreSQL refuses.
+    // In the Postgres adapter's order: the checks of 0022, then the key (a duplicate writes nothing,
+    // whatever else it names), then the versions and change set (0022's composite keys).
     const problems = caseProblems(c);
     if (problems.length) throw new Error(`The maintenance case was not written. ${problems.join(" ")}`);
+    for (const x of this.maintenanceCases.values()) if (x.projectId === c.projectId && x.key === c.key) return null;
     for (const id of [c.failingVersion, c.goodVersion])
       if (this.versions.get(id)?.project !== c.projectId)
         throw new Error(`The maintenance case names version ${id}, which is not a version of project ${c.projectId}.`);
     if (c.changeSetId !== null && this.sets.get(c.changeSetId)?.projectId !== c.projectId)
       throw new Error(`The maintenance case names change set ${c.changeSetId}, which is not one of project ${c.projectId}.`);
-    for (const x of this.maintenanceCases.values()) if (x.projectId === c.projectId && x.key === c.key) return null;
     const id = uuid();
-    this.maintenanceCases.set(id, { ...structuredClone(c), id, decidedBy: null, pullRequest: null, createdAt: new Date().toISOString() });
+    this.maintenanceCases.set(id, {
+      ...structuredClone(c),
+      // numeric(12, 6), as PostgreSQL keeps it.
+      costUsd: Math.round(c.costUsd * 1e6) / 1e6,
+      id,
+      decidedBy: null,
+      pullRequest: null,
+      createdAt: new Date().toISOString(),
+    });
     this.changed();
     return id;
   }
@@ -878,7 +899,7 @@ export class DevStore
     return [...this.maintenanceCases.values()]
       .filter((c) => c.projectId === project)
       .sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : -1) : a.createdAt < b.createdAt ? 1 : -1))
-      .slice(0, Math.min(Math.max(Math.trunc(limit), 1), 200))
+      .slice(0, listLimit(limit, 200))
       .map((c) => structuredClone(c));
   }
 

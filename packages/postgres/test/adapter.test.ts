@@ -437,25 +437,82 @@ try {
     assert.ok(proposed);
     assert.deepEqual((await store.listMaintenanceCases(pA, 10)).map((c) => c.id).slice(0, 2), [proposed, id], "newest first");
     assert.equal(await store.decideMaintenanceCase(pA, proposed, { status: "approved", decidedBy: "user:owner.a" }), false);
-    // The database holds the same, whoever writes.
+    // The store refuses a bad case before sending it, in the dev store's words (caseProblems).
+    for (const [bad, why] of [
+      [{ status: "proposed" }, /names its change set/],
+      [{ test: null }, /carries its failing test/],
+      [{ reason: "Free text, with spaces" }, /short code/],
+      [{ status: "approved" }, /only a person's decision/],
+      [{ costUsd: Number.NaN }, /costUsd/],
+      [{ costUsd: 1e6 }, /costUsd/],
+      [{ fix: { files: [{ path: "a.ts", content: "x".repeat(600_000) }] } }, /KiB/],
+      [{ diagnosis: [] }, /JSON object/],
+      [{ target: "a\u0000b" }, /NUL/],
+    ] as const)
+      await assert.rejects(
+        store.createMaintenanceCase({ ...base, key: key(3), ...(bad as object) } as never),
+        (e: Error) => e instanceof StorageError && why.test(e.message),
+      );
+    await assert.rejects(store.decideMaintenanceCase(pA, id, { status: "skipped", decidedBy: "agent:x" } as never), /not "skipped"/);
+    await assert.rejects(store.decideMaintenanceCase(pA, proposed, { status: "approved", decidedBy: "" }), /who decided/);
+    const cheap = await store.createMaintenanceCase({ ...base, key: key(20), costUsd: 4e-7 });
+    assert.equal((await store.getMaintenanceCase(pA, cheap as string))?.costUsd, 0, "numeric(12, 6), as the dev store rounds it");
+    assert.equal((await store.listMaintenanceCases(pA, Number.NaN)).length > 0, true, "a limit that is no number is the most");
+
+    // The database holds the same, whoever writes: the trigger for any role ...
     await assert.rejects(db.query(`update maintenance_cases set target = 'x' where id = $1`, [id]), /only a person's decision/);
     await assert.rejects(db.query(`update maintenance_cases set status = 'skipped' where id = $1`, [proposed]), /cannot become/);
     await assert.rejects(db.query(`delete from maintenance_cases where id = $1`, [id]), /append-only/);
+    const twice = (await store.createMaintenanceCase({ ...base, key: key(21) })) as string;
+    assert.ok(await store.decideMaintenanceCase(pA, twice, { status: "approved", decidedBy: "user:owner.a" }));
     await assert.rejects(
-      store.createMaintenanceCase({ ...base, key: key(3), status: "proposed" }),
-      /maintenance_cases_proposed_shape/,
-      "proposed names a change set",
+      db.query(
+        `update maintenance_cases set status = 'pr_opened', pull_request = 'https://x.example', decided_by = 'user:other' where id = $1`,
+        [twice],
+      ),
+      /who decided is set once/,
     );
+    // ... and, for the application's role, the grants and the checks, whatever the adapter sends.
+    const asApp = (sql: string, params: unknown[]) => storage.withTenant(A, (tx) => tx.query(sql, params));
+    const row: Record<string, unknown> = {
+      org_id: A,
+      project_id: pA,
+      source: "monitor",
+      kind: "action",
+      target: "action:x",
+      found_by: "run-1",
+      failing_version_id: vUndo,
+      good_version_id: v1,
+      diagnosis: "{}",
+      test: '{"kind":"file"}',
+      status: "code_waiting",
+    };
+    const insert = (extra: Record<string, unknown>) => {
+      const r = { ...row, ...extra };
+      const cols = Object.keys(r);
+      return asApp(
+        `insert into maintenance_cases (${cols.join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")})`,
+        Object.values(r),
+      );
+    };
+    await assert.rejects(insert({ key: key(8), status: "approved", decided_by: "user:x" }), /permission denied/, "never written decided");
+    await assert.rejects(insert({ key: key(9), status: "pr_opened", pull_request: "https://x.example" }), /permission denied/);
+    await assert.rejects(insert({ key: key(10), status: "approved" }), /maintenance_cases_decided_shape/);
+    await assert.rejects(insert({ key: key(11), status: "proposed" }), /maintenance_cases_proposed_shape/);
+    await assert.rejects(insert({ key: key(12), test: null }), /maintenance_cases_code_shape/);
+    await assert.rejects(insert({ key: key(13), cost_usd: "NaN" }), /maintenance_cases_cost_usd_check/);
+    await assert.rejects(insert({ key: key(14), reason: "Free text" }), /maintenance_cases_reason_check/);
+    await assert.rejects(asApp(`update maintenance_cases set target = 'x' where id = $1`, [id]), /permission denied/);
+    await assert.rejects(asApp(`delete from maintenance_cases where id = $1`, [id]), /permission denied/);
+    // Another tenant: nothing to read or decide, and a key of another's project tells it nothing.
+    assert.deepEqual(await storeB.listMaintenanceCases(pA, 10), []);
+    assert.equal(await storeB.decideMaintenanceCase(pA, twice, { status: "pr_opened", pullRequest: "https://x.example" }), false);
     await assert.rejects(
-      store.createMaintenanceCase({ ...base, key: key(4), test: null }),
-      /maintenance_cases_code_shape/,
-      "a code case carries its failing test",
+      storeB.createMaintenanceCase({ ...base, key: key(1) }),
+      /foreign key/,
+      "the same answer whether or not the other project has the key",
     );
-    await assert.rejects(
-      store.createMaintenanceCase({ ...base, key: key(5), reason: "Free text, with spaces" }),
-      /check constraint/,
-      "a reason is a short code",
-    );
+    await assert.rejects(storeB.createMaintenanceCase({ ...base, key: key(99) }), /foreign key/);
     const pOther = (await first<{ id: string }>(`insert into projects (org_id, slug, name) values ($1, 'site-a3', 'A3') returning id`, [A]))
       .id;
     const otherBase = await store.bootstrap(pOther);
@@ -478,6 +535,38 @@ try {
       /foreign key/,
       "another project's change set",
     );
+    // The agent's second trigger: a person's change that broke a probe, closed as breached.
+    const personWatch = await store.createWatch({
+      projectId: pA,
+      changeSetId: cs,
+      env: "production",
+      version: vUndo,
+      previousVersion: v1,
+      author: { type: "user", id: "owner.a" },
+      autoRollback: false,
+      targets: ["redirect:/old"],
+      startedAt: "2026-12-01T10:00:00.000Z",
+      nextCheckAt: "2026-12-01T10:01:00.000Z",
+      baseline: { probes: [], before: { calls: 0, errors: 0 }, atStart: { calls: 0, errors: 0 } },
+    });
+    const breach = { kind: "probe" as const, target: "redirect:/old", detail: "fails" };
+    assert.ok(
+      await store.advanceWatch(pA, personWatch, 0, {
+        checksDone: 1,
+        nextCheckAt: null,
+        results: [],
+        status: "breached",
+        breach,
+        closedAt: "2026-12-01T10:01:00.000Z",
+      }),
+    );
+    assert.deepEqual(
+      (await store.breachedWatches(pA, "2026-12-01T00:00:00.000Z", 10)).map((w) => [w.id, w.breach?.target]),
+      [[personWatch, "redirect:/old"]],
+      "a rolled-back watch is not listed",
+    );
+    assert.deepEqual(await store.breachedWatches(pA, "2026-12-02T00:00:00.000Z", 10), [], "nor one closed before since");
+    assert.deepEqual(await storeB.breachedWatches(pA, "2000-01-01T00:00:00.000Z", 10), [], "nor another tenant's");
     ok("0022: maintenance cases are written once per key; only a person's decision on a code case, then its pull request, changes them");
   }
 

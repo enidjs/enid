@@ -1989,4 +1989,29 @@ await test("review of c76e24f: model review also covers agents' structure change
   assert.deepEqual(asked[0], ["Licensed and insured, 25-year warranty"]);
 });
 
+await test("M4-13: hold keeps a proposal for a person whatever decide() allows, and can only make it stricter", async () => {
+  const w = await world();
+  const ops = [setProp("cta", "label", "Go")];
+  assert.equal((await propose(w, w.agentL3, ops)).status, "approved", "without hold, L3 publishes this content change");
+  const held = await propose(w, w.agentL3, ops, { hold: true, evidence: [{ kind: "regression", key: "0".repeat(32) }] });
+  assert.deepEqual([held.status, held.reason], ["awaiting_approval", "held"]);
+  assert.equal(status(w, held.id), "awaiting_approval");
+  assert.deepEqual((await w.store.getChangeSet(P, held.id))?.evidence, [{ kind: "regression", key: "0".repeat(32) }]);
+  assert.deepEqual(
+    [
+      (await w.svc.check({ projectId: P, intent: "test", ops, hold: true }, w.agentL3)).status,
+      (await w.svc.check({ projectId: P, intent: "test", ops }, w.agentL3)).status,
+    ],
+    ["awaiting_approval", "approved"],
+    "the dry run says the same",
+  );
+  // It never loosens: false, or anything but true, is refused; a held change's own reason still shows.
+  for (const hold of [false, "yes", 1])
+    await assert.rejects(propose(w, w.agentL3, ops, { hold }), (e: unknown) => e instanceof ChangeSetError && e.code === "input.invalid");
+  const waiting = await propose(w, w.agentL1, ops, { hold: true });
+  assert.deepEqual([waiting.status, waiting.reason], ["awaiting_approval", "autonomy_propose"], "the stricter reason is kept");
+  // A person may approve a held change as any other.
+  assert.equal((await w.svc.approve(P, held.id, w.owner)).status, "approved");
+});
+
 console.log(`\n${passed} tests passed`);

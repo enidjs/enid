@@ -150,6 +150,11 @@ export interface WatchStore {
   /** Open watches on one environment. */
   openWatches(projectId: Id, env: WatchEnv): Promise<Watch[]>;
   /**
+   * Watches closed as breached at or after `since` (a person's change broke a probe and was not
+   * rolled back), newest first, at most 100 (M4-13: the API Maintenance agent's second trigger).
+   */
+  breachedWatches(projectId: Id, since: string, limit: number): Promise<Watch[]>;
+  /**
    * Applies `update` only while the watch is open and has done `checksDone` checks: two ticks
    * cannot both act on one check. False, changing nothing, otherwise.
    */

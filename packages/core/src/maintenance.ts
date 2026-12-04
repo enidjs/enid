@@ -590,27 +590,64 @@ export type NewMaintenanceCase = Omit<MaintenanceCase, "id" | "createdAt" | "dec
 const CODE_STATUSES: readonly CaseStatus[] = ["code_waiting", "approved", "declined", "pr_opened"];
 const MONITOR_KINDS: readonly string[] = ["form", "calculator", "page", "action", "contract", "objective", "seo"];
 
+/** Characters as PostgreSQL's length() counts them: code points, not UTF-16 units. */
+const chars = (s: string) => [...s].length;
+/** A NUL anywhere: PostgreSQL stores none, in text or in jsonb. */
+const hasNul = (v: unknown, depth = 0): boolean =>
+  depth > 64
+    ? true
+    : typeof v === "string"
+      ? v.includes("\u0000")
+      : Array.isArray(v)
+        ? v.some((x) => hasNul(x, depth + 1))
+        : v !== null && typeof v === "object"
+          ? Object.entries(v).some(([k, x]) => k.includes("\u0000") || hasNul(x, depth + 1))
+          : false;
+const isObject = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
+/** UTF-8 bytes of compact JSON, counted by hand: core has no host's encoder. */
+const jsonBytes = (v: unknown) => {
+  let n = 0;
+  for (const ch of JSON.stringify(v) ?? "") {
+    const c = ch.codePointAt(0) as number;
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+  }
+  return n;
+};
+const JSON_LIMITS = { diagnosis: 16_384, test: 262_144, fix: 524_288 } as const;
+/** Below numeric(12, 6)'s ceiling; a run never costs this much. */
+const MAX_COST_USD = 999_999;
+
 /**
- * What a store refuses in a new case, as fix instructions: the checks of migration 0022, so the
- * dev store refuses what PostgreSQL refuses. Empty when the case can be written.
+ * What a store refuses in a new case, as fix instructions: the checks of migration 0022, so both
+ * stores refuse the same cases, with the same words, before anything is written. Empty when the
+ * case can be written.
  */
 export function caseProblems(c: NewMaintenanceCase): string[] {
   const out: string[] = [];
-  if (!/^[0-9a-f]{32}$/.test(c.key)) out.push(`The key "${c.key.slice(0, 40)}" is not 32 hex digits; use regressionKey().`);
+  if (typeof c.key !== "string" || !/^[0-9a-f]{32}$/.test(c.key))
+    out.push(`The key "${String(c.key).slice(0, 40)}" is not 32 hex digits; use regressionKey().`);
   if (c.source !== "monitor" && c.source !== "watch") out.push(`The source must be "monitor" or "watch".`);
   if (!MONITOR_KINDS.includes(c.kind)) out.push(`The kind "${String(c.kind)}" is not a monitor kind.`);
-  if (c.target.length < 1 || c.target.length > 200) out.push("The target must be 1 to 200 characters.");
-  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(c.foundBy)) out.push("foundBy must be a run or watch id.");
+  if (typeof c.target !== "string" || chars(c.target) < 1 || chars(c.target) > 200) out.push("The target must be 1 to 200 characters.");
+  if (typeof c.foundBy !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(c.foundBy)) out.push("foundBy must be a run or watch id.");
   if (!(CASE_STATUSES as readonly string[]).includes(c.status))
     out.push(`The status "${String(c.status)}" is not one of ${CASE_STATUSES.join(", ")}.`);
   if (c.status === "approved" || c.status === "declined" || c.status === "pr_opened")
     out.push(`A case is written as code_waiting; only a person's decision makes it ${c.status}.`);
   if ((c.status === "proposed") !== (c.changeSetId !== null)) out.push('A "proposed" case names its change set, and no other status does.');
   if (CODE_STATUSES.includes(c.status) && c.test === null) out.push("A code case carries its failing test.");
-  if (c.reason !== null && !/^[a-z][a-z0-9_:.-]{0,99}$/.test(c.reason))
+  for (const field of ["diagnosis", "test", "fix"] as const) {
+    const v = c[field];
+    if (v === null && field !== "diagnosis") continue;
+    if (!isObject(v)) out.push(`The ${field} must be a JSON object.`);
+    else if (jsonBytes(v) > JSON_LIMITS[field]) out.push(`The ${field} is over ${JSON_LIMITS[field] / 1024} KiB of JSON; keep it smaller.`);
+  }
+  if (c.reason !== null && (typeof c.reason !== "string" || !/^[a-z][a-z0-9_:.-]{0,99}$/.test(c.reason)))
     out.push(`The reason must be a short code such as "consequential:money", not free text.`);
-  if (c.runId !== null && !/^[A-Za-z0-9._:-]{1,128}$/.test(c.runId)) out.push("runId must be a run id.");
-  if (!Number.isFinite(c.costUsd) || c.costUsd < 0) out.push("costUsd must be a number, 0 or more.");
+  if (c.runId !== null && (typeof c.runId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(c.runId))) out.push("runId must be a run id.");
+  if (typeof c.costUsd !== "number" || !Number.isFinite(c.costUsd) || c.costUsd < 0 || c.costUsd > MAX_COST_USD)
+    out.push(`costUsd must be a number from 0 to ${MAX_COST_USD}.`);
+  if (hasNul(c)) out.push("The case holds a NUL character, which cannot be stored; remove it.");
   return out;
 }
 
@@ -618,12 +655,23 @@ export function caseProblems(c: NewMaintenanceCase): string[] {
 export function decisionProblems(
   to: { status: "approved" | "declined"; decidedBy: string } | { status: "pr_opened"; pullRequest: string },
 ): string[] {
-  if (to.status === "pr_opened")
-    return /^https:\/\//.test(to.pullRequest) && to.pullRequest.length <= 500
+  const t = to as { status?: unknown; decidedBy?: unknown; pullRequest?: unknown };
+  if (t.status === "pr_opened")
+    return typeof t.pullRequest === "string" &&
+      /^https:\/\//.test(t.pullRequest) &&
+      chars(t.pullRequest) <= 500 &&
+      !t.pullRequest.includes("\u0000")
       ? []
       : ["The pull request's address must start with https:// and be at most 500 characters."];
-  return to.decidedBy.length >= 1 && to.decidedBy.length <= 200 ? [] : ["decidedBy must name who decided, as type:id."];
+  if (t.status !== "approved" && t.status !== "declined")
+    return [`A decision is "approved", "declined", or "pr_opened", not "${String(t.status).slice(0, 40)}".`];
+  return typeof t.decidedBy === "string" && chars(t.decidedBy) >= 1 && chars(t.decidedBy) <= 200 && !t.decidedBy.includes("\u0000")
+    ? []
+    : ["decidedBy must name who decided, as type:id."];
 }
+
+/** A list limit as both stores read it: a whole number from 1 to max, and max when it is not a number. */
+export const listLimit = (limit: number, max: number) => (Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), max) : max);
 
 export interface MaintenanceStore {
   /** Writes a case, once per key: null, writing nothing, when the key has one already. */

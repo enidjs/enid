@@ -18,6 +18,9 @@
  */
 import {
   applyOperations,
+  caseProblems,
+  decisionProblems,
+  listLimit,
   GRAPH_LIMITS,
   jsonEqual,
   type AuditEvent,
@@ -1773,6 +1776,21 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       return rows.map(toWatch);
     },
 
+    async breachedWatches(projectId, since, limit) {
+      const project = uuid("projectId", projectId);
+      const rows = (
+        await run((tx) =>
+          tx.query<WatchRow & Record<string, unknown>>(
+            `select ${WATCH_COLUMNS} from watches
+              where project_id = $1 and status = 'breached' and closed_at >= $2::timestamptz
+              order by closed_at desc, id desc limit $3`,
+            [project, since, listLimit(limit, 100)],
+          ),
+        )
+      ).rows;
+      return rows.map(toWatch);
+    },
+
     async advanceWatch(projectId, id, checksDone, update) {
       const project = uuid("projectId", projectId);
       if (!UUID.test(id)) return false;
@@ -1802,6 +1820,9 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
     /* ---------- MaintenanceStore (M4-13) ---------- */
 
     async createMaintenanceCase(c) {
+      // The same checks as the dev store, before anything is sent: one answer, in fix-it words.
+      const problems = caseProblems(c);
+      if (problems.length) throw new StorageError(`The maintenance case was not written. ${problems.join(" ")}`);
       const project = uuid("projectId", c.projectId);
       const row = (
         await run((tx) =>
@@ -1809,7 +1830,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
             `insert into maintenance_cases (org_id, project_id, key, source, kind, target, found_by, failing_version_id, good_version_id,
                                             diagnosis, test, fix, status, reason, change_set_id, run_id, cost_usd)
              values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-             on conflict (project_id, key) do nothing returning id::text as id`,
+             on conflict (org_id, project_id, key) do nothing returning id::text as id`,
             [
               tx.orgId,
               project,
@@ -1855,7 +1876,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         await run((tx) =>
           tx.query<CaseRow & Record<string, unknown>>(
             `select ${CASE_COLUMNS} from maintenance_cases where project_id = $1 order by created_at desc, id desc limit $2`,
-            [project, Math.min(Math.max(Math.trunc(limit), 1), 200)],
+            [project, listLimit(limit, 200)],
           ),
         )
       ).rows;
@@ -1875,6 +1896,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
     },
 
     async decideMaintenanceCase(projectId, id, to) {
+      const problems = decisionProblems(to);
+      if (problems.length) throw new StorageError(`The decision was not recorded. ${problems.join(" ")}`);
       const project = uuid("projectId", projectId);
       if (!UUID.test(id)) return false;
       // One statement each: only a case still in the status it leaves moves on.

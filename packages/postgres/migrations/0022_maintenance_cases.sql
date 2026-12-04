@@ -25,9 +25,11 @@ create table maintenance_cases (
   found_by             text not null check (found_by ~ '^[A-Za-z0-9._:-]{1,128}$'),
   failing_version_id   uuid not null,
   good_version_id      uuid not null,
-  diagnosis            jsonb not null check (jsonb_typeof(diagnosis) = 'object' and octet_length(diagnosis::text) <= 16384),
-  test                 jsonb check (test is null or (jsonb_typeof(test) = 'object' and octet_length(test::text) <= 262144)),
-  fix                  jsonb check (fix is null or (jsonb_typeof(fix) = 'object' and octet_length(fix::text) <= 524288)),
+  -- The stores refuse a diagnosis over 16 KiB, a test over 256 KiB, and a fix over 512 KiB of
+  -- compact JSON (caseProblems); jsonb's text adds spaces, so these bounds are twice that.
+  diagnosis            jsonb not null check (jsonb_typeof(diagnosis) = 'object' and octet_length(diagnosis::text) <= 32768),
+  test                 jsonb check (test is null or (jsonb_typeof(test) = 'object' and octet_length(test::text) <= 524288)),
+  fix                  jsonb check (fix is null or (jsonb_typeof(fix) = 'object' and octet_length(fix::text) <= 1048576)),
   status               text not null
                          check (status in ('proposed', 'needs_person', 'code_waiting', 'approved', 'declined', 'pr_opened',
                                            'not_reproduced', 'skipped')),
@@ -35,7 +37,7 @@ create table maintenance_cases (
   change_set_id        uuid,
   pull_request         text check (pull_request is null or (pull_request ~ '^https://' and length(pull_request) <= 500)),
   run_id               text check (run_id is null or run_id ~ '^[A-Za-z0-9._:-]{1,128}$'),
-  cost_usd             numeric(12, 6) not null default 0 check (cost_usd >= 0),
+  cost_usd             numeric(12, 6) not null default 0 check (cost_usd >= 0 and cost_usd <> 'NaN'),
   decided_by           text check (decided_by is null or length(decided_by) between 1 and 200),
   created_at           timestamptz not null default now(),
   constraint maintenance_cases_proposed_shape check ((status = 'proposed') = (change_set_id is not null)),
@@ -47,13 +49,20 @@ create table maintenance_cases (
   foreign key (failing_version_id, project_id) references versions (id, project_id),
   foreign key (good_version_id, project_id) references versions (id, project_id)
 );
-create unique index maintenance_cases_key on maintenance_cases (project_id, key);
+-- The organization leads the key: a conflict is found before row security and foreign keys
+-- apply, so a key of (project_id, key) alone would tell one tenant whether another's project has
+-- a case. With org_id (which the policy fixes to the caller's), another tenant never conflicts.
+create unique index maintenance_cases_key on maintenance_cases (org_id, project_id, key);
 create index maintenance_cases_recent on maintenance_cases (project_id, created_at desc, id desc);
 
 alter table maintenance_cases enable row level security;
 alter table maintenance_cases force row level security;
 create policy org_isolation on maintenance_cases using (org_id = enid.current_org()) with check (org_id = enid.current_org());
-grant select, insert on maintenance_cases to enid_app;
+grant select on maintenance_cases to enid_app;
+-- Written without who decided or a pull request: with the shape checks, a case is never written
+-- already approved, declined, or opened.
+grant insert (org_id, project_id, key, source, kind, target, found_by, failing_version_id, good_version_id,
+              diagnosis, test, fix, status, reason, change_set_id, run_id, cost_usd) on maintenance_cases to enid_app;
 -- A person's decision on a code case, and the pull request it opened: nothing more.
 grant update (status, decided_by, pull_request) on maintenance_cases to enid_app;
 

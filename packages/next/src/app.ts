@@ -499,6 +499,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     getWatch: async (p, id) => (await stateOf()).getWatch(p, id),
     dueWatches: async (p, at, limit) => (await stateOf()).dueWatches(p, at, limit),
     openWatches: async (p, env) => (await stateOf()).openWatches(p, env),
+    breachedWatches: async (p, since, limit) => (await stateOf()).breachedWatches(p, since, limit),
     advanceWatch: async (p, id, n, u) => (await stateOf()).advanceWatch(p, id, n, u),
   };
   const policy = tokenScoped(runPolicy(people, { runs: runStore, installs, autonomy: autonomyStore }), storage);
