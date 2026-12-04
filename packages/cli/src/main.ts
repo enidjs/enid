@@ -29,6 +29,7 @@ import {
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
+import { CloudExit, deploy, login, logout } from "./cloud";
 import { DOCS_PATH, installedEnid, updateAgentsMd } from "./agents-md";
 import { visualDiff, VisualError } from "./visual";
 
@@ -38,6 +39,9 @@ export interface Io {
   out: (line: string) => void;
   err: (line: string) => void;
   fetch?: typeof fetch;
+  /** Opens a link in the browser (enid login, enid deploy). Default: the platform's opener. */
+  open?: (url: string) => void;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 const USAGE = `Usage: enid <command> [options]
@@ -65,6 +69,14 @@ Change it
   rollback <version> [--env production|staging]
   freeze  |  unfreeze                          the kill switch
   stop-agents  |  resume-agents                stop every agent run of the project, or let agents run again
+
+Deploy to a hosting service
+  login [--cloud <url>]                        sign in: approve a code in your dashboard (or ENID_CLOUD_URL)
+  deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod]
+                                               send the graph in dir (default: graph, from enid pull) to
+                                               your site as one change set, and print a preview link;
+                                               the first run starts the site; --prod also publishes
+  logout                                       revoke this computer's sign-in
 
 Set up
   init [--with-proxy]                          add Enid to this Next.js app (adds files; never overwrites)
@@ -349,6 +361,10 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         "not-now": { type: "boolean" },
         "dry-run": { type: "boolean" },
         cursor: { type: "string" },
+        cloud: { type: "string" },
+        site: { type: "string" },
+        plan: { type: "string" },
+        prod: { type: "boolean" },
       },
     });
   } catch (e) {
@@ -390,6 +406,16 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       ];
       print(["Enid added to this app.", ...lines].join("\n"), r);
       return 0;
+    }
+
+    if (command === "login") {
+      if (args.length) throw usage("Use enid login [--cloud <url>].");
+      return await login(io, o.cloud);
+    }
+    if (command === "logout") return await logout(io);
+    if (command === "deploy") {
+      if (args.length > 1) throw usage('Use enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod].');
+      return await deploy(io, { dir: args[0], site: o.site, plan: o.plan, intent: o.intent, prod: Boolean(o.prod) });
     }
 
     if (command === "owner") {
@@ -959,7 +985,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         throw usage(`Unknown command "${command}".`);
     }
   } catch (e) {
-    if (e instanceof Exit) {
+    if (e instanceof Exit || e instanceof CloudExit) {
       io.err(e.message);
       return e.code;
     }

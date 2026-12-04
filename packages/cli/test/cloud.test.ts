@@ -1,0 +1,298 @@
+/**
+ * enid login, logout, and deploy against a fake hosting service and a fake site.
+ * Run: tsx test/cloud.test.ts
+ */
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { writeSnapshot, type SnapshotNode } from "../src/files";
+import { main, type Io } from "../src/main";
+
+let passed = 0;
+const test = async (name: string, fn: () => Promise<void>) => {
+  await fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+
+const CLOUD = "https://cloud.example";
+const OWNER = "eco_" + "O".repeat(43);
+const SITE_TOKEN = "site-token-" + "S".repeat(20);
+const page = (text: string): SnapshotNode => ({
+  id: "home",
+  type: "page",
+  data: { title: "Home", slots: { main: [{ id: "h", component: "text@1", props: { text } }] } },
+});
+const ROUTE: SnapshotNode = { id: "route:/", type: "route", data: { page: "home" } };
+
+type Answer = (body: unknown, url: URL) => [number, unknown];
+/** A fake service and site: answers by "METHOD host/path" (a list is used in turn, the last one kept). */
+function fake(table: Record<string, Answer | Answer[]>) {
+  const calls: { key: string; search: string; auth: string | null; body: unknown; redirect: RequestInit["redirect"] }[] = [];
+  const fetchFn = (async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const key = `${init?.method ?? "GET"} ${url.host}${url.pathname}`;
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ key, search: url.search, auth: new Headers(init?.headers).get("authorization"), body, redirect: init?.redirect });
+    const entry = table[key];
+    const answer = Array.isArray(entry) ? (entry.length > 1 ? entry.shift() : entry[0]) : entry;
+    if (!answer) return Response.json({ error: `no fake for ${key}` }, { status: 404 });
+    const [status, json] = answer(body, url);
+    return Response.json(json, { status });
+  }) as typeof fetch;
+  return { calls, fetchFn };
+}
+
+async function project(files: Record<string, string> = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "enid-deploy-"));
+  for (const [f, content] of Object.entries(files)) {
+    await mkdir(join(dir, f, ".."), { recursive: true });
+    await writeFile(join(dir, f), content);
+  }
+  return dir;
+}
+
+async function run(argv: string[], fetchFn: typeof fetch, cwd: string, config: string, env: Record<string, string> = {}) {
+  const out: string[] = [];
+  const err: string[] = [];
+  const opened: string[] = [];
+  const io: Io = {
+    env: { ENID_CONFIG_DIR: config, ...env },
+    cwd,
+    out: (l) => out.push(l),
+    err: (l) => err.push(l),
+    fetch: fetchFn,
+    open: (u) => opened.push(u),
+    sleep: async () => undefined,
+  };
+  const code = await main(argv, io);
+  return { code, out: out.join("\n"), err: err.join("\n"), opened };
+}
+
+const signedIn = async (config: string) => {
+  await mkdir(config, { recursive: true });
+  await writeFile(join(config, "cloud.json"), JSON.stringify({ cloud: CLOUD, token: OWNER, email: "alice@a.example" }));
+};
+
+await test("login: a code approved in the dashboard; the token is kept private and never printed", async () => {
+  const cwd = await project();
+  const config = join(cwd, "config");
+  const none = fake({});
+  assert.equal((await run(["login"], none.fetchFn, cwd, config)).code, 2, "which service?");
+  assert.equal((await run(["login", "--cloud", "http://cloud.example"], none.fetchFn, cwd, config)).code, 2, "https only");
+  assert.equal(none.calls.length, 0);
+
+  const { calls, fetchFn } = fake({
+    "POST cloud.example/owner-api/login": () => [
+      201,
+      {
+        code: "ABCD-EFGH",
+        poll: "P".repeat(43),
+        approveUrl: `${CLOUD}/dashboard/cli?code=ABCD-EFGH`,
+        intervalSeconds: 3,
+        expiresInSeconds: 600,
+      },
+    ],
+    "POST cloud.example/owner-api/login/poll": [
+      () => [202, { status: "waiting for approval" }],
+      () => [200, { token: OWNER, email: "alice@a.example", expiresAt: "2027-03-01T00:00:00Z" }],
+    ],
+  });
+  const r = await run(["login", "--cloud", "https://cloud.example/"], fetchFn, cwd, config);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.opened, [`${CLOUD}/dashboard/cli?code=ABCD-EFGH`]);
+  assert.match(r.err, /ABCD-EFGH/);
+  assert.match(r.out, /Signed in to https:\/\/cloud\.example as alice@a\.example/);
+  assert.ok(!`${r.out}${r.err}`.includes(OWNER), "the token is never printed");
+  assert.match(String((calls[0]?.body as { label: string }).label), /^enid CLI on /);
+  assert.ok(calls.every((c) => c.redirect === "error"));
+  const file = join(config, "cloud.json");
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { cloud: CLOUD, token: OWNER, email: "alice@a.example" });
+  if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o777, 0o600, "only the owner can read it");
+
+  // A sign-in link outside the service's own address is not opened.
+  const odd = fake({
+    "POST cloud.example/owner-api/login": () => [
+      201,
+      { code: "ABCD-EFGH", poll: "P".repeat(43), approveUrl: "https://evil.example/approve" },
+    ],
+  });
+  const bad = await run(["login"], odd.fetchFn, cwd, config);
+  assert.deepEqual([bad.code, bad.opened.length], [1, 0]);
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("logout: the token is revoked on the service and forgotten here", async () => {
+  const cwd = await project();
+  const config = join(cwd, "config");
+  await signedIn(config);
+  const { calls, fetchFn } = fake({ "POST cloud.example/owner-api/logout": () => [200, { revoked: true }] });
+  const r = await run(["logout"], fetchFn, cwd, config);
+  assert.equal(r.code, 0);
+  assert.deepEqual([calls[0]?.key, calls[0]?.auth], ["POST cloud.example/owner-api/logout", `Bearer ${OWNER}`]);
+  assert.ok(!(await readFile(join(config, "cloud.json"), "utf8")).includes(OWNER));
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("deploy: a project with custom code is refused, plainly, before anything is sent", async () => {
+  const cwd = await project({ "components/Hero.tsx": "export default function Hero() { return null; }", "actions/quote.ts": "export {};" });
+  const config = join(cwd, "config");
+  await signedIn(config);
+  const { calls, fetchFn } = fake({});
+  const r = await run(["deploy", "--site", "my-site"], fetchFn, cwd, config);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /custom code/);
+  assert.match(r.err, /components\/Hero\.tsx/);
+  assert.match(r.err, /actions\/quote\.ts/);
+  assert.match(r.err, /host the app yourself/);
+  assert.equal(calls.length, 0);
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("deploy: needs the graph files and a sign-in, and says how to get each", async () => {
+  const cwd = await project();
+  const config = join(cwd, "config");
+  const { calls, fetchFn } = fake({});
+  const noGraph = await run(["deploy", "--site", "my-site"], fetchFn, cwd, config);
+  assert.equal(noGraph.code, 2);
+  assert.match(noGraph.err, /enid pull/);
+  await writeSnapshot(join(cwd, "graph"), "local-1", [page("Hi"), ROUTE]);
+  const out = await run(["deploy", "--site", "my-site"], fetchFn, cwd, config);
+  assert.equal(out.code, 2);
+  assert.match(out.err, /enid login/);
+  assert.equal(calls.length, 0);
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("deploy: the first run starts the site through checkout, waits, and proposes the graph with a preview link", async () => {
+  const cwd = await project();
+  const config = join(cwd, "config");
+  await signedIn(config);
+  await writeSnapshot(join(cwd, "graph"), "local-1", [page("Hello from my laptop"), ROUTE]);
+  const checkout = `${CLOUD}/checkout/0b6f2a0e-1111-4222-8333-444455556666`;
+  const site = { url: "https://new-site.sites.example", api: "https://new-site.sites.example/_enid/api" };
+  const { calls, fetchFn } = fake({
+    "GET cloud.example/owner-api/sites/new-site": [
+      () => [404, { error: "You have no site named new-site." }],
+      () => [200, { id: "new-site", status: "awaiting payment", checkoutUrl: checkout }],
+      () => [200, { id: "new-site", status: "starting" }],
+      () => [200, { id: "new-site", status: "running", ...site }],
+    ],
+    "GET cloud.example/owner-api/plans": () => [200, { plans: [{ id: "growth", name: "Growth" }] }],
+    "POST cloud.example/owner-api/sites": () => [201, { id: "new-site", status: "awaiting payment", checkoutUrl: checkout }],
+    "POST cloud.example/owner-api/sites/new-site/token": () => [
+      201,
+      { token: SITE_TOKEN, scopes: ["graph.read"], expiresInSeconds: 900, site: { id: "new-site", ...site } },
+    ],
+    "GET new-site.sites.example/_enid/api/graph/nodes": () => [
+      200,
+      { version: "v1", nodes: [page("Welcome"), ROUTE, { id: "policy:site", type: "policy", data: { rules: [] } }] },
+    ],
+    "POST new-site.sites.example/_enid/api/change-sets": () => [201, { id: "cs-1", status: "approved" }],
+    "POST new-site.sites.example/_enid/api/change-sets/cs-1/preview": () => [
+      200,
+      { url: "/_enid/preview?version=v2&path=/", version: "v2" },
+    ],
+  });
+  const r = await run(["deploy", "--site", "new-site"], fetchFn, cwd, config);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.opened, [checkout], "the checkout opens in the browser");
+  assert.deepEqual(calls.find((c) => c.key === "POST cloud.example/owner-api/sites")?.body, { site: "new-site", plan: "growth" });
+  assert.match(r.out, /new-site: https:\/\/new-site\.sites\.example/);
+  assert.match(r.out, /Preview: https:\/\/new-site\.sites\.example\/_enid\/preview\?version=v2&path=\//);
+  assert.match(r.out, /enid deploy --prod/);
+  // The owner token only to the service; the site token only to the site.
+  for (const c of calls) assert.equal(c.auth, c.key.includes("cloud.example") ? `Bearer ${OWNER}` : `Bearer ${SITE_TOKEN}`, c.key);
+  const cs = calls.find((c) => c.key.endsWith("/change-sets"))?.body as { base: string; ops: { nodeId: string }[] };
+  assert.equal(cs.base, "v1", "based on the site's version");
+  assert.ok(cs.ops.length > 0);
+  assert.ok(!cs.ops.some((op) => op.nodeId === "policy:site"), "the site's own policy is left alone");
+  assert.equal(calls.filter((c) => c.key.endsWith("/publish")).length, 0, "not published without --prod");
+  assert.deepEqual(JSON.parse(await readFile(join(cwd, ".enid", "deploy.json"), "utf8")), { cloud: CLOUD, site: "new-site" });
+  assert.ok(!`${r.out}${r.err}`.includes(SITE_TOKEN) && !`${r.out}${r.err}`.includes(OWNER), "no token is printed");
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("deploy --prod: publishes, remembers the version, and bases the next deploy on it; a site edit since is a conflict", async () => {
+  const cwd = await project();
+  const config = join(cwd, "config");
+  await signedIn(config);
+  await mkdir(join(cwd, ".enid"), { recursive: true });
+  await writeFile(join(cwd, ".enid", "deploy.json"), JSON.stringify({ cloud: CLOUD, site: "my-site" }));
+  await writeSnapshot(join(cwd, "graph"), "local-1", [page("New words"), ROUTE]);
+  const site = { url: "https://www.my-site.example", api: "https://my-site.sites.example/_enid/api" };
+  let changeSet: () => [number, unknown] = () => [201, { id: "cs-2", status: "approved" }];
+  const { calls, fetchFn } = fake({
+    "GET cloud.example/owner-api/sites/my-site": () => [200, { id: "my-site", status: "running", ...site }],
+    "POST cloud.example/owner-api/sites/my-site/token": () => [201, { token: SITE_TOKEN, site: { id: "my-site", ...site } }],
+    "GET my-site.sites.example/_enid/api/graph/nodes": (_b, url) => [
+      200,
+      { version: url.searchParams.get("version") ?? "v7", nodes: [page("Old words"), ROUTE] },
+    ],
+    "POST my-site.sites.example/_enid/api/change-sets": () => changeSet(),
+    "POST my-site.sites.example/_enid/api/change-sets/cs-2/preview": () => [200, { url: "/_enid/preview?version=v8", version: "v8" }],
+    "POST my-site.sites.example/_enid/api/change-sets/cs-2/publish": () => [200, { status: "published", version: "v8" }],
+  });
+  const r = await run(["deploy", "--prod", "--intent", "New words on the home page"], fetchFn, cwd, config);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Live: https:\/\/www\.my-site\.example \(version v8\)/);
+  assert.equal((calls.find((c) => c.key.endsWith("/change-sets"))?.body as { intent: string }).intent, "New words on the home page");
+  assert.equal(JSON.parse(await readFile(join(cwd, ".enid", "deploy.json"), "utf8")).deployed, "v8");
+
+  // The next deploy reads the site at the version it published, so the site's own edits since are its to report.
+  calls.length = 0;
+  await writeSnapshot(join(cwd, "graph"), "local-1", [page("Newer words"), ROUTE]);
+  changeSet = () => [409, { id: "cs-3", status: "conflict", findings: [{ message: 'Node "home" changed since v8.' }] }];
+  const again = await run(["deploy", "--prod"], fetchFn, cwd, config);
+  assert.equal(again.code, 1);
+  assert.equal(calls.find((c) => c.key.endsWith("/graph/nodes"))?.search, "?version=v8");
+  assert.equal((calls.find((c) => c.key.endsWith("/change-sets"))?.body as { base: string }).base, "v8");
+  assert.match(again.err, /changed on the site/);
+  assert.match(again.err, /Node "home" changed since v8/);
+  assert.equal(calls.filter((c) => c.key.endsWith("/publish")).length, 0);
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("deploy: nothing to send, a site that takes no deploys, and a checkout link off the service's address", async () => {
+  const cwd = await project();
+  const config = join(cwd, "config");
+  await signedIn(config);
+  await writeSnapshot(join(cwd, "graph"), "local-1", [page("Same"), ROUTE]);
+  const site = { url: "https://same.sites.example", api: "https://same.sites.example/_enid/api" };
+  const same = fake({
+    "GET cloud.example/owner-api/sites/same": () => [200, { id: "same", status: "running", ...site }],
+    "POST cloud.example/owner-api/sites/same/token": () => [201, { token: SITE_TOKEN, site: { id: "same", ...site } }],
+    "GET same.sites.example/_enid/api/graph/nodes": () => [200, { version: "v3", nodes: [page("Same"), ROUTE] }],
+  });
+  const r = await run(["deploy", "--site", "same"], same.fetchFn, cwd, config);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Nothing to deploy/);
+  assert.equal(same.calls.filter((c) => c.key.endsWith("/change-sets")).length, 0);
+
+  const paused = fake({ "GET cloud.example/owner-api/sites/same": () => [200, { id: "same", status: "paused: subscription ended" }] });
+  const p = await run(["deploy", "--site", "same"], paused.fetchFn, cwd, config);
+  assert.equal(p.code, 1);
+  assert.match(p.err, /takes no deploys/);
+
+  const odd = fake({
+    "GET cloud.example/owner-api/sites/odd-one": () => [
+      200,
+      { id: "odd-one", status: "awaiting payment", checkoutUrl: "https://evil.example/pay" },
+    ],
+  });
+  const o = await run(["deploy", "--site", "odd-one"], odd.fetchFn, cwd, config);
+  assert.deepEqual([o.code, o.opened.length], [1, 0]);
+
+  const which = fake({ "GET cloud.example/owner-api/sites": () => [200, { sites: [{ id: "same" }, { id: "other" }] }] });
+  const fresh = await project();
+  await writeSnapshot(join(fresh, "graph"), "local-1", [page("Same"), ROUTE]);
+  const w = await run(["deploy"], which.fetchFn, fresh, config);
+  await rm(fresh, { recursive: true, force: true });
+  assert.equal(w.code, 2);
+  assert.match(w.err, /--site <name>: one of yours \(same, other\)/);
+  assert.equal((await run(["deploy", "--site", "Bad_Name"], which.fetchFn, cwd, config)).code, 2);
+  await rm(cwd, { recursive: true, force: true });
+});
+
+console.log(`${passed} passed`);
