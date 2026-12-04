@@ -144,6 +144,8 @@ import {
   BudgetError,
   type BudgetService,
   type MonitorService,
+  MaintenanceError,
+  type MaintenanceService,
   ReportError,
   type ReportService,
   UploadError,
@@ -211,6 +213,11 @@ export interface EnidSiteConfig {
   budgets?: BudgetService;
   /** The API Monitor and SEO scanner (M3-11): GET /_enid/api/checks, POST /_enid/api/checks/run, GET /_enid/api/actions/metrics. */
   monitor?: MonitorService;
+  /**
+   * The API Maintenance agent's cases (M4-13): GET /_enid/api/maintenance and /_enid/api/maintenance/<id>,
+   * and POST /_enid/api/maintenance/<id>/approve or /decline for a code case's pull request.
+   */
+  maintenance?: MaintenanceService;
   /** Weekly reports (M3-12): GET /_enid/api/reports, /_enid/api/reports/<week> (?format=md), /_enid/api/reports/preview?week=. */
   reports?: ReportService;
   /** Uploads (M3-6): POST /_enid/api/uploads for signed-in callers. */
@@ -1105,6 +1112,25 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
     }
 
+    if (route === "api/maintenance" || route.startsWith("api/maintenance/")) {
+      const by = await operator(request, Boolean(config.maintenance), "Sign in to read the maintenance cases.");
+      if (by instanceof Response || !config.maintenance) return by as Response;
+      try {
+        const id = route.slice("api/maintenance/".length);
+        if (route === "api/maintenance") {
+          const limit = url.searchParams.get("limit");
+          return json(200, await config.maintenance.list(config.projectId, by, limit ? { limit: Number(limit) } : {}));
+        }
+        if (!/^[A-Za-z0-9-]{1,64}$/.test(id))
+          return json(404, { error: "Use /_enid/api/maintenance or /_enid/api/maintenance/<case id>." });
+        return json(200, await config.maintenance.get(config.projectId, by, id));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof MaintenanceError) return json(e.status, { error: e.message });
+        throw e;
+      }
+    }
+
     if (route === "api/budgets" || route === "api/runs") {
       const by = await operator(request, Boolean(config.budgets), "Sign in to read budgets and runs.");
       if (by instanceof Response || !config.budgets) return by as Response;
@@ -1547,6 +1573,20 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof UploadError) return json(e.status, { error: e.message });
+        throw e;
+      }
+    }
+    if (first === "maintenance") {
+      const verb = rest[0];
+      if (!id || !/^[A-Za-z0-9-]{1,64}$/.test(id) || rest.length !== 1 || (verb !== "approve" && verb !== "decline"))
+        return json(404, { error: "Use POST /_enid/api/maintenance/<case id>/approve or /decline." });
+      const by = await operator(request, Boolean(config.maintenance), "Sign in to decide a maintenance case.");
+      if (by instanceof Response || !config.maintenance) return by as Response;
+      try {
+        return json(200, await config.maintenance.decide(config.projectId, by, id, verb));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof MaintenanceError) return json(e.status, { error: e.message });
         throw e;
       }
     }

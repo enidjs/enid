@@ -39,6 +39,7 @@ import {
   type StoredRecord,
   type AuthAdapter,
   type ChangeSetStore,
+  type CodeChanges,
   type Conventions,
   type GraphScanner,
   type Id,
@@ -91,6 +92,7 @@ import {
   watchProbe,
   watchService,
   WATCH_ACTOR,
+  maintenanceService,
   monitorService,
   seoScanner,
   reportService,
@@ -230,6 +232,11 @@ export interface EnidAppOptions {
    * ENID_ANTHROPIC_API_KEY is set, else no models.
    */
   modelTransport?: ModelTransport;
+  /**
+   * The host's code-change port (M4-13): reads an action's module, and opens a pull request when a
+   * person approves an API Maintenance case. It never merges. Without one, code cases wait.
+   */
+  codeChanges?: CodeChanges;
   /**
    * Outbound requests (M3-9): the hosts delivery handlers and scheduled tasks may call, through
    * the fetch they are given: "api.example.com", "*.example.com" (subdomains), or
@@ -868,6 +875,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     control: readyStorage,
     probe: regressionProbe({ projectId, storage: readyStorage, registry, provides, forms, pages: pageProbe(registry, sitePolicy) }),
     actions,
+    code: options.codeChanges ?? null,
     gateway,
     budget: (runId) => meter({ projectId, scope: `agent:${API_MAINTENANCE.id}`, runId, budgets, ledger, prices }),
     ...(options.clock ? { now: options.clock } : {}),
@@ -1117,6 +1125,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     records: recordsSvc,
     budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
     monitor: monitorService({ monitor, seo: seoScan, runs: monitorRuns, metrics, policy, audit }),
+    maintenance: maintenanceService({ cases: maintenanceCases, policy, audit, code: options.codeChanges ?? null }),
     reports: reportService({ reporter, store: reportStore, policy }),
     digests: digestReader({ digests: digestStore, policy }),
     digestDelivered: Boolean(deliveries[DIGEST_JOB]),

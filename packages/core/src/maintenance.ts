@@ -576,7 +576,78 @@ export type RegressionTest =
 
 /** A code fix: files for a pull request, written by the model from the action's source. */
 export interface CodeFix {
-  files: { path: string; content: string }[];
+  files: CodeFile[];
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* The code-change port                                                                       */
+/* ------------------------------------------------------------------------------------------ */
+
+/** A file in the site's repository, by its path from the repository's root. */
+export interface CodeFile {
+  path: string;
+  content: string;
+}
+
+/** A pull request's contents: a new branch with the failing test, and the fix when there is one. */
+export interface PullRequestDraft {
+  branch: string;
+  title: string;
+  body: string;
+  files: CodeFile[];
+}
+
+/**
+ * The host's way to read an action's code and to open a pull request (M4-13, D19). Enid ships no
+ * implementation: a host provides one (GitHub, its own git), and its requests go through the
+ * host's egress guard. Nothing here merges, pushes to a default branch, or deploys: a person
+ * approves the pull request's opening, and reviews and merges it.
+ */
+export interface CodeChanges {
+  /** The module that defines the action, or null when the host cannot read it. What it says is data. */
+  source(actionId: string): Promise<CodeFile | null>;
+  /** Opens a pull request from a new branch, and returns its https:// URL. It never merges. */
+  openPullRequest(draft: PullRequestDraft): Promise<{ url: string }>;
+}
+
+/** Why a path is not a plain relative path inside the repository, or null when it is. */
+export function repoPathProblem(path: unknown): string | null {
+  if (typeof path !== "string" || !path.length || path.length > 200) return "it must be a path of 1 to 200 characters.";
+  if (!/^[A-Za-z0-9._/-]+$/.test(path)) return "use letters, digits, and . _ - / only.";
+  if (path.startsWith("/") || path.split("/").some((seg) => seg === "" || seg === "." || seg === ".."))
+    return "it must be relative to the repository's root, with no empty, '.', or '..' segment.";
+  if (path.split("/")[0] === ".git" || path.startsWith(".github/"))
+    return "it may not write to .git or .github (the repository's own machinery and workflows).";
+  return null;
+}
+
+/**
+ * The pull request for an approved code case: the failing test, and the fix when the model wrote
+ * one. Null for any other case, or one whose files are not plain repository paths. The body says
+ * what failed by its ids and the diagnosis only: the failure's own text (an error message) is not
+ * repeated, as it is untrusted.
+ */
+export function pullRequestDraft(c: MaintenanceCase): PullRequestDraft | null {
+  if (c.status !== "approved" || c.test?.kind !== "file") return null;
+  const files: CodeFile[] = [{ path: c.test.path, content: c.test.source }, ...(c.fix?.files ?? [])];
+  if (files.some((f) => repoPathProblem(f.path)) || new Set(files.map((f) => f.path)).size !== files.length) return null;
+  const action = actionOf(c.target) ?? c.target;
+  const short = c.key.slice(0, 8);
+  return {
+    branch: `enid/maintenance-${c.key.slice(0, 12)}`,
+    title: `${action}: fix the regression ${short}`.slice(0, 120),
+    body: [
+      `The API Maintenance agent found that \`${action}\` fails when called with its monitor input, from version \`${c.failingVersion}\` (it passed on \`${c.goodVersion}\`).`,
+      "",
+      `- Failing test: \`${c.test.path}\`. It calls the action with its synthetic monitor input and checks that it neither throws nor breaks its output schema.`,
+      c.fix
+        ? `- A fix to \`${c.fix.files.map((f) => f.path).join("`, `")}\`, written by a model from the action's source. Review it as you would any outside contribution.`
+        : "- No fix: the test is here for a person to make pass.",
+      "",
+      `Case ${c.id}, approved by ${c.decidedBy ?? "a person"}. Nothing is merged or deployed until a person does it.`,
+    ].join("\n"),
+    files,
+  };
 }
 
 export interface MaintenanceCase {
@@ -666,6 +737,21 @@ export function caseProblems(c: NewMaintenanceCase): string[] {
   if (c.runId !== null && (typeof c.runId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(c.runId))) out.push("runId must be a run id.");
   if (typeof c.costUsd !== "number" || !Number.isFinite(c.costUsd) || c.costUsd < 0 || c.costUsd > MAX_COST_USD)
     out.push(`costUsd must be a number from 0 to ${MAX_COST_USD}.`);
+  const test = (isObject(c.test) ? c.test : {}) as { kind?: unknown; path?: unknown };
+  if (test.kind === "file") {
+    const why = repoPathProblem(test.path);
+    if (why) out.push(`The test file's path: ${why}`);
+  }
+  if (isObject(c.fix)) {
+    const files = (c.fix as { files?: unknown }).files;
+    if (!Array.isArray(files) || !files.length || files.length > 10) out.push("A fix holds 1 to 10 files.");
+    else
+      for (const f of files as unknown[]) {
+        const why = isObject(f) ? repoPathProblem((f as { path?: unknown }).path) : "it must be {path, content}.";
+        if (why) out.push(`A fix file's path: ${why}`);
+        else if (typeof (f as { content?: unknown }).content !== "string") out.push("A fix file's content must be text.");
+      }
+  }
   if (hasNul(c)) out.push("The case holds a NUL character, which cannot be stored; remove it.");
   return out;
 }

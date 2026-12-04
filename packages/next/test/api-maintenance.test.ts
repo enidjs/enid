@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { z } from "zod";
 import { fakeTransport, textReply } from "@enidjs/agents";
-import { defineAction, type Conventions, type Operation } from "@enidjs/core";
+import { defineAction, type Conventions, type Operation, type PullRequestDraft } from "@enidjs/core";
 import { devStore } from "@enidjs/server";
 import { STARTER_EMBEDS, starterGraph } from "@enidjs/starter-marketing";
 import { createEnidApp } from "../src/app";
@@ -73,11 +73,30 @@ await store.setBudgetLimit(P, { scope: "project", period: "day", limitUsd: 5 }, 
 await store.setBudgetLimit(P, { scope: "project", period: "month", limitUsd: 50 }, "owner");
 // Every model call is counted. The agent makes none here (each regression is diagnosed at tier 1);
 // the validation ladder's model review of its proposal is the gate's, and agrees.
-const models = fakeTransport((req) =>
-  JSON.stringify(req.system ?? "").includes("You check one proposed change")
-    ? textReply('{"verdict":"agrees"}', 300, 5)
-    : textReply(JSON.stringify({ choice }), 100, 5),
-);
+const FIXED = "export const lookup = defineAction({ /* fixed */ });\n";
+const models = fakeTransport((req) => {
+  const system = JSON.stringify(req.system ?? "");
+  if (system.includes("You check one proposed change")) return textReply('{"verdict":"agrees"}', 300, 5);
+  if (system.includes("You fix one action")) return textReply(JSON.stringify({ content: FIXED }), 2000, 40);
+  return textReply(JSON.stringify({ choice }), 100, 5);
+});
+/** The agent's fix-writing calls. */
+const fixCalls = () => models.requests.filter((r) => JSON.stringify(r.system ?? "").includes("You fix one action")).length;
+// The host's code-change port: it reads the lookup action's module, and records each pull request.
+const sourced: string[] = [];
+const pulls: PullRequestDraft[] = [];
+const codeChanges = {
+  async source(actionId: string) {
+    sourced.push(actionId);
+    return actionId === "site.lookup"
+      ? { path: "actions/lookup.ts", content: "export const lookup = defineAction({ /* broken */ });\n" }
+      : null;
+  },
+  async openPullRequest(draft: PullRequestDraft) {
+    pulls.push(draft);
+    return { url: `https://github.com/acme/site/pull/${pulls.length}` };
+  },
+};
 /** What the fake model chooses when asked which change caused a regression. */
 let choice = "none";
 /** The agent's own calls: choosing among suspects (tier 3). */
@@ -90,6 +109,7 @@ const app = createEnidApp({
   initialGraph: () => graph() as never,
   embeds: STARTER_EMBEDS,
   modelTransport: models,
+  codeChanges,
   conventions,
 });
 await app.ready;
@@ -155,7 +175,7 @@ await test("a regression is found only after it fails in two monitor runs in a r
   assert.equal((await cases()).length, 0);
 });
 
-await test("on the second failing run, the agent handles each regression once, as its own run, with no model call of its own", async () => {
+await test("on the second failing run, the agent handles each regression once, as its own run, diagnosed at tier 1", async () => {
   await tickAt("2026-12-01T06:30:30Z");
   const runs = agentRuns();
   assert.equal(runs.length, 1, "one run for the batch");
@@ -199,10 +219,15 @@ await test("on the second failing run, the agent handles each regression once, a
   // The action that throws: a regression test file from its monitor input, and a pull request that waits for a person.
   const lookupCase = byTarget.get("action:site.lookup");
   assert.equal(lookupCase?.status, "code_waiting");
-  assert.equal(lookupCase.reason, "fix_needed");
   assert.equal(lookupCase.test?.kind, "file");
   assert.match((lookupCase.test as { source: string }).source, /site\.lookup/);
-  assert.equal(lookupCase.fix, null, "no fix yet: that is the pull request's");
+  assert.equal(lookupCase.reason, "fix_ready");
+  assert.deepEqual(lookupCase.fix, { files: [{ path: "actions/lookup.ts", content: FIXED }] }, "the model's fix, from the module's source");
+  assert.equal(fixCalls(), 1, "one call, for the one code regression");
+  assert.deepEqual(sourced, ["site.lookup"], "the source of the action set to none is never read");
+  assert.equal(runs[0]?.tainted, true, "the source and the failure were read as data");
+  assert.equal(cs.tainted, false, "data first: the glossary was proposed before the run read any source");
+  assert.equal(pulls.length, 0, "nothing opened until a person approves");
 
   // The action set to "none": recorded, nothing else.
   const pingCase = byTarget.get("action:site.ping");
@@ -378,6 +403,65 @@ await test("review of b63bf78: putting back data a tainted run wrote taints the 
   assert.equal(agentRuns().at(-1)?.tainted, true);
   const cs = agentSets().find((x) => x.id === faq.changeSetId);
   assert.equal(cs?.tainted, true, "the restored data keeps its taint");
+});
+
+const ORIGIN = "http://localhost:3000";
+const CSRF = "c".repeat(43);
+const params = (path: string[]) => ({ params: Promise.resolve({ path }) });
+const api = (who: string, path: string[], method: "GET" | "POST" = "GET") =>
+  (method === "GET" ? app.GET : app.POST)(
+    new Request(`${ORIGIN}/_enid/${path.join("/")}`, {
+      method,
+      headers:
+        method === "POST"
+          ? {
+              cookie: `enid_dev_user=${who}; __Host-enid-csrf=${CSRF}`,
+              "x-enid-csrf": CSRF,
+              origin: ORIGIN,
+              "sec-fetch-site": "same-origin",
+            }
+          : { cookie: `enid_dev_user=${who}` },
+    }),
+    params(path),
+  );
+
+await test("the case API: a viewer reads the cases; an editor cannot approve; the owner's approval opens the pull request", async () => {
+  const listed = await api("viewer", ["api", "maintenance"]);
+  assert.equal(listed.status, 200);
+  const { cases: all } = (await listed.json()) as { cases: { id: string; target: string; status: string; fix: unknown }[] };
+  const lookup = all.find((c) => c.target === "action:site.lookup");
+  assert.ok(lookup);
+  assert.deepEqual(lookup.fix, { files: [{ path: "actions/lookup.ts" }] }, "a list names the files; the case gives them whole");
+  const whole = await api("viewer", ["api", "maintenance", lookup.id]);
+  assert.equal(((await whole.json()) as { fix: { files: { content: string }[] } }).fix.files[0]?.content, FIXED);
+  for (const [who, verb] of [
+    ["editor", "approve"],
+    ["viewer", "decline"],
+  ]) {
+    const refused = await api(who as string, ["api", "maintenance", lookup.id, verb as string], "POST");
+    assert.equal(refused.status, 403);
+    assert.equal(
+      ((await refused.json()) as { reason?: string }).reason,
+      "capability_not_granted",
+      `${who}: refused by decide(), not by a missing token`,
+    );
+  }
+  assert.equal(pulls.length, 0);
+  const approved = await api("owner", ["api", "maintenance", lookup.id, "approve"], "POST");
+  assert.equal(approved.status, 200, await approved.clone().text());
+  const body = (await approved.json()) as { status: string; pullRequest: string };
+  assert.equal(body.status, "pr_opened");
+  assert.equal(body.pullRequest, "https://github.com/acme/site/pull/1");
+  assert.deepEqual(
+    pulls[0]?.files.map((f) => [f.path, f.path.startsWith("test/") ? "test" : f.content]),
+    [
+      [pulls[0]?.files[0]?.path, "test"],
+      ["actions/lookup.ts", FIXED],
+    ],
+  );
+  assert.equal((await api("owner", ["api", "maintenance", lookup.id, "approve"], "POST")).status, 409, "opened once");
+  assert.equal((await api("owner", ["api", "maintenance", lookup.id, "merge"], "POST")).status, 404, "there is no merge");
+  assert.equal((await api("owner", ["api", "maintenance", "../x", "approve"], "POST")).status, 404);
 });
 
 console.log(`\n${passed} tests passed`);
