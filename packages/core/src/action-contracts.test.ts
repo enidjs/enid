@@ -37,6 +37,17 @@ const refer: AnyAction = {
   run: () => ({ id: "x" }),
 };
 
+test("maintenance settings are { agent: none | propose | data }, and nothing else", () => {
+  for (const agent of ["none", "propose", "data"] as const)
+    assert.deepEqual(actionContractProblems({ ...refer, maintenance: { agent } }), [], agent);
+  assert.match(
+    actionContractProblems({ ...refer, maintenance: { agent: "publish" } as never }).join(" "),
+    /maintenance is \{ agent: "none" \| "propose" \| "data" \}/,
+  );
+  assert.equal(actionContractProblems({ ...refer, maintenance: { agent: "data", extra: 1 } as never }).length, 1, "strict");
+  assert.equal(actionContractProblems({ ...refer, maintenance: null as never }).length, 1);
+});
+
 test("an exposed action needs an output schema and objectives; a private one does not", () => {
   assert.deepEqual(actionContractProblems(refer), []);
   const bare = { ...refer, output: undefined, objectives: undefined };

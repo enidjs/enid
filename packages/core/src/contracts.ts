@@ -11,6 +11,7 @@
  * The reference implementations at the bottom (classify, conflicts, decide) are small on
  * purpose: they are the security-critical logic, and they are covered by contracts.test.ts.
  */
+import type { ActionMaintenance } from "./maintenance";
 import { z } from "zod";
 
 /* ------------------------------------------------------------------------------------------ */
@@ -361,6 +362,12 @@ export interface ActionDef<I, O> {
    * ctx.readTainted.
    */
   trusted?: true;
+  /**
+   * What the API Maintenance agent may do when this action regresses (M4-13, SPEC §19.2): "none",
+   * "propose" (the default: every proposal waits for a person, code goes to a pull request), or
+   * "data" (data fixes publish under policy). Consequential semantics are never repaired either way.
+   */
+  maintenance?: ActionMaintenance;
   run: (args: { input: I; ctx: ActionContext }) => Promise<O> | O;
 }
 export const defineAction = <I, O>(def: ActionDef<I, O>): ActionDef<I, O> => def;

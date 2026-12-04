@@ -13,6 +13,7 @@
  */
 import { z } from "zod";
 import type { ActionDef } from "./contracts";
+import { maintenanceProblems } from "./maintenance";
 
 /* ------------------------------------------------------------------------------------------ */
 /* Contracts                                                                                  */
@@ -48,6 +49,7 @@ export function actionContractProblems(def: AnyAction): string[] {
         out.push(`${at}: objectives.errorRate is a share from 0 to 1, e.g. 0.01 for 1%.`);
     }
   }
+  out.push(...maintenanceProblems(def.id, def.maintenance));
   if (def.monitor !== undefined) {
     const r = def.input.safeParse(def.monitor?.input);
     if (!r.success)

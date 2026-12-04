@@ -32,6 +32,8 @@ export const Evidence = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("watch"), watchId: Ref }).strict(),
   z.object({ kind: z.literal("metric"), name: z.string().regex(/^[a-z][a-z0-9._-]{0,63}$/) }).strict(),
   z.object({ kind: z.literal("owner_request") }).strict(),
+  /** A regression the API Maintenance agent is repairing (M4-13): its key. */
+  z.object({ kind: z.literal("regression"), key: Ref }).strict(),
 ]);
 export type Evidence = z.infer<typeof Evidence>;
 export const EvidenceList = z.array(Evidence).max(20);
