@@ -6,7 +6,10 @@
  * keeps react-dom/server out of app code; the primitives are plain functions without hooks).
  *
  * Forms, calculators, and facts are stand-ins here: they render only inside a request, and the
- * monitor checks them on their own (dry runs, test vectors).
+ * monitor checks them on their own (dry runs, test vectors). Client components (CLIENT_COMPONENTS
+ * in @enidjs/react, such as the video player) are not called either: they use hooks, which run
+ * only inside React's renderer, and they render in the browser. Their props were already checked
+ * when the tree was compiled.
  */
 import { isValidElement, type ReactNode } from "react";
 import {
@@ -21,7 +24,7 @@ import {
   type NodeType,
   type Registry,
 } from "@enidjs/core";
-import { renderTree, type SitePolicy } from "@enidjs/react";
+import { CLIENT_COMPONENTS, renderTree, type SitePolicy } from "@enidjs/react";
 
 const STAND_INS = new Set([FORM_COMPONENT, CALCULATOR_COMPONENT, FACT_COMPONENT]);
 
@@ -35,6 +38,7 @@ async function evaluate(node: unknown, depth = 0): Promise<void> {
   }
   if (!isValidElement(node)) return;
   const { type, props } = node as { type: unknown; props: { children?: ReactNode } };
+  if (CLIENT_COMPONENTS.has(type)) return; // rendered in the browser; see the comment at the top
   if (typeof type === "function") await evaluate((type as (p: unknown) => unknown)(props), depth + 1);
   else await evaluate(props.children, depth + 1);
 }

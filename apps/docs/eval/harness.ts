@@ -23,6 +23,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -61,35 +62,7 @@ export async function createSandbox(label: string): Promise<Sandbox> {
   for (const p of ["core", "react", "server", "next", "cli"]) link(`@enidjs/${p}`, join(pkgs, p));
   for (const p of ["next", "react", "react-dom", "zod"]) link(p, join(pkgs, "next/node_modules", p));
 
-  const port = 41000 + Math.floor(Math.random() * 9000);
-  const base = `http://127.0.0.1:${port}`;
-  const env: NodeJS.ProcessEnv = { ...process.env, NEXT_TELEMETRY_DISABLED: "1", ENID_RESOURCE: base };
-  delete env.NODE_ENV;
-  delete env.ANTHROPIC_API_KEY; // the app never needs it
-  let output = "";
-  const server: ChildProcess = spawn(join(pkgs, "next/node_modules/.bin/next"), ["dev", "-p", String(port), "-H", "127.0.0.1"], {
-    cwd: root,
-    env,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  server.stdout?.on("data", (d) => (output += d));
-  server.stderr?.on("data", (d) => (output += d));
-  const stop = async () => {
-    server.kill("SIGTERM");
-    await sleep(300);
-  };
-  for (let i = 0; ; i++) {
-    try {
-      if ((await fetch(`${base}/`)).ok) break;
-    } catch {
-      /* compiling */
-    }
-    if (i > 300) {
-      await stop();
-      throw new Error(`next dev did not come up:\n${output.slice(-3000)}`);
-    }
-    await sleep(300);
-  }
+  const { base, stop, log } = await startNextDev(root);
   const minted = spawnSync(process.execPath, [join(pkgs, "cli/bin/enid.mjs"), "token", "--dev-user", "owner", "--ttl", "7200"], {
     cwd: root,
     encoding: "utf8",
@@ -99,7 +72,69 @@ export async function createSandbox(label: string): Promise<Sandbox> {
     await stop();
     throw new Error(`enid token failed: ${minted.stderr}`);
   }
-  return { root, base, token: minted.stdout.trim(), log: () => output, stop };
+  return { root, base, token: minted.stdout.trim(), log, stop };
+}
+
+/** A port that is free on 127.0.0.1 now: the OS picks it (listen on 0), and it is released at once. */
+export function freePort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const probe = createServer();
+    probe.unref();
+    probe.on("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => resolvePort(port));
+    });
+  });
+}
+
+/** Another process took the port between freePort() and next dev binding it. */
+const PORT_TAKEN = /EADDRINUSE|address already in use|Port \d+ is in use/i;
+const PORT_ATTEMPTS = 5;
+
+/**
+ * Starts `next dev` for the app on a port the OS chose, and waits until it answers. A port taken in
+ * the moment between choosing it and next binding it is retried on a new port, up to
+ * PORT_ATTEMPTS times; any other failure ends at once, with next's output.
+ */
+async function startNextDev(root: string): Promise<{ base: string; stop: () => Promise<void>; log: () => string }> {
+  for (let attempt = 1; ; attempt++) {
+    const port = await freePort();
+    const base = `http://127.0.0.1:${port}`;
+    const env: NodeJS.ProcessEnv = { ...process.env, NEXT_TELEMETRY_DISABLED: "1", ENID_RESOURCE: base };
+    delete env.NODE_ENV;
+    delete env.ANTHROPIC_API_KEY; // the app never needs it
+    let output = "";
+    let exited = false;
+    const server: ChildProcess = spawn(join(pkgs, "next/node_modules/.bin/next"), ["dev", "-p", String(port), "-H", "127.0.0.1"], {
+      cwd: root,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    server.stdout?.on("data", (d) => (output += d));
+    server.stderr?.on("data", (d) => (output += d));
+    server.on("exit", () => (exited = true));
+    const stop = async () => {
+      server.kill("SIGTERM");
+      await sleep(300);
+    };
+    let ready = false;
+    for (let i = 0; i <= 300 && !exited && !PORT_TAKEN.test(output); i++) {
+      try {
+        if ((await fetch(`${base}/`)).ok) {
+          ready = true;
+          break;
+        }
+      } catch {
+        /* compiling */
+      }
+      await sleep(300);
+    }
+    if (ready && !exited && !PORT_TAKEN.test(output)) return { base, stop, log: () => output };
+    await stop();
+    if (PORT_TAKEN.test(output) && attempt < PORT_ATTEMPTS) continue;
+    throw new Error(`next dev did not come up on ${base} (attempt ${attempt} of ${PORT_ATTEMPTS}):\n${output.slice(-3000)}`);
+  }
 }
 
 /* ---------------- the agent's tools ---------------- */
