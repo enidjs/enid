@@ -13,7 +13,7 @@ npm run dev
 
 Open http://localhost:3000. You see "Welcome to your Enid site": a page from the graph, not from a file in `app/`.
 
-To start from a whole site instead, with production on `docker compose up`, use `npx create-enid-app my-site --template marketing`. See [Marketing starter](starter.md).
+To start from one page and the theme, with production on `docker compose up`, use `npx create-enid-app my-site --template blank`. To start from a whole site, use `--template marketing`: see [Marketing starter](starter.md). To put a site live, see [Deploy with the CLI](deploy-with-the-cli.md) or [Host it yourself](host-it-yourself.md).
 
 ## Enid in an existing Next.js app
 

@@ -3,6 +3,9 @@
  * runs in production with docker compose up. This checks the files it writes and the container
  * entrypoint's refusal to start without its values (review focus 4); tools/starter-e2e.mjs runs
  * the whole thing in Docker (A3.1).
+ *
+ * create-enid-app --template blank (Enid Cloud v1): the blank starter with the same production
+ * setup; tools/pack-install.test.mjs builds it from the packed packages and serves its page.
  * Run: tsx test/template.test.ts
  */
 import assert from "node:assert/strict";
@@ -48,6 +51,8 @@ try {
   const site = join(root, "my-site");
   const plainFiles = await createApp(plain);
   const files = await createApp(site, { template: "marketing", enidVersion: "^0.2.0" });
+  const blank = join(root, "blank-site");
+  const blankFiles = await createApp(blank, { template: "blank", enidVersion: "^0.2.0" });
 
   await test("the marketing template writes the app plus its seed, Docker files, and starter assets", () => {
     const extra = files.filter((f) => !plainFiles.includes(f));
@@ -186,11 +191,81 @@ try {
     assert.equal(await main(["cli-site", "--template", "marketing"], io), 0, err.join("\n"));
     assert.match(out.join("\n"), /docker compose up/);
     assert.equal(await main(["other-site", "--template=shop"], io), 2);
-    assert.match(err.join("\n"), /Unknown template "shop"\. The templates are: marketing\./);
+    assert.match(err.join("\n"), /Unknown template "shop"\. The templates are: marketing, blank\./);
     assert.equal(await main(["third-site", "--template"], io), 2);
-    assert.match(err.join("\n"), /--template needs a value: marketing\./);
+    assert.match(err.join("\n"), /--template needs a value: marketing, blank\./);
     assert.equal(await main(["fourth-site", "--enid-version="], io), 2);
     assert.match(err.join("\n"), /--enid-version needs a range, e\.g\. --enid-version=\^0\.1\.0\./);
+  });
+
+  /* ---------- the blank template ---------- */
+
+  await test("the blank template writes the app plus its seed and the Docker files, and keeps enid init's proxy", () => {
+    const extra = blankFiles.filter((f) => !plainFiles.includes(f));
+    assert.deepEqual(extra.sort(), [
+      ".dockerignore",
+      ".env.example",
+      ".gitattributes",
+      "Dockerfile",
+      "compose.yaml",
+      "docker/entrypoint.sh",
+      "enid/seed.ts",
+    ]);
+    // Its enid/site.ts is its own, written before enid init; its proxy.ts is the one init writes.
+    assert.match(read(blank, "enid/site.ts"), /create-enid-app --template blank/);
+    assert.equal(read(blank, "proxy.ts"), read(plain, "proxy.ts"), "no players to allow: the plain app's proxy");
+    assert.doesNotMatch(read(blank, "proxy.ts"), /embeds/);
+  });
+
+  await test("the blank seed is blankGraph(); the app uses PostgreSQL and the public address in production only", () => {
+    const seed = read(blank, "enid/seed.ts");
+    assert.match(seed, /import \{ blankGraph \} from "@enidjs\/starter-blank";/);
+    assert.match(seed, /export const initialGraph = \(\) => blankGraph\(\);/);
+    const config = read(blank, "enid/site.ts");
+    assert.match(config, /initialGraph,/);
+    assert.doesNotMatch(config, /embeds|starter-marketing|Riverside/, "no players and no sample business");
+    assert.match(config, /seo: \{ siteName: "blank-site", titleTemplate: "%s \| blank-site" \}/, "named after the app");
+    assert.match(config, /postgresAdapter\(await connectAsApp\(database\), orgId\)/);
+    assert.match(config, /const database = production \? process\.env\.ENID_DATABASE_URL : undefined;/);
+    assert.match(config, /\.\.\.\(production \? \{\} : \{ resource: `http:\/\/localhost:/);
+    const pkg = JSON.parse(read(blank, "package.json")) as { dependencies: Record<string, string>; scripts: Record<string, string> };
+    assert.equal(pkg.dependencies["@enidjs/starter-blank"], "^0.2.0");
+    assert.equal(pkg.dependencies["@enidjs/postgres"], "^0.2.0");
+    assert.equal(pkg.dependencies["@enidjs/starter-marketing"], undefined);
+    assert.equal(pkg.scripts.setup, "enid-postgres setup");
+    assert.match(read(blank, ".gitignore"), /^\.env$/m);
+    assert.match(read(blank, "README.md"), /docker compose up/);
+    assert.doesNotMatch(read(blank, "README.md"), /placeholder copy|state pages/, "nothing of the marketing starter's README");
+  });
+
+  await test("the blank template's production files are the marketing template's, but for its name and template", () => {
+    for (const file of [".dockerignore", ".env.example", ".gitattributes", "Dockerfile", "compose.yaml", "docker/entrypoint.sh"]) {
+      const same = read(blank, file).replaceAll("--template blank", "--template marketing").replaceAll("blank-site-site", "my-site-site");
+      assert.equal(same, read(site, file), file);
+    }
+    assert.match(read(blank, "compose.yaml"), /^ {2}image: blank-site-site$/m, "its own image");
+  });
+
+  await test("the blank template's entrypoint refuses to start without its values, and passes with them", () => {
+    const none = check(blank, {});
+    assert.equal(none.status, 1);
+    for (const name of Object.keys(FULL)) assert.match(none.stderr, new RegExp(`^ {2}${name} `, "m"), `lists ${name}`);
+    assert.equal(check(blank, without(FULL, "ENID_RECORDS_KEY")).status, 1);
+    const all = check(blank, FULL);
+    assert.equal(all.status, 0, all.stderr);
+    assert.equal(check(blank, without(FULL, "POSTGRES_PASSWORD"), "app").status, 0, "the app never holds the admin password");
+  });
+
+  await test("main takes --template blank and says how to run it in production", async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { cwd: root, out: (l: string) => out.push(l), err: (l: string) => err.push(l) };
+    assert.equal(await main(["cli-blank", "--template=blank"], io), 0, err.join("\n"));
+    assert.match(out.join("\n"), /docker compose up/);
+    assert.match(read(join(root, "cli-blank"), "enid/seed.ts"), /blankGraph/);
+    const plainOut: string[] = [];
+    assert.equal(await main(["cli-plain"], { ...io, out: (l: string) => plainOut.push(l) }), 0);
+    assert.doesNotMatch(plainOut.join("\n"), /docker compose up/, "a plain app has no production setup to run");
   });
 } finally {
   rmSync(root, { recursive: true, force: true });
