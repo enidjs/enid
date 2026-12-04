@@ -229,12 +229,6 @@ export function targetNodes(target: string, versions: readonly (readonly Version
         if (!node) continue;
         const refs: string[] = [];
         if (node.type === "route" && typeof node.data.page === "string") refs.push(node.data.page);
-        // A redirect needs where it lands: the route (or redirect) at its internal path.
-        if (node.type === "redirect" && typeof node.data.to === "string" && /^\/(?!\/)/.test(node.data.to)) {
-          const path = node.data.to.split(/[?#]/)[0] as string;
-          for (const id of [path === "/" && !byId.has("route:/") ? "route:" : `route:${path}`, `redirect:${path}`])
-            if (byId.has(id)) refs.push(id);
-        }
         if (node.type === "form" && typeof node.data.collection === "string") {
           const c = nodes.find((n) => n.type === "collection" && n.data.name === node.data.collection);
           if (c) refs.push(c.id);

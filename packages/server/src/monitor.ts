@@ -41,6 +41,7 @@ import {
   type PolicyContextProvider,
   type Registry,
   type StorageAdapter,
+  redirectTarget,
 } from "@enidjs/core";
 import { PolicyDeniedError } from "./changesets";
 import type { FormService } from "./forms";
@@ -90,7 +91,9 @@ function redirectProblem(node: ScannedNode, has: (id: string) => boolean): strin
   const path = node.id.slice("redirect:".length);
   const to = String((node.data as { to?: unknown }).to ?? "");
   const internal = to.startsWith("/") && !to.startsWith("//");
-  const target = internal ? (to.split(/[?#]/)[0] as string) : null;
+  // The path as a request is redirected to it (a trailing slash dropped), so "/about/" lands on /about.
+  const read = internal ? redirectTarget(to, []) : null;
+  const target = read === null ? null : read.ok ? read.path : (to.split(/[?#]/)[0] as string);
   const lands = target === null || has(`route:${target}`) || (target === "/" && has("route:")) || has(`redirect:${target}`);
   return lands ? null : `The redirect from ${path} leads to ${to}, which this version has no page for.`;
 }
@@ -186,7 +189,9 @@ export function apiMonitor(deps: MonitorDeps) {
           byNode.delete(n.id);
         }
         // Every redirect, every run, named as the watch names it ("redirect:<path>", which is also
-        // its id): one that passed and then fails is a regression, as a route is.
+        // its id): one that passed and then fails is a regression, as a route is. The host's own
+        // check names no redirect today; if it ever does, regressionProbe must run it as well, or
+        // such a regression is not reproduced (and goes to no one but the case list).
         for (const n of nodes.filter((x) => x.type === "redirect")) {
           const lands = redirectProblem(n, (id) => ids.has(id));
           results.push(record("page", n.id, [...(lands ? [lands] : []), ...(byNode.get(n.id) ?? [])]));

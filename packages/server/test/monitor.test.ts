@@ -472,8 +472,15 @@ await test("M4-13: every redirect is checked in every run, as the watch checks i
   const s = await site([
     ...SOUND,
     { op: "createNode", nodeId: "redirect:/old-about", type: "redirect", data: { to: "/about" } },
+    // A trailing slash lands as a request is redirected: on /about.
+    { op: "createNode", nodeId: "redirect:/about-us", type: "redirect", data: { to: "/about/?from=old" } },
   ] as Operation[]);
   const good = s.version;
+  assert.deepEqual(
+    (await s.monitor.run()).results.filter((r) => r.target === "redirect:/about-us").map((r) => r.ok),
+    [true],
+    "a trailing slash is not a failure",
+  );
   const passed = (await s.monitor.run()).results.filter((r) => r.target === "redirect:/old-about");
   assert.deepEqual(
     passed.map((r) => [r.kind, r.ok]),
