@@ -278,7 +278,7 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
   async function writeCaddy(records: readonly SiteRecord[]): Promise<void> {
     const text = caddyfile(
       records.map((r) => ({ id: r.id, port: portOf(r), hostnames: r.hostnames, suspended: r.suspended })),
-      options.caddy,
+      { ...options.caddy, platformDomain },
     );
     await run("Updating Caddy's configuration", SCRIPTS.caddy, [caddyfilePath], text);
   }
