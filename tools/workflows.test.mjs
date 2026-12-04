@@ -13,7 +13,7 @@
  *  3. A job may ask for a write permission only in a workflow that pull requests cannot start,
  *     and only behind an `environment` (where the owner adds a required reviewer).
  *  4. A workflow that pull requests can start references no secret at all.
- *  5. The maintainer-only workflows (the live smoke tests, the docs eval, the release, the docs
+ *  5. The maintainer-only workflows (the live smoke tests, the docs eval, the release, the site image, the docs
  *     deploy) exist and cannot be started by a pull request.
  *  6. Every checkout sets `persist-credentials: false`.
  *  7. No `run:` script interpolates `${{ github.event.* }}`, `github.head_ref`, or `inputs.*`
@@ -40,8 +40,8 @@ const ok = (name) => {
 const ALLOWED_TRIGGERS = new Set(["push", "pull_request", "schedule", "workflow_dispatch", "merge_group"]);
 const PR_TRIGGERS = new Set(["pull_request", "merge_group"]);
 const READ_LEVELS = new Set(["read", "none"]);
-/** Live smoke tests, the paid docs eval, the release, and the docs deploy: never from a pull request. */
-export const MAINTAINER_ONLY = ["agents-smoke.yml", "docs-eval.yml", "release.yml", "docs-deploy.yml"];
+/** Live smoke tests, the paid docs eval, the release, the docs deploy, and the site image: never from a pull request. */
+export const MAINTAINER_ONLY = ["agents-smoke.yml", "docs-eval.yml", "release.yml", "docs-deploy.yml", "site-image.yml"];
 
 const triggersOf = (wf) => {
   const on = wf.on;
