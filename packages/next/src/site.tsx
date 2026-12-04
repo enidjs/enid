@@ -209,7 +209,11 @@ export interface EnidSiteConfig {
   records?: RecordsService;
   /** Budgets and scheduled runs (M3-10): GET and POST /_enid/api/budgets, GET /_enid/api/runs, POST /_enid/api/runs/<id>/approve or /cancel. */
   budgets?: BudgetService;
-  /** The API Monitor and SEO scanner (M3-11): GET /_enid/api/checks, POST /_enid/api/checks/run, GET /_enid/api/actions/metrics. */
+  /**
+   * The API Monitor and SEO scanner (M3-11): GET /_enid/api/checks, POST /_enid/api/checks/run, GET
+   * /_enid/api/actions/metrics, and GET /_enid/api/checks/forms (every published form's dry run,
+   * recording nothing).
+   */
   monitor?: MonitorService;
   /** Weekly reports (M3-12): GET /_enid/api/reports, /_enid/api/reports/<week> (?format=md), /_enid/api/reports/preview?week=. */
   reports?: ReportService;
@@ -1085,6 +1089,16 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
     }
 
+    if (route === "api/checks/forms") {
+      const by = await operator(request, Boolean(config.monitor), "Sign in to dry-run the forms.");
+      if (by instanceof Response || !config.monitor) return by as Response;
+      try {
+        return json(200, await config.monitor.formsDryRun(config.projectId, by));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
     if (route === "api/checks" || route === "api/actions/metrics") {
       const by = await operator(request, Boolean(config.monitor), "Sign in to read the monitor.");
       if (by instanceof Response || !config.monitor) return by as Response;
