@@ -124,6 +124,39 @@ await test("owner token (M3-14): the owner secret goes in its header to the site
   assert.deepEqual([refused.code, /X-Enid-Owner-Secret/.test(refused.err), refused.err.includes(SECRET)], [1, true, false]);
 });
 
+await test("owner invite (Enid Auth): the secret goes in its header, only over https or to this machine; only the link is printed", async () => {
+  const SECRET = "owner-secret-for-the-cli-test-0123456789abcd";
+  const sent: { url: string; headers: Headers; redirect: RequestInit["redirect"] }[] = [];
+  const answer = (status: number, json: unknown) =>
+    (async (input: string | URL, init?: RequestInit) => {
+      sent.push({ url: String(input), headers: new Headers(init?.headers), redirect: init?.redirect });
+      return Response.json(json, { status });
+    }) as typeof fetch;
+  const link = { url: "https://site.example/_enid/sign-in/enroll#t=enid_e_" + "A".repeat(43), expiresAt: "2026-12-01T13:00:00.000Z" };
+  const plain = await run(["owner", "invite"], answer(201, link), { ENID_OWNER_SECRET: SECRET, ENID_URL: "http://site.example" });
+  assert.deepEqual([plain.code, sent.length], [2, 0]);
+  const off = await run(["owner", "invite"], answer(201, link), { ENID_OWNER_SECRET: "" });
+  assert.equal(off.code, 2);
+  const ok = await run(["owner", "invite"], answer(201, link), { ENID_OWNER_SECRET: SECRET });
+  assert.equal(ok.code, 0, ok.err);
+  assert.equal(ok.out, link.url);
+  assert.equal(sent[0]?.url, "https://site.example/_enid/auth/owner/invite");
+  assert.equal(sent[0]?.headers.get("x-enid-owner-secret"), SECRET);
+  assert.equal(sent[0]?.redirect, "error");
+  assert.ok(!ok.out.includes(SECRET) && !ok.err.includes(SECRET));
+  const refused = await run(["owner", "invite"], answer(404, { error: "Owner enrollment is off." }), { ENID_OWNER_SECRET: SECRET });
+  assert.deepEqual([refused.code, /enrollment is off/.test(refused.err)], [1, true]);
+  assert.equal((await run(["owner", "nope"], answer(201, link), { ENID_OWNER_SECRET: SECRET })).code, 2);
+  const elsewhere = await run(["owner", "invite"], answer(201, { ...link, url: "https://evil.example/_enid/sign-in/enroll#t=x" }), {
+    ENID_OWNER_SECRET: SECRET,
+  });
+  assert.deepEqual(
+    [elsewhere.code, elsewhere.out, /not https:\/\/site\.example/.test(elsewhere.err)],
+    [1, "", true],
+    "a link to another site is never printed",
+  );
+});
+
 await test("enid worker sends the tick secret only to the site: it never follows a redirect", async () => {
   const seen: RequestInit["redirect"][] = [];
   const fetchFn = (async (_input: string | URL, init?: RequestInit) => {

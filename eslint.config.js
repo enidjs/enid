@@ -115,6 +115,28 @@ export default tseslint.config(
     },
   },
   {
+    // @enidjs/identity: pure types and rules of Enid Auth, with no dependencies at all (plan
+    // 2026-12-01-enid-identity-phase-1, Part 1). Only its own files, by relative path.
+    files: ["packages/identity/src/**/*.ts"],
+    ignores: ["packages/identity/src/**/*.test.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: String.raw`^(?!\.{1,2}/)`,
+              message: "@enidjs/identity imports nothing outside itself: no packages, no node:*. Put host code in @enidjs/auth.",
+            },
+          ],
+        },
+      ],
+      "no-eval": "error",
+      "no-new-func": "error",
+      "no-implied-eval": "error",
+    },
+  },
+  {
     // contracts.ts is security-critical (AGENTS.md) and kept identical to the reviewed draft.
     // Its two `\-` escapes in character classes are harmless; remove them in a reviewed PR.
     files: ["packages/core/src/contracts.ts"],

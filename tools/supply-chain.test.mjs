@@ -25,6 +25,16 @@ assert.deepEqual(
 );
 ok(`core has exactly ${CORE_DEPENDENCIES.length} runtime dependency: ${CORE_DEPENDENCIES.join(", ")}`);
 
+/* ---------- @enidjs/identity has no dependencies at all (Enid Identity plan, Part 1) ---------- */
+const identity = json("packages/identity/package.json");
+for (const field of ["dependencies", "peerDependencies", "optionalDependencies"])
+  assert.equal(
+    identity[field],
+    undefined,
+    `packages/identity has no ${field}: it is pure types and rules. Move code that needs a package to @enidjs/auth.`,
+  );
+ok("@enidjs/identity has no dependencies");
+
 /* ---------- versions come from the registry or the workspace ---------- */
 // Every workspace manifest: packages/* and apps/* (pnpm-workspace.yaml).
 const manifests = [

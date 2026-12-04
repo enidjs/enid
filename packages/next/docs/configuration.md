@@ -20,7 +20,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `conventions` | none | From `enid.gen.ts`: your components, actions, and agents. |
 | `projectId` | `"site"` | The project this deployment serves. |
 | `storage` | the dev store (development only) | Where the graph lives. Required in production. |
-| `auth` | development sign-in (development only) | Who is signed in, and what they may do. Required in production. |
+| `auth` | development sign-in in development; Enid Auth in production when `ENID_OWNER_SECRET` is set | Who is signed in, and what they may do. Pass your own to keep your app's sign-in. |
 | `resource` | `ENID_RESOURCE`, else `http://localhost:$PORT` | This deployment's address; operator tokens are bound to it. Set it to the public URL in production. |
 | `policy` | `{ imageHosts: [] }` | `imageHosts`: the hosts `image@1` may load `https:` images from, e.g. `["cdn.example.com"]`. `redirectHosts`: the hosts redirect nodes may send visitors to, e.g. `["shop.example.com"]` (default none: redirects stay on this site). |
 | `embeds` | none: no video frames | The video players `embed@1` may use: `"youtube"` (from youtube-nocookie.com) and `"vimeo"`. Pass the same list to `enidProxy({ embeds })` in `proxy.ts`, which opens the Content-Security-Policy's `frame-src` to exactly those players on every page. An `embed@1` for a provider not listed fails validation. |
@@ -70,7 +70,7 @@ export const enid = createEnidApp({
 - Set `ENID_RECORDS_KEY` if any form collects personal data (`openssl rand -base64 32`). It is read on the server only. See [Forms](forms.md#encryption).
 - Set `ENID_TICK_SECRET` and run due work on a schedule (see below).
 - To let agents use models, set `ENID_ANTHROPIC_API_KEY`, or pass `models` from `enid/models.ts` and set the keys it names. Without either there are none, and nothing else changes. See [Models](models.md).
-- Without a sign-in of your own, set `ENID_OWNER_SECRET` instead of passing `auth`: the site runs with the token-only owner sign-in, and you operate it with `enid owner token`. See [Security](security.md#the-token-only-owner-sign-in).
+- Without a sign-in of your own, set `ENID_OWNER_SECRET` instead of passing `auth`: the site signs people in with Enid Auth (passkeys). Make the owner's passkey with `enid owner invite`, and mint CLI and MCP tokens with `enid owner token`. Pass `mailer` to turn on email links and `visitors: { signUp: true }` for your customers. See [Sign-in](auth.md).
 
 ## Scheduled work
 

@@ -159,6 +159,19 @@ await test("an owner's content change is approved at proposal and publishes", as
   assert.equal(w.store.sets.get(r.id)?.resultVersion, w.store.envs.get(`${P}:production`));
 });
 
+await test("a change set never stores the session its author signed in with (Enid Auth, plan P6)", async () => {
+  const w = await world();
+  const by = { ...w.owner, session: "33333333-3333-4333-8333-333333333333" };
+  for (const ops of [
+    [{ op: "setField", nodeId: "home", path: ["title"], value: "Hello" }] as Operation[],
+    [{ op: "removeInstance", nodeId: "home", instanceId: "ghost" }] as Operation[],
+  ]) {
+    const r = await propose(w, by, ops);
+    const stored = w.store.sets.get(r.id)?.actor;
+    assert.deepEqual(stored, { type: w.owner.type, id: w.owner.id }, `${r.status}: no session in ${JSON.stringify(stored)}`);
+  }
+});
+
 await test("an invalid proposal is stored as invalid with a fix instruction, and cannot be published", async () => {
   const w = await world();
   const r = await propose(w, w.owner, [{ op: "removeInstance", nodeId: "home", instanceId: "ghost" }]);

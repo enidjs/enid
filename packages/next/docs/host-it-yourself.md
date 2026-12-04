@@ -19,7 +19,7 @@ An Enid app is a Next.js app. It runs wherever Next.js runs, `next build` and `n
 | `ENID_DATABASE_ADMIN_URL` | Setup only | An admin login, for the migrations and for creating the app's login. Never give it to the running app. |
 | `ENID_ORG_ID`, `ENID_PROJECT_ID` | The app, and setup | UUIDs you choose once (`uuidgen`) and keep. |
 | `ENID_RESOURCE` | The app | The public address with no path, e.g. `https://www.example.com`. Tokens are bound to it. |
-| `ENID_OWNER_SECRET` | The app | For the token-only owner sign-in, if you have no sign-in of your own: 32 characters or more (`openssl rand -base64 32`). See [Security](security.md#the-token-only-owner-sign-in). |
+| `ENID_OWNER_SECRET` | The app | For Enid Auth (passkeys) and the owner's invite link and CLI token, if you have no sign-in of your own: 32 characters or more (`openssl rand -base64 32`). See [Security](security.md#enid-auth-and-the-owner-secret). |
 | `ENID_RECORDS_KEY` | The app | Seals the forms' personal fields (`openssl rand -base64 32`). Keep it: without it the records cannot be read. See [Forms](forms.md#encryption). |
 | `ENID_TICK_SECRET` | The app, and whatever calls the tick | Authenticates the tick: 32 characters or more. |
 | `ENID_ANTHROPIC_API_KEY` | The app | Optional: lets agents use models. Without it there are none. See [Models](models.md). |

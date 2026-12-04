@@ -78,6 +78,15 @@
 - name: "pkg: agents"
   color: c5def5
   description: "@enidjs/agents"
+- name: "pkg: auth"
+  color: c5def5
+  description: "@enidjs/auth"
+- name: "pkg: identity-react"
+  color: c5def5
+  description: "@enidjs/identity-react"
+- name: "pkg: identity"
+  color: c5def5
+  description: "@enidjs/identity"
 - name: "pkg: hosting"
   color: c5def5
   description: "@enidjs/hosting"

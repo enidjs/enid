@@ -31,6 +31,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [CLI](cli.md): every enid command, its options, environment variables, and exit codes
 - [Operator API](operator-api.md): the HTTP routes under /_enid/api, their bodies, responses, and status codes
 - [MCP](mcp.md): the operator and public MCP endpoints, connecting a client, the tools, and a typical agent flow
+- [Sign-in](auth.md): Enid Auth, built in: passkeys, the owner's first passkey from enid owner invite, email links, recovery codes, sessions and step-up, staff invites, and visitors' accounts
 - [Security](security.md): operator tokens, capabilities, step-up, freeze, cross-site protection, the Content-Security-Policy proxy, and outbound requests
 - [Configuration](configuration.md): enid/site.ts, createEnidApp options, development defaults, production with PostgreSQL and your own sign-in, scheduled work, and outbound requests with secrets
 
