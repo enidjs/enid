@@ -587,6 +587,44 @@ export interface MaintenanceCase {
 
 export type NewMaintenanceCase = Omit<MaintenanceCase, "id" | "createdAt" | "decidedBy" | "pullRequest">;
 
+const CODE_STATUSES: readonly CaseStatus[] = ["code_waiting", "approved", "declined", "pr_opened"];
+const MONITOR_KINDS: readonly string[] = ["form", "calculator", "page", "action", "contract", "objective", "seo"];
+
+/**
+ * What a store refuses in a new case, as fix instructions: the checks of migration 0022, so the
+ * dev store refuses what PostgreSQL refuses. Empty when the case can be written.
+ */
+export function caseProblems(c: NewMaintenanceCase): string[] {
+  const out: string[] = [];
+  if (!/^[0-9a-f]{32}$/.test(c.key)) out.push(`The key "${c.key.slice(0, 40)}" is not 32 hex digits; use regressionKey().`);
+  if (c.source !== "monitor" && c.source !== "watch") out.push(`The source must be "monitor" or "watch".`);
+  if (!MONITOR_KINDS.includes(c.kind)) out.push(`The kind "${String(c.kind)}" is not a monitor kind.`);
+  if (c.target.length < 1 || c.target.length > 200) out.push("The target must be 1 to 200 characters.");
+  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(c.foundBy)) out.push("foundBy must be a run or watch id.");
+  if (!(CASE_STATUSES as readonly string[]).includes(c.status))
+    out.push(`The status "${String(c.status)}" is not one of ${CASE_STATUSES.join(", ")}.`);
+  if (c.status === "approved" || c.status === "declined" || c.status === "pr_opened")
+    out.push(`A case is written as code_waiting; only a person's decision makes it ${c.status}.`);
+  if ((c.status === "proposed") !== (c.changeSetId !== null)) out.push('A "proposed" case names its change set, and no other status does.');
+  if (CODE_STATUSES.includes(c.status) && c.test === null) out.push("A code case carries its failing test.");
+  if (c.reason !== null && !/^[a-z][a-z0-9_:.-]{0,99}$/.test(c.reason))
+    out.push(`The reason must be a short code such as "consequential:money", not free text.`);
+  if (c.runId !== null && !/^[A-Za-z0-9._:-]{1,128}$/.test(c.runId)) out.push("runId must be a run id.");
+  if (!Number.isFinite(c.costUsd) || c.costUsd < 0) out.push("costUsd must be a number, 0 or more.");
+  return out;
+}
+
+/** What a store refuses in a person's decision, as fix instructions (0022's checks). */
+export function decisionProblems(
+  to: { status: "approved" | "declined"; decidedBy: string } | { status: "pr_opened"; pullRequest: string },
+): string[] {
+  if (to.status === "pr_opened")
+    return /^https:\/\//.test(to.pullRequest) && to.pullRequest.length <= 500
+      ? []
+      : ["The pull request's address must start with https:// and be at most 500 characters."];
+  return to.decidedBy.length >= 1 && to.decidedBy.length <= 200 ? [] : ["decidedBy must name who decided, as type:id."];
+}
+
 export interface MaintenanceStore {
   /** Writes a case, once per key: null, writing nothing, when the key has one already. */
   createMaintenanceCase(c: NewMaintenanceCase): Promise<Id | null>;

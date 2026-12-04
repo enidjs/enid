@@ -371,6 +371,116 @@ try {
     ok("0020/0021: watches advance by compare-and-set and stay closed; outcomes and rejections are set once; class levels step atomically");
   }
 
+  /* ---------- M4-13 (0022): the API Maintenance agent's cases ---------- */
+  {
+    const key = (n: number) => n.toString(16).padStart(32, "0");
+    const diagnosis = { tier: 1 as const, remedy: { kind: "code" as const, action: "leads.refer" }, summary: "action:leads.refer failed." };
+    const base = {
+      projectId: pA,
+      source: "monitor" as const,
+      kind: "action" as const,
+      target: "action:leads.refer",
+      foundBy: "run-1",
+      failingVersion: vUndo,
+      goodVersion: v1,
+      diagnosis,
+      test: { kind: "file" as const, path: "test/regressions/x.test.ts", source: "test()" },
+      fix: { files: [{ path: "actions/refer.ts", content: "export {}" }] },
+      status: "code_waiting" as const,
+      reason: null,
+      changeSetId: null,
+      runId: "run-7",
+      costUsd: 0.0042,
+    };
+    const id = await store.createMaintenanceCase({ ...base, key: key(1) });
+    assert.ok(id);
+    assert.equal(await store.createMaintenanceCase({ ...base, key: key(1), target: "action:other" }), null, "one case per key");
+    const got = await store.getMaintenanceCase(pA, id);
+    assert.deepEqual(
+      [got?.status, got?.diagnosis, got?.test, got?.fix, got?.costUsd, got?.decidedBy, got?.pullRequest],
+      [base.status, diagnosis, base.test, base.fix, 0.0042, null, null],
+    );
+    assert.deepEqual([...(await store.maintenanceKeys(pA, [key(1), key(2), "not a key"]))], [key(1)]);
+    assert.equal(await storeB.getMaintenanceCase(pA, id), null, "another tenant sees nothing");
+    assert.deepEqual([...(await storeB.maintenanceKeys(pA, [key(1)]))], []);
+    // A person's decision: code_waiting to approved, then approved to pr_opened; nothing else.
+    assert.equal(await store.decideMaintenanceCase(pA, id, { status: "pr_opened", pullRequest: "https://git.example/pr/1" }), false);
+    assert.equal(await store.decideMaintenanceCase(pA, id, { status: "approved", decidedBy: "user:owner.a" }), true);
+    assert.equal(await store.decideMaintenanceCase(pA, id, { status: "declined", decidedBy: "user:other" }), false, "decided once");
+    assert.equal(await store.decideMaintenanceCase(pA, id, { status: "pr_opened", pullRequest: "https://git.example/pr/1" }), true);
+    assert.equal(await store.decideMaintenanceCase(pA, id, { status: "pr_opened", pullRequest: "https://git.example/pr/2" }), false);
+    const done = await store.getMaintenanceCase(pA, id);
+    assert.deepEqual([done?.status, done?.decidedBy, done?.pullRequest], ["pr_opened", "user:owner.a", "https://git.example/pr/1"]);
+    // A proposed case names its change set; it never changes.
+    const cs = await store.createChangeSet({
+      projectId: pA,
+      baseVersion: vUndo,
+      actor: { type: "agent", id: "enid.api-maintenance" },
+      intent: "Restore the redirect",
+      ops: [],
+      status: "awaiting_approval",
+      classification: { rung: 1, riskClass: "structure", destructive: false, touched: ["redirect:/old"] },
+      findings: [],
+      tainted: false,
+      evidence: [{ kind: "regression", key: key(2) }],
+    });
+    const proposed = await store.createMaintenanceCase({
+      ...base,
+      key: key(2),
+      kind: "page",
+      target: "redirect:/old",
+      test: { kind: "probe", target: "redirect:/old", failsOn: vUndo, passesOn: v1 },
+      fix: null,
+      status: "proposed",
+      changeSetId: cs,
+    });
+    assert.ok(proposed);
+    assert.deepEqual((await store.listMaintenanceCases(pA, 10)).map((c) => c.id).slice(0, 2), [proposed, id], "newest first");
+    assert.equal(await store.decideMaintenanceCase(pA, proposed, { status: "approved", decidedBy: "user:owner.a" }), false);
+    // The database holds the same, whoever writes.
+    await assert.rejects(db.query(`update maintenance_cases set target = 'x' where id = $1`, [id]), /only a person's decision/);
+    await assert.rejects(db.query(`update maintenance_cases set status = 'skipped' where id = $1`, [proposed]), /cannot become/);
+    await assert.rejects(db.query(`delete from maintenance_cases where id = $1`, [id]), /append-only/);
+    await assert.rejects(
+      store.createMaintenanceCase({ ...base, key: key(3), status: "proposed" }),
+      /maintenance_cases_proposed_shape/,
+      "proposed names a change set",
+    );
+    await assert.rejects(
+      store.createMaintenanceCase({ ...base, key: key(4), test: null }),
+      /maintenance_cases_code_shape/,
+      "a code case carries its failing test",
+    );
+    await assert.rejects(
+      store.createMaintenanceCase({ ...base, key: key(5), reason: "Free text, with spaces" }),
+      /check constraint/,
+      "a reason is a short code",
+    );
+    const pOther = (await first<{ id: string }>(`insert into projects (org_id, slug, name) values ($1, 'site-a3', 'A3') returning id`, [A]))
+      .id;
+    const otherBase = await store.bootstrap(pOther);
+    await assert.rejects(
+      store.createMaintenanceCase({ ...base, key: key(6), goodVersion: otherBase }),
+      /foreign key/,
+      "another project's version",
+    );
+    await assert.rejects(
+      store.createMaintenanceCase({
+        ...base,
+        key: key(7),
+        projectId: pOther,
+        failingVersion: otherBase,
+        goodVersion: otherBase,
+        test: { kind: "probe", target: "redirect:/old", failsOn: otherBase, passesOn: otherBase },
+        status: "proposed",
+        changeSetId: cs,
+      }),
+      /foreign key/,
+      "another project's change set",
+    );
+    ok("0022: maintenance cases are written once per key; only a person's decision on a code case, then its pull request, changes them");
+  }
+
   /* ---------- M4-2 (0016): a tainted change set's revisions are marked ---------- */
   {
     const ops: Operation[] = [{ op: "setField", nodeId: "home", path: ["title"], value: "From a visitor's words" }];

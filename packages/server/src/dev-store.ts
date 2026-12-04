@@ -31,6 +31,11 @@ import {
   type WatchEnv,
   type WatchStore,
   type WatchUpdate,
+  caseProblems,
+  decisionProblems,
+  type MaintenanceCase,
+  type MaintenanceStore,
+  type NewMaintenanceCase,
   type OpenStatus,
   decodeCursor,
   encodeCursor,
@@ -148,7 +153,8 @@ export class DevStore
     RunStore,
     AgentSwitch,
     WatchStore,
-    AutonomyStore
+    AutonomyStore,
+    MaintenanceStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
@@ -171,6 +177,8 @@ export class DevStore
   readonly digests = new Map<string, { projectId: Id; digest: Digest }>();
   /** Post-publish watches (M4-6), by id; saved in the snapshot. */
   readonly watches = new Map<Id, Watch>();
+  /** The API Maintenance agent's cases (M4-13), by id; saved in the snapshot. */
+  readonly maintenanceCases = new Map<Id, MaintenanceCase>();
   /** Autonomy per change class (M4-6), by project, agent node, and class; saved in the snapshot. */
   readonly classLevels = new Map<string, ClassAutonomy & { projectId: Id }>();
   readonly drafts = new Map<string, FormDraft>();
@@ -845,6 +853,60 @@ export class DevStore
     return true;
   }
 
+  async createMaintenanceCase(c: NewMaintenanceCase) {
+    // The checks of migration 0022, so development refuses what PostgreSQL refuses.
+    const problems = caseProblems(c);
+    if (problems.length) throw new Error(`The maintenance case was not written. ${problems.join(" ")}`);
+    for (const id of [c.failingVersion, c.goodVersion])
+      if (this.versions.get(id)?.project !== c.projectId)
+        throw new Error(`The maintenance case names version ${id}, which is not a version of project ${c.projectId}.`);
+    if (c.changeSetId !== null && this.sets.get(c.changeSetId)?.projectId !== c.projectId)
+      throw new Error(`The maintenance case names change set ${c.changeSetId}, which is not one of project ${c.projectId}.`);
+    for (const x of this.maintenanceCases.values()) if (x.projectId === c.projectId && x.key === c.key) return null;
+    const id = uuid();
+    this.maintenanceCases.set(id, { ...structuredClone(c), id, decidedBy: null, pullRequest: null, createdAt: new Date().toISOString() });
+    this.changed();
+    return id;
+  }
+
+  async getMaintenanceCase(project: Id, id: Id) {
+    const c = this.maintenanceCases.get(id);
+    return c && c.projectId === project ? structuredClone(c) : null;
+  }
+
+  async listMaintenanceCases(project: Id, limit: number) {
+    return [...this.maintenanceCases.values()]
+      .filter((c) => c.projectId === project)
+      .sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? 1 : -1) : a.createdAt < b.createdAt ? 1 : -1))
+      .slice(0, Math.min(Math.max(Math.trunc(limit), 1), 200))
+      .map((c) => structuredClone(c));
+  }
+
+  async maintenanceKeys(project: Id, keys: readonly string[]) {
+    const want = new Set(keys);
+    return new Set([...this.maintenanceCases.values()].filter((c) => c.projectId === project && want.has(c.key)).map((c) => c.key));
+  }
+
+  async decideMaintenanceCase(
+    project: Id,
+    id: Id,
+    to: { status: "approved" | "declined"; decidedBy: string } | { status: "pr_opened"; pullRequest: string },
+  ) {
+    const problems = decisionProblems(to);
+    if (problems.length) throw new Error(`The decision was not recorded. ${problems.join(" ")}`);
+    const c = this.maintenanceCases.get(id);
+    if (!c || c.projectId !== project) return false;
+    if (to.status === "pr_opened") {
+      if (c.status !== "approved") return false;
+      Object.assign(c, { status: "pr_opened", pullRequest: to.pullRequest });
+    } else {
+      if (c.status !== "code_waiting") return false;
+      Object.assign(c, { status: to.status, decidedBy: to.decidedBy });
+    }
+    this.changed();
+    return true;
+  }
+
   async getClassAutonomy(project: Id, agentNode: string, changeClass: string) {
     const row = this.classLevels.get(`${project}|${agentNode}|${changeClass}`);
     return row ? structuredClone(withoutProject(row)) : null;
@@ -1185,6 +1247,7 @@ export class DevStore
       agentRuns: [...this.agentRuns],
       watches: [...this.watches],
       classLevels: [...this.classLevels],
+      maintenanceCases: [...this.maintenanceCases],
     });
   }
 
@@ -1212,6 +1275,7 @@ export class DevStore
       agentRuns?: [Id, RunRecord & { leaseHolder: Id | null }][];
       watches?: [Id, Watch][];
       classLevels?: [string, ClassAutonomy & { projectId: Id }][];
+      maintenanceCases?: [Id, MaintenanceCase][];
     };
     if (s.format !== 1)
       throw new Error(`The dev store snapshot has format ${String(s.format)}; this version reads format 1. Delete it to start over.`);
@@ -1227,6 +1291,8 @@ export class DevStore
     for (const [k, w] of s.watches ?? []) this.watches.set(k, w);
     this.classLevels.clear();
     for (const [k, r] of s.classLevels ?? []) this.classLevels.set(k, r);
+    this.maintenanceCases.clear();
+    for (const [k, c] of s.maintenanceCases ?? []) this.maintenanceCases.set(k, c);
     this.audit.splice(0, this.audit.length, ...s.audit);
     this.costs.splice(0, this.costs.length, ...(s.costs ?? []));
     this.frozen.clear();
