@@ -168,6 +168,7 @@ import {
 import { AutonomyError, type ClassAutonomyService } from "@enidjs/agents";
 import { AskError, type SiteManagerAsk } from "@enidjs/agents/builtin";
 import { APPROVALS_HEADERS, renderApprovals, renderApprovalsMessage } from "./approvals";
+import { createEditor, type PageTemplate } from "./editor";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
 const SLOT_ORDER = ["header", "main", "footer"];
@@ -209,7 +210,11 @@ export interface EnidSiteConfig {
   records?: RecordsService;
   /** Budgets and scheduled runs (M3-10): GET and POST /_enid/api/budgets, GET /_enid/api/runs, POST /_enid/api/runs/<id>/approve or /cancel. */
   budgets?: BudgetService;
-  /** The API Monitor and SEO scanner (M3-11): GET /_enid/api/checks, POST /_enid/api/checks/run, GET /_enid/api/actions/metrics. */
+  /**
+   * The API Monitor and SEO scanner (M3-11): GET /_enid/api/checks, POST /_enid/api/checks/run, GET
+   * /_enid/api/actions/metrics, and GET /_enid/api/checks/forms (every published form's dry run,
+   * recording nothing).
+   */
   monitor?: MonitorService;
   /** Weekly reports (M3-12): GET /_enid/api/reports, /_enid/api/reports/<week> (?format=md), /_enid/api/reports/preview?week=. */
   reports?: ReportService;
@@ -263,6 +268,8 @@ export interface EnidSiteConfig {
   owner?: OwnerSignIn;
   /** The front door (M3-13): llms.txt, Markdown pages, the agent card and catalog, ask, and the public MCP ask tool. */
   frontDoor?: FrontDoor;
+  /** Starting points the site editor offers for a new page (/_enid/edit/new-page), besides a blank page and copies. */
+  pageTemplates?: readonly PageTemplate[];
 }
 
 /** The cache tag for one node. Tags are at most 256 characters (Next.js cacheTag). */
@@ -813,6 +820,28 @@ export function createEnidSite(config: EnidSiteConfig) {
     return new Response(null, { status: 303, headers: { Location: `/_enid/approvals?done=${done}`, "Cache-Control": "no-store" } });
   }
 
+  /**
+   * The site editor at /_enid/edit: a client of the change-set, graph, version, upload, records,
+   * and ask services above, for a signed-in person. Its posts carry the approvals page's token.
+   */
+  const editor = createEditor({
+    projectId: config.projectId,
+    env,
+    auth: config.auth,
+    changeSets: config.changeSets,
+    graph: config.graph,
+    versions: config.versions,
+    uploads: config.uploads,
+    records: config.records,
+    siteManager: config.siteManager,
+    registry: config.registry,
+    imageHosts: config.policy.imageHosts ?? [],
+    allowedOrigins: config.allowedOrigins ?? [],
+    pageTemplates: config.pageTemplates,
+    formToken,
+    readCapped: (request, max) => readCapped(request, max),
+  });
+
   /** POST /_enid/tick (M3-8): runs the project's due work once. */
   async function tickRoute(request: Request): Promise<Response> {
     if (!config.executor || !config.tickSecret)
@@ -985,6 +1014,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route.startsWith("assets/")) return assetRoute(route.slice("assets/".length));
 
     if (route === "approvals") return approvalsPage(request, url.searchParams.get("cursor"), doneNotice(url.searchParams.get("done")));
+    if (route === "edit" || route.startsWith("edit/")) return editor.get(request, route.split("/").slice(1));
 
     if (route === "theme.css") {
       // The version comes from the request, as for a page: the preview version in draft mode,
@@ -1085,6 +1115,16 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
     }
 
+    if (route === "api/checks/forms") {
+      const by = await operator(request, Boolean(config.monitor), "Sign in to dry-run the forms.");
+      if (by instanceof Response || !config.monitor) return by as Response;
+      try {
+        return json(200, await config.monitor.formsDryRun(config.projectId, by));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
     if (route === "api/checks" || route === "api/actions/metrics") {
       const by = await operator(request, Boolean(config.monitor), "Sign in to read the monitor.");
       if (by instanceof Response || !config.monitor) return by as Response;
@@ -1442,6 +1482,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route0 === "forms") return formRoute(request, ((await context.params).path ?? []).slice(1).join("/") || undefined);
     // The approvals page's forms carry the session token in a field; their check is checkFormToken.
     if (route0 === "approvals") return approvalsPost(request, ((await context.params).path ?? []).slice(1));
+    // So do the site editor's forms (multipart when they carry an image).
+    if (route0 === "edit") return editor.post(request, ((await context.params).path ?? []).slice(1));
     const crossSite = checkCrossSite(request, { allowedOrigins: config.allowedOrigins ?? [] });
     if (!crossSite.ok) return json(403, { error: crossSite.message, reason: crossSite.reason });
     const parts = (await context.params).path ?? [];
