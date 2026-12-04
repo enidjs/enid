@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "license": "Apache-2.0",
-  "description": "The ModelGateway (the only path to a model, with budgets reserved before every call) and its Anthropic adapter.",
+  "description": "The ModelGateway (the only path to a model, with budgets reserved before every call), its Anthropic adapter, and its OpenAI-compatible adapter.",
   "files": [
     "src",
     "!src/**/*.test.*"
@@ -15,12 +15,13 @@
   "exports": {
     ".": "./src/index.ts",
     "./anthropic": "./src/anthropic.ts",
-    "./builtin": "./src/builtin/index.ts"
+    "./builtin": "./src/builtin/index.ts",
+    "./openai": "./src/openai.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx test/gateway.test.ts && tsx test/anthropic.test.ts && tsx test/outage.test.ts && tsx test/runs.test.ts && tsx test/runner.test.ts && tsx test/handoff.test.ts && tsx test/autonomy.test.ts && tsx test/review.test.ts",
-    "test:security": "tsx test/gateway.test.ts && tsx test/anthropic.test.ts && tsx test/outage.test.ts && tsx test/runs.test.ts && tsx test/runner.test.ts && tsx test/handoff.test.ts && tsx test/autonomy.test.ts && tsx test/review.test.ts"
+    "test": "tsx test/gateway.test.ts && tsx test/anthropic.test.ts && tsx test/openai.test.ts && tsx test/outage.test.ts && tsx test/runs.test.ts && tsx test/runner.test.ts && tsx test/handoff.test.ts && tsx test/autonomy.test.ts && tsx test/review.test.ts",
+    "test:security": "tsx test/gateway.test.ts && tsx test/anthropic.test.ts && tsx test/openai.test.ts && tsx test/outage.test.ts && tsx test/runs.test.ts && tsx test/runner.test.ts && tsx test/handoff.test.ts && tsx test/autonomy.test.ts && tsx test/review.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.7.0",

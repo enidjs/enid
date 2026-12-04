@@ -21,14 +21,14 @@
     "./internal": "./src/internal.ts"
   },
   "scripts": {
-    "test": "tsx test/docs.test.ts && tsx test/approvals.test.ts && tsx test/egress.test.ts && tsx test/dev-file.test.ts && tsx test/seed.test.ts && tsx test/storage-retry.test.ts && tsx test/idle-day.test.ts && tsx test/gateway-wiring.test.ts && tsx test/site-manager.test.ts && tsx test/seo-manager.test.ts && tsx test/site-manager-golden.test.ts && tsx test/editor-units.test.ts && tsx test/editor.test.ts",
+    "test": "tsx test/docs.test.ts && tsx test/approvals.test.ts && tsx test/egress.test.ts && tsx test/dev-file.test.ts && tsx test/seed.test.ts && tsx test/storage-retry.test.ts && tsx test/idle-day.test.ts && tsx test/gateway-wiring.test.ts && tsx test/models-wiring.test.ts && tsx test/site-manager.test.ts && tsx test/seo-manager.test.ts && tsx test/site-manager-golden.test.ts && tsx test/editor-units.test.ts && tsx test/editor.test.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test:e2e": "(cd test/app && node ../../../cli/bin/enid.mjs generate) && NEXT_TELEMETRY_DISABLED=1 next build test/app && node test/e2e.test.mjs",
     "test:browser": "(cd test/app && node ../../../cli/bin/enid.mjs generate) && NEXT_TELEMETRY_DISABLED=1 next build test/app && node test/browser.test.mjs && NEXT_TELEMETRY_DISABLED=1 next build test/editor-app && node test/editor-browser.test.mjs",
     "test:editor-browser": "NEXT_TELEMETRY_DISABLED=1 next build test/editor-app && node test/editor-browser.test.mjs",
     "test:fresh": "node test/fresh.test.mjs",
     "test:visual": "(cd test/app && node ../../../cli/bin/enid.mjs generate) && NEXT_TELEMETRY_DISABLED=1 next build test/app && tsx test/visual.test.mjs",
-    "test:security": "tsx test/egress.test.ts && tsx test/approvals.test.ts && tsx test/site-manager.test.ts && tsx test/editor-security.test.ts"
+    "test:security": "tsx test/egress.test.ts && tsx test/models-wiring.test.ts && tsx test/approvals.test.ts && tsx test/site-manager.test.ts && tsx test/editor-security.test.ts"
   },
   "dependencies": {
     "@enidjs/agents": "workspace:*",

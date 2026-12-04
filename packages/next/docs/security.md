@@ -54,7 +54,7 @@ App code calls out only through the egress guard (the `fetch` given to delivery 
 
 ## Models
 
-The ModelGateway is the only path to a model, and your code is never given it. It has its own egress guard: only `api.anthropic.com`, pinned, with no redirects. Its key, `ENID_ANTHROPIC_API_KEY`, goes in its own secret broker and is never your app's secret. Your app's guard refuses Anthropic's API even when it is allowed. Every call reserves its worst case from the run's budgets first. Text from outside goes only in data slots, and personal data never reaches a model: requests that carry an email address or a phone number are refused, and agents read records without personal fields. See [Models](models.md).
+The ModelGateway is the only path to a model, and your code is never given it. Each provider has its own egress guard, which reaches only that provider, pinned, with no redirects, and its own secret broker, which holds only its key (`ENID_ANTHROPIC_API_KEY`, or the variable `enid/models.ts` names) and is never your app's. Your app's guard refuses every model provider even when it is allowed. A self-hosted model server is the one declared local endpoint: only the gateway reaches it, only as one POST to one URL, only at a local address, with no redirects. Every call reserves its worst case from the run's budgets first. Text from outside goes only in data slots, and personal data never reaches a model: requests that carry an email address or a phone number are refused, and agents read records without personal fields. See [Models](models.md).
 
 ## Validation
 
