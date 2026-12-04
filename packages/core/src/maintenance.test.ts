@@ -187,13 +187,17 @@ test("a breached watch on the live version is a regression; rolled back, an erro
 const page = (id: string, data: Record<string, unknown> = {}): VersionNode => ({ id, type: "page", data });
 const route = (path: string, pageId: string): VersionNode => ({ id: `route:${path}`, type: "route", data: { page: pageId } });
 
-test("a target's nodes: what it names, a route's page, a form's collection, and what a page names, in either version", () => {
+test("a target's nodes: what it names, a route's page, a redirect's route, a form's collection, and what a page names, in either version", () => {
   const good = [page("about"), route("/about", "about"), { id: "redirect:/old", type: "redirect" as const, data: { to: "/about" } }];
   const failing = [route("/about", "about-v2"), page("about-v2")];
   assert.deepEqual(targetNodes("route:/about", [failing, good]), ["about", "about-v2", "route:/about"]);
   assert.deepEqual(targetNodes("render:about", [failing, good]), ["about"]);
   assert.deepEqual(targetNodes("page:about", [failing, good]), ["about"]);
-  assert.deepEqual(targetNodes("redirect:/old", [failing, good]), ["redirect:/old"]);
+  // A redirect needs where it lands: the route at its path, and that route's page.
+  assert.deepEqual(targetNodes("redirect:/old", [failing, good]), ["about", "redirect:/old", "route:/about"]);
+  assert.deepEqual(targetNodes("redirect:/old", [[{ id: "redirect:/old", type: "redirect", data: { to: "https://x.example/a" } }]]), [
+    "redirect:/old",
+  ]);
   assert.deepEqual(targetNodes("route:/", [[{ id: "route:", type: "route", data: { page: "home" } }]]), ["home", "route:"]);
   assert.deepEqual(targetNodes("route:/", [[{ id: "route:/", type: "route", data: { page: "home" } }]]), ["home", "route:/"]);
   const forms: VersionNode[] = [

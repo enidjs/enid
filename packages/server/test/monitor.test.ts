@@ -468,6 +468,36 @@ await test("M4-13: regressionProbe runs a monitor result's target on one version
   assert.equal(onGood.find((r) => r.target === "tool:tool:total")?.kind, "calculator");
 });
 
+await test("M4-13: every redirect is checked in every run, as the watch checks it, so one that stops landing is a regression", async () => {
+  const s = await site([
+    ...SOUND,
+    { op: "createNode", nodeId: "redirect:/old-about", type: "redirect", data: { to: "/about" } },
+  ] as Operation[]);
+  const good = s.version;
+  const passed = (await s.monitor.run()).results.filter((r) => r.target === "redirect:/old-about");
+  assert.deepEqual(
+    passed.map((r) => [r.kind, r.ok]),
+    [["page", true]],
+    "one result, passing: a redirect that lands is checked too",
+  );
+  // Its route goes, straight into the store: the redirect no longer lands.
+  const bad = await s.store.commit(P, good, "cs", [{ op: "deleteNode", nodeId: "route:/about" }] as Operation[]);
+  s.store.envs.set(`${P}:production`, bad);
+  const failed = (await s.monitor.run()).results.filter((r) => r.target === "redirect:/old-about");
+  assert.equal(failed.length, 1);
+  assert.equal(failed[0]?.ok, false);
+  assert.match(failed[0]?.problems.join(" ") ?? "", /leads to \/about, which this version has no page for/);
+  // The probe gives the same verdicts on each version.
+  assert.deepEqual(
+    (await s.probe(bad, ["redirect:/old-about"])).map((r) => r.ok),
+    [false],
+  );
+  assert.deepEqual(
+    (await s.probe(good, ["redirect:/old-about"])).map((r) => r.ok),
+    [true],
+  );
+});
+
 await test("M4-13: regressionProbe gives no result for a target it cannot run as the monitor named it", async () => {
   const s = await site(SOUND);
   const out = await s.probe(s.version, [

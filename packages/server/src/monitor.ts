@@ -82,6 +82,19 @@ const record = (kind: MonitorKind, target: string, problems: string[], ms = 0): 
 });
 const routePath = (routeId: string) => routeId.slice("route:".length) || "/";
 
+/**
+ * Why a redirect does not land: it leads to a route or redirect this version has, or off the site
+ * (checked when proposed). Null when it lands. The monitor and the watch check it the same way.
+ */
+function redirectProblem(node: ScannedNode, has: (id: string) => boolean): string | null {
+  const path = node.id.slice("redirect:".length);
+  const to = String((node.data as { to?: unknown }).to ?? "");
+  const internal = to.startsWith("/") && !to.startsWith("//");
+  const target = internal ? (to.split(/[?#]/)[0] as string) : null;
+  const lands = target === null || has(`route:${target}`) || (target === "/" && has("route:")) || has(`redirect:${target}`);
+  return lands ? null : `The redirect from ${path} leads to ${to}, which this version has no page for.`;
+}
+
 async function finish(
   deps: { projectId: Id; runs: MonitorStore; now?: () => Date },
   source: MonitorRun["source"],
@@ -170,6 +183,13 @@ export function apiMonitor(deps: MonitorDeps) {
           const kind = KIND_OF[n.type];
           if (!kind || n.type === "route") continue;
           results.push(record(kind, `${n.type}:${n.id}`, byNode.get(n.id) ?? []));
+          byNode.delete(n.id);
+        }
+        // Every redirect, every run, named as the watch names it ("redirect:<path>", which is also
+        // its id): one that passed and then fails is a regression, as a route is.
+        for (const n of nodes.filter((x) => x.type === "redirect")) {
+          const lands = redirectProblem(n, (id) => ids.has(id));
+          results.push(record("page", n.id, [...(lands ? [lands] : []), ...(byNode.get(n.id) ?? [])]));
           byNode.delete(n.id);
         }
         for (const [key, messages] of byNode) results.push(record("page", key, messages));
@@ -285,17 +305,11 @@ export function watchProbe(deps: Pick<MonitorDeps, "projectId" | "storage" | "fo
         ),
       );
     }
-    // A redirect leads to a route or redirect this version has, or off the site (checked when proposed).
     for (const t of targets.filter((x) => x.startsWith("redirect:"))) {
-      const path = t.slice("redirect:".length);
-      const node = byId.get(`redirect:${path}`);
+      const node = byId.get(t);
       if (!node) continue;
-      const to = String((node.data as { to?: unknown }).to ?? "");
-      const internal = to.startsWith("/") && !to.startsWith("//");
-      const target = internal ? (to.split(/[?#]/)[0] as string) : null;
-      const lands =
-        target === null || byId.has(`route:${target}`) || (target === "/" && byId.has("route:")) || byId.has(`redirect:${target}`);
-      results.push(record("page", t, lands ? [] : [`The redirect from ${path} leads to ${to}, which this version has no page for.`]));
+      const lands = redirectProblem(node, (id) => byId.has(id));
+      results.push(record("page", t, lands ? [lands] : []));
     }
     if (deps.forms)
       for (const t of targets.filter((x) => x.startsWith("form:"))) {
