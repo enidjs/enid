@@ -13,7 +13,7 @@ This is the single source of truth for what is being built. It replaces plan ver
 | `schema.sql` | Core database schema with its invariants (applied and tested) |
 | `AGENTS.md` | Rules for coding agents working in the repository |
 
-"Enid" is the chosen name, pending domain, trademark, and GitHub-organization checks (O1). Every package name, CLI name, and URL prefix is still defined in one constants file, so a change remains one commit.
+"Enid" is the confirmed name (O1, closed 2026-12-04): the npm scope `@enidjs`, the GitHub organization `enidjs`, and the docs at `enidjs.org`; the hosted platform is Nidlo (`nidlo.io`). Every package name, CLI name, and URL prefix is still defined in one constants file, so a change remains one commit.
 
 ---
 
@@ -571,7 +571,6 @@ The reference application and first hosted product. Built only on public APIs.
 
 | # | Open item | Needed by |
 |---|---|---|
-| O1 | Confirm Enid: domain, trademark, GitHub organization; claim the npm scope. Done: npm organization `enidjs` (scope `@enidjs`), 2026-11-23. Open: GitHub organization `enidjs`, domain, trademark. | Before M2 (public release) |
 | O2 | Whether the portfolio's existing products are the first network (sites as apps, an existing MCP server as a peer) | M4 |
 | O3 | Model provider and model choices for tiers 3 and 4 | M4 |
 | O4 | Hosting target for the hosted starter | M5 |
@@ -581,6 +580,12 @@ The reference application and first hosted product. Built only on public APIs.
 | O8 | Which browser and UI agent standards to adopt directly (WebMCP, AG-UI, A2UI) versus wrap in adapters | M6 |
 | O9 | Trace format for agent and model spans (OpenTelemetry GenAI conventions) and where traces are kept | M4 |
 | O10 | The benchmark a developer would choose Enid on: publish time, runtime overhead, agent cost per site, repair success rate | M5 |
+
+### Closed
+
+| # | Item | Closed |
+|---|---|---|
+| O1 | Confirm Enid: domain, trademark, GitHub organization; claim the npm scope. The framework is Enid: npm organization `enidjs` (scope `@enidjs`, 2026-11-23), GitHub organization `enidjs` with the repository `enidjs/enid`, docs at `enidjs.org`. The hosted platform is Nidlo (`nidlo.io`). Known risk, accepted by the owner pending counsel (O6): the ENID filings in class 42 by DLB Designs. | 2026-12-04, by the owner |
 
 ---
 

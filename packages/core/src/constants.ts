@@ -1,10 +1,11 @@
 /**
  * Every externally visible name in one place (BUILD_PLAN M0-2, open item O1).
  *
- * O1: pending. Done: the npm organization `enidjs` (scope @enidjs; `enid` belongs to another
- * account), 2026-11-23. Still to do: the GitHub organization (`enidjs`, repository
- * enidjs/enid), the domain, and the trademark search. The publish check refuses while the
- * line above says pending; when all are done, change it to "O1: closed" (RELEASING.md).
+ * O1: closed, 2026-12-04, by the owner. The framework is Enid: the npm organization `enidjs`
+ * (scope @enidjs; `enid` belongs to another account), the GitHub organization `enidjs` with the
+ * repository enidjs/enid, and the docs at enidjs.org. The hosted platform is Nidlo (nidlo.io).
+ * Known risk, accepted by the owner pending counsel (O6): the ENID filings in class 42 by DLB
+ * Designs. tools/release-check.mjs refuses to publish while this note marks O1 as pending.
  *
  * Renaming must be one commit: change it here, then run `pnpm test`, which fails on any
  * file that still disagrees (package manifests and SQL migrations cannot import this file,

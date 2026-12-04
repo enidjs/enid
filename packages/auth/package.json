@@ -1,7 +1,6 @@
 {
   "name": "@enidjs/auth",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "license": "Apache-2.0",
   "files": [
     "src",
@@ -27,5 +26,17 @@
     "@enidjs/server": "workspace:*",
     "zod": "^4.1.0"
   },
-  "devDependencies": {}
+  "devDependencies": {},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/enidjs/enid.git",
+    "directory": "packages/auth"
+  },
+  "homepage": "https://enidjs.org",
+  "bugs": {
+    "url": "https://github.com/enidjs/enid/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
 }

@@ -4,7 +4,7 @@ Instructions for coding agents (and people) working in this repository. Read `SP
 
 ## What this project is
 
-Enid is a framework layered on Next.js in which the application is live, versioned data. Agents operate it through typed, permissioned actions, and outside agents connect to it through open protocols. The name is not final until its checks clear; use the constants file, never a literal.
+Enid is a framework layered on Next.js in which the application is live, versioned data. Agents operate it through typed, permissioned actions, and outside agents connect to it through open protocols. The name is confirmed (open item O1, closed 2026-12-04); still use the constants file, never a literal.
 
 ## Rules that must not be broken
 
