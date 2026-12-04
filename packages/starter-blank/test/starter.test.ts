@@ -1,5 +1,5 @@
 /**
- * The blank starter (Enid Cloud v1): its seed graph is one valid version with one page, its route,
+ * The blank starter (Nidlo v1): its seed graph is one valid version with one page, its route,
  * and a theme that passes the contrast check; the page compiles under the site policy, renders its
  * heading and text, and has no quality finding; it carries no sample business content; and
  * createEnidApp publishes it in place of the welcome page and serves it.

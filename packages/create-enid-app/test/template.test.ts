@@ -4,7 +4,7 @@
  * entrypoint's refusal to start without its values (review focus 4); tools/starter-e2e.mjs runs
  * the whole thing in Docker (A3.1).
  *
- * create-enid-app --template blank (Enid Cloud v1): the blank starter with the same production
+ * create-enid-app --template blank (Nidlo v1): the blank starter with the same production
  * setup; tools/pack-install.test.mjs builds it from the packed packages and serves its page.
  * Run: tsx test/template.test.ts
  */

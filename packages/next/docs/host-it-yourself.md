@@ -1,6 +1,6 @@
 # Host it yourself, including on Vercel
 
-An Enid app is a Next.js app. It runs wherever Next.js runs, `next build` and `next start` or a platform that builds Next.js for you, with three more things: PostgreSQL, a tick every minute or so, and a few values in its environment. Self-hosting is also how you run code of your own (components, actions, agents), which Enid Cloud does not run yet.
+An Enid app is a Next.js app. It runs wherever Next.js runs, `next build` and `next start` or a platform that builds Next.js for you, with three more things: PostgreSQL, a tick every minute or so, and a few values in its environment. This guide is for running it on a host you choose: Vercel, your own server, or any other that runs Next.js. Nidlo, a hosting service for Enid sites, is another option: see [Deploy with the CLI](deploy-with-the-cli.md). Hosting it yourself is also how you run code of your own (components, actions, agents), which Nidlo does not run yet.
 
 ## What it needs
 

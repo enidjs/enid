@@ -1,16 +1,16 @@
 # Publish your first site
 
-This guide is for a site's owner on Enid Cloud, with no code: from signing up to a live site on your own domain, with its leads, and how to undo a change.
+This guide is for a site's owner on Nidlo, the hosting service for Enid sites, with no code: from signing up to a live site on your own domain, with its leads, and how to undo a change.
 
-> **Not all of this is released yet.** Parts marked **Coming** are being built: the site editor at `/_enid/edit`, and the dashboard where you add a domain and manage billing. Each one says what to do until it arrives. Signing up, the sign-in email, and support are Enid Cloud's own service, not part of the open-source framework these docs describe.
+> **Not all of this is released yet.** Parts marked **Coming** are being built: the site editor at `/_enid/edit`, and the dashboard where you add a domain and manage billing. Each one says what to do until it arrives. Signing up, the sign-in email, the dashboard, and support are Nidlo's own service, not part of the open-source framework these docs describe.
 
 ## 1. Sign up
 
-Choose a plan and pay. Your site is created, and an email brings a one-time link to sign in to it. The link works once: if it has expired or been used, ask support for a new one.
+At `https://cloud.nidlo.io`, choose a plan and pay. Your site is created, and an email brings a one-time link to sign in to it. The link works once: if it has expired or been used, ask support for a new one.
 
 ## 2. Your live address
 
-The site is live at once, on its own address on the Enid Cloud domain, with HTTPS.
+The site is live at once, on its own address, `<site>.nidlo.io`, with HTTPS.
 
 Nobody else can change it. Every change to the site is a change set: it is checked, it waits for your approval when it needs one, and publishing it makes a new version of the site, which you can undo. See [Concepts](concepts.md).
 
@@ -39,7 +39,7 @@ Approving and publishing are two steps. Approving says the change may go live; p
 
 ## 5. Add your own domain
 
-**Coming: the dashboard**, where you add a domain yourself. It shows the exact DNS records to set at your domain's registrar, checks them while you wait, and shows when the certificate is ready. Then you choose which address is the main one.
+**Coming: the dashboard** at `https://cloud.nidlo.io`, where you add a domain yourself. It shows the exact DNS records to set at your domain's registrar, checks them while you wait, and shows when the certificate is ready. Then you choose which address is the main one.
 
 Until it arrives, ask support to add the domain: they send you the records to set, and the certificate follows once the records are in place. Your site keeps its first address too.
 

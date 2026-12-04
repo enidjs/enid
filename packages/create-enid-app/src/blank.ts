@@ -1,5 +1,5 @@
 /**
- * The blank template (Enid Cloud v1): create-enid-app my-site --template blank.
+ * The blank template (Nidlo v1): create-enid-app my-site --template blank.
  *
  * The app as create-enid-app writes it, plus the blank starter's content (blankGraph(): one page
  * with a heading and a short text, and the theme, published on the first start in place of the

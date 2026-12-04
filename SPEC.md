@@ -35,14 +35,14 @@ Three properties follow from that one choice:
 
 **Self-operating software.** Enid's line is "the open-source framework for self-operating software": every application describes itself (its graph, actions, contracts, tests, metrics, and history), so people and agents can observe it, change it safely, and keep it working, within permissions, budgets, and tests. §19 states what that adds to the framework and where each part is built.
 
-**Enid Cloud** is the hosted operation of the framework, as a hosting platform is to Next.js. Everything Cloud does goes through the framework's public APIs.
+**Nidlo** is the hosted operation of the framework, as a hosting platform is to Next.js. Everything Nidlo does goes through the framework's public APIs.
 
 **First proof.** A lead-generation marketing site that operates itself: the reference application, the first starter template, and the first hosted product (§15).
 
 ### Naming
 
 - **Enid** is the framework. The name is a human first name, usually traced to Welsh *enaid*, "soul" or "life": an app with a life of its own.
-- **Products are named plainly:** Enid Studio, Enid Cloud, Enid Network.
+- **Products are named plainly:** Enid Studio, Enid Network. The hosting service has a name of its own: **Nidlo**.
 - **Packages and commands:** `@enidjs/core`, `@enidjs/next`, `create-enid-app`, and the `enid` CLI.
 - **Autonomy levels carry editorial names** so an owner can read the trust level from the word (§9): Reader, Proofreader, Copy Editor, Editor. The owner is the Publisher.
 - **Edition** is the owner-facing word for a published version; rollback is "restore an edition." Code and APIs keep `version`.
@@ -72,7 +72,7 @@ Every package and every pull request is held to these.
 9. **Live by default.** A change that can be expressed as data ships as data.
 10. **Untrusted by default.** Anything from a visitor, an imported page, another agent, or a model is data, never instruction.
 11. **Costs are visible.** Every run records tokens, compute, and dollars.
-12. **Public APIs only.** Studio, Cloud, and the starter use the same APIs as any developer.
+12. **Public APIs only.** Studio, Nidlo, and the starter use the same APIs as any developer.
 
 ---
 
@@ -111,7 +111,7 @@ apps/
 | Mode | What runs | Executor | Notes |
 |---|---|---|---|
 | **Self-hosted, single app** | One Next.js app with the adapter, one Postgres | `tick` (a cron call to `/_enid/tick`) or `enid worker` | No other service required. This mode must always work |
-| **Enid Cloud** | Many projects, a control plane, shared workers | `queue` | Adds the Network (directory, identity verification, metering) and fleet learning |
+| **Nidlo** (hosted) | Many projects, a control plane, shared workers | `queue` | Adds the Network (directory, identity verification, metering) and fleet learning |
 
 ### 3.3 Processes and boundaries
 

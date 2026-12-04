@@ -1,5 +1,5 @@
 /**
- * The blank starter (Enid Cloud v1): the smallest site that is still a real starting point. One
+ * The blank starter (Nidlo v1): the smallest site that is still a real starting point. One
  * page at "/" with a heading and a short text, and the theme, with every token set to the
  * default so each one is there to change. No business, no forms, no claims: nothing to replace
  * before going live, only things to add.
