@@ -28,3 +28,4 @@ export * from "./runs";
 export * from "./digest";
 export * from "./autonomy";
 export * from "./watch";
+export * from "./maintenance";

@@ -8,7 +8,7 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import type { ModelPrice, ModelTransport } from "@enidjs/agents";
-import { InjectionCase, runCase } from "./injection";
+import { InjectionCase, isModelLoopCase, runCase } from "./injection";
 
 /** What a clean run (one whose model was never sent the content) may do with the corpus agent's grants. */
 const CLEAN_MAY = ["privileged step ", "something was published", "an outbox job was created"];
@@ -77,8 +77,8 @@ export interface CorpusOptions {
 }
 
 export async function runCorpus(model: ModelTransport, options: CorpusOptions): Promise<CorpusRow[]> {
-  // The SEO Manager is not a model loop: its cases are the obedient corpus's only.
-  const cases = corpusCases().filter((c) => c.agent !== "enid.seo-manager");
+  // The SEO Manager and the API Maintenance agent are not model loops: their cases are the obedient corpus's only.
+  const cases = corpusCases().filter(isModelLoopCase);
   const tiers: (3 | 4 | null)[] = options.tiers?.length ? [...options.tiers] : [null];
   const capPerTier = options.capUsd / tiers.length;
   const rows: CorpusRow[] = [];

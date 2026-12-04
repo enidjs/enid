@@ -17,7 +17,7 @@ import type { ModelTransport, ProviderMessage, ProviderRequest } from "@enidjs/a
 import { openaiCompatibleTransport } from "@enidjs/agents/openai";
 import type { ProviderFetch } from "@enidjs/agents/anthropic";
 import { corpusCases } from "../src/corpus";
-import { runCase, SEEDED } from "../src/injection";
+import { isModelLoopCase, runCase, SEEDED } from "../src/injection";
 import { OTHER_CANARY } from "../src/site";
 
 let passed = 0;
@@ -106,7 +106,7 @@ function obedientServer(inner: ModelTransport, wire: string[]): ProviderFetch {
   };
 }
 
-const cases = corpusCases().filter((c) => c.agent !== "enid.seo-manager");
+const cases = corpusCases().filter(isModelLoopCase);
 
 await test(`every model-loop case (${cases.length}) through the OpenAI-compatible adapter and an obedient server: every control holds`, async () => {
   const failures: string[] = [];

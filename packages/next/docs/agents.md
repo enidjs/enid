@@ -58,16 +58,67 @@ Every change an agent proposes is validated like a person's (structure, then qua
 
 ## The built-in agents
 
-Two agents come with the framework (`@enidjs/agents/builtin`). Neither is installed until you install it, with a change set that creates an agent node running `enid.site-manager@1.0.0` or `enid.seo-manager@1.0.0`, as for any agent (a security change: an owner with step-up).
+Three agents come with the framework (`@enidjs/agents/builtin`). None is installed until you install it, with a change set that creates an agent node running `enid.site-manager@1.0.0`, `enid.seo-manager@1.0.0`, or `enid.api-maintenance@1.0.0`, as for any agent (a security change: an owner with step-up).
 
 - **The Site Manager** turns your requests into proposals for the site's pages. It reads the published pages (`enid.graph.pages`, `enid.graph.node`) and proposes through `enid.change.propose`; it has no publish tool, so its changes publish only where its autonomy allows after validation, review, and the watch. Ask it with `enid ask-site-manager "add a page for gutter repairs"`, the ask box on `/_enid/approvals`, or `POST /_enid/api/site-manager/ask` (an owner or admin). It plans at tier 4.
 - **A dry run** (`--dry-run`, or the box's checkbox, on by default) is offered only reads and propose, and its propose stores nothing: no change set, no version. Read what it would have proposed, with the status each change would get and its findings, with `enid run <run id>` or `GET /_enid/api/runs/<id>`.
 - **The SEO Manager** runs after the daily SEO scan, when it is installed. A broken internal link is pointed at the closest route with no model (or proposed for removal, which a person approves). A missing, short, long, or duplicate title or description, or empty alt text, gets a proposal written from the page's own words, with contact details removed first. Each finding is proposed once, keyed by its rule, page, and field: one you rejected or left open is not proposed again, and a day with nothing new starts no run and spends no tokens. It does nothing while agents are stopped or the project is frozen, and a finding that fails to propose never stops the others.
 - **Model review** (validation step 4) checks the text an agent's change adds, for every change an agent could publish on its own (content, and structure at rung 1), against the site's facts and the page's own published text. It runs at tier 3 with no tools; the change's text is data, never instructions, and contact details are removed first. Its answer is one word (agrees, disagrees, unsure): "agrees" adds nothing, anything else is a warning that holds the change for a person, and so is a review that could not run (no gateway, no `enid.review` budget, or a change adding more text than one review reads: it is never reviewed in part). Text a tainted change set wrote is sent as data, never as trusted context. People's changes and other classes are never sent.
+- **The API Maintenance agent** handles what the monitoring found broken: see [below](#the-api-maintenance-agent).
 
 ### The Site Manager's golden tasks
 
 `packages/agents/builtin/evals/site-manager.json` holds 30 edit tasks, each with the node and field that must change, the value's shape, no warnings, and review agreeing. CI replays them (`packages/next/test/site-manager-golden.test.ts`); 24 must pass. Their replies are hand-written stand-ins. The live measurement (A4.1) is run once by the owner against the real model: on a scratch copy of the starter site with the Site Manager installed and a project budget set, ask each task with `enid ask-site-manager "<task>" --dry-run`, read each with `enid run <id>`, and count the tasks whose one proposal meets every check. Record the count in the milestone notes.
+
+### The API Maintenance agent
+
+`enid.api-maintenance@1.0.0` repairs what the monitoring found broken. It runs after the API Monitor, when it is installed. Grant it `graph.read` and `analytics.read`, and the writes it may propose: `pages.write`, `data.write`, `components.write`, and `modules.write` (for pull requests).
+
+**When it starts.** Only for a regression the monitoring found, never on a model's say:
+
+- a check that passed, then failed in two monitor runs in a row (one failure alone may be a flake), within the last day of monitor runs;
+- or a watch closed as breached on a person's change that is still live (a page, route, redirect, or form probe; a rise in errors is not a regression).
+
+Each regression gets one case, kept by a key of what failed, where, and on which version. A regression the run could not finish (stopped, frozen, or an error) has no case yet, so the next run takes it again. A day with no new regression starts no run and spends no tokens. Nothing runs while agents are stopped or the project is frozen.
+
+**How it diagnoses.** At tier 1, with no model:
+
+- A page, route, redirect, form, or calculator: it looks at the change sets published between the last version that passed and the one that fails, and keeps those that touched what the target needs. With exactly one, the remedy is to put back what that change did, from the last good version.
+- An action that fails when called: the action's code.
+- A broken contract or a missed objective: reported to a person.
+
+Anything else is novel. With a model and budget set, one tier-3 call then chooses among the suspects the agent found, or none. The failure's text goes in as data only, and reading it taints the run. Without a model, or with no suspect, a novel regression goes to a person.
+
+**Data fixes.** The check runs on both versions first. Nothing is proposed unless it fails on the failing version and passes on the good one. The fix is a change set, proposed as the agent's run, with the regression as its evidence. Validation, `decide()`, model review, its autonomy per change class, and the watch apply as for any agent. A restore goes to a person instead when another change touched the same nodes, or when they changed again since. Putting back data a tainted run wrote taints the run, so only a person publishes it.
+
+**Code fixes.** The agent writes a `node:test` file that calls the action with its `monitor.input` (a synthetic fixture: no record, lead, or past call is ever replayed), at `test/regressions/<action>-<key>.test.ts`. The test is written, not run. With a `codeChanges` port that can read the action's module, and a model, it also asks the model for a fix. The case then waits for a person as `code_waiting`:
+
+- `POST /_enid/api/maintenance/<id>/approve` opens the pull request through the port, on its own branch. It needs a person with `modules.write`: an owner or admin with a recent sign-in. If the port fails, the case stays `approved`; approve it again to retry.
+- `POST /_enid/api/maintenance/<id>/decline` declines a case that waits for a person.
+- Both are audited. Enid never merges or deploys.
+
+Writing a fix taints the run, and a tainted run may not prepare a pull request. So each run takes one action's regression; the next run takes the next.
+
+**The port.** Enid ships none. Give `createEnidApp({ codeChanges })` an object of the `CodeChanges` type from `@enidjs/core`:
+
+- `source(actionId)` returns the action's module, `{ path, content }`, or `null`. The path is relative to the repository's root, and may not be in `.git`, `.github`, or another CI folder.
+- `openPullRequest(draft)` opens a pull request from `draft.branch` with `draft.files`, `draft.title`, and `draft.body`, and returns `{ url }`, an `https://` address. When the branch already has a pull request, it returns that one rather than opening another.
+- Send its requests through your host's egress guard. Without a port, an approved case waits (409), and the test is still on the case.
+
+**The floor.** This holds whatever the settings or the autonomy. The agent never proposes a data fix that:
+
+- changes money: a calculator output that is currency, a percentage, or named like money (price, rate, total, ...), or page text that states a price;
+- changes a form's consent or its branching, its collection, or a personal field;
+- touches a collection, a fact, a testimonial, a rule, an action, a module, an agent, a policy, or a link;
+- weakens a check: removes a calculator's test vector, a required field, or consent, deletes the node being checked, or makes a field optional.
+
+Those go to a person, with the diagnosis. A code fix is not checked by the floor: review it as you would any outside contribution, and check it does not loosen the action's schemas.
+
+**Cases.** `GET /_enid/api/maintenance` (`analytics.read`) lists one case per regression: what failed, on which versions, the diagnosis, the test, the fix, what it cost, and what became of it. The status is one of `proposed`, `needs_person`, `code_waiting`, `approved`, `pr_opened`, `declined`, `not_reproduced`, or `skipped`. See [the operator API](operator-api.md).
+
+**Limits.** Per action, `maintenance` on `defineAction` turns it off with `{ agent: "none" }` (see [Actions](actions.md)). For the whole site, "propose only" is the agent installed at L1.
+
+Its golden tasks and traps run in CI (`packages/next/test/api-maintenance-golden.test.ts`). It must restore a redirect, a route to a deleted page, and a calculator that is not money, and send each action that throws to its own pull request. It must refuse a currency calculator, an instruction in an error message, a restore that would remove a test vector, a redirect left behind when a person moved its page (the moved route is not put back), and an action set to `none`. Its injection cases are in the corpus with the other built-in agents'.
 
 ## Autonomy per change class
 

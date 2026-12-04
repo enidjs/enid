@@ -20,6 +20,9 @@ import type { IdentityStore } from "@enidjs/identity";
 import { postgresIdentityStore } from "./identity";
 import {
   applyOperations,
+  caseProblems,
+  decisionProblems,
+  listLimit,
   GRAPH_LIMITS,
   jsonEqual,
   type AuditEvent,
@@ -43,6 +46,8 @@ import {
   type NewWatch,
   type Watch,
   type WatchStore,
+  type MaintenanceCase,
+  type MaintenanceStore,
   OPEN_STATUSES,
   decodeCursor,
   encodeCursor,
@@ -256,6 +261,53 @@ const WATCH_COLUMNS = `id::text, project_id::text, change_set_id::text, env, ver
   author_id, author_run_id, auto_rollback, targets, ${iso("started_at")} as started_at, checks_done, ${iso("next_check_at")} as next_check_at,
   baseline, results, status, breach, ${iso("closed_at")} as closed_at`;
 
+interface CaseRow {
+  id: string;
+  project_id: string;
+  key: string;
+  source: MaintenanceCase["source"];
+  kind: MaintenanceCase["kind"];
+  target: string;
+  found_by: string;
+  failing_version_id: string;
+  good_version_id: string;
+  diagnosis: MaintenanceCase["diagnosis"];
+  test: MaintenanceCase["test"];
+  fix: MaintenanceCase["fix"];
+  status: MaintenanceCase["status"];
+  reason: string | null;
+  change_set_id: string | null;
+  pull_request: string | null;
+  run_id: string | null;
+  cost_usd: string;
+  decided_by: string | null;
+  created_at: string;
+}
+const CASE_COLUMNS = `id::text, project_id::text, key, source, kind, target, found_by, failing_version_id::text, good_version_id::text,
+  diagnosis, test, fix, status, reason, change_set_id::text, pull_request, run_id, cost_usd::text, decided_by, ${iso("created_at")} as created_at`;
+const toCase = (r: CaseRow): MaintenanceCase => ({
+  id: r.id,
+  projectId: r.project_id,
+  key: r.key,
+  source: r.source,
+  kind: r.kind,
+  target: r.target,
+  foundBy: r.found_by,
+  failingVersion: r.failing_version_id,
+  goodVersion: r.good_version_id,
+  diagnosis: r.diagnosis,
+  test: r.test,
+  fix: r.fix,
+  status: r.status,
+  reason: r.reason,
+  changeSetId: r.change_set_id,
+  pullRequest: r.pull_request,
+  runId: r.run_id,
+  costUsd: Number(r.cost_usd),
+  decidedBy: r.decided_by,
+  createdAt: r.created_at,
+});
+
 const toWatch = (r: WatchRow): Watch => ({
   id: r.id,
   projectId: r.project_id,
@@ -379,7 +431,8 @@ export interface PostgresStorageAdapter
     RunStore,
     AgentSwitch,
     WatchStore,
-    AutonomyStore {
+    AutonomyStore,
+    MaintenanceStore {
   /** Enid Auth's records for one project of this organization (migration 0022). */
   identity(projectId: Id): IdentityStore;
   /**
@@ -1729,6 +1782,21 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       return rows.map(toWatch);
     },
 
+    async breachedWatches(projectId, since, limit) {
+      const project = uuid("projectId", projectId);
+      const rows = (
+        await run((tx) =>
+          tx.query<WatchRow & Record<string, unknown>>(
+            `select ${WATCH_COLUMNS} from watches
+              where project_id = $1 and status = 'breached' and closed_at >= $2::timestamptz
+              order by closed_at desc, id desc limit $3`,
+            [project, since, listLimit(limit, 100)],
+          ),
+        )
+      ).rows;
+      return rows.map(toWatch);
+    },
+
     async advanceWatch(projectId, id, checksDone, update) {
       const project = uuid("projectId", projectId);
       if (!UUID.test(id)) return false;
@@ -1752,6 +1820,109 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
           ],
         ),
       );
+      return r.rowCount === 1;
+    },
+
+    /* ---------- MaintenanceStore (M4-13) ---------- */
+
+    async createMaintenanceCase(c) {
+      // The same checks as the dev store, before anything is sent: one answer, in fix-it words.
+      const problems = caseProblems(c);
+      if (problems.length) throw new StorageError(`The maintenance case was not written. ${problems.join(" ")}`);
+      const project = uuid("projectId", c.projectId);
+      const row = (
+        await run((tx) =>
+          tx.query<{ id: string }>(
+            `insert into maintenance_cases (org_id, project_id, key, source, kind, target, found_by, failing_version_id, good_version_id,
+                                            diagnosis, test, fix, status, reason, change_set_id, run_id, cost_usd)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+             on conflict (org_id, project_id, key) do nothing returning id::text as id`,
+            [
+              tx.orgId,
+              project,
+              c.key,
+              c.source,
+              c.kind,
+              c.target,
+              c.foundBy,
+              uuid("failingVersion", c.failingVersion),
+              uuid("goodVersion", c.goodVersion),
+              JSON.stringify(c.diagnosis),
+              c.test ? JSON.stringify(c.test) : null,
+              c.fix ? JSON.stringify(c.fix) : null,
+              c.status,
+              c.reason,
+              c.changeSetId === null ? null : uuid("changeSetId", c.changeSetId),
+              c.runId,
+              c.costUsd,
+            ],
+          ),
+        )
+      ).rows[0];
+      return row?.id ?? null;
+    },
+
+    async getMaintenanceCase(projectId, id) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return null;
+      const row = (
+        await run((tx) =>
+          tx.query<CaseRow & Record<string, unknown>>(`select ${CASE_COLUMNS} from maintenance_cases where id = $1 and project_id = $2`, [
+            id,
+            project,
+          ]),
+        )
+      ).rows[0];
+      return row ? toCase(row) : null;
+    },
+
+    async listMaintenanceCases(projectId, limit) {
+      const project = uuid("projectId", projectId);
+      const rows = (
+        await run((tx) =>
+          tx.query<CaseRow & Record<string, unknown>>(
+            `select ${CASE_COLUMNS} from maintenance_cases where project_id = $1 order by created_at desc, id desc limit $2`,
+            [project, listLimit(limit, 200)],
+          ),
+        )
+      ).rows;
+      return rows.map(toCase);
+    },
+
+    async maintenanceKeys(projectId, keys) {
+      const project = uuid("projectId", projectId);
+      const want = keys.filter((k) => /^[0-9a-f]{32}$/.test(k));
+      if (!want.length) return new Set<string>();
+      const rows = (
+        await run((tx) =>
+          tx.query<{ key: string }>(`select key from maintenance_cases where project_id = $1 and key = any($2::text[])`, [project, want]),
+        )
+      ).rows;
+      return new Set(rows.map((r) => r.key));
+    },
+
+    async decideMaintenanceCase(projectId, id, to) {
+      const problems = decisionProblems(to);
+      if (problems.length) throw new StorageError(`The decision was not recorded. ${problems.join(" ")}`);
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return false;
+      // One statement each: only a case still in the status it leaves moves on.
+      const r =
+        to.status === "pr_opened"
+          ? await run((tx) =>
+              tx.query(
+                `update maintenance_cases set status = 'pr_opened', pull_request = $3
+                  where id = $1 and project_id = $2 and status = 'approved'`,
+                [id, project, to.pullRequest],
+              ),
+            )
+          : await run((tx) =>
+              tx.query(
+                `update maintenance_cases set status = $3, decided_by = $4
+                  where id = $1 and project_id = $2 and status = 'code_waiting'`,
+                [id, project, to.status, to.decidedBy],
+              ),
+            );
       return r.rowCount === 1;
     },
 

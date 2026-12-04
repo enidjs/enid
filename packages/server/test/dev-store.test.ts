@@ -172,4 +172,117 @@ await test("processes sharing a snapshot: a scheduled slot is claimed once among
   assert.equal((await stores[0]?.listTaskRuns(P, 5))?.[0]?.status, "succeeded", "every process sees how it ended");
 });
 
+await test("maintenance cases (M4-13): once per key, a person's decision only, the same refusals as 0023, and kept across a restart", async () => {
+  let saved: string | null = null;
+  const persistence = { load: () => saved, save: (t: string) => void (saved = t) };
+  const st = await devStore({ persistence, nodeEnv: "development" });
+  const v = await st.bootstrap(P);
+  const vOther = await st.bootstrap("other");
+  const key = (n: number) => n.toString(16).padStart(32, "0");
+  const base = {
+    projectId: P,
+    source: "monitor" as const,
+    kind: "action" as const,
+    target: "action:leads.refer",
+    foundBy: "run-1",
+    failingVersion: v,
+    goodVersion: v,
+    diagnosis: { tier: 1 as const, remedy: { kind: "code" as const, action: "leads.refer" }, summary: "It throws." },
+    test: { kind: "file" as const, path: "test/regressions/x.test.ts", source: "test()" },
+    fix: null,
+    status: "code_waiting" as const,
+    reason: null,
+    changeSetId: null,
+    runId: null,
+    costUsd: 0,
+  };
+  const id = await st.createMaintenanceCase({ ...base, key: key(1) });
+  assert.ok(id);
+  assert.equal(await st.createMaintenanceCase({ ...base, key: key(1) }), null, "one case per key");
+  assert.equal(await st.getMaintenanceCase("other", id), null, "another project's case is not found");
+  await assert.rejects(st.createMaintenanceCase({ ...base, key: key(2), status: "proposed" }), /names its change set/);
+  await assert.rejects(st.createMaintenanceCase({ ...base, key: key(3), test: null }), /carries its failing test/);
+  await assert.rejects(st.createMaintenanceCase({ ...base, key: key(4), status: "approved" }), /only a person's decision/);
+  await assert.rejects(st.createMaintenanceCase({ ...base, key: key(5), reason: "Free text" }), /short code/);
+  await assert.rejects(st.createMaintenanceCase({ ...base, key: "nope" }), /32 hex digits/);
+  await assert.rejects(st.createMaintenanceCase({ ...base, key: key(6), goodVersion: vOther }), /not a version of project/);
+  await assert.rejects(st.decideMaintenanceCase(P, id, { status: "approved", decidedBy: "" }), /who decided/);
+  // As the Postgres adapter (the review of c75a1b0): the same checks, in the same order.
+  for (const [bad, why] of [
+    [{ costUsd: Number.NaN }, /costUsd/],
+    [{ costUsd: 1e6 }, /costUsd/],
+    [{ fix: { files: [{ path: "a.ts", content: "x".repeat(600_000) }] } }, /KiB/],
+    [{ diagnosis: [] }, /JSON object/],
+    [{ target: "a\u0000b" }, /NUL/],
+  ] as const)
+    await assert.rejects(st.createMaintenanceCase({ ...base, key: key(7), ...(bad as object) } as never), why);
+  assert.ok(
+    await st.createMaintenanceCase({ ...base, key: key(8), target: "🙂".repeat(150) }),
+    "150 characters, as PostgreSQL counts them",
+  );
+  assert.equal(
+    await st.createMaintenanceCase({ ...base, key: key(1), goodVersion: vOther }),
+    null,
+    "a duplicate writes nothing, whatever else it names",
+  );
+  await assert.rejects(st.decideMaintenanceCase(P, id, { status: "skipped", decidedBy: "agent:x" } as never), /not "skipped"/);
+  const cheap = await st.createMaintenanceCase({ ...base, key: key(9), costUsd: 4e-7 });
+  assert.equal((await st.getMaintenanceCase(P, cheap as string))?.costUsd, 0, "numeric(12, 6)");
+  assert.ok((await st.listMaintenanceCases(P, Number.NaN)).length > 0);
+  assert.equal(await st.decideMaintenanceCase(P, id, { status: "pr_opened", pullRequest: "https://git.example/pr/1" }), false);
+  assert.equal(await st.decideMaintenanceCase("other", id, { status: "approved", decidedBy: "user:owner" }), false);
+  assert.equal(await st.decideMaintenanceCase(P, id, { status: "approved", decidedBy: "user:owner" }), true);
+  assert.equal(await st.decideMaintenanceCase(P, id, { status: "declined", decidedBy: "user:other" }), false, "decided once");
+  await assert.rejects(st.decideMaintenanceCase(P, id, { status: "pr_opened", pullRequest: "http://git.example/pr/1" }), /https/);
+  assert.equal(await st.decideMaintenanceCase(P, id, { status: "pr_opened", pullRequest: "https://git.example/pr/1" }), true);
+  await settle();
+
+  const again = await devStore({ persistence, nodeEnv: "development" });
+  const got = await again.getMaintenanceCase(P, id);
+  assert.deepEqual([got?.status, got?.decidedBy, got?.pullRequest], ["pr_opened", "user:owner", "https://git.example/pr/1"]);
+  assert.deepEqual([...(await again.maintenanceKeys(P, [key(1), key(2)]))], [key(1)]);
+  assert.equal((await again.listMaintenanceCases(P, 10)).length, 3, "every case was kept");
+});
+
+await test("breachedWatches (M4-13): closed as breached since a time, newest first, this project only", async () => {
+  const st = await devStore({ nodeEnv: "development" });
+  const v = await st.bootstrap(P);
+  const watch = (at: string) => ({
+    projectId: P,
+    changeSetId: "cs",
+    env: "production" as const,
+    version: v,
+    previousVersion: v,
+    author: { type: "user" as const, id: "owner" },
+    autoRollback: false,
+    targets: ["route:/"],
+    startedAt: at,
+    nextCheckAt: at,
+    baseline: { probes: [], before: { calls: 0, errors: 0 }, atStart: { calls: 0, errors: 0 } },
+  });
+  const close = async (id: string, status: "breached" | "kept", at: string) =>
+    st.advanceWatch(P, id, 0, {
+      checksDone: 1,
+      nextCheckAt: null,
+      results: [],
+      status,
+      breach: status === "breached" ? { kind: "probe", target: "route:/", detail: "fails" } : null,
+      closedAt: at,
+    });
+  const [a, b, c, open] = await Promise.all(["01", "02", "03", "04"].map((d) => st.createWatch(watch(`2026-12-${d}T10:00:00.000Z`))));
+  await close(a as string, "breached", "2026-12-01T11:00:00.000Z");
+  await close(b as string, "breached", "2026-12-02T11:00:00.000Z");
+  await close(c as string, "kept", "2026-12-03T11:00:00.000Z");
+  assert.ok(open);
+  assert.deepEqual(
+    (await st.breachedWatches(P, "2026-12-01T00:00:00.000Z", 10)).map((w) => w.id),
+    [b, a],
+  );
+  assert.deepEqual(
+    (await st.breachedWatches(P, "2026-12-02T00:00:00.000Z", 10)).map((w) => w.id),
+    [b],
+  );
+  assert.deepEqual(await st.breachedWatches("other", "2000-01-01T00:00:00.000Z", 10), []);
+});
+
 console.log(`\n${passed} tests passed`);

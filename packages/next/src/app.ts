@@ -23,6 +23,7 @@ import {
   pricesProblems,
   type BudgetStore,
   type ActionMetricsStore,
+  type MaintenanceStore,
   type MonitorStore,
   type ReportSources,
   type ReportStore,
@@ -38,6 +39,7 @@ import {
   type StoredRecord,
   type AuthAdapter,
   type ChangeSetStore,
+  type CodeChanges,
   type Conventions,
   type GraphScanner,
   type Id,
@@ -86,9 +88,11 @@ import {
   budgetService,
   type Meter,
   apiMonitor,
+  regressionProbe,
   watchProbe,
   watchService,
   WATCH_ACTOR,
+  maintenanceService,
   monitorService,
   seoScanner,
   reportService,
@@ -117,7 +121,15 @@ import {
   digestReader,
   digestService,
 } from "@enidjs/server";
-import { BUILTIN_AGENTS, SEO_MANAGER, SITE_MANAGER, seoManager, siteManagerAsk } from "@enidjs/agents/builtin";
+import {
+  API_MAINTENANCE,
+  BUILTIN_AGENTS,
+  SEO_MANAGER,
+  SITE_MANAGER,
+  apiMaintenance,
+  seoManager,
+  siteManagerAsk,
+} from "@enidjs/agents/builtin";
 import {
   AgentInstall,
   agentRunner,
@@ -244,6 +256,11 @@ export interface EnidAppOptions {
    * ENID_ANTHROPIC_API_KEY is set, else no models.
    */
   modelTransport?: ModelTransport;
+  /**
+   * The host's code-change port (M4-13): reads an action's module, and opens a pull request when a
+   * person approves an API Maintenance case. It never merges. Without one, code cases wait.
+   */
+  codeChanges?: CodeChanges;
   /**
    * The site's models (the AI options design): providers, named models, and the model each tier
    * uses, from enid/models.ts (export default defineModels({ providers, models, tiers })). Without
@@ -569,6 +586,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     getWatch: async (p, id) => (await stateOf()).getWatch(p, id),
     dueWatches: async (p, at, limit) => (await stateOf()).dueWatches(p, at, limit),
     openWatches: async (p, env) => (await stateOf()).openWatches(p, env),
+    breachedWatches: async (p, since, limit) => (await stateOf()).breachedWatches(p, since, limit),
     advanceWatch: async (p, id, n, u) => (await stateOf()).advanceWatch(p, id, n, u),
   };
   const policy = tokenScoped(runPolicy(people, { runs: runStore, installs, autonomy: autonomyStore }), storage);
@@ -948,6 +966,44 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     budget: (runId) => meter({ projectId, scope: `agent:${SEO_MANAGER.id}`, runId, budgets, ledger, prices }),
     ...(options.clock ? { now: options.clock } : {}),
   });
+  // The API Maintenance agent (M4-13): built-in, runs only when installed, after each monitor run.
+  const casesOf = async (): Promise<MaintenanceStore> => {
+    const s = (await raw()) as Partial<MaintenanceStore>;
+    if (typeof s.createMaintenanceCase !== "function")
+      throw new Error("This storage keeps no maintenance cases. Use the Postgres adapter or the dev store.");
+    return s as MaintenanceStore;
+  };
+  const maintenanceCases: MaintenanceStore = {
+    createMaintenanceCase: async (c) => (await casesOf()).createMaintenanceCase(c),
+    getMaintenanceCase: async (p, id) => (await casesOf()).getMaintenanceCase(p, id),
+    listMaintenanceCases: async (p, limit) => (await casesOf()).listMaintenanceCases(p, limit),
+    maintenanceKeys: async (p, keys) => (await casesOf()).maintenanceKeys(p, keys),
+    decideMaintenanceCase: async (p, id, to) => (await casesOf()).decideMaintenanceCase(p, id, to),
+  };
+  const maintenance = apiMaintenance({
+    projectId,
+    storage: readyStorage,
+    history: readyStorage,
+    changeSets: {
+      propose: (input, by) => apiChangeSets.propose(input, by),
+      getChangeSet: (p, id) => readyStorage.getChangeSet(p, id),
+      listAgentChanges: (p, since, limit) => readyStorage.listAgentChanges(p, since, limit),
+    },
+    monitorRuns,
+    watches: watchStore,
+    cases: maintenanceCases,
+    runs: runStore,
+    policy,
+    audit: audit0,
+    agentSwitch: runStore,
+    control: readyStorage,
+    probe: regressionProbe({ projectId, storage: readyStorage, registry, provides, forms, pages: pageProbe(registry, sitePolicy) }),
+    actions,
+    code: options.codeChanges ?? null,
+    gateway,
+    budget: (runId) => meter({ projectId, scope: `agent:${API_MAINTENANCE.id}`, runId, budgets, ledger, prices }),
+    ...(options.clock ? { now: options.clock } : {}),
+  });
   // One version service: the site's rollbacks and the watch's. A rollback marks the change set
   // rolled_back and demotes its agent's class.
   const versions = versionService({
@@ -1086,7 +1142,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     tasks: {
       ...schedules,
       ...agentTasks,
-      "enid.monitor": { cron: "*/15 * * * *", timeoutMs: 120_000, run: async () => void (await monitor.run()) },
+      // The monitor, then (when it is installed) the API Maintenance agent: zero tokens with no new regression.
+      "enid.monitor": {
+        cron: "*/15 * * * *",
+        timeoutMs: 120_000,
+        run: async () => {
+          await monitor.run();
+          await maintenance.run();
+        },
+      },
       // The scan, then (when it is installed) the SEO Manager's proposals: zero tokens on a day with nothing new.
       "enid.seo": {
         cron: "0 6 * * *",
@@ -1194,6 +1258,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     records: recordsSvc,
     budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
     monitor: monitorService({ monitor, seo: seoScan, runs: monitorRuns, metrics, policy, audit }),
+    maintenance: maintenanceService({ cases: maintenanceCases, policy, control: readyStorage, audit, code: options.codeChanges ?? null }),
     reports: reportService({ reporter, store: reportStore, policy }),
     digests: digestReader({ digests: digestStore, policy }),
     digestDelivered: Boolean(deliveries[DIGEST_JOB]),

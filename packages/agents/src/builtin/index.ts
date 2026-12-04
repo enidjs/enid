@@ -39,8 +39,35 @@ export const SEO_MANAGER: AgentDef = defineAgent({
   egress: [],
 });
 
+/**
+ * The API Maintenance agent (M4-13): a regression the deterministic monitoring found becomes a
+ * failing regression test and a proposed fix (a change set for data, a pull request's contents
+ * for code), or a case for a person. It never changes money, consent, personal data, or a claim,
+ * never weakens a check, and never publishes, merges, or deploys by itself. Its pull requests
+ * need modules.write, which decide() gives an agent only with a person's approval.
+ */
+export const API_MAINTENANCE: AgentDef = defineAgent({
+  id: "enid.api-maintenance",
+  version: "1.0.0",
+  description:
+    "Turns regressions the monitoring found into failing regression tests and proposed fixes: restores what a change broke on pages, routes, redirects, forms, and calculators, and prepares pull requests for actions' code. Money, consent, and personal data are left to a person.",
+  triggers: [{ type: "manual" }],
+  capabilities: ["graph.read", "analytics.read", "pages.write", "data.write", "components.write", "modules.write"],
+  autonomy: { start: "L1", max: "L2" },
+  limits: { maxTurns: 10, maxToolCalls: 60, maxSeconds: 600, maxConcurrency: 1 },
+  egress: [],
+});
+
 export { siteManagerAsk, AskError, type SiteManagerAsk, type DryRunProposal } from "./ask";
 
 /** Every built-in agent. */
-export const BUILTIN_AGENTS: readonly AgentDef[] = [SITE_MANAGER, SEO_MANAGER];
+export const BUILTIN_AGENTS: readonly AgentDef[] = [SITE_MANAGER, SEO_MANAGER, API_MAINTENANCE];
 export { seoManager, seoProblems, closestPath, type SeoManager, type SeoFinding } from "./seo-manager";
+export {
+  apiMaintenance,
+  type ApiMaintenance,
+  type ApiMaintenanceDeps,
+  type ApiMaintenanceResult,
+  type MaintainedAction,
+  type MaintenanceOutcome,
+} from "./api-maintenance";
