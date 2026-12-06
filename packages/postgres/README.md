@@ -26,6 +26,60 @@ await migrateDatabase(process.env.MIGRATION_DATABASE_URL); // the schema owner, 
 The ledger is runner state, not tenant data, so it has no `org_id`. `enid_app` has no
 privileges on it, and it has row-level security with no policy.
 
+### Timeouts
+
+A migration that needs a lock another session holds (an `ALTER TABLE` behind a long
+transaction) waits in the table's lock queue, and every later query on that table queues
+behind it: the site stops until the migration gets its lock. So each transaction the runner
+opens sets two limits with `SET LOCAL`, which end with the transaction and never stay on the
+connection:
+
+| Setting | Default | Environment | `migrate()` option |
+| --- | --- | --- | --- |
+| `lock_timeout`, how long one statement may wait for a lock | `5s` | `ENID_MIGRATE_LOCK_TIMEOUT` | `lockTimeout` |
+| `statement_timeout`, how long one statement may run | `15min` | `ENID_MIGRATE_STATEMENT_TIMEOUT` | `statementTimeout` |
+
+A value is whole milliseconds (`5000`) or a whole number with one of the units `ms`, `s`,
+`min`, `h` and no space (`5s`, `15min`, `2h`). `0` means no limit, and is used only when
+written. Anything else stops the run before it touches the database. The option wins over the
+variable, and the variable over the default. `migrateDatabase` and `enid-postgres setup` read
+the variables; `migrate(session, migrations, { lockTimeout, statementTimeout })` also takes the
+options. The runner's advisory lock (one runner at a time) has no timeout: a second runner waits
+for the first.
+
+When a limit is reached, the migration is rolled back, is not recorded, and the error says which
+limit and what to do: run it again when the database is quieter, or raise the limit. Prefer
+retrying to a much longer `lock_timeout`: while a migration waits, writers queue behind it.
+
+### Migrations that are heavy on a large database
+
+These hold `ACCESS EXCLUSIVE` (no reads or writes on the table) or block writes while they
+rewrite, scan, or index a table that grows with use. On a small database they take
+milliseconds. On a large one, run them in a quiet window (no long transactions, writes paused if
+you can), with a larger `ENID_MIGRATE_STATEMENT_TIMEOUT` (e.g. `2h`), and check the time on a
+copy of the database first.
+
+| Migration | What makes it heavy |
+| --- | --- |
+| `0002_audit_chain` | Backfills `chain_pos` on every `audit_log` row (an `UPDATE` of the whole table), then `SET NOT NULL` and two `CHECK`s scan it and `unique (org_id, chain_pos)` builds an index, all under `ACCESS EXCLUSIVE`. |
+| `0003_operator_tokens` | Adds a column with a foreign key and a `CHECK` to `change_sets`; both are validated against every row. |
+| `0008_budgets` | `task_runs.id` has the volatile default `gen_random_uuid()`, which rewrites the whole table; `unique (id)` builds an index; the replaced `CHECK`s scan it. |
+| `0011_agent_visits_limits` | Two `CHECK`s scan `agent_visits` (a row per front-door hit), and `agent_visits_unanswered` is built without `CONCURRENTLY`, blocking every visit insert while it builds. |
+| `0012_testimonial_node_type` | The replaced `node_revs_type_check` validates every node revision (append-only, so it only grows). |
+| `0013_project_org_keys` | Counts mismatched rows in, and replaces and validates the project foreign key of, every tenant table with a `project_id`: a full scan of each, and every table stays locked until the migration commits. The longest on a large database. |
+| `0016_taint` | `runs`: new `CHECK`s scan every row (one measures each checkpoint's size), and `runs_live_leases` is built without `CONCURRENTLY`. Its added columns with constant defaults on `change_sets`, `node_revs`, and `projects` change metadata only. |
+| `0018_audit_call_key_validate` | Validates three constraints by scanning `audit_log`. It takes `SHARE UPDATE EXCLUSIVE`, which lets appends go on, but the scan is still bound by `statement_timeout`. |
+| `0019_rejections_digests` | Adds two columns with `CHECK`s and a third `CHECK` to `change_sets`; each is validated against every row. |
+| `0020_watches` | `unique (id, project_id)` on `change_sets` and on `versions` builds two indexes without `CONCURRENTLY`, blocking writes to both. |
+| `0021_autonomy_history` | Adds four columns with `CHECK`s to `change_sets`; each is validated against every row under `ACCESS EXCLUSIVE`. |
+
+`0017_audit_call_key` and `0018_audit_call_key_validate` set their own `lock_timeout = '5s'`,
+which overrides `ENID_MIGRATE_LOCK_TIMEOUT` inside them: if one gives up on a lock, retry when
+`audit_log` is quieter. The others create new tables, functions, or triggers, and are quick at
+any size. A shipped migration never changes (its checksum is recorded), so a heavy one cannot be
+rewritten as several light ones; a future migration should use `NOT VALID` then `VALIDATE`, and
+avoid volatile defaults on existing tables, as `0017` and `0018` do.
+
 ## Storage adapter
 
 `postgresAdapter(storage, orgId)` implements core's `StorageAdapter` for one organization. Every

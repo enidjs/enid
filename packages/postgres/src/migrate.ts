@@ -9,6 +9,12 @@
  * - The runner refuses a database that has migrations this build does not know about.
  * - Concurrent runners are serialized by an advisory lock.
  *
+ * - Every transaction the runner opens sets lock_timeout and statement_timeout with SET LOCAL
+ *   (default 5s and 15min; MigrateOptions, or ENID_MIGRATE_LOCK_TIMEOUT and
+ *   ENID_MIGRATE_STATEMENT_TIMEOUT). A migration that queues for a lock behind a long transaction
+ *   would otherwise make every later query on that table queue behind it. SET LOCAL ends with the
+ *   transaction, so nothing leaks into the session or a pooled connection afterwards.
+ *
  * Run it as the migration role, which owns the schema. Never run it as enid_app.
  * A migration file must not contain its own BEGIN/COMMIT, or statements that cannot run in a
  * transaction (such as CREATE INDEX CONCURRENTLY).
@@ -41,6 +47,102 @@ export interface MigrateResult {
 
 export class MigrationError extends Error {
   override name = "MigrationError";
+}
+
+export interface MigrateOptions {
+  /**
+   * How long one statement may wait for a lock before the migration is rolled back. Whole
+   * milliseconds (5000) or a whole number with a unit: ms, s, min, h ("5s"). 0 waits forever.
+   * Default: ENID_MIGRATE_LOCK_TIMEOUT, else "5s".
+   */
+  readonly lockTimeout?: string | number;
+  /**
+   * How long one statement may run before the migration is rolled back. Same forms as lockTimeout.
+   * Default: ENID_MIGRATE_STATEMENT_TIMEOUT, else "15min".
+   */
+  readonly statementTimeout?: string | number;
+  /** Where the ENID_MIGRATE_* variables are read from. Default: process.env. */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}
+
+/** A validated timeout: whole milliseconds (0 = none) and how the caller wrote it, for messages. */
+export interface MigrationTimeout {
+  readonly ms: number;
+  readonly label: string;
+}
+
+export const DEFAULT_LOCK_TIMEOUT = "5s";
+export const DEFAULT_STATEMENT_TIMEOUT = "15min";
+export const LOCK_TIMEOUT_ENV = "ENID_MIGRATE_LOCK_TIMEOUT";
+export const STATEMENT_TIMEOUT_ENV = "ENID_MIGRATE_STATEMENT_TIMEOUT";
+
+const TIMEOUT = /^(0|[1-9]\d*)(ms|s|min|h)?$/;
+const UNIT_MS = { ms: 1, s: 1000, min: 60_000, h: 3_600_000 } as const;
+/** PostgreSQL's ceiling for both settings (INT_MAX milliseconds, about 24.8 days). */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/** Parses one timeout; `source` names where it came from (an option or a variable) for the error. */
+export function parseMigrationTimeout(value: string | number, source: string): MigrationTimeout {
+  const fix =
+    `Write whole milliseconds (5000) or a whole number with one of the units ms, s, min, h and no space (5s, 15min); ` +
+    `0 means no timeout. The largest is ${MAX_TIMEOUT_MS}ms (about 24 days).`;
+  let ms: number | undefined;
+  if (typeof value === "number") {
+    if (Number.isSafeInteger(value) && value >= 0) ms = value;
+  } else if (typeof value === "string") {
+    const [, n, unit] = TIMEOUT.exec(value) ?? [];
+    if (n !== undefined) ms = Number(n) * UNIT_MS[(unit ?? "ms") as keyof typeof UNIT_MS];
+  }
+  if (ms === undefined || ms > MAX_TIMEOUT_MS) {
+    throw new MigrationError(`${source} is ${JSON.stringify(value)}, which is not a timeout the runner accepts. ${fix}`);
+  }
+  return { ms, label: typeof value === "number" ? `${value}ms` : value };
+}
+
+/**
+ * The timeouts a run uses: the option if given, else the environment variable if set and not
+ * blank, else the default. Throws a MigrationError for a value it cannot read; nothing has run then.
+ */
+export function migrationTimeouts(options: MigrateOptions = {}): { lock: MigrationTimeout; statement: MigrationTimeout } {
+  const env = options.env ?? process.env;
+  const pick = (option: string | number | undefined, optionName: string, envName: string, fallback: string) => {
+    if (option !== undefined) return parseMigrationTimeout(option, `The ${optionName} option`);
+    const fromEnv = env[envName]?.trim();
+    if (fromEnv) return parseMigrationTimeout(fromEnv, envName);
+    return parseMigrationTimeout(fallback, "The default");
+  };
+  return {
+    lock: pick(options.lockTimeout, "lockTimeout", LOCK_TIMEOUT_ENV, DEFAULT_LOCK_TIMEOUT),
+    statement: pick(options.statementTimeout, "statementTimeout", STATEMENT_TIMEOUT_ENV, DEFAULT_STATEMENT_TIMEOUT),
+  };
+}
+
+/** Opens a transaction with the run's timeouts. SET LOCAL ends with the transaction. */
+async function begin(session: MigrationSession, t: { lock: MigrationTimeout; statement: MigrationTimeout }): Promise<void> {
+  // Both values are validated integers, never caller text.
+  await session.exec(`begin; set local lock_timeout = ${t.lock.ms}; set local statement_timeout = ${t.statement.ms}`);
+}
+
+/** Why a statement was cancelled by one of the run's timeouts, with what to do, or undefined. */
+function timeoutAdvice(cause: unknown, t: { lock: MigrationTimeout; statement: MigrationTimeout }): string | undefined {
+  const code = (cause as { code?: unknown } | null)?.code;
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (code === "55P03" && /lock timeout/i.test(message)) {
+    return (
+      `It waited longer than lock_timeout (${t.lock.label}) for a lock that another session holds, ` +
+      `usually a long transaction or query on a table this migration changes; it gave up rather than make every query on that table queue behind it. ` +
+      `Run it again when the database is quieter (long transactions: select pid, now() - xact_start as age, state, query from pg_stat_activity where xact_start is not null order by xact_start), ` +
+      `or allow a longer wait with ${LOCK_TIMEOUT_ENV} or the lockTimeout option, e.g. 30s.`
+    );
+  }
+  if (code === "57014" && /statement timeout/i.test(message)) {
+    return (
+      `One statement ran longer than statement_timeout (${t.statement.label}), usually because a table it rewrites, scans, or indexes is large. ` +
+      `Run it in a quiet window with a larger limit: ${STATEMENT_TIMEOUT_ENV} or the statementTimeout option, e.g. 2h (0 means no limit). ` +
+      `packages/postgres/README.md lists the migrations that are heavy on a large database.`
+    );
+  }
+  return undefined;
 }
 
 const FILE_NAME = /^(\d{4})_([a-z0-9_]+)\.sql$/;
@@ -105,13 +207,28 @@ function checkSequence(migrations: readonly Migration[]): void {
   });
 }
 
-export async function migrate(session: MigrationSession, migrations: readonly Migration[] = loadMigrations()): Promise<MigrateResult> {
+export async function migrate(
+  session: MigrationSession,
+  migrations: readonly Migration[] = loadMigrations(),
+  options: MigrateOptions = {},
+): Promise<MigrateResult> {
   const sorted = [...migrations].sort((a, b) => a.version - b.version);
   checkSequence(sorted);
+  const timeouts = migrationTimeouts(options);
 
+  // Waiting here for another runner is intended, so no timeout applies to the advisory lock.
   await session.query("select pg_advisory_lock($1, $2)", LOCK);
   try {
-    await session.exec(LEDGER_DDL);
+    await begin(session, timeouts);
+    try {
+      await session.exec(LEDGER_DDL);
+      await session.exec("commit");
+    } catch (cause) {
+      await session.exec("rollback").catch(() => undefined);
+      const advice = timeoutAdvice(cause, timeouts);
+      if (!advice) throw cause;
+      throw new MigrationError(`Creating or checking the migration ledger ${LEDGER} was cancelled and rolled back. ${advice}`, { cause });
+    }
     const rows = await session.query<{ version: number; name: string; checksum: string }>(
       `select version, name, checksum from ${LEDGER} order by version`,
     );
@@ -134,7 +251,7 @@ export async function migrate(session: MigrationSession, migrations: readonly Mi
 
     const applied: string[] = [];
     for (const m of sorted.slice(rows.length)) {
-      await session.exec("begin");
+      await begin(session, timeouts);
       try {
         await session.exec(m.sql);
         await session.query(`insert into ${LEDGER} (version, name, checksum) values ($1, $2, $3)`, [m.version, m.name, m.checksum]);
@@ -142,8 +259,11 @@ export async function migrate(session: MigrationSession, migrations: readonly Mi
       } catch (cause) {
         await session.exec("rollback").catch(() => undefined);
         const detail = cause instanceof Error ? cause.message : String(cause);
+        const advice = timeoutAdvice(cause, timeouts);
         throw new MigrationError(
-          `migrations/${m.file} failed and was rolled back: ${detail}. It was not recorded, so fix the SQL in that file and run again.`,
+          advice
+            ? `migrations/${m.file} was cancelled and rolled back: ${detail}. It was not recorded and changed nothing. ${advice}`
+            : `migrations/${m.file} failed and was rolled back: ${detail}. It was not recorded, so fix the SQL in that file and run again.`,
           { cause },
         );
       }
