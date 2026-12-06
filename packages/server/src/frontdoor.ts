@@ -66,8 +66,10 @@ export function windowLimiter(options: { limit: number; windowMs?: number; now?:
       const t = now();
       if (windows.size >= maxKeys && !windows.has(key)) {
         for (const [k, w] of windows) if (t - w.start >= windowMs) windows.delete(k);
-        if (windows.size >= maxKeys) {
-          let excess = windows.size - Math.floor(maxKeys * 0.9);
+        // Down to nine tenths whatever expired, so the next tenth of new keys walks nothing.
+        const keep = Math.floor(maxKeys * 0.9);
+        if (windows.size > keep) {
+          let excess = windows.size - keep;
           for (const k of windows.keys()) {
             if (excess-- <= 0) break;
             windows.delete(k);
