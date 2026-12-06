@@ -29,7 +29,7 @@ For both:
 - The per-address limit is counted first, and a request refused for its address is counted nowhere else. Then wrong secrets have their own limit across all addresses (30 a minute), apart from the right secret's, so no flood of wrong guesses, from any number of addresses, locks the owner out.
 - Whoever holds the secret can mint owner tokens and owner passkeys. Keep it like a password: in the server's environment only, never in git, a URL, or a log.
 
-## The visitor's address
+## Visitor addresses
 
 The rate limits (sign-in, email links, the owner secret, forms, ask, and the public MCP) count per address, and then across all addresses. The address is read in one of two ways, and in production the site refuses to start until one is set:
 

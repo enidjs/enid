@@ -71,7 +71,9 @@ await test("a flood of wrong secrets from many addresses cannot lock the owner o
   const s = site();
   const statuses = new Set<number>();
   for (let i = 0; i < 500; i++)
-    statuses.add((await new Browser(s, `10.${i >> 8}.${i & 255}.1`).post("owner/invite", undefined, { "x-enid-owner-secret": "guess" })).status);
+    statuses.add(
+      (await new Browser(s, `10.${i >> 8}.${i & 255}.1`).post("owner/invite", undefined, { "x-enid-owner-secret": "guess" })).status,
+    );
   assert.deepEqual([...statuses].sort(), [401, 429], "wrong secrets meet their own ceiling across addresses");
   // The same minute, from the owner's own address: the right secret still gets its link.
   await status(await new Browser(s, "198.51.100.1").post("owner/invite", undefined, { "x-enid-owner-secret": SECRET }), 201);

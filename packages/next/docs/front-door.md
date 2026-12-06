@@ -54,7 +54,7 @@ Per address, per minute:
 - ask: 30 questions;
 - the public MCP endpoint: 60 requests.
 
-Over the limit, the response is `429` with `Retry-After` in seconds. The address is read as `ENID_TRUSTED_PROXIES` (or `clientAddress`) says: see [Security](security.md#the-visitors-address). It is used for the limit only and is never stored.
+Over the limit, the response is `429` with `Retry-After` in seconds. The address is read as `ENID_TRUSTED_PROXIES` (or `clientAddress`) says: see [Security](security.md#visitor-addresses). It is used for the limit only and is never stored.
 
 ## Visits
 

@@ -51,7 +51,7 @@ If a value is missing or not valid, `docker compose up` stops before the databas
 | `ENID_TICK_SECRET` | `openssl rand -base64 32` | Authenticates the tick. 32 characters or more. |
 | `ENID_OWNER_SECRET` | `openssl rand -base64 32` | Signs the owner in with `enid owner token`. 32 characters or more. |
 | `ENID_RESOURCE` | | The site's public address with no path, e.g. `https://www.example.com`. Use `http://localhost:3000` to try it. |
-| `ENID_TRUSTED_PROXIES` | | The number of proxies in front of the site that set `X-Forwarded-For`, usually `1` (Caddy or nginx ending TLS). The rate limits read the visitor's address from it. See [Security](security.md#the-visitors-address). |
+| `ENID_TRUSTED_PROXIES` | | The number of proxies in front of the site that set `X-Forwarded-For`, usually `1` (Caddy or nginx ending TLS). The rate limits read the visitor's address from it. See [Security](security.md#visitor-addresses). |
 
 The two passwords go into database URLs, so they must be 24 to 128 letters and digits. `ENID_PORT` is optional: the port on this machine (default 3000).
 
