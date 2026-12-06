@@ -91,7 +91,7 @@ export const citeTestimonialAction = defineAction({
  *   rule   what the check accepts (see need() in the entrypoint)
  *   setup  enid-postgres setup needs it; app: the running app needs it
  */
-type Rule = "password" | "uuid" | "secret" | "any" | "url";
+type Rule = "password" | "uuid" | "secret" | "any" | "url" | "hops";
 const VALUES: { name: string; how: string; rule: Rule; setup: boolean; app: boolean }[] = [
   {
     name: "POSTGRES_PASSWORD",
@@ -122,6 +122,13 @@ const VALUES: { name: string; how: string; rule: Rule; setup: boolean; app: bool
     name: "ENID_RESOURCE",
     how: "the site's public address, e.g. https://www.example.com (http://localhost:3000 to try it)",
     rule: "url",
+    setup: false,
+    app: true,
+  },
+  {
+    name: "ENID_TRUSTED_PROXIES",
+    how: "the number of proxies in front of the site that set X-Forwarded-For, usually 1 (Caddy or nginx ending TLS); the rate limits read the visitor's address from it",
+    rule: "hops",
     setup: false,
     app: true,
   },
@@ -285,6 +292,7 @@ need() {
       secret) [ "\${#v}" -ge 32 ] || why="is shorter than 32 characters. $3" ;;
       uuid) printf %s "$v" | grep -Eiq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || why="is not a UUID. $3" ;;
       url) printf %s "$v" | grep -Eq '^https?://[^/]+$' || why="must be an address like https://www.example.com, with no path. $3" ;;
+      hops) printf %s "$v" | grep -Eq '^([1-9]|1[0-6])$' || why="must be a number from 1 to 16. $3" ;;
     esac
   fi
   if [ -n "$why" ]; then problems="$problems\\n  $(printf '%-18s' "$1") $why"; fi

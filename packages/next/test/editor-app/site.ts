@@ -36,6 +36,7 @@ const keys: KeyProvider = { current: async () => (await testKeys).current(), byI
 
 export const enid = createEnidApp({
   projectId: "editor-browser",
+  trustedProxies: 1,
   storage: () => store,
   auth,
   keys,

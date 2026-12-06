@@ -27,7 +27,7 @@ const identity = memoryIdentityStore({ now: () => t });
 const store = Object.assign(await devStore(), { identity: () => identity });
 
 const saved = { ...process.env };
-Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN });
+Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN, ENID_TRUSTED_PROXIES: "1" });
 const app = createEnidApp({ projectId: "p", storage: store, inline: false });
 await app.ready;
 process.env = saved;
@@ -147,7 +147,7 @@ await test("the secret still mints owner tokens for the CLI and the control plan
 await test("storage without Enid Auth's records keeps the owner-token sign-in alone: paths off, no session, tokens work", async () => {
   const storage = await devStore();
   const before = { ...process.env };
-  Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN });
+  Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN, ENID_TRUSTED_PROXIES: "1" });
   const plain = createEnidApp({ projectId: "r", storage, inline: false });
   await plain.ready;
   process.env = before;

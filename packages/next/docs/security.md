@@ -26,8 +26,17 @@ For both:
 
 - The secret is compared in constant time. Ten attempts a minute per address are allowed, then `429`. Every attempt is audited (`owner.token`, `auth.owner_invite`), allow or deny, never with the secret.
 - A token is never a recent sign-in, so what needs step-up (unfreezing, setting budgets) needs a passkey sign-in at `/_enid/sign-in`.
-- The per-address limit reads the first `X-Forwarded-For` entry unless the site sets `clientAddress`. Behind a proxy, set `clientAddress` to the address your proxy reports; reached directly, a client can claim any address, so the limit across all addresses is what holds.
+- The per-address limit is counted first, and a request refused for its address is counted nowhere else. Then wrong secrets have their own limit across all addresses (30 a minute), apart from the right secret's, so no flood of wrong guesses, from any number of addresses, locks the owner out.
 - Whoever holds the secret can mint owner tokens and owner passkeys. Keep it like a password: in the server's environment only, never in git, a URL, or a log.
+
+## The visitor's address
+
+The rate limits (sign-in, email links, the owner secret, forms, ask, and the public MCP) count per address, and then across all addresses. The address is read in one of two ways, and in production the site refuses to start until one is set:
+
+- `ENID_TRUSTED_PROXIES` (or `trustedProxies`): the number of proxies in front of the site that each add the address they were reached from to `X-Forwarded-For`. The site reads the entry that many places from the right, the last one a client cannot write. Behind one reverse proxy, such as Caddy or nginx, it is `1`; the hosted site image sets it. On Vercel it is `1` too: Vercel replaces the header.
+- `clientAddress(request)`: your own reading, for a platform that passes the address another way.
+
+The first `X-Forwarded-For` entry is never used: a client can put anything there, and limits keyed on it could be dodged with made-up addresses. Next.js passes on a header the client sent, so don't expose `next start` directly: put a proxy in front that sets the header. When a request has fewer entries than there are proxies, it did not come through them, and it is counted under one shared address, `unknown`. In development, with neither set, the site reads the last entry.
 
 ## Capabilities
 

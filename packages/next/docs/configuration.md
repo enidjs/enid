@@ -21,7 +21,9 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `projectId` | `"site"` | The project this deployment serves. |
 | `storage` | the dev store (development only) | Where the graph lives. Required in production. |
 | `auth` | development sign-in in development; Enid Auth in production when `ENID_OWNER_SECRET` is set | Who is signed in, and what they may do. Pass your own to keep your app's sign-in. |
-| `resource` | `ENID_RESOURCE`, else `http://localhost:$PORT` | This deployment's address; operator tokens are bound to it. Set it to the public URL in production. |
+| `resource` | `ENID_RESOURCE`; in development `http://localhost:$PORT` | This deployment's address; operator tokens are bound to it. Required in production: the app refuses to start without it. |
+| `trustedProxies` | `ENID_TRUSTED_PROXIES` | The number of proxies in front of the app that set `X-Forwarded-For` (1 for one). The rate limits read the visitor's address that many entries from the right. In production, this or `clientAddress` is required. See [Security](security.md#the-visitors-address). |
+| `clientAddress` | none | `(request) => string`: the visitor's address read your own way (a platform header), in place of `trustedProxies`. |
 | `policy` | `{ imageHosts: [] }` | `imageHosts`: the hosts `image@1` may load `https:` images from, e.g. `["cdn.example.com"]`. `redirectHosts`: the hosts redirect nodes may send visitors to, e.g. `["shop.example.com"]` (default none: redirects stay on this site). |
 | `embeds` | none: no video frames | The video players `embed@1` may use: `"youtube"` (from youtube-nocookie.com) and `"vimeo"`. Pass the same list to `enidProxy({ embeds })` in `proxy.ts`, which opens the Content-Security-Policy's `frame-src` to exactly those players on every page. An `embed@1` for a provider not listed fails validation. |
 | `initialGraph` | none | A new project's first content, published in place of the welcome page as one change set, e.g. `starterGraph()` from `@enidjs/starter-marketing`. A graph that does not validate stops the app with what to fix. |
@@ -66,7 +68,8 @@ export const enid = createEnidApp({
 - Connect the app as that login with `connectAsApp`: it refuses a superuser or the tables' owner, because row-level security must apply.
 - A storage function that fails (the database is down when the app starts, say) is called again by the next request, at most once a second, so the app recovers without a restart. Until it succeeds, pages fail and `GET /_enid/health` answers 503, so a health check or load balancer sees it.
 - `auth` maps your verified session to an actor with a role (`authenticate(request)`), returns each actor's current grants (`policyContext`), and may say where to step up (`stepUpUrl`).
-- Set `ENID_RESOURCE` (or `resource`) to the site's public URL.
+- Set `ENID_RESOURCE` (or `resource`) to the site's public URL. Without it the app refuses to start.
+- Set `ENID_TRUSTED_PROXIES` (or `trustedProxies`) to the number of proxies in front of the app, usually 1, or pass `clientAddress`. Without either the app refuses to start: the rate limits need the visitor's real address. See [Security](security.md#the-visitors-address).
 - Set `ENID_RECORDS_KEY` if any form collects personal data (`openssl rand -base64 32`). It is read on the server only. See [Forms](forms.md#encryption).
 - Set `ENID_TICK_SECRET` and run due work on a schedule (see below).
 - To let agents use models, set `ENID_ANTHROPIC_API_KEY`, or pass `models` from `enid/models.ts` and set the keys it names. Without either there are none, and nothing else changes. See [Models](models.md).

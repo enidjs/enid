@@ -44,6 +44,7 @@ const FULL = {
   ENID_TICK_SECRET: "d".repeat(44),
   ENID_OWNER_SECRET: "e".repeat(44),
   ENID_RESOURCE: "http://localhost:3000",
+  ENID_TRUSTED_PROXIES: "1",
 };
 
 try {
@@ -160,7 +161,11 @@ try {
   });
 
   await test("setup's check needs only the database values and the ids", () => {
-    const r = check(site, without(FULL, "ENID_OWNER_SECRET", "ENID_TICK_SECRET", "ENID_RECORDS_KEY", "ENID_RESOURCE"), "setup");
+    const r = check(
+      site,
+      without(FULL, "ENID_OWNER_SECRET", "ENID_TICK_SECRET", "ENID_RECORDS_KEY", "ENID_RESOURCE", "ENID_TRUSTED_PROXIES"),
+      "setup",
+    );
     assert.equal(r.status, 0, r.stderr);
   });
 
@@ -180,6 +185,13 @@ try {
       { ENID_RESOURCE: "https://www.example.com/site" },
       "ENID_RESOURCE",
       /must be an address like https:\/\/www\.example\.com, with no path/,
+    );
+    for (const hops of ["0", "17", "one", "1.5"])
+      bad({ ENID_TRUSTED_PROXIES: hops }, "ENID_TRUSTED_PROXIES", /must be a number from 1 to 16\. the number of proxies/);
+    assert.equal(
+      check(site, without(FULL, "ENID_TRUSTED_PROXIES"), "app").status,
+      1,
+      "the app needs it: the rate limits read the visitor's address from it",
     );
     assert.equal(check(site, { ...FULL, ENID_ORG_ID: FULL.ENID_ORG_ID.toUpperCase() }).status, 0, "uuidgen's capitals are fine");
   });

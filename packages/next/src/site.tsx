@@ -170,6 +170,7 @@ import {
 import { AutonomyError, type ClassAutonomyService } from "@enidjs/agents";
 import { AskError, type SiteManagerAsk } from "@enidjs/agents/builtin";
 import { APPROVALS_HEADERS, renderApprovals, renderApprovalsMessage } from "./approvals";
+import { clientAddressReader } from "./client-address";
 import { createEditor, type PageTemplate } from "./editor";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
@@ -261,8 +262,13 @@ export interface EnidSiteConfig {
   forms?: FormService;
   /** Delivers due outbox jobs (an outboxWorker run); called after a response that stored a record with jobs. */
   deliver?: () => Promise<unknown>;
-  /** The visitor's address, for the form and front-door rate limits. Default: the first X-Forwarded-For entry. */
+  /**
+   * The visitor's address, for the rate limits (forms, the front door, sign-in, the owner secret).
+   * Give this or trustedProxies; in production one is required (see client-address.ts).
+   */
   clientAddress?: (request: Request) => string;
+  /** The number of proxies in front of the site that append to X-Forwarded-For; the address is read that many entries from the right. */
+  trustedProxies?: number;
   /**
    * Form records, for testimonial@1 (M3-14): a testimonial's words are read from its record when the
    * page renders. Without it, testimonials render nothing.
@@ -950,8 +956,10 @@ export function createEnidSite(config: EnidSiteConfig) {
   }
 
   /** The caller's address, for rate limits only; it is never stored. */
-  const addressOf = (request: Request) =>
-    config.clientAddress?.(request) ?? (request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown");
+  const addressOf = clientAddressReader(
+    { clientAddress: config.clientAddress, trustedProxies: config.trustedProxies },
+    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.NODE_ENV === "production",
+  );
   const tooMany = (retryAfter: number, what: string) =>
     Response.json(
       { error: `Too many ${what} from this address. Try again in ${retryAfter} seconds.` },
@@ -1503,7 +1511,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       formId,
       fields,
       draftId: jar.get(name)?.value ?? null,
-      client: config.clientAddress?.(request) ?? (request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"),
+      client: addressOf(request),
       published: await (await getStorage()).getPublishedVersion(config.projectId, env),
       preview: draft.isEnabled ? jar.get(PREVIEW_COOKIE)?.value || null : null,
       returnPath: normalizePath(fields._return ?? "/") ?? "/",
