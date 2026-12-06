@@ -60,6 +60,10 @@ email recovery, and invites. Your code sends each message (through `ctx.fetch` o
 client). Without a mailer, people use passkeys and recovery codes.
 
 Answers never say whether an address has an account: every email request gets the same reply.
+So the reply goes first, and the lookup and the mail run after it, through Next.js's `after()`.
+On a serverless host (Vercel, for one) that keeps the function running until the mail is sent,
+within the route's `maxDuration`; a mailer slower than that loses the message, so keep `send`
+quick. On `next start` the process stays up, and `after()` changes nothing.
 
 ## Your own sign-in page
 

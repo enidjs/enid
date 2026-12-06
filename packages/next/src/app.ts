@@ -152,6 +152,7 @@ import { pageProbe } from "./probe";
 import { buildingWithNext, clientAddressReader, trustedProxiesFromEnv } from "./client-address";
 import { createEnidSite } from "./site";
 import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
+import { afterResponse } from "./after-response";
 import type { IdentityStore } from "@enidjs/identity";
 import type { PageTemplate } from "./editor";
 
@@ -677,6 +678,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         ...(options.mailer ? { mailer: options.mailer } : {}),
         ...(options.visitors ? { visitors: { signUp: options.visitors.signUp === true } } : {}),
         ...(ownerSecret ? { ownerSecret } : {}),
+        // The email request's lookup and mail run after the response, kept alive on serverless hosts.
+        defer: afterResponse,
       });
   }
   const redirectHosts = options.policy?.redirectHosts ?? [];
