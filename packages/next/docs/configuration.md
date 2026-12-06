@@ -45,6 +45,8 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 
 The dev store keeps the site in memory and saves it to `.enid/dev-store.json` after each change, so restarts keep it. Delete that file to start over. `next dev` runs the app in more than one process: they share that file, one operation at a time (under `.enid/dev-store.json.lock`), so every process serves the same site and none overwrites another's change. A scheduled slot runs once among them. Form records, deliveries, and drafts are not in the file; each stays in the process that made it. Use PostgreSQL to share those too. Development sign-in has three users, chosen by the `enid_dev_user` cookie: `owner` (with step-up), `editor`, and `viewer`. Both refuse to run when `NODE_ENV` is `production`.
 
+The dev store and development sign-in are the defaults only in development mode, which is explicit: `ENID_DEV=1`, which `enid dev` (`npm run dev`) sets. Running `next dev` yourself, or `next start` without `NODE_ENV=production`, is not development mode, so an app with no `storage` or `auth` refuses to start and says what to set. Development sign-in lets anyone sign in as the owner, so it never switches on by accident on a machine others can reach.
+
 ## Production
 
 Production needs PostgreSQL and your own sign-in:

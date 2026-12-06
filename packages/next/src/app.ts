@@ -107,6 +107,7 @@ import {
   actionRunner,
   changeSetService,
   devAuth,
+  devModeOn,
   devStore,
   freezeService,
   graphService,
@@ -148,7 +149,7 @@ import { nodeResolve, nodeTransport } from "./egress";
 import { buildModelGateway, MODEL_KEY_ENV, registerAgentRunner, registerModelGateway } from "./models";
 import { snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
-import { clientAddressReader, trustedProxiesFromEnv } from "./client-address";
+import { buildingWithNext, clientAddressReader, trustedProxiesFromEnv } from "./client-address";
 import { createEnidSite } from "./site";
 import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
 import type { IdentityStore } from "@enidjs/identity";
@@ -504,6 +505,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       "createEnidApp needs storage and auth in production: pass storage (postgresAdapter), and either set ENID_OWNER_SECRET to sign in with Enid Auth (passkeys) or pass an AuthAdapter backed by your own sign-in. The dev store and devAuth run only in development.",
     );
   }
+  // Outside production the dev store and devAuth (where anyone may sign in as the owner with a
+  // cookie) are the defaults only in development mode, which is explicit: ENID_DEV=1, set by
+  // enid dev. A staging or custom-server deploy without NODE_ENV=production never gets them quietly.
+  if (!production && (!options.storage || !options.auth) && !devModeOn(env())) {
+    const missing = [!options.storage && "storage", !options.auth && "auth"].filter(Boolean).join(" and ");
+    throw new Error(
+      `createEnidApp has no ${missing}, and this is not development mode, so it will not fall back to the dev store and devAuth (which lets anyone sign in as the owner). For local development, run the site with enid dev (it sets ENID_DEV=1), or set ENID_DEV=1 yourself. Anywhere else, set NODE_ENV=production and pass storage and auth (or set ENID_OWNER_SECRET for Enid Auth).`,
+    );
+  }
   // Built on the first request, not at import: next build imports this with a placeholder address
   // (one image serves every site), and Enid Auth refuses any origin but the served one.
   let enid: EnidAuth | undefined;
@@ -538,7 +548,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         { id: "viewer", role: "viewer" },
       ],
     });
-  const resource = (options.resource ?? env().ENID_RESOURCE ?? `http://localhost:${env().PORT ?? "3000"}`).replace(/\/+$/, "");
+  // This deployment's public address: tokens are bound to it, and links and sitemaps use it. In
+  // production it must be given (refused at start, not guessed); next build loads the app without it.
+  const givenResource = options.resource ?? (env().ENID_RESOURCE?.trim() || undefined);
+  if (production && !givenResource && !buildingWithNext())
+    throw new Error(
+      "createEnidApp needs this site's public address in production: set ENID_RESOURCE (or pass resource) to its https origin with no path, e.g. https://www.example.com. Tokens are bound to it, and links and the sitemap use it.",
+    );
+  const resource = (givenResource ?? `http://localhost:${env().PORT ?? "3000"}`).replace(/\/+$/, "");
 
   const given = options.storage;
   const openStorage = (): Promise<AppStorage> =>

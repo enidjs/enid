@@ -11,7 +11,7 @@
  * Preview. GET /_enid/preview?version=<id>&path=/x turns on draft mode for an authorized request
  * and remembers the version in a cookie; pages then render that version, uncached and noindex.
  * Deny by default: without authorizePreview or auth, every preview request is refused; with auth,
- * a signed-in owner, admin, or editor may preview.
+ * decide() decides a session's preview as pages.write at rung 0 (an owner, admin, or editor may).
  *
  * Preview refuses a version that does not validate against this deployment's registry (drift,
  * BUILD_PLAN M2-6), so a missing component is reported at validation, not as a failed render.
@@ -61,6 +61,9 @@ import { after, connection } from "next/server";
 import { revalidateTag } from "next/cache";
 import {
   CAPABILITIES,
+  decide,
+  type Classification,
+  type PolicyContextProvider,
   checkAgainstHost,
   NodeType,
   DRIFT_TYPES,
@@ -1462,12 +1465,23 @@ export function createEnidSite(config: EnidSiteConfig) {
     allowedOrigins: config.allowedOrigins ?? [],
   });
 
-  /** Preview, by default: a signed-in owner, admin, or editor. */
-  const mayPreview =
-    config.authorizePreview ??
-    (config.auth
-      ? async (request: Request) => ["owner", "admin", "editor"].includes((await config.auth?.authenticate(request))?.actor.role ?? "")
-      : undefined);
+  /**
+   * Preview with a session, by default: decided by decide() (rule 3), never by a role list here. A
+   * preview shows a change someone may make, so it is decided as one, pages.write at rung 0: an
+   * owner, admin, or editor may; a viewer, a visitor, or no one may not. It writes nothing, so a
+   * freeze does not stop it. Without a policy context from the AuthAdapter, refused.
+   */
+  const PREVIEW: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
+  const sessionMayPreview = async (request: Request): Promise<boolean> => {
+    const who = await callerFor(request);
+    if ("response" in who || !who.ref) return false;
+    const provider = config.auth as Partial<PolicyContextProvider> | undefined;
+    if (typeof provider?.policyContext !== "function") return false;
+    const ctx = await provider.policyContext(config.projectId, who.ref, PREVIEW);
+    if (!ctx) return false;
+    return decide({ ...ctx, projectFrozen: false, capability: "pages.write", classification: PREVIEW }).decision === "allow";
+  };
+  const mayPreview = config.authorizePreview ?? (config.auth ? sessionMayPreview : undefined);
 
   /** POST /_enid/mcp (operator, bearer token only) and /_enid/mcp/public (anonymous actions only). */
   async function mcpRoute(request: Request, rest: string[]): Promise<Response> {

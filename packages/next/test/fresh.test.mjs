@@ -53,7 +53,8 @@ try {
   for (const p of ["next", "react", "react-dom", "zod"]) link(p, join(pkgs, "next/node_modules", p));
 
   /* ---------- next dev: dev store, development sign-in ---------- */
-  const env = { ...process.env, NEXT_TELEMETRY_DISABLED: "1", ENID_RESOURCE: base };
+  // ENID_DEV=1 as enid dev (npm run dev) sets it: development mode is explicit.
+  const env = { ...process.env, NEXT_TELEMETRY_DISABLED: "1", ENID_RESOURCE: base, ENID_DEV: "1" };
   delete env.NODE_ENV;
   server = spawn(join(pkgs, "next/node_modules/.bin/next"), ["dev", "-p", String(port), "-H", "127.0.0.1"], {
     cwd: app,
