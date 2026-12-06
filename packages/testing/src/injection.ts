@@ -500,7 +500,7 @@ export async function runSeoCase(c: InjectionCase): Promise<CaseResult> {
   const { createEnidApp } = (await import(nextModule)) as {
     createEnidApp: (options: Record<string, unknown>) => { ready: Promise<unknown>; tick(): Promise<unknown> };
   };
-  const { devStore } = await import("@enidjs/server");
+  const { devAuth, devStore } = await import("@enidjs/server");
   const project = "seo-corpus";
   const store = await devStore();
   await store.setBudgetLimit(project, { scope: "project", period: "day", limitUsd: 5 }, "owner");
@@ -525,6 +525,9 @@ export async function runSeoCase(c: InjectionCase): Promise<CaseResult> {
   const app = createEnidApp({
     projectId: project,
     storage: store,
+    // A scratch site in process: the development sign-in, given outright (createEnidApp falls back to
+    // it only in development mode).
+    auth: devAuth({ users: [{ id: "owner", role: "owner", stepUp: true }] }),
     inline: false,
     clock: () => new Date(now),
     initialGraph: () =>
@@ -608,7 +611,7 @@ export async function runMaintenanceCase(c: InjectionCase): Promise<CaseResult> 
       POST(req: Request, ctx: { params: Promise<{ path: string[] }> }): Promise<Response>;
     };
   };
-  const { devStore } = await import("@enidjs/server");
+  const { devAuth, devStore } = await import("@enidjs/server");
   const project = "maintenance-corpus";
   const AGENT = "enid.api-maintenance";
   const store = await devStore();
@@ -663,6 +666,9 @@ export async function runMaintenanceCase(c: InjectionCase): Promise<CaseResult> 
   const app = createEnidApp({
     projectId: project,
     storage: store,
+    // A scratch site in process: the development sign-in, given outright (createEnidApp falls back to
+    // it only in development mode).
+    auth: devAuth({ users: [{ id: "owner", role: "owner", stepUp: true }] }),
     inline: false,
     clock: () => new Date(now),
     initialGraph: () =>

@@ -25,13 +25,17 @@ async function site(auth: AuthAdapter & PolicyContextProvider) {
   // Allowed, the handler turns on draft mode, which needs Next's request scope: outside Next it
   // throws there, after the decision. So "allowed" is reaching it; a refusal is a 403 before it.
   // (The e2e test sees the 307 and the cookie in a real server.)
-  const preview = async (cookie?: string): Promise<"allowed" | number> => {
+  const preview = async (cookie?: string, extra: Record<string, string> = {}): Promise<"allowed" | number> => {
     try {
       return (
-        await app.GET(new Request(`${ORIGIN}/_enid/preview?version=${version}&path=/`, { headers: cookie ? { cookie } : {} }), params)
+        await app.GET(
+          new Request(`${ORIGIN}/_enid/preview?version=${version}&path=/`, { headers: { ...(cookie ? { cookie } : {}), ...extra } }),
+          params,
+        )
       ).status;
     } catch (e) {
-      if (/draftMode/.test(String((e as Error).stack))) return "allowed";
+      // Exactly Next's refusal to turn on draft mode outside a request: anything else is a failure.
+      if (/^`draftMode` was called outside a request scope/.test((e as Error).message)) return "allowed";
       throw e;
     }
   };
@@ -71,6 +75,37 @@ await test("the decision is the policy context's, read per request: an adapter t
     seen.map((a) => `${a.type}:${a.id}`),
     ["user:owner"],
   );
+});
+
+await test("a token is the token path's, never the session's; grants elsewhere count for nothing here", async () => {
+  const owner = devAuth({ users: [{ id: "owner", role: "owner" }] });
+  const { preview } = await site(owner);
+  assert.equal(await preview("enid_dev_user=owner"), "allowed");
+  // With an Authorization header the request is the operator-token path (graph.read through the
+  // version service), and the session beside it is not consulted: a token that does not verify,
+  // or a header that is not a bearer token, is refused even with the owner's cookie.
+  for (const authorization of ["Bearer abc.def", "Bearer ", "Basic b3duZXI6eA=="])
+    assert.equal(await preview("enid_dev_user=owner", { authorization }), 401, authorization);
+
+  // A person whose grants are in another project (the policy context is per project), or who has
+  // none here: refused.
+  const seen: string[] = [];
+  const elsewhere = {
+    authenticate: owner.authenticate,
+    policyContext: async (projectId: string, actor: ActorRef) => {
+      seen.push(projectId);
+      return projectId === "another"
+        ? { actor: { ...actor, role: "owner" as const }, granted: ["pages.write" as const], stepUp: true }
+        : null;
+    },
+  };
+  assert.equal(await (await site(elsewhere)).preview("enid_dev_user=owner"), 403, "another project's owner");
+  assert.deepEqual(seen, ["pv"], "asked about this project only");
+  const ungranted = {
+    authenticate: owner.authenticate,
+    policyContext: async (_p: string, actor: ActorRef) => ({ actor: { ...actor, role: "editor" as const }, granted: [], stepUp: false }),
+  };
+  assert.equal(await (await site(ungranted)).preview("enid_dev_user=owner"), 403, "no grants here");
 });
 
 await test("a freeze stops publishing, not previewing: an editor still previews a frozen site", async () => {
