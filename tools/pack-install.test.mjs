@@ -194,7 +194,8 @@ try {
   log = "";
   server = spawn(join(blank, "node_modules/.bin/next"), ["dev", "-p", String(port), "-H", "127.0.0.1"], {
     cwd: blank,
-    env: { ...env, ENID_RESOURCE: base },
+    // ENID_DEV=1 as enid dev (npm run dev) sets it: development mode is explicit.
+    env: { ...env, ENID_RESOURCE: base, ENID_DEV: "1" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   server.stdout.on("data", (d) => (log += d));

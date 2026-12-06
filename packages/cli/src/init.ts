@@ -2,7 +2,8 @@
  * enid init (BUILD_PLAN M2-2; SPEC §13): adds Enid to an existing Next.js App Router app.
  *
  * It adds files and never overwrites one: an existing file is reported and left alone. It edits
- * only AGENTS.md (its own marked section), package.json (dependencies and the predev/prebuild scripts), next.config (wrapping the
+ * only AGENTS.md (its own marked section), package.json (dependencies, the predev/prebuild scripts, and a
+ * dev script that is plain `next dev`, which becomes `enid dev`: development mode is explicit), next.config (wrapping the
  * export in withEnid, when the export is a plain `export default name;` or
  * `module.exports = name;`), and .gitignore (.enid/). Everything else in the app is untouched,
  * so the app's own tests pass unchanged (acceptance A2.3). Running it again only fills gaps.
@@ -213,6 +214,16 @@ export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)
     if (!current) scripts[hook] = "enid generate";
     else if (!current.includes("enid generate")) scripts[hook] = `enid generate && ${current}`;
   }
+  // Development mode is explicit (ENID_DEV=1, which enid dev sets): only then does the app fall
+  // back to the dev store and development sign-in. A plain `next dev` becomes `enid dev`, its
+  // options passed through; any other dev script is the app's own, and stays as it is.
+  const dev = /^next dev(?:\s+(.*))?$/.exec(scripts.dev?.trim() ?? "");
+  if (dev) scripts.dev = dev[1] ? `enid dev -- ${dev[1]}` : "enid dev";
+  else if (scripts.dev && !scripts.dev.includes("enid dev"))
+    report.skipped.push({
+      file: "package.json",
+      why: `the dev script ("${scripts.dev}") is the app's own, so it was left as it is. Enid's dev store and development sign-in run only in development mode: run enid dev, or set ENID_DEV=1 when you start it.`,
+    });
   const pkgOut = `${JSON.stringify(next, null, indent)}\n`;
   if (pkgOut !== pkgText) {
     await writeFile(pkgPath, pkgOut);
