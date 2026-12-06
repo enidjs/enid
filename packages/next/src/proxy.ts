@@ -13,6 +13,12 @@
  * It also gives each browser session its cross-site token (BUILD_PLAN M2-5; threat T-06): a
  * __Host-enid-csrf cookie, Secure and SameSite=Strict, readable by the site's own script, which
  * echoes it in the X-Enid-CSRF header on mutations. Secure cookies work on http://localhost.
+ *
+ * And Strict-Transport-Security, when the site is known to be served over HTTPS: in production,
+ * with a public address (resource, or ENID_RESOURCE) that is https://. The default is a year for
+ * the site's own name, without includeSubDomains (a custom domain's other names are not this
+ * site's to bind). `hsts` changes it or turns it off; behind a proxy that sets it, it is replaced
+ * there. Browsers ignore it on plain HTTP.
  */
 import { NextResponse, type NextRequest } from "next/server";
 import { contentSecurityPolicy, createNonce, type EmbedProvider } from "@enidjs/react";
@@ -25,16 +31,64 @@ export interface EnidProxyOptions {
   embeds?: readonly EmbedProvider[];
   /** Same-site path for violation reports. */
   reportPath?: string;
+  /**
+   * Strict-Transport-Security. Default: on in production when the public address is https://
+   * ("max-age=31536000"). false: never. true: always, as the default. An object sets it; preload
+   * needs includeSubDomains and at least a year.
+   */
+  hsts?: boolean | HstsOptions;
+  /** The site's public address, as createEnidApp's resource. Default ENID_RESOURCE. */
+  resource?: string;
+}
+
+export interface HstsOptions {
+  /** Seconds. Default 31536000 (a year). */
+  maxAge?: number;
+  includeSubDomains?: boolean;
+  preload?: boolean;
+}
+
+const YEAR = 31536000;
+const envOf = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
+
+/**
+ * The Strict-Transport-Security value the proxy sends, or null for none. Checked once, when the
+ * proxy is made: a setting that cannot work is an error that says what to change.
+ */
+export function hstsHeader(hsts: EnidProxyOptions["hsts"], resource: string | undefined, production: boolean): string | null {
+  if (hsts === false) return null;
+  if (hsts === undefined) {
+    if (!production || !resource?.trim().toLowerCase().startsWith("https://")) return null;
+    return `max-age=${YEAR}`;
+  }
+  const o: HstsOptions = hsts === true ? {} : hsts;
+  for (const key of Object.keys(o))
+    if (!["maxAge", "includeSubDomains", "preload"].includes(key))
+      throw new Error(`enidProxy: hsts has an unknown setting "${key}". Use maxAge, includeSubDomains, and preload.`);
+  const maxAge = o.maxAge ?? YEAR;
+  if (!Number.isInteger(maxAge) || maxAge < 0 || maxAge > 2 * YEAR)
+    throw new Error(`enidProxy: hsts.maxAge is ${String(maxAge)}. Give whole seconds from 0 to ${2 * YEAR} (two years).`);
+  if (o.preload && (!o.includeSubDomains || maxAge < YEAR))
+    throw new Error(
+      "enidProxy: hsts.preload needs includeSubDomains: true and a maxAge of at least 31536000 (a year), as the preload list requires.",
+    );
+  return [`max-age=${maxAge}`, ...(o.includeSubDomains ? ["includeSubDomains"] : []), ...(o.preload ? ["preload"] : [])].join("; ");
 }
 
 /** Paths whose responses carry their own Content-Security-Policy. */
 const OWN_POLICY = /^\/_enid\/edit(\/|$)/;
 
 export function enidProxy(options: EnidProxyOptions = {}) {
+  const env = envOf();
+  const sts = hstsHeader(options.hsts, options.resource ?? env.ENID_RESOURCE, env.NODE_ENV === "production");
+  const secure = (response: NextResponse): NextResponse => {
+    if (sts) response.headers.set("Strict-Transport-Security", sts);
+    return response;
+  };
   return function proxy(request: NextRequest): NextResponse {
     // Uploaded files (M3-6) carry their own stricter policy (default-src 'none'; sandbox) and no
     // page runs in them, so they get neither a page policy nor a session cookie.
-    if (request.nextUrl.pathname.startsWith("/_enid/assets/")) return NextResponse.next();
+    if (request.nextUrl.pathname.startsWith("/_enid/assets/")) return secure(NextResponse.next());
     const nonce = createNonce();
     const csp = contentSecurityPolicy({
       nonce,
@@ -53,6 +107,6 @@ export function enidProxy(options: EnidProxyOptions = {}) {
     if (!request.cookies.get(CSRF_COOKIE)) {
       response.cookies.set(CSRF_COOKIE, newCsrfToken(), { path: "/", secure: true, sameSite: "strict" });
     }
-    return response;
+    return secure(response);
   };
 }

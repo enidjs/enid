@@ -62,6 +62,10 @@ Enid's proxy (`proxy.ts`, from `enidProxy`) sets a fresh nonce per request and a
 
 Frames are refused (`frame-src 'none'`) unless the site allows video players with `embeds`, in both `createEnidApp` and `enidProxy`. Then `frame-src` names only those players' hosts. An `embed@1` holds a provider and a video id, never a URL: the frame's address is built from the two, and the frame is sandboxed and lazy-loaded. A page carries only a placeholder button until a visitor presses it, so nothing is fetched from the player's host before then.
 
+## HTTPS only
+
+The proxy also sends `Strict-Transport-Security` when the site is known to be served over HTTPS: in production, with a public address (`resource` in `enidProxy`, or `ENID_RESOURCE`) that starts with `https://`. The default is `max-age=31536000`, for the site's own name: no `includeSubDomains`, because a custom domain's other names are not the site's to bind. Change it with `enidProxy({ hsts: { maxAge, includeSubDomains, preload } })`, send it always with `hsts: true`, or turn it off with `hsts: false`. `preload` needs `includeSubDomains` and at least a year, and a setting that cannot work stops the site at start. Browsers ignore the header on plain HTTP. On the hosted service, Caddy sets it in front of the site: with `includeSubDomains` on the site's own hostname, and without it on custom domains.
+
 ## Outbound requests
 
 App code calls out only through the egress guard (the `fetch` given to delivery handlers and scheduled tasks): `https` only, to allowlisted host names, never to a private, loopback, link-local, or metadata address, checked again on each redirect, with time and size limits and a circuit breaker per host. Secrets are declared by id with the hosts they may go to; code never sees a value, and every use is audited. A run that has read untrusted content may not call out or use a secret. See [Outbound requests](configuration.md#outbound-requests).

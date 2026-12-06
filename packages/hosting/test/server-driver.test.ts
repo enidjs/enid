@@ -189,8 +189,9 @@ const noSecretInArgs = (sim: ReturnType<typeof simServer>) => {
   await driver.suspendSite("site-a");
   assert.match(
     sim.caddyfile(),
-    // The driver passes its platform domain, so the site's own hostname answers with HSTS, paused or not.
-    /# Site site-a \(suspended\)\n[^\n]+\{\n\ttls \{\n\t\ton_demand\n\t\}\n\t@own host site-a\.[a-z.]+\n\theader @own \{\n\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n\t\tdefer\n\t\}\n\trespond "This site is paused\." 503/,
+    // The driver passes its platform domain, so the site's own hostname answers with HSTS and
+    // includeSubDomains, and its custom domain with HSTS for itself alone, paused or not.
+    /# Site site-a \(suspended\)\n[^\n]+\{\n\ttls \{\n\t\ton_demand\n\t\}\n\t@own host site-a\.[a-z.]+\n\theader @own \{\n\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n\t\tdefer\n\t\}\n\t@custom host www\.riverside\.example\n\theader @custom \{\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tdefer\n\t\}\n\trespond "This site is paused\." 503/,
   );
   assert.equal(must(sim.containers.get("enid-site-a-web")).state, "exited");
   ok("suspend: the site answers paused and its containers stop");
