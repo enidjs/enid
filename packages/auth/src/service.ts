@@ -180,6 +180,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     codeAddress: limiter(10, MINUTE),
     codeAll: limiter(600, MINUTE),
     ownerAddress: limiter(10, MINUTE),
+    ownerFailures: limiter(60, MINUTE),
     ownerAll: limiter(60, MINUTE),
     // Signed-in settings: per account, checked after the session (never one bucket for everyone).
     settings: limiter(60, MINUTE),
@@ -777,13 +778,17 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
         throw new Refused(404, {
           error: "Owner enrollment is off. It needs ENID_OWNER_SECRET (32 or more characters) on a site that uses Enid Auth.",
         });
-      admit([limits.ownerAddress, address], [limits.ownerAll, "*"]);
+      // Per address first; then wrong secrets and the right one have separate allowances across all
+      // addresses, so a flood of wrong secrets from many addresses never locks the owner out.
+      admit([limits.ownerAddress, address]);
       const presented = request.headers.get("x-enid-owner-secret") ?? "";
       const [a, e] = await Promise.all([sha256(presented), sha256(ownerSecret)]);
       if (!presented || !equalBytes(a, e)) {
+        admit([limits.ownerFailures, "*"]);
         await audit("auth.owner_invite", "deny", "bad_secret");
         throw new Refused(401, { error: "Send the owner secret in the X-Enid-Owner-Secret header (the site's ENID_OWNER_SECRET)." });
       }
+      admit([limits.ownerAll, "*"]);
       const token = newEmailToken();
       const t = await store.createEmailToken({
         purpose: "enroll",

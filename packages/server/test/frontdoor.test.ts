@@ -170,6 +170,25 @@ await test("rate limits: a fixed window per address, refused with the seconds to
   assert.equal(door.admit("mcp", "203.0.113.1").ok, false, "the public MCP allows 60 a minute");
 });
 
+await test("rate limits are bounded: a flood of made-up keys cannot grow memory past the bound; expired windows go first, then the oldest keys", async () => {
+  const clock = { t: 1_000_000 };
+  const limiter = windowLimiter({ limit: 2, windowMs: 60_000, now: () => clock.t, maxKeys: 100 });
+  for (let i = 0; i < 3; i++) limiter.hit("held");
+  assert.equal(limiter.hit("held").ok, false);
+  // 99 more keys fill the bound; the next new key drops the oldest tenth, "held" among them.
+  for (let i = 0; i < 99; i++) assert.equal(limiter.hit(`k${i}`).ok, true);
+  assert.equal(limiter.hit("new").ok, true);
+  assert.equal(limiter.hit("held").ok, true, "the oldest key was dropped to make room (the cost of the bound)");
+  // Later keys keep their windows: k98 was hit once, so two more hits are its limit's edge.
+  assert.equal(limiter.hit("k98").ok, true);
+  assert.equal(limiter.hit("k98").ok, false, "a recent key keeps its count");
+  // Expired windows go first: a minute later, all of them make room without evicting live ones.
+  clock.t += 60_000;
+  for (let i = 0; i < 300; i++) assert.equal(limiter.hit(`fresh${i}`).ok, true);
+  assert.equal(limiter.hit("fresh299").ok, true);
+  assert.equal(limiter.hit("fresh299").ok, false, "the newest key's window is intact");
+});
+
 await test("T-24: a burst of anonymous asks is limited per address, other callers go on, and no answer ever uses a model", async () => {
   const { store, door } = world();
   publish(store, "v1", "Plumbing in Austin");

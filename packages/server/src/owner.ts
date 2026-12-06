@@ -10,8 +10,12 @@
  * ownerSignIn mints those tokens for whoever presents ENID_OWNER_SECRET (at least 32 characters):
  * - off when the secret is unset;
  * - the secret is compared in constant time, by digest;
- * - ten attempts a minute per address, and thirty a minute across all addresses (an address can be
- *   spoofed where no proxy sets it), then 429 with Retry-After, the right secret included;
+ * - ten attempts a minute per address, counted first, then 429 with Retry-After, the right secret
+ *   included; an attempt refused for its address is counted nowhere else;
+ * - then the secret is checked, and each outcome has its own allowance across all addresses: thirty
+ *   wrong secrets a minute (a flood from many addresses), and thirty mints a minute for the right
+ *   one. So no number of wrong or refused attempts, from any number of addresses, uses up what the
+ *   real secret needs (`enid deploy`, the control plane's calls);
  * - every attempt is audited as owner.token, allow or deny, never with the secret;
  * - a wrong or missing secret is 401 and says only what to send.
  * A host with its own sign-in passes its own AuthAdapter instead and never turns this on.
@@ -63,9 +67,11 @@ export function ownerSignIn(deps: {
   if (secret.length < MIN_SECRET) throw new Error("ENID_OWNER_SECRET is shorter than 32 characters. Use openssl rand -base64 32.");
   const expected = digest(secret);
   const clock = deps.now ? { now: deps.now } : {};
+  // Per address first: an attempt refused for its own address is not counted overall. Then, by
+  // outcome: wrong secrets fill their own allowance and never the one the right secret needs.
   const perAddress = windowLimiter({ limit: 10, windowMs: 60_000, ...clock });
-  // Checked first, so a flood from made-up addresses is refused before it adds an entry per address.
-  const overall = windowLimiter({ limit: 30, windowMs: 60_000, ...clock });
+  const failures = windowLimiter({ limit: 30, windowMs: 60_000, ...clock });
+  const mints = windowLimiter({ limit: 30, windowMs: 60_000, ...clock });
   const now = () => new Date(deps.now ? deps.now() : Date.now()).toISOString();
   const audit = (projectId: Id, decision: "allow" | "deny", reason: string, target?: string) =>
     deps.audit({
@@ -81,23 +87,27 @@ export function ownerSignIn(deps: {
 
   return {
     async mint(projectId, presented, address, input) {
-      const everyone = overall.hit("*");
-      const admitted = everyone.ok ? perAddress.hit(address) : everyone;
-      if (!admitted.ok) {
+      const limited = async (admitted: { retryAfter: number }): Promise<OwnerMintResult> => {
         await audit(projectId, "deny", "rate_limited");
         return {
           status: 429,
-          body: { error: `Too many sign-in attempts from this address. Try again in ${admitted.retryAfter} seconds.` },
+          body: { error: `Too many sign-in attempts. Try again in ${admitted.retryAfter} seconds.` },
           retryAfter: admitted.retryAfter,
         };
-      }
+      };
+      const own = perAddress.hit(address);
+      if (!own.ok) return limited(own);
       const [a, b] = await Promise.all([digest(presented ?? ""), expected]);
       let diff = presented ? 0 : 1;
       for (let i = 0; i < a.length; i++) diff |= (a[i] as number) ^ (b[i] as number);
       if (diff !== 0) {
+        const everyone = failures.hit("*");
+        if (!everyone.ok) return limited(everyone);
         await audit(projectId, "deny", "bad_secret");
         return { status: 401, body: { error: "Send the owner secret in the X-Enid-Owner-Secret header (the site's ENID_OWNER_SECRET)." } };
       }
+      const allowance = mints.hit("*");
+      if (!allowance.ok) return limited(allowance);
       const badRequest = async (message: string): Promise<OwnerMintResult> => {
         await audit(projectId, "deny", "bad_request");
         return { status: 400, body: { error: message } };

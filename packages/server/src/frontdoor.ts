@@ -50,15 +50,30 @@ export interface Admission {
   retryAfter: number;
 }
 
-/** Fixed windows per key, in this process's memory, that say when a refused key may try again. */
-export function windowLimiter(options: { limit: number; windowMs?: number; now?: () => number }) {
+/**
+ * Fixed windows per key, in this process's memory, that say when a refused key may try again.
+ * Bounded: past maxKeys (default 50,000) keys, expired windows are dropped, and if that is not
+ * enough the oldest keys go too, down to nine tenths of the bound, so a flood of made-up keys can
+ * neither grow memory without limit nor make every hit walk the whole map.
+ */
+export function windowLimiter(options: { limit: number; windowMs?: number; now?: () => number; maxKeys?: number }) {
   const windowMs = options.windowMs ?? 60_000;
   const now = options.now ?? Date.now;
+  const maxKeys = options.maxKeys ?? 50_000;
   const windows = new Map<string, { start: number; count: number }>();
   return {
     hit(key: string): Admission {
       const t = now();
-      if (windows.size > 50_000) for (const [k, w] of windows) if (t - w.start >= windowMs) windows.delete(k);
+      if (windows.size >= maxKeys && !windows.has(key)) {
+        for (const [k, w] of windows) if (t - w.start >= windowMs) windows.delete(k);
+        if (windows.size >= maxKeys) {
+          let excess = windows.size - Math.floor(maxKeys * 0.9);
+          for (const k of windows.keys()) {
+            if (excess-- <= 0) break;
+            windows.delete(k);
+          }
+        }
+      }
       const w = windows.get(key);
       if (!w || t - w.start >= windowMs) {
         windows.set(key, { start: t, count: 1 });
