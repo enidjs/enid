@@ -1255,6 +1255,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     policy: sitePolicy,
     ...(options.env ? { env: options.env } : {}),
     auth,
+    // Preview is decided with the same policy as every service (token scopes, runs included).
+    previewPolicy: policy,
     versions,
     autonomy,
     // Asking the Site Manager (M4-3): a run of the installed enid.site-manager, or a dry run.

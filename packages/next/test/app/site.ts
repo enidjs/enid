@@ -730,6 +730,8 @@ export const site = createEnidSite({
   provides: hostProvides,
   policy: sitePolicy,
   auth,
+  // The site's policy decides a session's preview (pages.write): the AuthAdapter above only reads the session.
+  previewPolicy: policy,
   freeze: freezeService({ control: store, policy, audit }),
   tokens: tokenService({ tokens: store, policy, control: store, audience: AUDIENCE, audit }),
   owner:
@@ -799,6 +801,7 @@ export const otherSite = createEnidSite({
   provides: hostProvides,
   policy: sitePolicy,
   auth,
+  previewPolicy: policy,
   versions: versionService({ storage: store, history: store, policy, registry, provides: hostProvides }),
   tokens: tokenService({ tokens: store, policy, control: store, audience: AUDIENCE, audit }),
 });

@@ -11,7 +11,8 @@
  * Preview. GET /_enid/preview?version=<id>&path=/x turns on draft mode for an authorized request
  * and remembers the version in a cookie; pages then render that version, uncached and noindex.
  * Deny by default: without authorizePreview or auth, every preview request is refused; with auth,
- * decide() decides a session's preview as pages.write at rung 0 (an owner, admin, or editor may).
+ * decide() decides a session's preview as pages.write at rung 0 (an owner, admin, or editor may),
+ * from previewPolicy (or auth, when it is a PolicyContextProvider).
  *
  * Preview refuses a version that does not validate against this deployment's registry (drift,
  * BUILD_PLAN M2-6), so a missing component is reported at validation, not as a failed render.
@@ -204,6 +205,12 @@ export interface EnidSiteConfig {
   warmPaths?: readonly string[];
   /** Maps the host's session to an actor (SPEC §12). Used by actions and, by default, preview. */
   auth?: AuthAdapter;
+  /**
+   * The policy context decide() reads for a session's preview: the one the app's services decide
+   * with (createEnidApp passes its own). Default: auth, when it is also a PolicyContextProvider.
+   * With neither, a session may not preview.
+   */
+  previewPolicy?: PolicyContextProvider;
   /** Version history (GET /_enid/api/versions) and rollback (POST /_enid/api/rollback), for signed-in callers. */
   versions?: VersionService;
   /** Actions served at POST /_enid/api/actions/<id>. The caller comes from `auth` unless authenticate is given. */
@@ -1475,7 +1482,7 @@ export function createEnidSite(config: EnidSiteConfig) {
   const sessionMayPreview = async (request: Request): Promise<boolean> => {
     const who = await callerFor(request);
     if ("response" in who || !who.ref) return false;
-    const provider = config.auth as Partial<PolicyContextProvider> | undefined;
+    const provider = config.previewPolicy ?? (config.auth as Partial<PolicyContextProvider> | undefined);
     if (typeof provider?.policyContext !== "function") return false;
     const ctx = await provider.policyContext(config.projectId, who.ref, PREVIEW);
     if (!ctx) return false;
