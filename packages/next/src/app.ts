@@ -487,6 +487,13 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   clientAddressReader({ clientAddress: options.clientAddress, trustedProxies }, production);
   if (tickSecret !== undefined && tickSecret.length < 32)
     throw new Error("ENID_TICK_SECRET is shorter than 32 characters. Use a long random value, e.g. openssl rand -base64 32.");
+  // The preview cookie's key (N2) comes from ENID_PREVIEW_SECRET only. Never from another credential:
+  // a previewer can read their own cookie, and a cookie MACed under (a key derived from) the owner
+  // secret would let them guess that secret offline. With none, createEnidSite uses a random key for
+  // this process: previews end on restart and do not carry across instances.
+  const previewSecret = env().ENID_PREVIEW_SECRET?.trim() || undefined;
+  if (previewSecret !== undefined && previewSecret.length < 32)
+    throw new Error("ENID_PREVIEW_SECRET is shorter than 32 characters. Use a long random value, e.g. openssl rand -base64 32.");
   const seo = options.seo === undefined ? undefined : SiteSeo.safeParse(options.seo);
   if (seo && !seo.success) {
     const i = seo.error.issues[0];
@@ -1257,6 +1264,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     auth,
     // Preview is decided with the same policy as every service (token scopes, runs included).
     previewPolicy: policy,
+    ...(previewSecret ? { previewSecret } : {}),
     versions,
     autonomy,
     // Asking the Site Manager (M4-3): a run of the installed enid.site-manager, or a dry run.

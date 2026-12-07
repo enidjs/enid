@@ -6,7 +6,7 @@
  * Run: tsx test/service.test.ts
  */
 import assert from "node:assert/strict";
-import { decide, Role, STEP_UP_WINDOW_MS as CORE_STEP_UP, type Classification } from "@enidjs/core";
+import { decide, Role, STEP_UP_WINDOW_MS as CORE_STEP_UP, type AuditEvent, type Classification } from "@enidjs/core";
 import { LIFETIMES, STAFF_ROLES, STEP_UP_WINDOW_MS } from "@enidjs/identity";
 import { SESSION_COOKIE } from "../src/index";
 import { addPasskey, Browser, enrollOwner, enrollWith, linkToken, ORIGIN, SECRET, signIn, site } from "./harness";
@@ -109,6 +109,117 @@ await test("a flood at the owner invite writes at most 11 audit rows a minute: t
   );
   assert.equal(rows[0]?.reason, "bad_secret", "the first refusal is audited");
   assert.deepEqual([rows.at(-1)?.decision, rows.at(-1)?.reason], ["allow", "owner"]);
+});
+
+/**
+ * N1: the other unauthenticated doors. Each minute, a flood from many addresses (some refused by the
+ * overall limit) and one address past its own: at most 11 rows a minute per door (ten refusals,
+ * then one exact count), the first refusal always audited, and a real sign-in after it audited.
+ */
+async function flood(opts: {
+  route: string;
+  body: () => unknown;
+  /** Rows for this door: action and reason. */
+  rows: (s: ReturnType<typeof site>) => { reason?: string; decision: string }[];
+  perMinute: number;
+}) {
+  const s = site();
+  const { browser, passkey, recoveryCodes } = await enrollOwner(s);
+  const start = Date.parse("2026-12-01T12:00:00.000Z");
+  const before = opts.rows(s).length;
+  const MINUTES = 3;
+  for (let m = 0; m < MINUTES; m++) {
+    for (let i = 0; i < opts.perMinute; i++) await new Browser(s, `10.${m}.${i >> 8}.${i & 255}`).post(opts.route, opts.body());
+    const noisy = new Browser(s, "192.0.2.66");
+    for (let i = 0; i < 50; i++) await noisy.post(opts.route, opts.body());
+    const rows = opts.rows(s).slice(before);
+    assert.ok(rows.length <= (m + 1) * 11, `${opts.route}: ${rows.length} rows after ${m + 1} minute(s)`);
+    s.advance(60_000);
+  }
+  return { s, browser, passkey, recoveryCodes, start, MINUTES, before, total: opts.perMinute + 50 };
+}
+
+await test("N1: a flood at passkey sign-in writes at most 11 rows a minute, with an exact count; a real sign-in is audited", async () => {
+  const signIns = (s: ReturnType<typeof site>) => s.audit.filter((e) => e.action === "auth.sign_in");
+  // No challenge cookie: refused as "challenge" while the limits admit it (1,200 a minute overall), 429 after.
+  const f = await flood({ route: "passkey/sign-in/verify", body: () => ({ credential: {} }), rows: signIns, perMinute: 1300 });
+  await status(await signIn(f.s, new Browser(f.s, "198.51.100.1"), f.passkey), 200);
+  const rows = signIns(f.s).slice(f.before);
+  assert.equal(rows.length, f.MINUTES * 11 + 1, "10 rows and one count a minute, then the sign-in");
+  assert.equal(rows.filter((e) => e.reason === "passkey:challenge").length, f.MINUTES * 10);
+  assert.equal(rows[0]?.reason, "passkey:challenge", "the first refusal is audited");
+  assert.ok(!rows.some((e) => e.reason === "rate_limited"));
+  assert.deepEqual(
+    rows.filter((e) => e.reason?.startsWith("refusals_not_audited")).map((e) => e.reason),
+    Array.from(
+      { length: f.MINUTES },
+      (_, m) => `refusals_not_audited ${f.total - 10} since ${new Date(f.start + m * 60_000).toISOString()}`,
+    ),
+    "every refusal past the ten, rate-limited or not, counted once",
+  );
+  assert.deepEqual([rows.at(-1)?.decision, rows.at(-1)?.reason], ["allow", "passkey"]);
+});
+
+await test("N1: when a door's summary row cannot be written, the next attempt gets its own answer and the failure is logged", async () => {
+  const rows: AuditEvent[] = [];
+  let failing = false;
+  const s = site({
+    audit: async (e) => {
+      if (failing && e.reason?.startsWith("refusals_not_audited")) throw new Error("audit store down");
+      rows.push(e);
+    },
+  });
+  const first = await new Browser(s, "10.7.0.0").post("recovery/verify", { code: "AAAA-BBBB-CCCC" });
+  for (let i = 1; i < 15; i++) await new Browser(s, `10.7.0.${i}`).post("recovery/verify", { code: "AAAA-BBBB-CCCC" });
+  s.advance(60_000);
+  failing = true;
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (m: string) => void logged.push(m);
+  try {
+    await status(await new Browser(s, "10.7.1.0").post("recovery/verify", { code: "AAAA-BBBB-CCCC" }), first.status);
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(logged, ["enid: could not audit 5 refusals: audit store down"]);
+  assert.equal(rows.filter((e) => e.action === "auth.sign_in").length, 11, "ten refusals, then this attempt's own row");
+});
+
+await test("N1: a flood of wrong recovery codes writes at most 11 rows a minute, with an exact count; a real code is audited", async () => {
+  const signIns = (s: ReturnType<typeof site>) => s.audit.filter((e) => e.action === "auth.sign_in");
+  // 600 a minute overall: 700 from as many addresses, then one address's 50, all refused.
+  const f = await flood({ route: "recovery/verify", body: () => ({ code: "AAAA-BBBB-CCCC" }), rows: signIns, perMinute: 700 });
+  await status(await new Browser(f.s, "198.51.100.1").post("recovery/verify", { code: f.recoveryCodes[0] }), 200);
+  const rows = signIns(f.s).slice(f.before);
+  assert.equal(rows.length, f.MINUTES * 11 + 1);
+  assert.match(rows[0]?.reason ?? "", /^recovery_code:(format|unknown)$/, "the first refusal is audited");
+  assert.deepEqual(
+    rows.filter((e) => e.reason?.startsWith("refusals_not_audited")).map((e) => e.reason),
+    Array.from(
+      { length: f.MINUTES },
+      (_, m) => `refusals_not_audited ${f.total - 10} since ${new Date(f.start + m * 60_000).toISOString()}`,
+    ),
+  );
+  assert.equal(rows.at(-1)?.decision, "allow");
+  assert.match(rows.at(-1)?.reason ?? "", /^recovery_code:\d+_left/);
+});
+
+await test("N1: a flood of unusable email links writes at most 11 rows a minute, with an exact count", async () => {
+  const links = (s: ReturnType<typeof site>) => s.audit.filter((e) => e.action === "auth.email_link");
+  const f = await flood({ route: "email/verify", body: () => ({ token: "not-a-link" }), rows: links, perMinute: 1300 });
+  // The next attempt (a new minute) writes the last minute's count, then its own refusal.
+  await status(await new Browser(f.s, "198.51.100.1").post("email/verify", { token: "not-a-link" }), 400);
+  const rows = links(f.s).slice(f.before);
+  assert.equal(rows.length, f.MINUTES * 11 + 1);
+  assert.equal(rows[0]?.reason, "format", "the first refusal is audited");
+  assert.deepEqual(
+    rows.filter((e) => e.reason?.startsWith("refusals_not_audited")).map((e) => e.reason),
+    Array.from(
+      { length: f.MINUTES },
+      (_, m) => `refusals_not_audited ${f.total - 10} since ${new Date(f.start + m * 60_000).toISOString()}`,
+    ),
+  );
+  assert.equal(rows.at(-1)?.reason, "format", "a new minute's first refusal has its row");
 });
 
 await test("an enrollment link lasts an hour, and a challenge five minutes", async () => {

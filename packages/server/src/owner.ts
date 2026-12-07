@@ -19,14 +19,15 @@
  * - audited as owner.token, never with the secret, and bounded, because audit_log is append-only
  *   and a flood is unauthenticated: every mint and bad request (both need the right secret); the
  *   first ten wrong secrets a minute, one row each; no row for a rate-limited attempt; and one
- *   summary row (refusals_not_audited) for a minute that refused more than it audited;
+ *   summary row (refusals_not_audited) for a minute that refused more than it audited, written when
+ *   the minute ends (or by the next attempt, if that comes first);
  * - a wrong or missing secret is 401 and says only what to send.
  * A host with its own sign-in passes its own AuthAdapter instead and never turns this on.
  */
 import type { AuditEvent, AuthAdapter, Id, PolicyContextProvider } from "@enidjs/core";
 import { ROLE_CAPABILITIES } from "./auth";
 import { PolicyDeniedError } from "./changesets";
-import { refusalAudits, windowLimiter } from "./frontdoor";
+import { refusalAudits, windowLimiter, type UnauditedRefusals } from "./frontdoor";
 import { TokenError, type TokenService } from "./tokens";
 
 /** The one principal the token-only owner sign-in knows. */
@@ -64,6 +65,8 @@ export function ownerSignIn(deps: {
   tokens: Pick<TokenService, "mint">;
   audit: (event: AuditEvent) => Promise<void>;
   now?: () => number;
+  /** Runs the end-of-minute summary (default: an unref'd timer). For tests. */
+  schedule?: (fn: () => void, ms: number) => void;
 }): OwnerSignIn | null {
   const secret = deps.secret ?? "";
   if (!secret) return null;
@@ -75,8 +78,18 @@ export function ownerSignIn(deps: {
   const perAddress = windowLimiter({ limit: 10, windowMs: 60_000, ...clock });
   const failures = windowLimiter({ limit: 30, windowMs: 60_000, ...clock });
   const mints = windowLimiter({ limit: 30, windowMs: 60_000, ...clock });
-  // Refusals are unauthenticated, so their rows are bounded: ten a minute, then a count.
-  const refusals = refusalAudits({ limit: 10, windowMs: 60_000, ...clock });
+  // Refusals are unauthenticated, so their rows are bounded: ten a minute, then a count, written
+  // when the minute ends (for the project of the last attempt; one sign-in serves one site).
+  let lastProject: Id | null = null;
+  const summary = (projectId: Id, ended: UnauditedRefusals) =>
+    audit(projectId, "deny", `refusals_not_audited ${ended.count} since ${new Date(ended.since).toISOString()}`);
+  const refusals = refusalAudits({
+    limit: 10,
+    windowMs: 60_000,
+    ...clock,
+    ...(deps.schedule ? { schedule: deps.schedule } : {}),
+    onWindowEnd: (ended) => (lastProject ? summary(lastProject, ended) : undefined),
+  });
   const now = () => new Date(deps.now ? deps.now() : Date.now()).toISOString();
   const audit = (projectId: Id, decision: "allow" | "deny", reason: string, target?: string) =>
     deps.audit({
@@ -93,7 +106,12 @@ export function ownerSignIn(deps: {
   return {
     async mint(projectId, presented, address, input) {
       const ended = refusals.attempt();
-      if (ended) await audit(projectId, "deny", `refusals_not_audited ${ended.count} since ${new Date(ended.since).toISOString()}`);
+      // A failed write is logged, as the timer's is: it must not fail this attempt, which is not the one refused.
+      if (ended)
+        await summary(lastProject ?? projectId, ended).catch((e: unknown) => {
+          console.error(`enid: could not audit ${ended.count} refusals: ${e instanceof Error ? e.message : String(e)}`);
+        });
+      lastProject = projectId;
       // A rate-limited attempt has no row of its own: it is counted for the minute's summary.
       const limited = (admitted: { retryAfter: number }): OwnerMintResult => {
         refusals.refusal(false);

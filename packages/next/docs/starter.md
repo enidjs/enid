@@ -53,13 +53,13 @@ If a value is missing or not valid, `docker compose up` stops before the databas
 | `ENID_RESOURCE` | | The site's public address with no path, e.g. `https://www.example.com`. Use `http://localhost:3000` to try it. |
 | `ENID_TRUSTED_PROXIES` | | The number of proxies in front of the site that set `X-Forwarded-For`, usually `1` (Caddy or nginx ending TLS). The rate limits read the visitor's address from it. See [Security](security.md#visitor-addresses). |
 
-The two passwords go into database URLs, so they must be 24 to 128 letters and digits. `ENID_PORT` is optional: the port on this machine (default 3000).
+The two passwords go into database URLs, so they must be 24 to 128 letters and digits. `ENID_PORT` is optional: the port on this machine (default 3000). It is published on `127.0.0.1` only.
 
 **Other values.** Each service gets only the values it needs, named in `compose.yaml`. To give the app another value from `.env` (`ENID_RECORDS_OLD_KEYS` is there already), add it to the app's `environment` the same way.
 
 **Development.** `npm run dev` reads `.env` too, but it keeps to the dev store and `localhost`: `enid/site.ts` uses the database and the public address only in production.
 
-**HTTPS.** The app serves plain HTTP on port 3000. For a public `https://` address, put a reverse proxy or your host's load balancer in front of it.
+**HTTPS.** The app serves plain HTTP on port 3000, published on `127.0.0.1` only. For a public `https://` address, put a reverse proxy on the same machine in front of it (Caddy or nginx, with `ENID_TRUSTED_PROXIES=1`). The port is not published on every interface because Docker's published ports go around host firewalls such as ufw: a client that reached the app directly could skip the proxy and write its own `X-Forwarded-For`. If the proxy runs on another machine, change `127.0.0.1` in `compose.yaml` to a private address only it can reach.
 
 The services start in this order:
 

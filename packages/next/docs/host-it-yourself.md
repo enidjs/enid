@@ -9,7 +9,7 @@ An Enid app is a Next.js app. It runs wherever Next.js runs, `next build` and `n
 | Node.js | 24 or later. |
 | PostgreSQL | 14 or later, where you can create roles. The app's pages, versions, records, and uploaded images all live there, so the app keeps nothing on its own disk. |
 | The tick | `POST /_enid/tick` every minute or few, for form deliveries and scheduled work. See [Scheduled work](configuration.md#scheduled-work). |
-| HTTPS | The public address must be `https://`. The app serves plain HTTP; your platform or a reverse proxy ends TLS. Don't expose `next start` to the internet directly: Next.js passes on an `X-Forwarded-For` the client wrote, so the rate limits need a proxy that replaces it. |
+| HTTPS | The public address must be `https://`. The app serves plain HTTP; your platform or a reverse proxy ends TLS. Don't expose `next start` to the internet directly: Next.js passes on an `X-Forwarded-For` the client wrote, so the rate limits need a proxy that replaces it. With Docker, publish the app's port on `127.0.0.1` (or a private address only the proxy reaches), never on every interface: Docker's published ports go around host firewalls such as ufw. |
 
 ## The values
 
@@ -23,6 +23,7 @@ An Enid app is a Next.js app. It runs wherever Next.js runs, `next build` and `n
 | `ENID_OWNER_SECRET` | The app | For Enid Auth (passkeys) and the owner's invite link and CLI token, if you have no sign-in of your own: 32 characters or more (`openssl rand -base64 32`). See [Security](security.md#enid-auth-and-the-owner-secret). |
 | `ENID_RECORDS_KEY` | The app | Seals the forms' personal fields (`openssl rand -base64 32`). Keep it: without it the records cannot be read. See [Forms](forms.md#encryption). |
 | `ENID_TICK_SECRET` | The app, and whatever calls the tick | Authenticates the tick: 32 characters or more. |
+| `ENID_PREVIEW_SECRET` | The app | Optional: the preview cookie's key is derived from it (32 characters or more). Use a random value (`openssl rand -base64 32`); no other secret stands in for it. Without it, a random key per process: previews end on restart. Set it when the app runs on several instances. See [Security](security.md#preview). |
 | `ENID_ANTHROPIC_API_KEY` | The app | Optional: lets agents use models. Without it there are none. See [Models](models.md). |
 
 None of these is public: never give one a `NEXT_PUBLIC_` name.

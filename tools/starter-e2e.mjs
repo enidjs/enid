@@ -161,6 +161,9 @@ try {
   const up = compose("up", "--build", "--wait", "--wait-timeout", "900");
   assert.equal(up.status, 0, `docker compose up --wait failed:\n${up.stdout}\n${up.stderr}\n${logs().slice(-6000)}`);
   ok("docker compose up --wait: PostgreSQL 17, the setup, the app, and the tick, from one command");
+  // N3: published on this machine only, so nothing outside reaches the app around the proxy.
+  assert.equal(compose("port", "app", "3000").stdout.trim(), `127.0.0.1:${port}`, "the app's port is bound to 127.0.0.1");
+  ok("the app's port is published on 127.0.0.1 only");
 
   /* ---------- the site ---------- */
   const get = (path, headers = {}) => fetch(base + path, { headers, redirect: "manual" });

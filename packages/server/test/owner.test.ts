@@ -158,6 +158,66 @@ await test("a flood writes at most 11 audit rows a minute, however many requests
   assert.deepEqual([audits.at(-1)?.decision, audits.at(-1)?.actor.id], ["allow", "owner"]);
 });
 
+await test("N1: a flooded minute's count is written when the minute ends, with no request after it", async () => {
+  const { store, tokens, clock } = world();
+  const timers: (() => void)[] = [];
+  const owner = ownerSignIn({
+    secret: SECRET,
+    tokens,
+    audit: (e) => store.appendAudit(e),
+    now: () => clock.t,
+    schedule: (fn) => void timers.push(fn),
+  });
+  assert.ok(owner);
+  const start = clock.t;
+  for (let i = 0; i < 200; i++) await owner.mint(P, "guess", `10.9.${i >> 8}.${i & 255}`, { scopes: ["graph.read"] });
+  assert.equal(ownerAudits(store).length, 10);
+  assert.equal(timers.length, 1);
+  clock.t += 60_000;
+  timers[0]?.();
+  await new Promise((r) => setTimeout(r, 0));
+  const rows = ownerAudits(store);
+  assert.equal(rows.length, 11);
+  assert.equal(rows.at(-1)?.reason, `refusals_not_audited 190 since ${new Date(start).toISOString()}`);
+  // The next attempt does not write it again.
+  await owner.mint(P, SECRET, "198.51.100.200", { scopes: ["graph.read"] });
+  assert.deepEqual(
+    ownerAudits(store)
+      .slice(11)
+      .map((e) => e.decision),
+    ["allow"],
+  );
+});
+
+await test("N1: when the summary row cannot be written, the next attempt still gets its own answer, and the failure is logged", async () => {
+  const { store, tokens, clock } = world();
+  let failing = false;
+  const owner = ownerSignIn({
+    secret: SECRET,
+    tokens,
+    audit: async (e) => {
+      if (failing && e.reason?.startsWith("refusals_not_audited")) throw new Error("audit store down");
+      await store.appendAudit(e);
+    },
+    now: () => clock.t,
+    schedule: () => undefined, // no timer: the next attempt writes the summary
+  });
+  assert.ok(owner);
+  for (let i = 0; i < 20; i++) await owner.mint(P, "guess", `10.8.0.${i}`, { scopes: ["graph.read"] });
+  clock.t += 60_000;
+  failing = true;
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (m: string) => void logged.push(m);
+  try {
+    assert.equal((await owner.mint(P, SECRET, "198.51.100.201", { scopes: ["graph.read"] })).status, 201);
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(logged, ["enid: could not audit 10 refusals: audit store down"]);
+  assert.equal(ownerAudits(store).at(-1)?.decision, "allow", "the sign-in itself is still audited");
+});
+
 await test("the right secret has a ceiling of its own: 30 mints a minute across all addresses", async () => {
   const { owner, clock } = world();
   const statuses: number[] = [];
