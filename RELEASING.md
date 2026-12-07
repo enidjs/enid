@@ -87,9 +87,10 @@ visibility: "private"`). `release-check --publish` stops a tag push from a priva
 before anything is packed; a run by hand still rehearses.
 
 **The first release only.** npm cannot attach a trusted publisher to a package that does not
-exist yet, so the first release goes out with a short-lived token. That is 0.1.2. 0.1.0 was prepared but never tagged. The v0.1.1 tag was pushed, but its
+exist yet, so the first release goes out with a short-lived token. That is 0.1.3. 0.1.0 was prepared but never tagged. The v0.1.1 tag was pushed, but its
 site image build failed (its package list missed auth and identity) and npm had no token, so nothing
-was published under 0.1.1.
+was published under 0.1.1. The v0.1.2 tag built and published the site image, but npm still had no
+token, so no package was published under 0.1.2 either.
 
 1. On npmjs.com, create a granular access token with the shortest expiry that can create and
    publish all fifteen packages: the `@enidjs` scope and also the unscoped `create-enid-app`,
@@ -100,11 +101,11 @@ was published under 0.1.1.
 2. Tag and push, then approve the `npm` environment when the workflow asks:
 
    ```bash
-   git tag v0.1.2
+   git tag v0.1.3
    ```
 
    ```bash
-   git push origin v0.1.2
+   git push origin v0.1.3
    ```
 
 3. For each of the fifteen packages on npmjs.com: add a trusted publisher (GitHub Actions, your
