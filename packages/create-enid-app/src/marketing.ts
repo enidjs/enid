@@ -226,7 +226,8 @@ export function productionFiles(name: string, template: "marketing" | "blank"): 
 # npm run dev reads it too, but keeps to the dev store and localhost.
 ${VALUES.map((v) => `\n# ${v.how}\n${v.name}=`).join("\n")}
 
-# Optional: the port on this machine (default 3000). Keep ENID_RESOURCE in step with it.
+# Optional: the port on this machine (default 3000), on 127.0.0.1 only: put a reverse proxy
+# on this machine in front of it. Keep ENID_RESOURCE in step with it.
 # ENID_PORT=3000
 `,
     ".dockerignore": ["node_modules", ".next", ".enid", ".git", ".env", ".env.*", "!.env.example", ".npmrc", "*.tsbuildinfo", ""].join(
@@ -394,8 +395,11 @@ ${envLines(names((v) => v.setup))}
   app:
     <<: *site
     command: ["start"]
+    # Published on this machine only: Docker's published ports go around host firewalls such as ufw,
+    # and a client that reached the app directly could skip the proxy and write its own
+    # X-Forwarded-For. Put the reverse proxy on this machine (or in this compose file).
     ports:
-      - "\${ENID_PORT:-3000}:3000"
+      - "127.0.0.1:\${ENID_PORT:-3000}:3000"
     # To give the app another value from .env, add it here the same way.
     environment:
 ${envLines([...names((v) => v.app), "ENID_RECORDS_OLD_KEYS"])}

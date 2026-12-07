@@ -176,6 +176,7 @@ import { AskError, type SiteManagerAsk } from "@enidjs/agents/builtin";
 import { APPROVALS_HEADERS, renderApprovals, renderApprovalsMessage } from "./approvals";
 import { clientAddressReader } from "./client-address";
 import { createEditor, type PageTemplate } from "./editor";
+import { previewCookies, type PreviewBinding, type PreviewClaim } from "./preview-cookie";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
 const SLOT_ORDER = ["header", "main", "footer"];
@@ -199,8 +200,19 @@ export interface EnidSiteConfig {
    * answers 200 whenever the server is up.
    */
   health?: () => Promise<boolean>;
-  /** Whether this request may preview unpublished versions. Without it, preview is refused. */
+  /**
+   * Whether this request may preview unpublished versions. Without it, preview is refused. Asked when
+   * a preview is opened and again on every request that renders it.
+   */
   authorizePreview?: (request: Request) => boolean | Promise<boolean>;
+  /**
+   * This site's secret material for the preview cookie's key (32 or more characters; createEnidApp
+   * passes ENID_PREVIEW_SECRET; never another credential, which a previewer could guess offline from
+   * their own cookie). The key is derived from it
+   * and the project id. Without it, a random key for this process: previews end on restart and do
+   * not carry across instances.
+   */
+  previewSecret?: string;
   /** Paths requested after a purge, so the first visitor after a publish does not wait. */
   warmPaths?: readonly string[];
   /** Maps the host's session to an actor (SPEC §12). Used by actions and, by default, preview. */
@@ -454,12 +466,92 @@ export function createEnidSite(config: EnidSiteConfig) {
     return compiled.plan;
   }
 
-  /** The version this request reads: the preview version in draft mode, else the published one. */
-  async function requestVersion(): Promise<{ version: string | null; preview: boolean }> {
+  /**
+   * The version this request reads: the preview version, else the published one. A preview needs all
+   * of: draft mode (Next's bypass cookie, the same for every site on one build), a preview cookie this
+   * site sealed and that has not expired, and the previewer it names still allowed now (N2): the
+   * same session and decide() still allowing pages.write, or the operator token still valid and
+   * allowed graph.read, or the host's authorizePreview again. Anything less reads the published
+   * version, and `stale` says a preview cookie should be cleared where a response can set cookies.
+   */
+  async function requestVersion(request?: Request): Promise<{ version: string | null; preview: boolean; stale: boolean }> {
     const storage = await getStorage();
-    const draft = await draftMode();
-    const preview = draft.isEnabled ? (await cookies()).get(PREVIEW_COOKIE)?.value || null : null;
-    return { version: preview ?? (await storage.getPublishedVersion(config.projectId, env)), preview: preview !== null };
+    const preview = await previewOf(request);
+    if (preview.version) return { version: preview.version, preview: true, stale: false };
+    return { version: await storage.getPublishedVersion(config.projectId, env), preview: false, stale: preview.stale };
+  }
+
+  /** Ends a preview: draft mode off and the preview cookie gone (only where a response can set cookies). */
+  async function clearPreview(): Promise<void> {
+    (await draftMode()).disable();
+    (await cookies()).delete(PREVIEW_COOKIE);
+  }
+  const previewSeal = previewCookies({
+    projectId: config.projectId,
+    ...(config.previewSecret !== undefined ? { secret: config.previewSecret } : {}),
+  });
+  /**
+   * The request as the page sees it (headers and cookies), for the checks a Route Handler makes on its
+   * own request; null when its Host cannot make a URL (a malformed Host must not break the page).
+   */
+  const pageRequest = async (): Promise<Request | null> => {
+    const h = await headers();
+    try {
+      return new Request(`${config.baseUrl ?? `https://${h.get("host") ?? "localhost"}`}/`, { headers: h });
+    } catch {
+      return null;
+    }
+  };
+  /**
+   * The preview this render may see, once per request (React's cache). The request is built only when
+   * there is a preview cookie, so a page without one never depends on the Host header.
+   */
+  const previewInRender = cache(async (): Promise<{ version: string | null; stale: boolean }> => {
+    const raw = (await cookies()).get(PREVIEW_COOKIE)?.value;
+    if (!raw) return { version: null, stale: false };
+    const request = await pageRequest();
+    if (!request) return { version: null, stale: true };
+    return previewFor(request, raw, (await draftMode()).isEnabled);
+  });
+  async function previewOf(request?: Request): Promise<{ version: string | null; stale: boolean }> {
+    return request ? previewCheck(request) : previewInRender();
+  }
+  async function previewCheck(request: Request): Promise<{ version: string | null; stale: boolean }> {
+    const raw = (await cookies()).get(PREVIEW_COOKIE)?.value;
+    if (!raw) return { version: null, stale: false };
+    return previewFor(request, raw, (await draftMode()).isEnabled);
+  }
+  /**
+   * The preview check itself, given what the request carries: the preview cookie's value and whether
+   * Next's draft mode is on. Exported on the site for tests; Next's APIs are read only by its callers.
+   */
+  async function previewFor(
+    request: Request,
+    raw: string | undefined,
+    draft: boolean,
+  ): Promise<{ version: string | null; stale: boolean }> {
+    if (!raw) return { version: null, stale: false };
+    if (!draft) return { version: null, stale: true };
+    const claim = await previewSeal.open(raw);
+    if (!claim || !(await stillMayPreview(request, claim))) return { version: null, stale: true };
+    return { version: claim.version, stale: false };
+  }
+  /** Whether the previewer a preview cookie names may still preview, decided now (never cached across requests). */
+  async function stillMayPreview(request: Request, claim: PreviewClaim): Promise<boolean> {
+    const b = claim.binding;
+    try {
+      if (b.kind === "host") return Boolean(config.authorizePreview && (await config.authorizePreview(request)));
+      if (b.kind === "token") return await refMay(b.actor, "graph.read");
+      // A session's preview: this request's own session must be the one that opened it.
+      if (config.authorizePreview || !config.auth) return false;
+      const who = await callerFor(request);
+      if ("response" in who || !who.ref || who.ref.token) return false;
+      if (who.ref.type !== b.actor.type || who.ref.id !== b.actor.id || (who.ref.session ?? null) !== (b.actor.session ?? null))
+        return false;
+      return await refMay(who.ref, "pages.write");
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -939,7 +1031,7 @@ export function createEnidSite(config: EnidSiteConfig) {
    * stored with, never sniffed, sandboxed if opened directly, and cacheable forever (its URL is
    * its content).
    */
-  async function assetRoute(file: string): Promise<Response> {
+  async function assetRoute(request: Request, file: string): Promise<Response> {
     const missing = () =>
       new Response("There is no such file.", {
         status: 404,
@@ -947,7 +1039,8 @@ export function createEnidSite(config: EnidSiteConfig) {
       });
     const ref = parseAssetUrl(`/_enid/assets/${file}`);
     if (!ref || !config.blobs) return missing();
-    const { version, preview } = await requestVersion();
+    const { version, preview, stale } = await requestVersion(request);
+    if (stale) await clearPreview();
     const asset = version ? (await assetsFor(version)).get(ref.sha256) : undefined;
     if (!asset || IMAGE_TYPES[asset.type] !== ref.ext) return missing();
     const blob = await config.blobs.getBlob(config.projectId, ref.sha256);
@@ -960,7 +1053,9 @@ export function createEnidSite(config: EnidSiteConfig) {
         "Content-Security-Policy": "default-src 'none'; sandbox",
         "Cross-Origin-Resource-Policy": "same-site",
         "Content-Disposition": `inline; filename="${ref.sha256}.${ref.ext}"`,
-        "Cache-Control": preview ? "no-store" : "public, max-age=31536000, immutable",
+        // A response that clears a stale preview cookie is never stored by a shared cache: anyone can
+        // send a junk preview cookie, and a cached Set-Cookie would end real previews.
+        "Cache-Control": preview || stale ? "private, no-store" : "public, max-age=31536000, immutable",
       },
     });
   }
@@ -1054,7 +1149,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     const door = frontDoorRoute(request, route, url);
     if (door) return door;
 
-    if (route.startsWith("assets/")) return assetRoute(route.slice("assets/".length));
+    if (route.startsWith("assets/")) return assetRoute(request, route.slice("assets/".length));
 
     if (route === "sign-in" || route.startsWith("sign-in/") || route === "account" || route.startsWith("auth/")) {
       const answered = await config.enidAuth?.handle(request, { address: addressOf(request) });
@@ -1070,7 +1165,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route === "theme.css") {
       // The version comes from the request, as for a page: the preview version in draft mode,
       // else the published one. ?v= only busts caches; it never selects an unpublished version.
-      const { version, preview } = await requestVersion();
+      const { version, preview, stale } = await requestVersion(request);
+      if (stale) await clearPreview();
       const node = version ? await (await getStorage()).readNode(config.projectId, version, THEME_NODE_ID) : null;
       const css = stylesheet(resolveTheme(node?.type === "theme" ? node.data : undefined));
       const immutable = !preview && version !== null && url.searchParams.get("v") === version;
@@ -1080,7 +1176,8 @@ export function createEnidSite(config: EnidSiteConfig) {
         headers: {
           "Content-Type": "text/css; charset=utf-8",
           "X-Content-Type-Options": "nosniff",
-          "Cache-Control": preview ? "no-store" : immutable ? "public, max-age=31536000, immutable" : "public, max-age=60",
+          "Cache-Control":
+            preview || stale ? "private, no-store" : immutable ? "public, max-age=31536000, immutable" : "public, max-age=60",
         },
       });
     }
@@ -1383,6 +1480,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       const version = VersionId.safeParse(url.searchParams.get("version"));
       const target = normalizePath(url.searchParams.get("path") ?? "/");
       let findings;
+      let binding: PreviewBinding;
       if (request.headers.get("authorization") !== null) {
         // An operator token in the header (never in the URL; T-07), e.g. from `enid preview --visual`.
         // Reading a version is graph.read, decided by decide() through the version service.
@@ -1390,6 +1488,8 @@ export function createEnidSite(config: EnidSiteConfig) {
         if ("response" in who) return who.response;
         if (!who.ref || !config.versions) return json(403, { error: "Preview with a token needs the version service and a valid token." });
         if (!version.success || !target) return json(400, { error: "Pass ?version=<version id>&path=/<page path>." });
+        if (!who.ref.token) return json(403, { error: "Preview with a token needs a valid operator token." });
+        binding = { kind: "token", actor: { type: who.ref.type, id: who.ref.id, token: who.ref.token } };
         try {
           findings = (await config.versions.check(config.projectId, { version: version.data }, who.ref)).findings;
         } catch (e) {
@@ -1397,11 +1497,13 @@ export function createEnidSite(config: EnidSiteConfig) {
           return json(404, { error: `Version ${version.data} is not in this project.` });
         }
       } else {
-        if (!mayPreview || !(await mayPreview(request))) {
+        const allowed = await previewerOf(request);
+        if (!allowed) {
           return json(403, {
             error: "Preview needs an authorized session. Sign in with a role that may preview, then open the link again.",
           });
         }
+        binding = allowed;
         if (!version.success || !target) return json(400, { error: "Pass ?version=<version id>&path=/<page path>." });
         let nodes;
         try {
@@ -1419,14 +1521,20 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
       (await draftMode()).enable();
       // Through Next's cookie store: it rewrites raw Set-Cookie headers on Route Handler responses.
-      (await cookies()).set(PREVIEW_COOKIE, version.data, { path: "/", httpOnly: true, sameSite: "lax", secure });
+      // Sealed for this site and this previewer (N2): draft mode alone is the same on every site of a build.
+      (await cookies()).set(PREVIEW_COOKIE, await previewSeal.seal(version.data, binding), {
+        path: "/",
+        httpOnly: true,
+        sameSite: "lax",
+        secure,
+        maxAge: Math.floor(previewSeal.ttlMs / 1000),
+      });
       // A normalized same-site path, never another site.
       return new Response(null, { status: 307, headers: { Location: target, "Cache-Control": "no-store" } });
     }
 
     if (route === "preview/exit") {
-      (await draftMode()).disable();
-      (await cookies()).delete(PREVIEW_COOKIE);
+      await clearPreview();
       return new Response(null, { status: 307, headers: { Location: "/", "Cache-Control": "no-store" } });
     }
 
@@ -1479,16 +1587,24 @@ export function createEnidSite(config: EnidSiteConfig) {
    * freeze does not stop it. Without a policy context from the AuthAdapter, refused.
    */
   const PREVIEW: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
-  const sessionMayPreview = async (request: Request): Promise<boolean> => {
-    const who = await callerFor(request);
-    if ("response" in who || !who.ref) return false;
+  /** decide() for a previewer, now: pages.write for a session, graph.read for an operator token (as when it opened). */
+  async function refMay(ref: ActorRef, capability: "pages.write" | "graph.read"): Promise<boolean> {
     const provider = config.previewPolicy ?? (config.auth as Partial<PolicyContextProvider> | undefined);
     if (typeof provider?.policyContext !== "function") return false;
-    const ctx = await provider.policyContext(config.projectId, who.ref, PREVIEW);
+    const ctx = await provider.policyContext(config.projectId, ref, PREVIEW);
     if (!ctx) return false;
-    return decide({ ...ctx, projectFrozen: false, capability: "pages.write", classification: PREVIEW }).decision === "allow";
-  };
-  const mayPreview = config.authorizePreview ?? (config.auth ? sessionMayPreview : undefined);
+    return decide({ ...ctx, projectFrozen: false, capability, classification: PREVIEW }).decision === "allow";
+  }
+  /** Who may open a preview with this request (no token): the host's authorizePreview, else the session if decide() allows it. */
+  async function previewerOf(request: Request): Promise<PreviewBinding | null> {
+    if (config.authorizePreview) return (await config.authorizePreview(request)) ? { kind: "host" } : null;
+    if (!config.auth) return null;
+    const who = await callerFor(request);
+    if ("response" in who || !who.ref) return null;
+    if (!(await refMay(who.ref, "pages.write"))) return null;
+    const { type, id, session } = who.ref;
+    return { kind: "session", actor: { type, id, ...(session ? { session } : {}) } };
+  }
 
   /** POST /_enid/mcp (operator, bearer token only) and /_enid/mcp/public (anonymous actions only). */
   async function mcpRoute(request: Request, rest: string[]): Promise<Response> {
@@ -1527,14 +1643,15 @@ export function createEnidSite(config: EnidSiteConfig) {
     for (const [k, v] of new URLSearchParams(raw)) if (!(k in fields) && Object.keys(fields).length < 200) fields[k] = v;
     const jar = await cookies();
     const name = draftCookie(formId);
-    const draft = await draftMode();
+    const preview = await previewOf(request);
+    if (preview.stale) await clearPreview();
     const out = await config.forms.submit(config.projectId, {
       formId,
       fields,
       draftId: jar.get(name)?.value ?? null,
       client: addressOf(request),
       published: await (await getStorage()).getPublishedVersion(config.projectId, env),
-      preview: draft.isEnabled ? jar.get(PREVIEW_COOKIE)?.value || null : null,
+      preview: preview.version,
       returnPath: normalizePath(fields._return ?? "/") ?? "/",
     });
     if (out.status !== 303) return text(out.status, out.error);
@@ -1882,5 +1999,5 @@ export function createEnidSite(config: EnidSiteConfig) {
     );
   }
 
-  return { Page, generateMetadata, sitemap, robots, GET, POST, purge, protectedResource };
+  return { Page, generateMetadata, sitemap, robots, GET, POST, purge, protectedResource, previewFor };
 }

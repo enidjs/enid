@@ -101,24 +101,71 @@ export interface UnauditedRefusals {
  * and hosted sites share its database). Per fixed window, in this process's memory:
  * - the first `limit` refusals that may be audited are (the first refusal in a window always is);
  * - past that, and for every refusal the caller never audits one by one (a rate-limited attempt),
- *   only a count, which `attempt()` hands back once, when the next window opens, for one summary row.
- * So a flood of any size writes at most limit + 1 rows a window, however many requests or addresses.
+ *   only a count, handed back once for one summary row: to `onWindowEnd` when the window closes (a
+ *   timer that never keeps the process alive), or else by `attempt()` when the next window opens,
+ *   whichever comes first.
+ * So a flood of any size writes at most limit + 1 rows a window, however many requests or addresses,
+ * and every refusal is counted exactly once. A count still pending when the process stops is lost.
  */
-export function refusalAudits(options: { limit: number; windowMs?: number; now?: () => number }) {
+export function refusalAudits(options: {
+  limit: number;
+  windowMs?: number;
+  now?: () => number;
+  /** Writes a window's summary row when the window closes. Without it, only attempt() hands it back. */
+  onWindowEnd?: (ended: UnauditedRefusals) => void | Promise<void>;
+  /** Runs fn after ms (default: an unref'd setTimeout). For tests. */
+  schedule?: (fn: () => void, ms: number) => void;
+}) {
   const windowMs = options.windowMs ?? 60_000;
   const now = options.now ?? Date.now;
+  const schedule =
+    options.schedule ??
+    ((fn: () => void, ms: number) => {
+      const timer = setTimeout(fn, ms);
+      (timer as { unref?: () => void }).unref?.();
+    });
   let start = Number.NEGATIVE_INFINITY;
   let audited = 0;
   let unaudited = 0;
+  /** Which window a pending timer belongs to; a timer for a window already handed back does nothing. */
+  let window = 0;
+  let scheduled = false;
+  /** The window's count, once: it is zero afterwards, so neither path can hand it back twice. */
+  const take = (): UnauditedRefusals | null => {
+    if (unaudited === 0) return null;
+    const ended = { count: unaudited, since: start };
+    unaudited = 0;
+    return ended;
+  };
+  const flushLater = () => {
+    if (!options.onWindowEnd || scheduled) return;
+    scheduled = true;
+    const mine = window;
+    schedule(
+      () => {
+        if (mine !== window) return; // attempt() already opened the next window and handed this one back
+        scheduled = false;
+        const ended = take();
+        if (!ended) return;
+        void Promise.resolve()
+          .then(() => options.onWindowEnd?.(ended))
+          .catch((e: unknown) =>
+            console.error(`enid: could not audit ${ended.count} refusals: ${e instanceof Error ? e.message : String(e)}`),
+          );
+      },
+      Math.max(0, start + windowMs - now()),
+    );
+  };
   return {
-    /** Call first on every attempt: the window that just ended, if it left refusals unaudited, once. */
+    /** Call first on every attempt: the window that just ended, if it left refusals unaudited and no timer wrote them, once. */
     attempt(): UnauditedRefusals | null {
       const t = now();
       if (t - start < windowMs) return null;
-      const ended = unaudited > 0 ? { count: unaudited, since: start } : null;
+      const ended = take();
       start = t;
       audited = 0;
-      unaudited = 0;
+      window++;
+      scheduled = false;
       return ended;
     },
     /** A refusal: true when it gets its own row; false when it is only counted. */
@@ -128,6 +175,7 @@ export function refusalAudits(options: { limit: number; windowMs?: number; now?:
         return true;
       }
       unaudited++;
+      flushLater();
       return false;
     },
   };

@@ -206,6 +206,43 @@ await test("refusal audits are bounded: the first ones a window get a row, the r
   assert.equal(audits.attempt(), null, "a window with every refusal audited leaves no count");
 });
 
+await test("N1: the count is written when the window closes, once: by the timer, or by the next attempt if it comes first", async () => {
+  const clock = { t: 1_000_000 };
+  const timers: { fn: () => void; ms: number }[] = [];
+  const written: { count: number; since: number }[] = [];
+  const audits = refusalAudits({
+    limit: 2,
+    windowMs: 60_000,
+    now: () => clock.t,
+    schedule: (fn, ms) => void timers.push({ fn, ms }),
+    onWindowEnd: (ended) => void written.push(ended),
+  });
+  audits.attempt();
+  clock.t += 5_000;
+  for (let i = 0; i < 500; i++) audits.refusal(i % 2 === 0);
+  assert.equal(timers.length, 1, "one timer a window, however many refusals");
+  assert.equal(timers[0]?.ms, 55_000, "set for the window's end");
+  clock.t += 55_000;
+  timers[0]?.fn();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(written, [{ count: 498, since: 1_000_000 }], "written when the window closed, with no request after it");
+  assert.equal(audits.attempt(), null, "and not again by the next attempt");
+
+  // The next attempt comes first: it hands the count back, and the late timer writes nothing.
+  for (let i = 0; i < 5; i++) audits.refusal(true);
+  assert.equal(timers.length, 2);
+  clock.t += 60_000;
+  assert.deepEqual(audits.attempt(), { count: 3, since: 1_060_000 });
+  timers[1]?.fn();
+  await Promise.resolve();
+  assert.equal(written.length, 1, "the late timer writes nothing");
+  // A window with every refusal audited sets no timer.
+  audits.refusal(true);
+  audits.refusal(true);
+  assert.equal(timers.length, 2);
+});
+
 await test("T-24: a burst of anonymous asks is limited per address, other callers go on, and no answer ever uses a model", async () => {
   const { store, door } = world();
   publish(store, "v1", "Plumbing in Austin");

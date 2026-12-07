@@ -52,7 +52,15 @@ import {
   type SessionMethod,
   type SessionRecord,
 } from "@enidjs/identity";
-import { CSRF_COOKIE, checkCrossSite, newCsrfToken, readCookie, refusalAudits, windowLimiter } from "@enidjs/server";
+import {
+  CSRF_COOKIE,
+  checkCrossSite,
+  newCsrfToken,
+  readCookie,
+  refusalAudits,
+  windowLimiter,
+  type UnauditedRefusals,
+} from "@enidjs/server";
 import {
   creationOptions,
   credentialIdOf,
@@ -185,13 +193,55 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     // Signed-in settings: per account, checked after the session (never one bucket for everyone).
     settings: limiter(60, MINUTE),
   };
-  // How many owner-invite refusals get their own audit row (see owner/invite).
-  const ownerRefusals = refusalAudits({ limit: 10, windowMs: MINUTE, ...clock });
   const admit = (...hits: [ReturnType<typeof limiter>, string][]) => {
     for (const [l, key] of hits) {
       const a = l.hit(key);
       if (!a.ok) throw new Refused(429, { error: UNIFORM.tooMany, reason: "rate_limited" }, { "Retry-After": String(a.retryAfter) });
     }
+  };
+  /**
+   * An unauthenticated door's refusals (N1, H2): audit_log is append-only and these are anyone's to
+   * cause, so per door and minute the first ten get a row each, a rate-limited attempt gets none,
+   * and the rest are one refusals_not_audited row with their exact count, written when the minute
+   * ends (or by the door's next attempt, if that comes first). Every success is audited as before.
+   */
+  const door = (action: string) => {
+    const summary = (ended: UnauditedRefusals) =>
+      audit(action, "deny", `refusals_not_audited ${ended.count} since ${new Date(ended.since).toISOString()}`);
+    const refusals = refusalAudits({ limit: 10, windowMs: MINUTE, ...clock, onWindowEnd: summary });
+    return {
+      /**
+       * First, on every attempt: the last minute's count, if no timer wrote it. A failed write is
+       * logged, as the timer's is: it must not fail this request, which is not the one refused.
+       */
+      async attempt() {
+        const ended = refusals.attempt();
+        if (ended)
+          await summary(ended).catch((e: unknown) => {
+            console.error(`enid: could not audit ${ended.count} refusals: ${e instanceof Error ? e.message : String(e)}`);
+          });
+      },
+      /** The rate limits; a refusal here is counted, never audited one by one. */
+      admit(...hits: [ReturnType<typeof limiter>, string][]) {
+        try {
+          admit(...hits);
+        } catch (e) {
+          if (e instanceof Refused) refusals.refusal(false);
+          throw e;
+        }
+      },
+      /** A refusal: its own row while the minute has rows left, else counted. */
+      async deny(reason: string, who?: { type: "user" | "visitor"; id: string }, target?: string) {
+        if (refusals.refusal(true)) await audit(action, "deny", reason, who, target);
+      },
+    };
+  };
+  const doors = {
+    // Passkey sign-in and recovery codes share auth.sign_in.
+    signIn: door("auth.sign_in"),
+    emailLink: door("auth.email_link"),
+    enroll: door("auth.enroll"),
+    owner: door("auth.owner_invite"),
   };
 
   const at = () => new Date().toISOString();
@@ -434,15 +484,16 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "passkey/sign-in/verify"(request, address) {
-      admit([limits.signInAddress, address], [limits.signInAll, "*"]);
+      await doors.signIn.attempt();
+      doors.signIn.admit([limits.signInAddress, address], [limits.signInAll, "*"]);
       const b = await body(request, Bodies.signIn);
       const fail = async (reason: string, account?: Account) => {
-        await audit("auth.sign_in", "deny", `passkey:${reason}`, account ? who(account) : undefined, account?.id);
+        await doors.signIn.deny(`passkey:${reason}`, account ? who(account) : undefined, account?.id);
         return json(401, { error: UNIFORM.signInFailed }, { "Set-Cookie": clear(CHALLENGE_COOKIE, "Strict") });
       };
       const named = credentialIdOf(b.credential);
       // Per passkey and address: anyone may know a credential id, so it alone is not a key others can fill.
-      if (named) admit([limits.signInCredential, `${named.credentialId} ${address}`]);
+      if (named) doors.signIn.admit([limits.signInCredential, `${named.credentialId} ${address}`]);
       const challenge = await takeChallenge(request, "sign_in");
       if (!challenge) return fail("challenge");
       if (!named) return fail("format");
@@ -539,7 +590,8 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "enroll/verify"(request, address) {
-      admit([limits.linkAddress, address], [limits.linkAll, "*"]);
+      await doors.enroll.attempt();
+      doors.enroll.admit([limits.linkAddress, address], [limits.linkAll, "*"]);
       const b = await body(request, Bodies.enroll);
       const token = await usableEnrollToken(b.token);
       const challenge = await takeChallenge(request, "enroll");
@@ -547,7 +599,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
         throw new Refused(400, { error: "This passkey request has expired. Open the link again.", reason: "challenge" });
       const result = await verifyRegistration({ response: b.credential, challenge: challenge.challenge, rp });
       if (!result.ok) {
-        await audit("auth.enroll", "deny", result.reason, undefined, token.id);
+        await doors.enroll.deny(result.reason, undefined, token.id);
         throw new Refused(400, { error: result.message, reason: result.reason });
       }
       // Checked before the link is used up, so a conflict leaves the link working.
@@ -621,10 +673,11 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     },
 
     async "email/verify"(request, address) {
-      admit([limits.linkAddress, address], [limits.linkAll, "*"]);
+      await doors.emailLink.attempt();
+      doors.emailLink.admit([limits.linkAddress, address], [limits.linkAll, "*"]);
       const b = await body(request, Bodies.emailVerify);
       const unusable = async (reason: string) => {
-        await audit("auth.email_link", "deny", reason);
+        await doors.emailLink.deny(reason);
         return json(400, { error: UNIFORM.linkUnusable, reason: "link" });
       };
       if (!isEmailToken(b.token)) return unusable("format");
@@ -686,10 +739,11 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
 
     /* recovery codes */
     async "recovery/verify"(request, address) {
-      admit([limits.codeAddress, address], [limits.codeAll, "*"]);
+      await doors.signIn.attempt();
+      doors.signIn.admit([limits.codeAddress, address], [limits.codeAll, "*"]);
       const b = await body(request, Bodies.recovery);
       const refused = async (reason: string) => {
-        await audit("auth.sign_in", "deny", `recovery_code:${reason}`);
+        await doors.signIn.deny(`recovery_code:${reason}`);
         return json(401, { error: UNIFORM.codeRefused });
       };
       const code = normalizeRecoveryCode(b.code);
@@ -784,26 +838,16 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       // addresses, so a flood of wrong secrets from many addresses never locks the owner out.
       // Refusals are unauthenticated and audit_log is append-only: the first ten wrong secrets a
       // minute get a row each; a rate-limited attempt gets none; the rest are one summary row.
-      const ended = ownerRefusals.attempt();
-      if (ended)
-        await audit("auth.owner_invite", "deny", `refusals_not_audited ${ended.count} since ${new Date(ended.since).toISOString()}`);
-      const admitOrCount = (hit: [ReturnType<typeof limiter>, string]) => {
-        try {
-          admit(hit);
-        } catch (e) {
-          if (e instanceof Refused) ownerRefusals.refusal(false);
-          throw e;
-        }
-      };
-      admitOrCount([limits.ownerAddress, address]);
+      await doors.owner.attempt();
+      doors.owner.admit([limits.ownerAddress, address]);
       const presented = request.headers.get("x-enid-owner-secret") ?? "";
       const [a, e] = await Promise.all([sha256(presented), sha256(ownerSecret)]);
       if (!presented || !equalBytes(a, e)) {
-        admitOrCount([limits.ownerFailures, "*"]);
-        if (ownerRefusals.refusal(true)) await audit("auth.owner_invite", "deny", "bad_secret");
+        doors.owner.admit([limits.ownerFailures, "*"]);
+        await doors.owner.deny("bad_secret");
         throw new Refused(401, { error: "Send the owner secret in the X-Enid-Owner-Secret header (the site's ENID_OWNER_SECRET)." });
       }
-      admitOrCount([limits.ownerAll, "*"]);
+      doors.owner.admit([limits.ownerAll, "*"]);
       const token = newEmailToken();
       const t = await store.createEmailToken({
         purpose: "enroll",

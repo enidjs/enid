@@ -121,6 +121,10 @@ try {
     const setup = /^ {2}setup:\n([\s\S]*?)(?=^ {2}\w+:\n)/m.exec(compose)?.[1] ?? "";
     assert.match(setup, /POSTGRES_PASSWORD/);
     assert.doesNotMatch(setup, /ENID_OWNER_SECRET|ENID_TICK_SECRET|ENID_RECORDS_KEY/);
+    // N3: the app's port is published on this machine only, never on every interface (Docker's
+    // published ports go around ufw, and a direct client could write its own X-Forwarded-For).
+    assert.match(app, /^ {4}ports:\n {6}- "127\.0\.0\.1:\$\{ENID_PORT:-3000\}:3000"$/m);
+    assert.equal([...compose.matchAll(/^ {4}ports:/gm)].length, 1, "no other service publishes a port");
   });
 
   await test("secrets stay out of git and out of the image", () => {

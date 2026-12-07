@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { spawn, spawnSync } from "node:child_process";
+import { request as httpRequest } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -398,14 +399,19 @@ try {
   assert.equal(enable.headers.get("location"), "/");
   const setCookies = enable.headers.getSetCookie();
   const cookies = setCookies.map((c) => c.split(";")[0]);
-  assert.ok(cookies.some((c) => c.startsWith("enid_preview_version=v-draft")));
+  // Sealed for this site and this previewer (N2), never a plain version id.
+  assert.ok(
+    cookies.some((c) => /^enid_preview_version=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(c)),
+    JSON.stringify(cookies),
+  );
   assert.ok(cookies.some((c) => c.startsWith("__prerender_bypass=")));
-  assert.match(setCookies.find((c) => c.startsWith("enid_preview_version")) ?? "", /HttpOnly; SameSite=Lax/i);
+  assert.match(setCookies.find((c) => c.startsWith("enid_preview_version")) ?? "", /Max-Age=28800;.*HttpOnly; SameSite=Lax/i);
   ok(
     "preview needs an owner, admin, or editor (via the AuthAdapter), a known version, and a same-site path; it sets draft mode and the version cookie",
   );
 
-  const jar = { cookie: cookies.join("; ") };
+  // The preview is the session's: the same session must make each request.
+  const jar = { cookie: cookies.join("; "), ...who };
   const draft = await (await get("/", jar)).text();
   assert.match(draft, /Draft headline/);
   assert.match(draft, /<meta name="robots" content="noindex, nofollow"\/>/);
@@ -413,7 +419,63 @@ try {
   assert.match(await (await get("/")).text(), /Welcome to Enid/, "visitors without the cookies still see the published version");
   const draftSheet = await get("/_enid/theme.css?v=v-draft", jar);
   assert.match(await draftSheet.text(), /--enid-color-accent:#b91c1c;/, "in preview the stylesheet is the draft's theme");
-  assert.equal(draftSheet.headers.get("cache-control"), "no-store");
+  assert.equal(draftSheet.headers.get("cache-control"), "private, no-store");
+
+  /* N2: draft mode's bypass cookie is the same on every site of one build; it opens nothing alone. */
+  const bypass = cookies.find((c) => c.startsWith("__prerender_bypass="));
+  const sealed = cookies.find((c) => c.startsWith("enid_preview_version="));
+  const published = async (headers, why) => assert.match(await (await get("/", headers)).text(), /Welcome to Enid/, why);
+  await published({ cookie: cookies.join("; ") }, "the cookies copied to a browser without the session that opened the preview");
+  await published({ cookie: cookies.join("; "), "x-test-user": "owner" }, "another person's session, even an owner's");
+  await published({ cookie: `${bypass}; enid_preview_version=v-draft`, ...who }, "a forged plain version id");
+  const [payload, mac] = sealed.slice("enid_preview_version=".length).split(".");
+  const flipped = `${payload.slice(0, -1)}${payload.endsWith("A") ? "B" : "A"}.${mac}`;
+  await published({ cookie: `${bypass}; enid_preview_version=${flipped}`, ...who }, "a changed byte");
+  // Another site on the same build (the other project here, served by the same next start): its
+  // preview cookie, with this build's bypass cookie, shows nothing here.
+  const otherVersion = (await (await get("/other-enid/api/versions", { "x-test-user": "owner" })).json()).versions[0].id;
+  const otherEnable = await get(`/other-enid/preview?version=${otherVersion}&path=/`, who);
+  assert.equal(otherEnable.status, 307, await otherEnable.clone().text());
+  const otherCookies = otherEnable.headers.getSetCookie().map((c) => c.split(";")[0]);
+  assert.ok(otherCookies.includes(bypass), "one build: the other site's bypass cookie is the same as this site's");
+  const otherSealed = otherCookies.find((c) => c.startsWith("enid_preview_version="));
+  await published({ cookie: `${bypass}; ${otherSealed}`, ...who }, "the other site's preview cookie");
+  // Where a response can set cookies, a preview that no longer holds is cleared.
+  const staleSheet = await get("/_enid/theme.css", { cookie: `${bypass}; ${otherSealed}`, ...who });
+  assert.doesNotMatch(await staleSheet.text(), /#b91c1c/);
+  assert.ok(
+    staleSheet.headers.getSetCookie().some((c) => /^enid_preview_version=;/.test(c)),
+    `a stale preview cookie is cleared: ${JSON.stringify(staleSheet.headers.getSetCookie())}`,
+  );
+  // ... never in a response a shared cache may keep: anyone can send a junk cookie, and a cached
+  // Set-Cookie would end real previews.
+  assert.equal(staleSheet.headers.get("cache-control"), "private, no-store");
+  const publishedVersion = /\/_enid\/theme\.css\?v=([^"&]+)/.exec(await (await get("/")).text())?.[1];
+  assert.ok(publishedVersion, "the page links the published version's stylesheet");
+  const junk = await get(`/_enid/theme.css?v=${publishedVersion}`, { cookie: "enid_preview_version=junk" });
+  assert.equal(junk.headers.get("cache-control"), "private, no-store", "a junk preview cookie, no bypass cookie");
+  assert.match((await get(`/_enid/theme.css?v=${publishedVersion}`)).headers.get("cache-control") ?? "", /^public/);
+  // A Host header that cannot make a URL does not break the page, with a preview cookie or without.
+  const withHost = (host, cookie) =>
+    new Promise((resolve, reject) => {
+      const r = httpRequest({ host: "127.0.0.1", port, path: "/", headers: { host, ...(cookie ? { cookie, ...who } : {}) } }, (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => (body += c));
+        res.on("end", () => resolve({ status: res.statusCode, body }));
+      });
+      r.on("error", reject);
+      r.end();
+    });
+  for (const cookie of [undefined, cookies.join("; ")]) {
+    const odd = await withHost(`x@127.0.0.1:${port}`, cookie);
+    assert.equal(odd.status, 200, `Host x@..., ${cookie ? "with" : "without"} a preview cookie`);
+    assert.match(odd.body, /Welcome to Enid/);
+  }
+  ok(
+    "N2: a preview needs this site's sealed cookie and the session that opened it; a copy, a forgery, or another site's cookie shows the published site",
+  );
+
   const exit = await get("/_enid/preview/exit", jar);
   assert.equal(exit.status, 307);
   const cleared = exit.headers.getSetCookie();
@@ -577,6 +639,22 @@ try {
   assert.equal((await get("/_enid/api/versions", bearer(otherMint.token))).status, 401, "and the other way round");
   assert.equal((await get("/other-enid/api/versions", bearer(otherMint.token))).status, 200);
   ok("operator tokens: minted by a session within its grants, used as Bearer, refused when bad, from a URL, or on another project");
+
+  // N2: a preview opened with a token (enid preview --visual) lasts while the token does.
+  const previewToken = await (await send("/_enid/api/tokens", { scopes: ["graph.read"], ttlSeconds: 600 }, as("editor"))).json();
+  const byToken = await get("/_enid/preview?version=v-draft&path=/", bearer(previewToken.token));
+  assert.equal(byToken.status, 307, await byToken.clone().text());
+  const tokenJar = {
+    cookie: byToken.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; "),
+  };
+  assert.match(await (await get("/", tokenJar)).text(), /Draft headline/, "the token's preview, by its cookies alone");
+  const previewRevoked = await send("/_enid/api/tokens/revoke", { id: previewToken.id }, as("editor"));
+  assert.equal(previewRevoked.status, 200, await previewRevoked.clone().text());
+  assert.match(await (await get("/", tokenJar)).text(), /Welcome to Enid/, "revoking the token ends its preview at once");
+  ok("N2: a token's preview ends when the token is revoked");
 
   assert.equal((await get("/_enid/api/checks")).status, 401, "monitor runs need a session");
   assert.equal((await operatorPost("/_enid/api/checks/run", {}, "viewer")).status, 403, "a viewer may not run the monitor");
