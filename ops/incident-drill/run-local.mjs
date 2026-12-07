@@ -18,7 +18,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +28,11 @@ const repo = fileURLToPath(new URL("../../", import.meta.url));
 const keep = process.argv.includes("--keep");
 const reportAt = process.argv.indexOf("--report");
 const reportFile = reportAt > 0 ? process.argv[reportAt + 1] : undefined;
-const PACKAGES = ["core", "react", "server", "agents", "next", "testing", "cli", "postgres", "starter-marketing", "create-enid-app"];
+// Every package in packages/, as the site image packs them (ops/site-image/build-context.mjs).
+const PACKAGES = readdirSync(join(repo, "packages"), { withFileTypes: true })
+  .filter((d) => d.isDirectory() && existsSync(join(repo, "packages", d.name, "package.json")))
+  .map((d) => d.name)
+  .sort();
 const port = 40000 + Math.floor(Math.random() * 10000);
 const base = `http://localhost:${port}`;
 const project = `enid-incident-drill-${randomBytes(3).toString("hex")}`;

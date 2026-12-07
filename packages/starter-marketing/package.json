@@ -1,6 +1,6 @@
 {
   "name": "@enidjs/starter-marketing",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "Apache-2.0",
   "description": "The marketing starter: composite components as graph data and the seed content of a lead-generation site.",
   "files": [

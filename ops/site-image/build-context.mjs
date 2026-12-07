@@ -20,8 +20,15 @@ import { fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const repo = fileURLToPath(new URL("../../", import.meta.url));
-/** Every package the marketing app installs, directly or through another one. */
-export const PACKAGES = ["core", "react", "server", "agents", "next", "testing", "cli", "postgres", "starter-marketing", "create-enid-app"];
+/**
+ * Every package in packages/, all of them published (RELEASING.md). The marketing app installs some
+ * directly and the rest through one another; all are packed and pinned so npm never looks for one on
+ * the registry. Read from the folder, not listed: a hand-kept list missed auth and identity once.
+ */
+export const PACKAGES = readdirSync(join(repo, "packages"), { withFileTypes: true })
+  .filter((d) => d.isDirectory() && existsSync(join(repo, "packages", d.name, "package.json")))
+  .map((d) => d.name)
+  .sort();
 /** Dependencies from npm must have been published this long before the build. */
 const MIN_AGE_DAYS = 14;
 
