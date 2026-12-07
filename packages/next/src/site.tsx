@@ -69,6 +69,7 @@ import {
   NodeType,
   DRIFT_TYPES,
   type ActorRef,
+  type AuditEvent,
   VersionId,
   type AuthAdapter,
   type ComponentDef,
@@ -170,6 +171,7 @@ import {
   type VersionService,
   type FrontDoor,
   type OwnerSignIn,
+  refusalAudits,
 } from "@enidjs/server";
 import { AutonomyError, type ClassAutonomyService } from "@enidjs/agents";
 import { AskError, type SiteManagerAsk } from "@enidjs/agents/builtin";
@@ -213,6 +215,13 @@ export interface EnidSiteConfig {
    * not carry across instances.
    */
   previewSecret?: string;
+  /**
+   * Where preview decisions are written (audit_log): every preview opened, and refusals bounded to
+   * ten a minute plus one row with the exact count. createEnidApp passes the storage's appendAudit.
+   */
+  audit?: (event: AuditEvent) => Promise<void>;
+  /** The preview audit's clock, ms since the epoch (tests; createEnidApp passes its clock). */
+  now?: () => number;
   /** Paths requested after a purge, so the first visitor after a publish does not wait. */
   warmPaths?: readonly string[];
   /** Maps the host's session to an actor (SPEC §12). Used by actions and, by default, preview. */
@@ -471,7 +480,7 @@ export function createEnidSite(config: EnidSiteConfig) {
    * of: draft mode (Next's bypass cookie, the same for every site on one build), a preview cookie this
    * site sealed and that has not expired, and the previewer it names still allowed now (N2): the
    * same session and decide() still allowing pages.write, or the operator token still valid and
-   * allowed graph.read, or the host's authorizePreview again. Anything less reads the published
+   * allowed pages.write, or the host's authorizePreview again. Anything less reads the published
    * version, and `stale` says a preview cookie should be cleared where a response can set cookies.
    */
   async function requestVersion(request?: Request): Promise<{ version: string | null; preview: boolean; stale: boolean }> {
@@ -541,7 +550,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     const b = claim.binding;
     try {
       if (b.kind === "host") return Boolean(config.authorizePreview && (await config.authorizePreview(request)));
-      if (b.kind === "token") return await refMay(b.actor, "graph.read");
+      if (b.kind === "token") return await refMay(b.actor, "pages.write");
       // A session's preview: this request's own session must be the one that opened it.
       if (config.authorizePreview || !config.auth) return false;
       const who = await callerFor(request);
@@ -1481,29 +1490,49 @@ export function createEnidSite(config: EnidSiteConfig) {
       const target = normalizePath(url.searchParams.get("path") ?? "/");
       let findings;
       let binding: PreviewBinding;
+      /** Who opened it, for the audit row (null: the host's authorizePreview). */
+      let opener: ActorRef | null;
       if (request.headers.get("authorization") !== null) {
         // An operator token in the header (never in the URL; T-07), e.g. from `enid preview --visual`.
-        // Reading a version is graph.read, decided by decide() through the version service.
+        // Previewing is decided as a session's is (audit 4): decide() must allow the token pages.write,
+        // since a preview shows a change someone may make; reading the version is graph.read, decided
+        // again by the version service.
         const who = await callerFor(request, true);
-        if ("response" in who) return who.response;
+        const asked = version.success ? version.data : undefined;
+        if ("response" in who) {
+          await auditPreview("deny", "token:invalid", undefined, asked);
+          return who.response;
+        }
         if (!who.ref || !config.versions) return json(403, { error: "Preview with a token needs the version service and a valid token." });
         if (!version.success || !target) return json(400, { error: "Pass ?version=<version id>&path=/<page path>." });
         if (!who.ref.token) return json(403, { error: "Preview with a token needs a valid operator token." });
+        if (!(await refMay(who.ref, "pages.write"))) {
+          await auditPreview("deny", "token:pages.write", who.ref, asked);
+          return json(403, {
+            error: "Preview with a token needs pages.write. Mint a token with the pages.write scope from a role that may edit pages.",
+          });
+        }
         binding = { kind: "token", actor: { type: who.ref.type, id: who.ref.id, token: who.ref.token } };
         try {
           findings = (await config.versions.check(config.projectId, { version: version.data }, who.ref)).findings;
         } catch (e) {
-          if (e instanceof PolicyDeniedError) return denied(e, request);
+          if (e instanceof PolicyDeniedError) {
+            await auditPreview("deny", "token:graph.read", who.ref, asked);
+            return denied(e, request);
+          }
           return json(404, { error: `Version ${version.data} is not in this project.` });
         }
+        opener = who.ref;
       } else {
-        const allowed = await previewerOf(request);
+        const { binding: allowed, who } = await previewerOf(request);
         if (!allowed) {
+          await auditPreview("deny", "session:not_allowed", who ?? undefined, version.success ? version.data : undefined);
           return json(403, {
             error: "Preview needs an authorized session. Sign in with a role that may preview, then open the link again.",
           });
         }
         binding = allowed;
+        opener = who;
         if (!version.success || !target) return json(400, { error: "Pass ?version=<version id>&path=/<page path>." });
         let nodes;
         try {
@@ -1519,6 +1548,8 @@ export function createEnidSite(config: EnidSiteConfig) {
           findings,
         });
       }
+      // Written before the preview opens: no preview without its row.
+      await auditPreview("allow", binding.kind, opener ?? undefined, version.data);
       (await draftMode()).enable();
       // Through Next's cookie store: it rewrites raw Set-Cookie headers on Route Handler responses.
       // Sealed for this site and this previewer (N2): draft mode alone is the same on every site of a build.
@@ -1587,23 +1618,61 @@ export function createEnidSite(config: EnidSiteConfig) {
    * freeze does not stop it. Without a policy context from the AuthAdapter, refused.
    */
   const PREVIEW: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
-  /** decide() for a previewer, now: pages.write for a session, graph.read for an operator token (as when it opened). */
-  async function refMay(ref: ActorRef, capability: "pages.write" | "graph.read"): Promise<boolean> {
+  /** decide() for a previewer, now: pages.write, for a session and an operator token alike (as when it opened). */
+  async function refMay(ref: ActorRef, capability: "pages.write"): Promise<boolean> {
     const provider = config.previewPolicy ?? (config.auth as Partial<PolicyContextProvider> | undefined);
     if (typeof provider?.policyContext !== "function") return false;
     const ctx = await provider.policyContext(config.projectId, ref, PREVIEW);
     if (!ctx) return false;
     return decide({ ...ctx, projectFrozen: false, capability, classification: PREVIEW }).decision === "allow";
   }
-  /** Who may open a preview with this request (no token): the host's authorizePreview, else the session if decide() allows it. */
-  async function previewerOf(request: Request): Promise<PreviewBinding | null> {
-    if (config.authorizePreview) return (await config.authorizePreview(request)) ? { kind: "host" } : null;
-    if (!config.auth) return null;
-    const who = await callerFor(request);
-    if ("response" in who || !who.ref) return null;
-    if (!(await refMay(who.ref, "pages.write"))) return null;
-    const { type, id, session } = who.ref;
-    return { kind: "session", actor: { type, id, ...(session ? { session } : {}) } };
+  /**
+   * Who may open a preview with this request (no token): the host's authorizePreview, else the
+   * session if decide() allows it. `who` is the signed-in caller, if any, for the audit row.
+   */
+  async function previewerOf(request: Request): Promise<{ binding: PreviewBinding | null; who: ActorRef | null }> {
+    if (config.authorizePreview) return { binding: (await config.authorizePreview(request)) ? { kind: "host" } : null, who: null };
+    if (!config.auth) return { binding: null, who: null };
+    const caller = await callerFor(request);
+    if ("response" in caller || !caller.ref) return { binding: null, who: null };
+    const ref = caller.ref;
+    if (!(await refMay(ref, "pages.write"))) return { binding: null, who: ref };
+    const { type, id, session } = ref;
+    return { binding: { kind: "session", actor: { type, id, ...(session ? { session } : {}) } }, who: ref };
+  }
+
+  /**
+   * Preview decisions in audit_log (audit 4). Every preview opened is written, before it opens.
+   * Refusals are anyone's to cause, so they are bounded as the sign-in doors' are: ten rows a
+   * minute, then one refusals_not_audited row with the exact count, written when the minute ends
+   * (or by the next attempt). A refusal row that cannot be written is logged; it refuses either way.
+   */
+  const auditNow = config.now ?? Date.now;
+  const previewRefusals = refusalAudits({
+    limit: 10,
+    windowMs: 60_000,
+    now: auditNow,
+    onWindowEnd: (ended) => writePreviewAudit("deny", `refusals_not_audited ${ended.count} since ${new Date(ended.since).toISOString()}`),
+  });
+  const writePreviewAudit = async (decision: "allow" | "deny", reason: string, who?: ActorRef, version?: string) =>
+    config.audit?.({
+      at: new Date(auditNow()).toISOString(),
+      projectId: config.projectId,
+      // An unknown caller is nobody known, as at the other unauthenticated doors.
+      actor: who ? { type: who.type, id: who.id } : { type: "external-agent", id: "anonymous" },
+      action: "preview.open",
+      decision,
+      reason,
+      ...(version ? { versionId: version } : {}),
+    });
+  async function auditPreview(decision: "allow" | "deny", reason: string, who?: ActorRef, version?: string): Promise<void> {
+    if (!config.audit) return;
+    const logged = (e: unknown) => console.error(`enid: could not audit a preview refusal: ${e instanceof Error ? e.message : String(e)}`);
+    const ended = previewRefusals.attempt();
+    if (ended)
+      await writePreviewAudit("deny", `refusals_not_audited ${ended.count} since ${new Date(ended.since).toISOString()}`).catch(logged);
+    if (decision === "allow") return void (await writePreviewAudit("allow", reason, who, version));
+    if (previewRefusals.refusal(true)) await writePreviewAudit("deny", reason, who, version).catch(logged);
   }
 
   /** POST /_enid/mcp (operator, bearer token only) and /_enid/mcp/public (anonymous actions only). */

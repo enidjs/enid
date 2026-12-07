@@ -43,6 +43,7 @@ const FULL = {
   ENID_RECORDS_KEY: "c".repeat(44),
   ENID_TICK_SECRET: "d".repeat(44),
   ENID_OWNER_SECRET: "e".repeat(44),
+  ENID_PREVIEW_SECRET: "f".repeat(44),
   ENID_RESOURCE: "http://localhost:3000",
   ENID_TRUSTED_PROXIES: "1",
 };
@@ -120,7 +121,9 @@ try {
     // And setup gets only what it needs: no secret of the running app.
     const setup = /^ {2}setup:\n([\s\S]*?)(?=^ {2}\w+:\n)/m.exec(compose)?.[1] ?? "";
     assert.match(setup, /POSTGRES_PASSWORD/);
-    assert.doesNotMatch(setup, /ENID_OWNER_SECRET|ENID_TICK_SECRET|ENID_RECORDS_KEY/);
+    assert.doesNotMatch(setup, /ENID_OWNER_SECRET|ENID_TICK_SECRET|ENID_RECORDS_KEY|ENID_PREVIEW_SECRET/);
+    // Audit 4: the app gets its own preview secret from .env, so a preview lasts across restarts.
+    assert.match(app, /^ {6}ENID_PREVIEW_SECRET: \$\{ENID_PREVIEW_SECRET:-\}$/m);
     // N3: the app's port is published on this machine only, never on every interface (Docker's
     // published ports go around ufw, and a direct client could write its own X-Forwarded-For).
     assert.match(app, /^ {4}ports:\n {6}- "127\.0\.0\.1:\$\{ENID_PORT:-3000\}:3000"$/m);
@@ -143,6 +146,7 @@ try {
     assert.match(r.stderr, /ENID_RECORDS_KEY +openssl rand -base64 32/);
     assert.match(r.stderr, /ENID_OWNER_SECRET +openssl rand -base64 32/);
     assert.match(r.stderr, /ENID_TICK_SECRET +openssl rand -base64 32/);
+    assert.match(r.stderr, /ENID_PREVIEW_SECRET +openssl rand -base64 32/);
     assert.match(r.stderr, /POSTGRES_PASSWORD +openssl rand -hex 32/);
     assert.match(r.stderr, /ENID_ORG_ID +uuidgen/);
     assert.match(r.stderr, /cp \.env\.example \.env/);
@@ -167,7 +171,15 @@ try {
   await test("setup's check needs only the database values and the ids", () => {
     const r = check(
       site,
-      without(FULL, "ENID_OWNER_SECRET", "ENID_TICK_SECRET", "ENID_RECORDS_KEY", "ENID_RESOURCE", "ENID_TRUSTED_PROXIES"),
+      without(
+        FULL,
+        "ENID_OWNER_SECRET",
+        "ENID_TICK_SECRET",
+        "ENID_PREVIEW_SECRET",
+        "ENID_RECORDS_KEY",
+        "ENID_RESOURCE",
+        "ENID_TRUSTED_PROXIES",
+      ),
       "setup",
     );
     assert.equal(r.status, 0, r.stderr);

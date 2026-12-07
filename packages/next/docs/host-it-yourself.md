@@ -23,7 +23,7 @@ An Enid app is a Next.js app. It runs wherever Next.js runs, `next build` and `n
 | `ENID_OWNER_SECRET` | The app | For Enid Auth (passkeys) and the owner's invite link and CLI token, if you have no sign-in of your own: 32 characters or more (`openssl rand -base64 32`). See [Security](security.md#enid-auth-and-the-owner-secret). |
 | `ENID_RECORDS_KEY` | The app | Seals the forms' personal fields (`openssl rand -base64 32`). Keep it: without it the records cannot be read. See [Forms](forms.md#encryption). |
 | `ENID_TICK_SECRET` | The app, and whatever calls the tick | Authenticates the tick: 32 characters or more. |
-| `ENID_PREVIEW_SECRET` | The app | Optional: the preview cookie's key is derived from it (32 characters or more). Use a random value (`openssl rand -base64 32`); no other secret stands in for it. Without it, a random key per process: previews end on restart. Set it when the app runs on several instances. See [Security](security.md#preview). |
+| `ENID_PREVIEW_SECRET` | The app | The preview cookie's key is derived from it (32 characters or more). Use a random value made for it (`openssl rand -base64 32`); no other secret stands in for it. Without it, a random key per process: previews end on restart and do not carry across instances. The starters' `.env.example` and `compose.yaml` include it. See [Security](security.md#preview). |
 | `ENID_ANTHROPIC_API_KEY` | The app | Optional: lets agents use models. Without it there are none. See [Models](models.md). |
 
 None of these is public: never give one a `NEXT_PUBLIC_` name.

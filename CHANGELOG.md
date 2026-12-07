@@ -2,6 +2,26 @@
 
 Every package in `packages/` is released together, at one version.
 
+## Unreleased
+
+Fixes from the fourth audit (of 0.1.3).
+
+### Security
+
+- **A token's preview needs `pages.write`, as a session's does.** A token with only `graph.read` could open a preview; now it is refused, and a preview cookie a token opened stops showing the draft once `decide()` no longer allows that token `pages.write`. `enid preview --visual` tokens from `enid owner token` and `enid token` already carry it.
+- **Preview decisions are audited.** Every preview opened is written to the audit log as `preview.open`, and so are refusals: ten rows a minute, then one row with the exact count, so a flood cannot fill the log.
+- **IPv6 visitors are rate limited per /64.** An IPv4 address still counts on its own; an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) counts as its IPv4 address.
+
+### Changes
+
+- The starters' `.env.example` and `compose.yaml` include `ENID_PREVIEW_SECRET`, so a self-hosted preview lasts across restarts.
+- `migrateDatabase(config, migrations, options)` takes the runner's `lockTimeout` and `statementTimeout` options, over `ENID_MIGRATE_LOCK_TIMEOUT` and `ENID_MIGRATE_STATEMENT_TIMEOUT`.
+
+### Upgrading
+
+- Tokens that open previews need the `pages.write` scope. Mint a new one if yours has only `graph.read`.
+- An app made with create-enid-app before this release: add `ENID_PREVIEW_SECRET` (`openssl rand -base64 32`) to `.env`, and `ENID_PREVIEW_SECRET: ${ENID_PREVIEW_SECRET:-}` to the app's `environment` in `compose.yaml`.
+
 ## 0.1.3
 
 Fixes from the third audit (of 0.1.2).

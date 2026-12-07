@@ -119,6 +119,13 @@ const VALUES: { name: string; how: string; rule: Rule; setup: boolean; app: bool
     app: true,
   },
   {
+    name: "ENID_PREVIEW_SECRET",
+    how: "openssl rand -base64 32   (seals preview cookies, so a preview lasts across restarts)",
+    rule: "secret",
+    setup: false,
+    app: true,
+  },
+  {
     name: "ENID_RESOURCE",
     how: "the site's public address, e.g. https://www.example.com (http://localhost:3000 to try it)",
     rule: "url",

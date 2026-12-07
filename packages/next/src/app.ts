@@ -1265,6 +1265,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     // Preview is decided with the same policy as every service (token scopes, runs included).
     previewPolicy: policy,
     ...(previewSecret ? { previewSecret } : {}),
+    // Preview decisions (audit 4): opened previews, and refusals bounded per minute.
+    audit: audit0,
+    ...(options.clock ? { now: () => (options.clock as () => Date)().getTime() } : {}),
     versions,
     autonomy,
     // Asking the Site Manager (M4-3): a run of the installed enid.site-manager, or a dry run.

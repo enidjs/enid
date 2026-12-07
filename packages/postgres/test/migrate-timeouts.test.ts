@@ -264,6 +264,25 @@ if (db.engine === "postgres") {
   assert.deepEqual(await seen("probe_setup_path"), { lock: "42s", stmt: "2h" });
   ok("migrateDatabase, the path enid-postgres setup takes, uses ENID_MIGRATE_LOCK_TIMEOUT and ENID_MIGRATE_STATEMENT_TIMEOUT");
 
+  // Audit 4: migrateDatabase takes the runner's options too, and they win over the variables.
+  m = next("probe_setup_options", probe("probe_setup_options"));
+  process.env.ENID_MIGRATE_LOCK_TIMEOUT = "42s";
+  try {
+    assert.deepEqual((await migrateDatabase(db.adminConfig, [...applied, m], { lockTimeout: "7s", statementTimeout: 90_000 })).applied, [
+      m.file,
+    ]);
+  } finally {
+    delete process.env.ENID_MIGRATE_LOCK_TIMEOUT;
+  }
+  applied.push(m);
+  assert.deepEqual(await seen("probe_setup_options"), { lock: "7s", stmt: "90s" });
+  await assert.rejects(
+    migrateDatabase({ ...db.adminConfig, port: 1 }, [...applied], { statementTimeout: "soon" }),
+    isMigrationError(/^The statementTimeout option is "soon"/),
+    "a bad option is refused before any connection",
+  );
+  ok("migrateDatabase takes lockTimeout and statementTimeout as options, over the variables, and refuses a bad one before connecting");
+
   const slow = next("slow", "create table slow_probe (id int); select pg_sleep(2);");
   await assert.rejects(
     migrate(session, [...applied, slow], { statementTimeout: "200ms", env: {} }),
