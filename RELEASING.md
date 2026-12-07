@@ -6,7 +6,7 @@ trusted publishing, by maintainers whose accounts use two-factor authentication.
 `tools/pack-install.test.mjs`, and `.github/workflows/release.yml`; `tools/release.test.mjs` tests
 the tools themselves.
 
-Every directory in `packages/` is published, dependencies first: fifteen packages for 0.1.1, fourteen
+Every directory in `packages/` is published, dependencies first: fifteen packages for 0.1.2, fourteen
 under `@enidjs` and the unscoped `create-enid-app`.
 
 Steps 1 and 2 happen once. Steps marked **(you)** need an account, a purchase, or a legal
@@ -59,7 +59,7 @@ Then:
 ## 3. Prepare the release
 
 ```bash
-node tools/release-prepare.mjs --version 0.1.1 --repo enidjs/enid --homepage https://enidjs.org
+node tools/release-prepare.mjs --version 0.1.2 --repo enidjs/enid --homepage https://enidjs.org
 ```
 
 This sets the version on every package, makes them publishable, and names the repository
@@ -67,7 +67,7 @@ exactly (npm provenance requires the match). Add the version's entry to [CHANGEL
 (what changed, and what an existing app must do to upgrade). Check it:
 
 ```bash
-GITHUB_REPOSITORY=enidjs/enid RELEASE_TAG=v0.1.1 node tools/release-check.mjs --publish
+GITHUB_REPOSITORY=enidjs/enid RELEASE_TAG=v0.1.2 node tools/release-check.mjs --publish
 ```
 
 ```bash
@@ -87,8 +87,9 @@ visibility: "private"`). `release-check --publish` stops a tag push from a priva
 before anything is packed; a run by hand still rehearses.
 
 **The first release only.** npm cannot attach a trusted publisher to a package that does not
-exist yet, so the first release goes out with a short-lived token. That is 0.1.1: 0.1.0 was prepared but
-never tagged or published.
+exist yet, so the first release goes out with a short-lived token. That is 0.1.2. 0.1.0 was prepared but never tagged. The v0.1.1 tag was pushed, but its
+site image build failed (its package list missed auth and identity) and npm had no token, so nothing
+was published under 0.1.1.
 
 1. On npmjs.com, create a granular access token with the shortest expiry that can create and
    publish all fifteen packages: the `@enidjs` scope and also the unscoped `create-enid-app`,
@@ -99,11 +100,11 @@ never tagged or published.
 2. Tag and push, then approve the `npm` environment when the workflow asks:
 
    ```bash
-   git tag v0.1.1
+   git tag v0.1.2
    ```
 
    ```bash
-   git push origin v0.1.1
+   git push origin v0.1.2
    ```
 
 3. For each of the fifteen packages on npmjs.com: add a trusted publisher (GitHub Actions, your

@@ -2,9 +2,15 @@
 
 Every package in `packages/` is released together, at one version.
 
-## 0.1.1
+## 0.1.2
 
-The first published release. It includes the fixes from the production audit and the re-audit.
+The first published release. It is 0.1.1 plus one fix: the site image packs every package in
+`packages/`. 0.1.1's image build listed the packages by hand, missed `@enidjs/auth` and
+`@enidjs/identity`, and failed before anything was published.
+
+## 0.1.1 (tagged, never published)
+
+It includes the fixes from the production audit and the re-audit.
 
 ### Security
 
