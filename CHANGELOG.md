@@ -2,6 +2,23 @@
 
 Every package in `packages/` is released together, at one version.
 
+## 0.1.3
+
+Fixes from the third audit (of 0.1.2).
+
+### Security
+
+- **Preview needs this site's own cookie and a previewer who is still allowed.** Next.js writes the draft-mode bypass cookie's value into the build, so every site that runs one build (the hosted site image) accepted the same one, and the version cookie beside it was a plain version id: with any site's bypass cookie, an old, rolled-back, or unpublished version could be shown. Now `enid_preview_version` is sealed with HMAC-SHA256 under a key derived from the site's secret and project id, names who opened the preview (a session, an operator token, or the host's `authorizePreview`), and expires after 8 hours. Every request that would show a preview checks again: the same session, with `decide()` still allowing `pages.write`, or the token still valid and allowed `graph.read`. Signing out, a revoked session or token, or a narrower role ends the preview at once; otherwise the published version is served and the preview cookie is cleared where the response can set cookies.
+- **Audit rows from a sign-in flood are bounded at every door.** Passkey sign-in, recovery codes, email links, and enrollment now bound their refusal rows like the owner secret: per minute and process, the first ten refusals get a row each, a rate-limited attempt gets none, and the rest are one `refusals_not_audited <count> since <time>` row with the exact count. Every success is still audited. The summary row is now written when the minute ends, not only when the next attempt arrives.
+- **The starters publish the app's port on 127.0.0.1 only.** `compose.yaml` published `${ENID_PORT:-3000}:3000` on every interface. Docker's published ports go around host firewalls such as ufw, so a client could reach the app around the proxy and write its own `X-Forwarded-For`, which the rate limits read.
+
+### Upgrading
+
+- A preview opened before the upgrade ends; open the preview link again.
+- To keep previews across restarts and instances, set `ENID_PREVIEW_SECRET` to a random value of 32 characters or more (`openssl rand -base64 32`). Without it, each process has its own random key. No other secret stands in for it: a previewer can read their own cookie, and a key derived from the owner secret would let them guess that secret offline.
+- A preview is now the session's: a request needs the same signed-in session that opened it. A host that calls `createEnidSite` with `authorizePreview` is asked again on every preview request.
+- An app made with `create-enid-app` before 0.1.3: in `compose.yaml`, change the app's `ports` entry to `"127.0.0.1:${ENID_PORT:-3000}:3000"` and run `docker compose up -d`. Put the reverse proxy on the same machine; if it runs elsewhere, use a private address only it can reach.
+
 ## 0.1.2
 
 The first published release. It is 0.1.1 plus one fix: the site image packs every package in
