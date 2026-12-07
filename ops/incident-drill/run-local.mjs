@@ -171,6 +171,7 @@ try {
     ENID_TICK_SECRET: randomBytes(32).toString("base64"),
     ENID_OWNER_SECRET: randomBytes(32).toString("base64"),
     ENID_RESOURCE: base,
+    ENID_TRUSTED_PROXIES: "1",
   };
   setEnv({});
   const up = compose("up", "--build", "--wait", "--wait-timeout", "900");
