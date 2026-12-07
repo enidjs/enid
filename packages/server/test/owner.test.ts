@@ -79,12 +79,16 @@ await test("the 11th attempt in a minute from one address is 429 with Retry-Afte
   assert.equal(limited.status, 429, "even the right secret waits once the limit is reached");
   assert.ok((limited.retryAfter ?? 0) >= 1);
   assert.equal((await owner.mint(P, SECRET, "198.51.100.10", { scopes: ["graph.read"] })).status, 201);
-  assert.equal(ownerAudits(store).at(-2)?.reason, "rate_limited");
+  // Each wrong secret has its row; the 429 has none (H2: a flood must not grow audit_log); the mint has its own.
+  assert.deepEqual(
+    ownerAudits(store).map((e) => [e.decision, e.reason]),
+    [...Array.from({ length: 10 }, () => ["deny", "bad_secret"]), ["allow", "graph.read"]],
+  );
   clock.t += 60_000;
   assert.equal((await owner.mint(P, SECRET, "198.51.100.9", { scopes: ["graph.read"] })).status, 201, "a new minute opens");
 });
 
-await test("a bad request is 400 with what to send, and audited too: every attempt is", async () => {
+await test("a bad request is 400 with what to send, and audited too: every attempt with the right secret is", async () => {
   const { owner, store } = world();
   const bad = await owner.mint(P, SECRET, "203.0.113.3", { scopes: ["nope"] });
   assert.equal(bad.status, 400);
@@ -123,6 +127,35 @@ await test("no flood of wrong or refused attempts, from any number of addresses,
   // The same minute: the real owner, from its own address, still mints (enid deploy, the control plane).
   const real = await owner.mint(P, SECRET, "198.51.100.200", { scopes: ["graph.read"] });
   assert.equal(real.status, 201);
+});
+
+await test("a flood writes at most 11 audit rows a minute, however many requests: ten refusals, then one count", async () => {
+  const { owner, clock, store } = world();
+  const start = clock.t;
+  const MINUTES = 5;
+  for (let m = 0; m < MINUTES; m++) {
+    // 500 wrong secrets from 500 addresses (30 are 401, the rest 429), and one address past its own limit.
+    for (let i = 0; i < 500; i++) await owner.mint(P, "guess", `10.${m}.${i >> 8}.${i & 255}`, { scopes: ["graph.read"] });
+    for (let i = 0; i < 100; i++) await owner.mint(P, "guess", "192.0.2.66", { scopes: ["graph.read"] });
+    const rows = ownerAudits(store).filter((e) => Date.parse(e.at) >= clock.t && Date.parse(e.at) < clock.t + 60_000);
+    assert.ok(rows.length <= 11, `minute ${m}: ${rows.length} rows for 600 refused attempts`);
+    assert.equal(rows.filter((e) => e.reason === "bad_secret").length, 10, "the first ten wrong secrets, each with its row");
+    assert.equal(rows[m === 0 ? 0 : 1]?.reason, "bad_secret", "the minute's first refusal is audited");
+    clock.t += 60_000;
+  }
+  // The next minute, the real owner: the last flood minute's count, then the mint, both audited.
+  assert.equal((await owner.mint(P, SECRET, "198.51.100.200", { scopes: ["graph.read"] })).status, 201);
+  const audits = ownerAudits(store);
+  assert.equal(audits.length, MINUTES * 10 + MINUTES + 1, "10 rows and one count a minute, then the mint");
+  assert.ok(!audits.some((e) => e.reason === "rate_limited"), "no rate-limited attempt has a row of its own");
+  const counts = audits.filter((e) => e.reason?.startsWith("refusals_not_audited"));
+  assert.deepEqual(
+    counts.map((e) => e.reason),
+    Array.from({ length: MINUTES }, (_, m) => `refusals_not_audited 590 since ${new Date(start + m * 60_000).toISOString()}`),
+    "each minute's unaudited refusals are counted exactly, in one row",
+  );
+  assert.ok(counts.every((e) => e.decision === "deny" && e.actor.id === "anonymous"));
+  assert.deepEqual([audits.at(-1)?.decision, audits.at(-1)?.actor.id], ["allow", "owner"]);
 });
 
 await test("the right secret has a ceiling of its own: 30 mints a minute across all addresses", async () => {

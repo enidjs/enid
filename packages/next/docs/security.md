@@ -24,7 +24,8 @@ The owner secret does two things, each sent in `X-Enid-Owner-Secret`:
 
 For both:
 
-- The secret is compared in constant time. Ten attempts a minute per address are allowed, then `429`. Every attempt is audited (`owner.token`, `auth.owner_invite`), allow or deny, never with the secret.
+- The secret is compared in constant time. Ten attempts a minute per address are allowed, then `429`.
+- Attempts are audited (`owner.token`, `auth.owner_invite`), never with the secret. Every success is audited. Refusals come from anyone and the audit log only grows, so their rows are bounded: the first ten wrong secrets a minute get a row each, a `429` gets none, and a minute that refused more gets one row, `refusals_not_audited <count> since <time>`, written when the next attempt arrives. A flood of any size writes at most 11 refusal rows a minute per server process.
 - A token is never a recent sign-in, so what needs step-up (unfreezing, setting budgets) needs a passkey sign-in at `/_enid/sign-in`.
 - The per-address limit is counted first, and a request refused for its address is counted nowhere else. Then wrong secrets have their own limit across all addresses (30 a minute), apart from the right secret's, so no flood of wrong guesses, from any number of addresses, locks the owner out.
 - Whoever holds the secret can mint owner tokens and owner passkeys. Keep it like a password: in the server's environment only, never in git, a URL, or a log.

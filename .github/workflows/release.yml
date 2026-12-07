@@ -93,7 +93,7 @@ jobs:
       - name: Pack and publish
         env:
           # Only for the very first release: npm cannot attach a trusted publisher to a package
-          # that does not exist yet. A short-lived token in the npm environment publishes 0.1.0;
+          # that does not exist yet. A short-lived token in the npm environment publishes 0.1.1 (0.1.0 never went out);
           # then trusted publishing is set up and the secret deleted (RELEASING.md). Unset, npm
           # authenticates through OIDC. Provenance comes from OIDC either way.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

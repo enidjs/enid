@@ -52,7 +52,7 @@ import {
   type SessionMethod,
   type SessionRecord,
 } from "@enidjs/identity";
-import { CSRF_COOKIE, checkCrossSite, newCsrfToken, readCookie, windowLimiter } from "@enidjs/server";
+import { CSRF_COOKIE, checkCrossSite, newCsrfToken, readCookie, refusalAudits, windowLimiter } from "@enidjs/server";
 import {
   creationOptions,
   credentialIdOf,
@@ -185,6 +185,8 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     // Signed-in settings: per account, checked after the session (never one bucket for everyone).
     settings: limiter(60, MINUTE),
   };
+  // How many owner-invite refusals get their own audit row (see owner/invite).
+  const ownerRefusals = refusalAudits({ limit: 10, windowMs: MINUTE, ...clock });
   const admit = (...hits: [ReturnType<typeof limiter>, string][]) => {
     for (const [l, key] of hits) {
       const a = l.hit(key);
@@ -780,15 +782,28 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
         });
       // Per address first; then wrong secrets and the right one have separate allowances across all
       // addresses, so a flood of wrong secrets from many addresses never locks the owner out.
-      admit([limits.ownerAddress, address]);
+      // Refusals are unauthenticated and audit_log is append-only: the first ten wrong secrets a
+      // minute get a row each; a rate-limited attempt gets none; the rest are one summary row.
+      const ended = ownerRefusals.attempt();
+      if (ended)
+        await audit("auth.owner_invite", "deny", `refusals_not_audited ${ended.count} since ${new Date(ended.since).toISOString()}`);
+      const admitOrCount = (hit: [ReturnType<typeof limiter>, string]) => {
+        try {
+          admit(hit);
+        } catch (e) {
+          if (e instanceof Refused) ownerRefusals.refusal(false);
+          throw e;
+        }
+      };
+      admitOrCount([limits.ownerAddress, address]);
       const presented = request.headers.get("x-enid-owner-secret") ?? "";
       const [a, e] = await Promise.all([sha256(presented), sha256(ownerSecret)]);
       if (!presented || !equalBytes(a, e)) {
-        admit([limits.ownerFailures, "*"]);
-        await audit("auth.owner_invite", "deny", "bad_secret");
+        admitOrCount([limits.ownerFailures, "*"]);
+        if (ownerRefusals.refusal(true)) await audit("auth.owner_invite", "deny", "bad_secret");
         throw new Refused(401, { error: "Send the owner secret in the X-Enid-Owner-Secret header (the site's ENID_OWNER_SECRET)." });
       }
-      admit([limits.ownerAll, "*"]);
+      admitOrCount([limits.ownerAll, "*"]);
       const token = newEmailToken();
       const t = await store.createEmailToken({
         purpose: "enroll",

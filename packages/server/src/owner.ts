@@ -16,14 +16,17 @@
  *   wrong secrets a minute (a flood from many addresses), and thirty mints a minute for the right
  *   one. So no number of wrong or refused attempts, from any number of addresses, uses up what the
  *   real secret needs (`enid deploy`, the control plane's calls);
- * - every attempt is audited as owner.token, allow or deny, never with the secret;
+ * - audited as owner.token, never with the secret, and bounded, because audit_log is append-only
+ *   and a flood is unauthenticated: every mint and bad request (both need the right secret); the
+ *   first ten wrong secrets a minute, one row each; no row for a rate-limited attempt; and one
+ *   summary row (refusals_not_audited) for a minute that refused more than it audited;
  * - a wrong or missing secret is 401 and says only what to send.
  * A host with its own sign-in passes its own AuthAdapter instead and never turns this on.
  */
 import type { AuditEvent, AuthAdapter, Id, PolicyContextProvider } from "@enidjs/core";
 import { ROLE_CAPABILITIES } from "./auth";
 import { PolicyDeniedError } from "./changesets";
-import { windowLimiter } from "./frontdoor";
+import { refusalAudits, windowLimiter } from "./frontdoor";
 import { TokenError, type TokenService } from "./tokens";
 
 /** The one principal the token-only owner sign-in knows. */
@@ -72,6 +75,8 @@ export function ownerSignIn(deps: {
   const perAddress = windowLimiter({ limit: 10, windowMs: 60_000, ...clock });
   const failures = windowLimiter({ limit: 30, windowMs: 60_000, ...clock });
   const mints = windowLimiter({ limit: 30, windowMs: 60_000, ...clock });
+  // Refusals are unauthenticated, so their rows are bounded: ten a minute, then a count.
+  const refusals = refusalAudits({ limit: 10, windowMs: 60_000, ...clock });
   const now = () => new Date(deps.now ? deps.now() : Date.now()).toISOString();
   const audit = (projectId: Id, decision: "allow" | "deny", reason: string, target?: string) =>
     deps.audit({
@@ -87,8 +92,11 @@ export function ownerSignIn(deps: {
 
   return {
     async mint(projectId, presented, address, input) {
-      const limited = async (admitted: { retryAfter: number }): Promise<OwnerMintResult> => {
-        await audit(projectId, "deny", "rate_limited");
+      const ended = refusals.attempt();
+      if (ended) await audit(projectId, "deny", `refusals_not_audited ${ended.count} since ${new Date(ended.since).toISOString()}`);
+      // A rate-limited attempt has no row of its own: it is counted for the minute's summary.
+      const limited = (admitted: { retryAfter: number }): OwnerMintResult => {
+        refusals.refusal(false);
         return {
           status: 429,
           body: { error: `Too many sign-in attempts. Try again in ${admitted.retryAfter} seconds.` },
@@ -103,7 +111,7 @@ export function ownerSignIn(deps: {
       if (diff !== 0) {
         const everyone = failures.hit("*");
         if (!everyone.ok) return limited(everyone);
-        await audit(projectId, "deny", "bad_secret");
+        if (refusals.refusal(true)) await audit(projectId, "deny", "bad_secret");
         return { status: 401, body: { error: "Send the owner secret in the X-Enid-Owner-Secret header (the site's ENID_OWNER_SECRET)." } };
       }
       const allowance = mints.hit("*");
