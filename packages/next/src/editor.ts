@@ -243,7 +243,10 @@ export function createEditor(deps: EditorDeps) {
     }
     if (session.actor.type === "system")
       return message(request, 403, "Site editor", "A request cannot act as the system. Sign in as a person.");
-    const by: ActorRef = { type: session.actor.type, id: session.actor.id };
+    // The session's id travels with the person, as on the operator API: a session-aware policy (Enid
+    // Auth) re-reads it on every decision, so a recent sign-in counts as step-up and a revoked or
+    // expired session stops at once (plan P6). Change sets store the person, never the session.
+    const by: ActorRef = { type: session.actor.type, id: session.actor.id, ...(session.sessionId ? { session: session.sessionId } : {}) };
     const { token, setCookie } = deps.formToken(request);
     try {
       const drafts = await findDrafts(deps.changeSets, projectId, by);

@@ -800,6 +800,13 @@ try {
   assert.ok(limited, "the 31st question in a minute from one address is refused");
   assert.ok(Number(limited.headers.get("retry-after")) >= 1);
   assert.equal((await get("/_enid/ask?q=hours", { "x-forwarded-for": "203.0.113.78" })).status, 200, "another address is not limited");
+  // A made-up first entry does not make a new address: the site reads the entry its one proxy wrote, the last.
+  for (const made of ["10.9.9.1", "10.9.9.2", "10.9.9.3"])
+    assert.equal(
+      (await get("/_enid/ask?q=hours", { "x-forwarded-for": `${made}, 203.0.113.77` })).status,
+      429,
+      "a spoofed first entry is ignored",
+    );
   const week = (() => {
     const d = new Date();
     d.setUTCHours(0, 0, 0, 0);

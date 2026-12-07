@@ -21,4 +21,6 @@ Every Enid error says what to change. Find yours below if the message alone is n
 | `Send the value of the __Host-enid-csrf cookie in the x-enid-csrf header` | A browser request from your page must echo the token. Calls from scripts and agents should use a bearer token instead of cookies. |
 | `This request came from another site` | Mutations are accepted from the site's own pages; add other origins of yours to `allowedOrigins`. |
 | `The dev store is for development only` | Production needs `storage` (PostgreSQL) and `auth` in `createEnidApp`; see [Configuration](configuration.md). |
+| `createEnidApp has no storage` / `has no auth`, `this is not development mode` | Locally, run `npm run dev` (`enid dev`, which sets `ENID_DEV=1`) instead of `next dev`. Anywhere else, set `NODE_ENV=production` and pass `storage` and `auth`; see [Configuration](configuration.md#development). |
+| `createEnidApp needs this site's public address in production` | Set `ENID_RESOURCE` to the address visitors use, e.g. `https://www.example.com`. |
 | `There is no app/ or src/app/` (enid init) | Enid needs the App Router. |

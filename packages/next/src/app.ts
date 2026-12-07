@@ -107,6 +107,7 @@ import {
   actionRunner,
   changeSetService,
   devAuth,
+  devModeOn,
   devStore,
   freezeService,
   graphService,
@@ -148,8 +149,10 @@ import { nodeResolve, nodeTransport } from "./egress";
 import { buildModelGateway, MODEL_KEY_ENV, registerAgentRunner, registerModelGateway } from "./models";
 import { snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
+import { buildingWithNext, clientAddressReader, trustedProxiesFromEnv } from "./client-address";
 import { createEnidSite } from "./site";
 import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
+import { afterResponse } from "./after-response";
 import type { IdentityStore } from "@enidjs/identity";
 import type { PageTemplate } from "./editor";
 
@@ -240,11 +243,17 @@ export interface EnidAppOptions {
   /** Run due work in this process (the inline executor). Default: on in development, off in production. */
   inline?: boolean;
   /**
-   * The visitor's address, for the form and front-door rate limits. Default: the first
-   * X-Forwarded-For entry, which a client reaching the site directly can set to anything. Behind a
-   * proxy, return the address the proxy reports.
+   * The visitor's address, for the rate limits (forms, the front door, sign-in, the owner secret).
+   * In production, give this or trustedProxies (ENID_TRUSTED_PROXIES): the site refuses to start
+   * with neither. The first X-Forwarded-For entry is never used: a client can write anything there.
    */
   clientAddress?: (request: Request) => string;
+  /**
+   * The number of proxies in front of the site that append to X-Forwarded-For (1 for one proxy,
+   * such as Caddy or nginx). The address is read that many entries from the right. Default:
+   * ENID_TRUSTED_PROXIES.
+   */
+  trustedProxies?: number;
   /**
    * @internal For tests: the clock scheduled work runs by (which slots are due). Refused in
    * production. Default: the system clock.
@@ -473,6 +482,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   if (priceIssues.length) throw new Error(`createEnidApp ${priceIssues.join(" ")}`);
   const prices: Prices = { ...(options.prices ?? {}) };
   const tickSecret = env().ENID_TICK_SECRET?.trim() || undefined;
+  // The visitor's address (rate limits): checked now, so a production site without it refuses to start.
+  const trustedProxies = options.trustedProxies ?? (options.clientAddress ? undefined : trustedProxiesFromEnv(env().ENID_TRUSTED_PROXIES));
+  clientAddressReader({ clientAddress: options.clientAddress, trustedProxies }, production);
   if (tickSecret !== undefined && tickSecret.length < 32)
     throw new Error("ENID_TICK_SECRET is shorter than 32 characters. Use a long random value, e.g. openssl rand -base64 32.");
   const seo = options.seo === undefined ? undefined : SiteSeo.safeParse(options.seo);
@@ -492,6 +504,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   if (production && (!options.storage || (!options.auth && !ownerOnly))) {
     throw new Error(
       "createEnidApp needs storage and auth in production: pass storage (postgresAdapter), and either set ENID_OWNER_SECRET to sign in with Enid Auth (passkeys) or pass an AuthAdapter backed by your own sign-in. The dev store and devAuth run only in development.",
+    );
+  }
+  // Outside production the dev store and devAuth (where anyone may sign in as the owner with a
+  // cookie) are the defaults only in development mode, which is explicit: ENID_DEV=1, set by
+  // enid dev. A staging or custom-server deploy without NODE_ENV=production never gets them quietly.
+  if (!production && (!options.storage || !options.auth) && !devModeOn(env())) {
+    const missing = [!options.storage && "storage", !options.auth && "auth"].filter(Boolean).join(" and ");
+    throw new Error(
+      `createEnidApp has no ${missing}, and this is not development mode, so it will not fall back to the dev store and devAuth (which lets anyone sign in as the owner). For local development, run the site with enid dev (it sets ENID_DEV=1), or set ENID_DEV=1 yourself. Anywhere else, set NODE_ENV=production and pass storage and auth (or set ENID_OWNER_SECRET for Enid Auth).`,
     );
   }
   // Built on the first request, not at import: next build imports this with a placeholder address
@@ -528,7 +549,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         { id: "viewer", role: "viewer" },
       ],
     });
-  const resource = (options.resource ?? env().ENID_RESOURCE ?? `http://localhost:${env().PORT ?? "3000"}`).replace(/\/+$/, "");
+  // This deployment's public address: tokens are bound to it, and links and sitemaps use it. In
+  // production it must be given (refused at start, not guessed); next build loads the app without it.
+  const givenResource = options.resource ?? (env().ENID_RESOURCE?.trim() || undefined);
+  if (production && !givenResource && !buildingWithNext())
+    throw new Error(
+      "createEnidApp needs this site's public address in production: set ENID_RESOURCE (or pass resource) to its https origin with no path, e.g. https://www.example.com. Tokens are bound to it, and links and the sitemap use it.",
+    );
+  const resource = (givenResource ?? `http://localhost:${env().PORT ?? "3000"}`).replace(/\/+$/, "");
 
   const given = options.storage;
   const openStorage = (): Promise<AppStorage> =>
@@ -650,6 +678,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         ...(options.mailer ? { mailer: options.mailer } : {}),
         ...(options.visitors ? { visitors: { signUp: options.visitors.signUp === true } } : {}),
         ...(ownerSecret ? { ownerSecret } : {}),
+        // The email request's lookup and mail run after the response, kept alive on serverless hosts.
+        defer: afterResponse,
       });
   }
   const redirectHosts = options.policy?.redirectHosts ?? [];
@@ -1218,12 +1248,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     health: healthy,
     baseUrl: resource,
     ...(options.clientAddress ? { clientAddress: options.clientAddress } : {}),
+    ...(trustedProxies !== undefined ? { trustedProxies } : {}),
     ...(seo?.success ? { seo: seo.data } : {}),
     registry,
     provides,
     policy: sitePolicy,
     ...(options.env ? { env: options.env } : {}),
     auth,
+    // Preview is decided with the same policy as every service (token scopes, runs included).
+    previewPolicy: policy,
     versions,
     autonomy,
     // Asking the Site Manager (M4-3): a run of the installed enid.site-manager, or a dry run.

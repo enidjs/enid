@@ -27,7 +27,7 @@ const identity = memoryIdentityStore({ now: () => t });
 const store = Object.assign(await devStore(), { identity: () => identity });
 
 const saved = { ...process.env };
-Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN });
+Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN, ENID_TRUSTED_PROXIES: "1" });
 const app = createEnidApp({ projectId: "p", storage: store, inline: false });
 await app.ready;
 process.env = saved;
@@ -100,6 +100,70 @@ await test("the approvals page knows the owner by the session; a later unfreeze 
   assert.equal((await post("api/freeze", { frozen: false })).status, 200);
 });
 
+await test("the site editor knows the owner by the session: a step-up change publishes from /_enid/edit just after a passkey sign-in, and not once it is stale", async () => {
+  const passkeySignIn = async () => {
+    const options = (await (await post("auth/passkey/sign-in/options")).json()) as { publicKey: { challenge: string } };
+    const passkey = (globalThis as { passkey?: Parameters<Authenticator["get"]>[0] }).passkey as Parameters<Authenticator["get"]>[0];
+    const signed = await post("auth/passkey/sign-in/verify", { credential: await authenticator.get(passkey, options.publicKey.challenge) });
+    assert.equal(signed.status, 200);
+  };
+  // A collection is rung 3: an owner needs a recent sign-in to propose it, and again to publish it.
+  const propose = async (name: string) => {
+    const r = await post("api/change-sets", {
+      intent: `Site editor: ${name}`,
+      ops: [{ op: "createNode", nodeId: name, type: "collection", data: { name, fields: { name: { type: "text", label: "Name" } } } }],
+    });
+    assert.equal(r.status, 201, (await r.clone().text()).slice(0, 600));
+    assert.equal(((await r.json()) as { status: string }).status, "approved");
+  };
+  const publishFromEditor = async () => {
+    const page = await get("edit/publish");
+    assert.equal(page.status, 200);
+    const html = await page.text();
+    const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    const draft = /name="draft" value="([^"]+)"/.exec(html)?.[1] ?? "none";
+    return remember(
+      await app.POST(
+        new Request(`${ORIGIN}/_enid/edit/publish`, {
+          method: "POST",
+          headers: {
+            origin: ORIGIN,
+            "sec-fetch-site": "same-origin",
+            cookie: cookie(),
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          body: new URLSearchParams({ csrf, draft }).toString(),
+        }),
+        params("edit/publish"),
+      ),
+    );
+  };
+
+  await passkeySignIn();
+  await propose("leads-fresh");
+  const fresh = await publishFromEditor();
+  assert.equal(
+    fresh.status,
+    303,
+    (await fresh.clone().text())
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .slice(-1500),
+  );
+  assert.equal(
+    fresh.headers.get("location"),
+    "/_enid/edit/publish?done=published",
+    "a recent passkey sign-in is step-up in the editor too",
+  );
+
+  await propose("leads-stale");
+  t += 11 * 60_000; // the session is still live, but its sign-in is no longer recent
+  const stale = await publishFromEditor();
+  assert.equal(stale.status, 403);
+  assert.match(await stale.text(), /That was refused \(step_up_required\)\..*Confirm it is you at \/_enid\/sign-in\?step-up=1/s);
+  await passkeySignIn();
+});
+
 await test("a visitor's session is refused by the approvals page and the operator API (T-41)", async () => {
   const visitor = await identity.createAccount({ kind: "visitor", role: null, email: "vic@example.com", displayName: "" });
   const token = "enid_s_" + "V".repeat(43);
@@ -147,7 +211,7 @@ await test("the secret still mints owner tokens for the CLI and the control plan
 await test("storage without Enid Auth's records keeps the owner-token sign-in alone: paths off, no session, tokens work", async () => {
   const storage = await devStore();
   const before = { ...process.env };
-  Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN });
+  Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN, ENID_TRUSTED_PROXIES: "1" });
   const plain = createEnidApp({ projectId: "r", storage, inline: false });
   await plain.ready;
   process.env = before;

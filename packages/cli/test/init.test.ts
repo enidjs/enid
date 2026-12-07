@@ -119,11 +119,34 @@ try {
     );
   });
 
-  await test("init edits only what it says: dependencies, two scripts, the config export, and .gitignore", async () => {
+  await test("the dev script: next dev becomes enid dev (options kept); the app's own script is left, with how to turn on development mode", async () => {
+    const devScript = async (dev: string) => {
+      const root = await existingApp({
+        "package.json": `${JSON.stringify({ name: "their-app", private: true, scripts: { dev }, dependencies: { next: "16.4.5", react: "19.3.1" } }, null, 2)}\n`,
+      });
+      const report = await init(root, { enidVersion: "^0.1.0" });
+      const again = await init(root, { enidVersion: "^0.1.0" });
+      const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+      return { script: pkg.scripts.dev as string, report, again };
+    };
+    assert.equal((await devScript("next dev --turbopack -p 4000")).script, "enid dev -- --turbopack -p 4000");
+    const plain = await devScript("next dev");
+    assert.equal(plain.script, "enid dev");
+    assert.ok(!plain.again.changed.includes("package.json"), "running it again changes nothing");
+    const own = await devScript("node server.mjs");
+    assert.equal(own.script, "node server.mjs");
+    assert.ok(
+      own.report.skipped.some((s) => s.file === "package.json" && /ENID_DEV=1/.test(s.why)),
+      "the report says how to turn on development mode",
+    );
+  });
+
+  await test("init edits only what it says: dependencies, the predev and prebuild hooks and a plain next dev script, the config export, and .gitignore", async () => {
     const root = await existingApp();
     await init(root, { enidVersion: "^0.1.0" });
     const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-    assert.deepEqual(pkg.scripts, { dev: "next dev", test: "node --test", predev: "enid generate", prebuild: "enid generate" });
+    // A plain `next dev` becomes `enid dev`, which sets ENID_DEV=1: development mode is explicit.
+    assert.deepEqual(pkg.scripts, { dev: "enid dev", test: "node --test", predev: "enid generate", prebuild: "enid generate" });
     assert.deepEqual(Object.keys(pkg.dependencies), ["next", "react", "@enidjs/core", "@enidjs/react", "@enidjs/server", "@enidjs/next"]);
     assert.equal(pkg.devDependencies["@enidjs/cli"], "^0.1.0");
     assert.equal(

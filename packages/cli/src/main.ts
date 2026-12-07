@@ -724,7 +724,12 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       }
       io.out("Starting next dev. Operator MCP: <site>/_enid/mcp (Authorization: Bearer <operator token>).");
       return await new Promise<number>((done) => {
-        const child = spawn(bin, ["dev", ...passthrough], { cwd: io.cwd, stdio: "inherit", env: { ...io.env } as NodeJS.ProcessEnv });
+        // Development mode is explicit (ENID_DEV=1): only here do the dev store and devAuth switch on by default.
+        const child = spawn(bin, ["dev", ...passthrough], {
+          cwd: io.cwd,
+          stdio: "inherit",
+          env: { ...io.env, ENID_DEV: "1" } as NodeJS.ProcessEnv,
+        });
         child.on("error", (e) => {
           io.err(`Could not start next dev (${e.message}). Run enid dev from the app's directory, with next installed.`);
           done(2);

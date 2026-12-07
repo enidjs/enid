@@ -2027,4 +2027,49 @@ await test("M4-13: hold keeps a proposal for a person whatever decide() allows, 
   assert.equal((await w.svc.approve(P, held.id, w.owner)).status, "approved");
 });
 
+await test("publishAs: the second check reads the publisher's own live session when they are the principal (P6); anyone else is checked as stored", async () => {
+  // A session-aware policy, as Enid Auth's: step-up comes from the live session the reference names, never from the person alone.
+  const people = new Directory();
+  people.add({ type: "user", id: "owner" }, { role: "owner", granted: ALL, stepUp: false });
+  people.add({ type: "user", id: "admin" }, { role: "admin", granted: ALL, stepUp: false });
+  const seen: ActorRef[] = [];
+  const w = await world({
+    policy: {
+      async policyContext(project, actor) {
+        seen.push(actor);
+        const ctx = await people.policyContext(project, actor);
+        return ctx && { ...ctx, stepUp: actor.session === "live" };
+      },
+    },
+  });
+  const owner: ActorRef = { type: "user", id: "owner", session: "live" };
+  const admin: ActorRef = { type: "user", id: "admin", session: "live" };
+  const collection = (name: string): Operation[] => [
+    { op: "createNode", nodeId: name, type: "collection", data: { name, fields: { name: { type: "text", label: "Name" } } } },
+  ];
+
+  // The owner, just signed in, proposes and publishes a rung-3 change: both checks see the session.
+  const mine = await propose(w, owner, collection("leads"));
+  assert.equal(mine.status, "approved");
+  seen.length = 0;
+  assert.equal((await w.svc.publishAs(P, mine.id, "production", owner)).status, "published");
+  assert.deepEqual(
+    seen.map((a) => a.session),
+    ["live", "live"],
+    "publishAs and the publish algorithm's own check both read it",
+  );
+  const stored = (await w.store.getChangeSet(P, mine.id))?.actor as ActorRef;
+  assert.equal(stored.session, undefined, "the change set stores the person, never the session");
+
+  // Someone else publishing it is checked as the stored principal: an admin's session is never lent to the owner.
+  const other = await propose(w, owner, collection("orders"));
+  assert.equal(other.status, "approved");
+  const r = await w.svc.publishAs(P, other.id, "production", admin);
+  assert.deepEqual(r, { status: "awaiting_approval", reason: "step_up_required" });
+
+  // A runner (no one publishing) is checked as the stored principal too.
+  const third = await propose(w, owner, collection("bookings"));
+  assert.deepEqual(await w.svc.publish(P, third.id, "production"), { status: "awaiting_approval", reason: "step_up_required" });
+});
+
 console.log(`\n${passed} tests passed`);

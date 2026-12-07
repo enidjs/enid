@@ -3,7 +3,8 @@
  *
  * devAuth({ users }) is an AuthAdapter and a PolicyContextProvider for local development and
  * tests: a user is chosen by the enid_dev_user cookie, and each role gets default capabilities.
- * It refuses to start when NODE_ENV is "production". Real deployments map their own session to
+ * It refuses to start when NODE_ENV is "production", and createEnidApp uses it by default only in
+ * development mode (ENID_DEV=1, which enid dev sets). Real deployments map their own session to
  * an Actor with an AuthAdapter of their own (SPEC §12, D9).
  */
 import {
@@ -20,6 +21,19 @@ import {
 } from "@enidjs/core";
 
 export const DEV_USER_COOKIE = "enid_dev_user";
+
+/** The variable that turns development mode on: `enid dev` sets it. */
+export const DEV_MODE_ENV = "ENID_DEV";
+
+/**
+ * Development mode is explicit: ENID_DEV=1, never in production. A site that only lacks
+ * NODE_ENV=production (a staging server, a custom server, `next dev` on a public machine) is not in
+ * development, so nothing switches devAuth or the dev store on for it by default.
+ */
+export function devModeOn(env: Record<string, string | undefined> = processEnv()): boolean {
+  return env[DEV_MODE_ENV] === "1" && env.NODE_ENV !== "production";
+}
+const processEnv = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 
 /** Default capabilities per role. decide() still applies role rules, approvals, and step-up. */
 export const ROLE_CAPABILITIES: Readonly<Record<Role, readonly Capability[]>> = {

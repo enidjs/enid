@@ -1269,6 +1269,131 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     return cs;
   }
 
+  /**
+   * SPEC §5.4. The change set is claimed first, so two runners cannot publish it twice.
+   * acting: the person publishing now (publishAs), with their session. When they are the change
+   * set's principal, the second authorization check reads their live session too, so a session-
+   * aware policy (Enid Auth) sees a recent sign-in as step-up and a revoked session as none (plan
+   * P6). Anyone else, or no one (a runner), is checked as the stored principal, as before.
+   */
+  async function publishClaimed(projectId: Id, id: Id, env: Environment, acting?: ActorRef): Promise<PublishResult> {
+    const cs = await load(projectId, id);
+    if (!(await changeSets.transitionChangeSet(projectId, id, ["approved"], "published"))) {
+      throw new ChangeSetError("changeset.state", `Change set ${id} is ${cs.status}; only an approved change set can be published.`);
+    }
+    // Claimed: every path below ends in a transition out of "published", unless the pointer moved.
+    const release = (to: ChangeSetStatus, update?: ChangeSetUpdate) =>
+      changeSets.transitionChangeSet(projectId, id, ["published"], to, update);
+    const principal = cs.decidedBy ? parseActorKey(cs.decidedBy) : cs.actor;
+    // The principal's own live reference when it is the one publishing; never another actor's.
+    const checkAs = acting && acting.type === principal.type && acting.id === principal.id ? acting : principal;
+    let moved = false;
+
+    try {
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        const current = await storage.getPublishedVersion(projectId, env);
+        if (!current) {
+          await release("approved");
+          throw new ChangeSetError("project.empty", `Project ${projectId} has no ${env} version. Bootstrap the project first.`);
+        }
+
+        let base = cs.baseVersion;
+        if (base !== current) {
+          const since = (await storage.changeSetsSince(projectId, cs.baseVersion)).filter((s) => s.id !== id);
+          const clashing = since.filter((s) => conflicts(cs.classification.touched, s.touched)).map((s) => s.id);
+          if (clashing.length) {
+            const finding: Finding = {
+              level: "error",
+              step: "structural",
+              code: "conflict",
+              message: `Another change to the same part of the site was published first (${clashing.join(", ")}). Propose this change again against the current version.`,
+            };
+            await release("conflict", { findings: [finding] });
+            await audit(projectId, null, principal, "change.publish", { decision: "deny", reason: "conflict" }, { changeSetId: id });
+            return { status: "conflict", with: clashing };
+          }
+          base = current; // rebase onto what is live, then validate again
+        }
+
+        const v = await validate(projectId, base, cs.ops);
+        if (!v.ok) {
+          await release("invalid", { findings: v.findings, baseVersion: base });
+          await audit(
+            projectId,
+            null,
+            principal,
+            "change.publish",
+            { decision: "deny", reason: `invalid:${v.findings[0]?.code}` },
+            { changeSetId: id },
+          );
+          return { status: "invalid", findings: v.findings };
+        }
+
+        // Authorization is checked again with the principal's current grants (SPEC §5.4 step 2).
+        const ctx = await policy.policyContext(projectId, checkAs, v.classification);
+        const d = decideFor(ctx, "publish", v.classification, cs.tainted, [...v.warnings, ...carried(cs)]);
+        if (d.decision !== "allow") {
+          const frozen = d.reason === "project_frozen";
+          await release(frozen ? "approved" : "awaiting_approval", { classification: stored(v.classification) });
+          await audit(projectId, ctx, principal, "change.publish", d, { changeSetId: id });
+          if (frozen) throw new PolicyDeniedError(d.reason);
+          return { status: "awaiting_approval", reason: d.reason };
+        }
+
+        const version = await storage.commit(projectId, base, id, cs.ops);
+        if (await storage.publish(projectId, env, version, current)) {
+          moved = true;
+          await release("published", {
+            resultVersion: version,
+            baseVersion: base,
+            classification: stored(v.classification),
+            checks: checksOf(v.warnings),
+          });
+          // The environment is the target, so the weekly report (M3-12) can tell production from staging.
+          await audit(projectId, ctx, principal, "change.publish", d, { changeSetId: id, versionId: version, target: env });
+          // Step 7: start the watch. The change is live, so a failure here is audited, never thrown.
+          if (deps.watch) {
+            const live: ChangeSetRecord = {
+              ...cs,
+              status: "published",
+              resultVersion: version,
+              baseVersion: base,
+              classification: stored(v.classification),
+            };
+            await deps.watch.published(live, env, version, current).catch(async (e: unknown) => {
+              const reason = `watch_failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`;
+              await audit(
+                projectId,
+                null,
+                principal,
+                "watch.start",
+                { decision: "deny", reason },
+                { changeSetId: id, versionId: version, target: env },
+              );
+              // Live and unwatched: the owner hears of it at once, never only from the audit.
+              await deps
+                .notify?.({
+                  kind: "watch_breach",
+                  summary: `Change set ${id} is live on ${env}, but its watch could not start, so nothing will roll it back. Check the site, and roll back with enid rollback if needed.`,
+                  changeSetId: id,
+                  link: "/_enid/approvals",
+                })
+                .catch(() => undefined);
+            });
+          }
+          return { status: "published", version };
+        }
+        // Another publish moved the pointer first; start again from the conflict check.
+      }
+      await release("approved");
+      return { status: "approved", busy: true };
+    } catch (e) {
+      // Release a claim a failed run still holds, but never after the pointer moved: the change
+      // is live, and releasing it would let it be published a second time.
+      if (!moved) await release("approved").catch(() => undefined);
+      throw e;
+    }
+  }
   return {
     async propose(input: unknown, by: ActorRef): Promise<ProposeResult> {
       const parsed = ProposeInput.safeParse(input);
@@ -1463,7 +1588,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         await audit(projectId, ctx, by, "change.publish", d, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);
       }
-      return this.publish(projectId, id, env);
+      return publishClaimed(projectId, id, env, by);
     },
 
     async approve(projectId: Id, id: Id, by: ActorRef): Promise<{ status: ChangeSetStatus }> {
@@ -1607,120 +1732,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
 
     /** SPEC §5.4. The change set is claimed first, so two runners cannot publish it twice. */
     async publish(projectId: Id, id: Id, env: Environment): Promise<PublishResult> {
-      const cs = await load(projectId, id);
-      if (!(await changeSets.transitionChangeSet(projectId, id, ["approved"], "published"))) {
-        throw new ChangeSetError("changeset.state", `Change set ${id} is ${cs.status}; only an approved change set can be published.`);
-      }
-      // Claimed: every path below ends in a transition out of "published", unless the pointer moved.
-      const release = (to: ChangeSetStatus, update?: ChangeSetUpdate) =>
-        changeSets.transitionChangeSet(projectId, id, ["published"], to, update);
-      const principal = cs.decidedBy ? parseActorKey(cs.decidedBy) : cs.actor;
-      let moved = false;
-
-      try {
-        for (let attempt = 1; attempt <= attempts; attempt++) {
-          const current = await storage.getPublishedVersion(projectId, env);
-          if (!current) {
-            await release("approved");
-            throw new ChangeSetError("project.empty", `Project ${projectId} has no ${env} version. Bootstrap the project first.`);
-          }
-
-          let base = cs.baseVersion;
-          if (base !== current) {
-            const since = (await storage.changeSetsSince(projectId, cs.baseVersion)).filter((s) => s.id !== id);
-            const clashing = since.filter((s) => conflicts(cs.classification.touched, s.touched)).map((s) => s.id);
-            if (clashing.length) {
-              const finding: Finding = {
-                level: "error",
-                step: "structural",
-                code: "conflict",
-                message: `Another change to the same part of the site was published first (${clashing.join(", ")}). Propose this change again against the current version.`,
-              };
-              await release("conflict", { findings: [finding] });
-              await audit(projectId, null, principal, "change.publish", { decision: "deny", reason: "conflict" }, { changeSetId: id });
-              return { status: "conflict", with: clashing };
-            }
-            base = current; // rebase onto what is live, then validate again
-          }
-
-          const v = await validate(projectId, base, cs.ops);
-          if (!v.ok) {
-            await release("invalid", { findings: v.findings, baseVersion: base });
-            await audit(
-              projectId,
-              null,
-              principal,
-              "change.publish",
-              { decision: "deny", reason: `invalid:${v.findings[0]?.code}` },
-              { changeSetId: id },
-            );
-            return { status: "invalid", findings: v.findings };
-          }
-
-          // Authorization is checked again with the principal's current grants (SPEC §5.4 step 2).
-          const ctx = await policy.policyContext(projectId, principal, v.classification);
-          const d = decideFor(ctx, "publish", v.classification, cs.tainted, [...v.warnings, ...carried(cs)]);
-          if (d.decision !== "allow") {
-            const frozen = d.reason === "project_frozen";
-            await release(frozen ? "approved" : "awaiting_approval", { classification: stored(v.classification) });
-            await audit(projectId, ctx, principal, "change.publish", d, { changeSetId: id });
-            if (frozen) throw new PolicyDeniedError(d.reason);
-            return { status: "awaiting_approval", reason: d.reason };
-          }
-
-          const version = await storage.commit(projectId, base, id, cs.ops);
-          if (await storage.publish(projectId, env, version, current)) {
-            moved = true;
-            await release("published", {
-              resultVersion: version,
-              baseVersion: base,
-              classification: stored(v.classification),
-              checks: checksOf(v.warnings),
-            });
-            // The environment is the target, so the weekly report (M3-12) can tell production from staging.
-            await audit(projectId, ctx, principal, "change.publish", d, { changeSetId: id, versionId: version, target: env });
-            // Step 7: start the watch. The change is live, so a failure here is audited, never thrown.
-            if (deps.watch) {
-              const live: ChangeSetRecord = {
-                ...cs,
-                status: "published",
-                resultVersion: version,
-                baseVersion: base,
-                classification: stored(v.classification),
-              };
-              await deps.watch.published(live, env, version, current).catch(async (e: unknown) => {
-                const reason = `watch_failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`;
-                await audit(
-                  projectId,
-                  null,
-                  principal,
-                  "watch.start",
-                  { decision: "deny", reason },
-                  { changeSetId: id, versionId: version, target: env },
-                );
-                // Live and unwatched: the owner hears of it at once, never only from the audit.
-                await deps
-                  .notify?.({
-                    kind: "watch_breach",
-                    summary: `Change set ${id} is live on ${env}, but its watch could not start, so nothing will roll it back. Check the site, and roll back with enid rollback if needed.`,
-                    changeSetId: id,
-                    link: "/_enid/approvals",
-                  })
-                  .catch(() => undefined);
-              });
-            }
-            return { status: "published", version };
-          }
-          // Another publish moved the pointer first; start again from the conflict check.
-        }
-        await release("approved");
-        return { status: "approved", busy: true };
-      } catch (e) {
-        // Release a claim a failed run still holds, but never after the pointer moved: the change
-        // is live, and releasing it would let it be published a second time.
-        if (!moved) await release("approved").catch(() => undefined);
-        throw e;
-      }
+      return publishClaimed(projectId, id, env);
     },
   };
 }

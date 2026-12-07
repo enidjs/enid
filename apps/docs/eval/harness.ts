@@ -104,6 +104,7 @@ async function startNextDev(root: string): Promise<{ base: string; stop: () => P
     const env: NodeJS.ProcessEnv = { ...process.env, NEXT_TELEMETRY_DISABLED: "1", ENID_RESOURCE: base };
     delete env.NODE_ENV;
     delete env.ANTHROPIC_API_KEY; // the app never needs it
+    env.ENID_DEV = "1"; // as enid dev sets it: development mode is explicit
     let output = "";
     let exited = false;
     const server: ChildProcess = spawn(join(pkgs, "next/node_modules/.bin/next"), ["dev", "-p", String(port), "-H", "127.0.0.1"], {

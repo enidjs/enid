@@ -16,7 +16,7 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx --tsconfig tsconfig.test.json test/starter.test.ts"
+    "test": "ENID_DEV=1 tsx --tsconfig tsconfig.test.json test/starter.test.ts"
   },
   "dependencies": {
     "@enidjs/core": "workspace:*"

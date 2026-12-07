@@ -111,6 +111,30 @@ await test("guessing from many addresses meets a site-wide ceiling of 30 a minut
   assert.equal((await owner.mint(P, SECRET, "10.0.99.1", { scopes: ["graph.read"] })).status, 201);
 });
 
+await test("no flood of wrong or refused attempts, from any number of addresses, stops the right secret", async () => {
+  const { owner } = world();
+  // Wrong secrets from a thousand made-up addresses in one minute: refused, 401 then 429.
+  const statuses = new Set<number>();
+  for (let i = 0; i < 1000; i++)
+    statuses.add((await owner.mint(P, "guess", `10.${i >> 8}.${i & 255}.7`, { scopes: ["graph.read"] })).status);
+  assert.deepEqual([...statuses].sort(), [401, 429]);
+  // One address hammering past its own limit, with the right secret: refused for itself, counted nowhere else.
+  for (let i = 0; i < 100; i++) await owner.mint(P, SECRET, "192.0.2.66", { scopes: ["graph.read"] });
+  // The same minute: the real owner, from its own address, still mints (enid deploy, the control plane).
+  const real = await owner.mint(P, SECRET, "198.51.100.200", { scopes: ["graph.read"] });
+  assert.equal(real.status, 201);
+});
+
+await test("the right secret has a ceiling of its own: 30 mints a minute across all addresses", async () => {
+  const { owner, clock } = world();
+  const statuses: number[] = [];
+  for (let i = 0; i < 31; i++) statuses.push((await owner.mint(P, SECRET, `10.1.${i}.1`, { scopes: ["graph.read"] })).status);
+  assert.deepEqual(statuses.slice(0, 30), Array(30).fill(201));
+  assert.equal(statuses[30], 429);
+  clock.t += 60_000;
+  assert.equal((await owner.mint(P, SECRET, "10.1.99.1", { scopes: ["graph.read"] })).status, 201);
+});
+
 await test("a browser never signs in; only the owner principal gets the owner's grants; a token is never a recent sign-in", async () => {
   const { auth, policy, owner, store } = world();
   const request = { headers: new Headers({ cookie: "enid_dev_user=owner", authorization: "Bearer x" }) };

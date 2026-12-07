@@ -119,7 +119,15 @@ try {
   const refused = compose("up", "--build", "--wait", "--wait-timeout", "900");
   assert.notEqual(refused.status, 0, "docker compose up must not start without .env");
   const said = logs("check");
-  for (const name of ["POSTGRES_PASSWORD", "ENID_RECORDS_KEY", "ENID_OWNER_SECRET", "ENID_TICK_SECRET", "ENID_RESOURCE", "ENID_ORG_ID"])
+  for (const name of [
+    "POSTGRES_PASSWORD",
+    "ENID_RECORDS_KEY",
+    "ENID_OWNER_SECRET",
+    "ENID_TICK_SECRET",
+    "ENID_RESOURCE",
+    "ENID_ORG_ID",
+    "ENID_TRUSTED_PROXIES",
+  ])
     assert.match(said, new RegExp(`${name} +\\S`), `the refusal names ${name} and how to make it:\n${said}\n${refused.stderr}`);
   assert.match(said, /cp \.env\.example \.env/);
   // Compose creates every container up front and starts them in order: none past the check ever ran.
@@ -138,6 +146,8 @@ try {
     ENID_TICK_SECRET: randomBytes(32).toString("base64"),
     ENID_OWNER_SECRET: OWNER_SECRET,
     ENID_RESOURCE: base,
+    // Requests reach the app straight from the test: one hop, the socket address Next.js writes.
+    ENID_TRUSTED_PROXIES: "1",
   };
   // As a person fills in .env.example: every name it lists, plus the optional port.
   const listed = [...readFileSync(join(app, ".env.example"), "utf8").matchAll(/^([A-Z_]+)=$/gm)].map((m) => m[1]);

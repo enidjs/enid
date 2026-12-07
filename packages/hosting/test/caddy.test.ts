@@ -18,19 +18,23 @@ ok("the ask endpoint approves exactly the sites' hostnames, on loopback, and ans
 
 assert.match(
   file,
-  /site-a\.sites\.test, www\.riverside\.example \{\n\ttls \{\n\t\ton_demand\n\t\}\n\tencode zstd gzip\n\treverse_proxy 127\.0\.0\.1:20000\n\}/,
+  /site-a\.sites\.test, www\.riverside\.example \{\n\ttls \{\n\t\ton_demand\n\t\}\n\t@custom host site-a\.sites\.test www\.riverside\.example\n\theader @custom \{\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tdefer\n\t\}\n\tencode zstd gzip\n\treverse_proxy 127\.0\.0\.1:20000\n\}/,
 );
-assert.match(file, /site-b\.sites\.test \{\n\ttls \{\n\t\ton_demand\n\t\}\n\trespond "This site is paused\." 503\n\}/);
+assert.match(
+  file,
+  /site-b\.sites\.test \{\n\ttls \{\n\t\ton_demand\n\t\}\n\t@custom host site-b\.sites\.test\n\theader @custom \{\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tdefer\n\t\}\n\trespond "This site is paused\." 503\n\}/,
+);
 assert.match(file, /email ops@example\.com/);
 assert.doesNotMatch(file, /local_certs/);
 assert.match(caddyfile(sites, { internalCa: true }), /\tlocal_certs\n/);
 ok("each live site proxies to its loopback port with on-demand TLS; a suspended one answers paused");
 
-// HSTS: a site's own names (under the platform domain) only, matched exactly; never a custom domain.
+// HSTS: includeSubDomains on a site's own names (under the platform domain) only, matched exactly;
+// a custom domain gets HSTS for that name alone, never includeSubDomains.
 const withPlatform = caddyfile(sites, { platformDomain: "sites.test" });
 assert.match(
   withPlatform,
-  /site-a\.sites\.test, www\.riverside\.example \{\n\ttls \{\n\t\ton_demand\n\t\}\n\t@own host site-a\.sites\.test\n\theader @own \{\n\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n\t\tdefer\n\t\}\n\tencode zstd gzip\n/,
+  /site-a\.sites\.test, www\.riverside\.example \{\n\ttls \{\n\t\ton_demand\n\t\}\n\t@own host site-a\.sites\.test\n\theader @own \{\n\t\tStrict-Transport-Security "max-age=31536000; includeSubDomains"\n\t\tdefer\n\t\}\n\t@custom host www\.riverside\.example\n\theader @custom \{\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tdefer\n\t\}\n\tencode zstd gzip\n/,
 );
 assert.match(
   withPlatform,
@@ -38,18 +42,29 @@ assert.match(
   "paused too",
 );
 assert.doesNotMatch(withPlatform, /@own host[^\n]*riverside/, "a custom domain gets no includeSubDomains");
-assert.doesNotMatch(file, /Strict-Transport-Security/, "without a platform domain, nothing is assumed");
+assert.doesNotMatch(withPlatform, /@custom host[^\n]*sites\.test/, "a site's own name is not treated as custom");
+// Without a platform domain no name is known to be the host's own: none gets includeSubDomains,
+// and every name, served over HTTPS here, gets HSTS for itself.
+assert.doesNotMatch(file, /includeSubDomains|@own/, "without a platform domain, includeSubDomains is never assumed");
+assert.match(
+  file,
+  /\t@custom host site-a\.sites\.test www\.riverside\.example\n\theader @custom \{\n\t\tStrict-Transport-Security "max-age=31536000"\n/,
+);
 const custom = caddyfile([{ id: "site-c", port: 20002, hostnames: ["shop.example.com"], suspended: false }], {
   platformDomain: "sites.test",
 });
-assert.doesNotMatch(custom, /Strict-Transport-Security/);
-assert.doesNotMatch(
-  caddyfile([{ id: "site-d", port: 20003, hostnames: ["site-d.notsites.test"], suspended: false }], { platformDomain: "sites.test" }),
-  /Strict-Transport/,
-  "a suffix, not a label, is no match",
+assert.doesNotMatch(custom, /includeSubDomains/);
+assert.match(
+  custom,
+  /\t@custom host shop\.example\.com\n\theader @custom \{\n\t\tStrict-Transport-Security "max-age=31536000"\n\t\tdefer\n\t\}\n/,
 );
+const lookalike = caddyfile([{ id: "site-d", port: 20003, hostnames: ["site-d.notsites.test"], suspended: false }], {
+  platformDomain: "sites.test",
+});
+assert.doesNotMatch(lookalike, /includeSubDomains/, "a suffix, not a label, is no match");
+assert.match(lookalike, /@custom host site-d\.notsites\.test\n/);
 await refuses(() => caddyfile(sites, { platformDomain: "sites.test {\n}" }), "invalid_input", /not a hostname/);
-ok("a site's own hostnames answer with HSTS and includeSubDomains, set last; custom domains and lookalikes get none");
+ok("HSTS on every name, set last: includeSubDomains on a site's own names only; custom domains and lookalikes get it for themselves");
 
 const empty = caddyfile([]);
 assert.match(empty, /map \{query\.domain\} \{enid_approved\} \{\n\t\tdefault no\n\t\}/);

@@ -50,8 +50,11 @@ export const GET = site.GET;
   never change, so it never needs purging.
 - **Headers.** `nosniff`, a strict referrer policy, `X-Frame-Options: DENY`, no `X-Powered-By`;
   `/_enid/*` is `no-store` and `noindex`.
-- **Preview.** `GET /_enid/preview?version=<id>&path=/x` needs `authorizePreview` to allow the
-  request (deny by default), a version in the project, and a same-site path. It turns on draft
+- **Preview.** `GET /_enid/preview?version=<id>&path=/x` needs the request allowed (deny by
+  default), a version in the project, and a same-site path. `authorizePreview`, when given,
+  decides; otherwise the signed-in person may preview when `decide()` allows them `pages.write`
+  (owners, admins, and editors; not viewers), from `previewPolicy`, the policy your services
+  decide with (createEnidApp passes its own), or `auth` when it is a policy-context provider. It turns on draft
   mode and remembers the version in an HttpOnly cookie; pages then render that version, noindex.
   `GET /_enid/preview/exit` turns it off.
 - **Purge.** `site.purge(nodeIds, origin)`, from a Route Handler after a publish, expires the

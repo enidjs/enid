@@ -716,6 +716,8 @@ const seoRuns = seoScanner({ projectId: PROJECT, storage: store, runs: store });
 
 export const site = createEnidSite({
   projectId: PROJECT,
+  // One proxy in front, the way the hosted image runs: the address is the last X-Forwarded-For entry.
+  trustedProxies: 1,
   executor: work,
   tickSecret: TEST_TICK_SECRET,
   seo: {
@@ -728,6 +730,8 @@ export const site = createEnidSite({
   provides: hostProvides,
   policy: sitePolicy,
   auth,
+  // The site's policy decides a session's preview (pages.write): the AuthAdapter above only reads the session.
+  previewPolicy: policy,
   freeze: freezeService({ control: store, policy, audit }),
   tokens: tokenService({ tokens: store, policy, control: store, audience: AUDIENCE, audit }),
   owner:
@@ -791,11 +795,13 @@ const OTHER_PROJECT = "other-site";
 if (!store.envs.has(`${OTHER_PROJECT}:production`)) store.bootstrap(OTHER_PROJECT);
 export const otherSite = createEnidSite({
   projectId: OTHER_PROJECT,
+  trustedProxies: 1,
   storage: store,
   registry,
   provides: hostProvides,
   policy: sitePolicy,
   auth,
+  previewPolicy: policy,
   versions: versionService({ storage: store, history: store, policy, registry, provides: hostProvides }),
   tokens: tokenService({ tokens: store, policy, control: store, audience: AUDIENCE, audit }),
 });

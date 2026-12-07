@@ -9,7 +9,7 @@ An Enid app is a Next.js app. It runs wherever Next.js runs, `next build` and `n
 | Node.js | 24 or later. |
 | PostgreSQL | 14 or later, where you can create roles. The app's pages, versions, records, and uploaded images all live there, so the app keeps nothing on its own disk. |
 | The tick | `POST /_enid/tick` every minute or few, for form deliveries and scheduled work. See [Scheduled work](configuration.md#scheduled-work). |
-| HTTPS | The public address must be `https://`. The app serves plain HTTP; your platform or a reverse proxy ends TLS. |
+| HTTPS | The public address must be `https://`. The app serves plain HTTP; your platform or a reverse proxy ends TLS. Don't expose `next start` to the internet directly: Next.js passes on an `X-Forwarded-For` the client wrote, so the rate limits need a proxy that replaces it. |
 
 ## The values
 
@@ -18,7 +18,8 @@ An Enid app is a Next.js app. It runs wherever Next.js runs, `next build` and `n
 | `ENID_DATABASE_URL` | The app, and setup | The app's own database login. Setup creates it as a member of `enid_app` with nothing more; the app refuses to connect as a superuser or the tables' owner. |
 | `ENID_DATABASE_ADMIN_URL` | Setup only | An admin login, for the migrations and for creating the app's login. Never give it to the running app. |
 | `ENID_ORG_ID`, `ENID_PROJECT_ID` | The app, and setup | UUIDs you choose once (`uuidgen`) and keep. |
-| `ENID_RESOURCE` | The app | The public address with no path, e.g. `https://www.example.com`. Tokens are bound to it. |
+| `ENID_RESOURCE` | The app | The public address with no path, e.g. `https://www.example.com`. Tokens are bound to it. The app refuses to start in production without it. |
+| `ENID_TRUSTED_PROXIES` | The app | The number of proxies in front of the app that set `X-Forwarded-For`: `1` behind one reverse proxy (Caddy, nginx) or on Vercel, which replaces the header. The rate limits read the visitor's address that many entries from the right; the app refuses to start in production without it (or `clientAddress` in `createEnidApp`). See [Security](security.md#visitor-addresses). |
 | `ENID_OWNER_SECRET` | The app | For Enid Auth (passkeys) and the owner's invite link and CLI token, if you have no sign-in of your own: 32 characters or more (`openssl rand -base64 32`). See [Security](security.md#enid-auth-and-the-owner-secret). |
 | `ENID_RECORDS_KEY` | The app | Seals the forms' personal fields (`openssl rand -base64 32`). Keep it: without it the records cannot be read. See [Forms](forms.md#encryption). |
 | `ENID_TICK_SECRET` | The app, and whatever calls the tick | Authenticates the tick: 32 characters or more. |

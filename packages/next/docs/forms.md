@@ -125,7 +125,7 @@ A visitor may have a form open while you publish a change to it. If they send it
 ## Spam and abuse
 
 - A hidden honeypot field catches simple bots: a submission that fills it is answered as if it worked, and stored nowhere.
-- Each address may post to each form 30 times in 10 minutes. The address is the first `X-Forwarded-For` entry; set `clientAddress` in `createEnidSite` if your host passes it another way.
+- Each address may post to each form 30 times in 10 minutes. The address is read as `ENID_TRUSTED_PROXIES` (or `clientAddress`) says: see [Security](security.md#visitor-addresses).
 - Form posts are accepted only from this site's own pages (by their `Origin`), so another site cannot post them in a visitor's name.
 
 ## Records, consent, and audit

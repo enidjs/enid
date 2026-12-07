@@ -41,6 +41,8 @@ export async function startProduction({ buildResource } = {}) {
     // The model provider key (M4-1): set, so the gateway is built and the T-10 scan looks for it.
     ENID_ANTHROPIC_API_KEY: `sk-ant-e2e-${randomBytes(24).toString("base64url")}`,
     ENID_RESOURCE: base,
+    // One hop, as behind the site image's Caddy: here the socket address Next.js writes into X-Forwarded-For.
+    ENID_TRUSTED_PROXIES: "1",
   };
   let server;
   let log = "";

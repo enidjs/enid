@@ -66,8 +66,9 @@ an argument, and are never logged or returned (`logs` redacts them).
   platform domain cannot be added as custom domains, and no hostname can be held by two sites.
   A site's own hostname (`<id>.<platform domain>`) answers with
   `Strict-Transport-Security: max-age=31536000; includeSubDomains`, replacing any the site sends,
-  because sites may share a registrable domain with the host's dashboard. Custom domains get none
-  from Caddy: `includeSubDomains` there would bind the owner's other names.
+  because sites may share a registrable domain with the host's dashboard. A custom domain answers
+  with `Strict-Transport-Security: max-age=31536000`, for that name alone: `includeSubDomains`
+  there would bind the owner's other names, which this host does not serve.
 - **SSH:** the system's `ssh`, with the user's configuration and any agent ignored, the server's
   host key pinned, and the private key in a temporary 0600 file only while a command runs.
 

@@ -27,7 +27,7 @@ npm run dev
 
 Use the scoped name here: the app does not have the CLI yet, and `npx enid` would look for a different package called `enid`. Once `init` has added `@enidjs/cli` to the app, `npx enid` runs the installed one.
 
-`enid init` adds files and never overwrites one. It edits only `package.json` (the `@enidjs` packages, and `enid generate` in `predev` and `prebuild`), `next.config` (wrapping your export in `withEnid`), and `.gitignore` (`.enid/`). If your app has its own `app/page.tsx`, your home page stays yours and Enid serves the other paths. It does not add Enid's proxy unless you pass `--with-proxy`, because the proxy sets a strict Content-Security-Policy on every route (see [Security](security.md)).
+`enid init` adds files and never overwrites one. It edits only `package.json` (the `@enidjs` packages, `enid generate` in `predev` and `prebuild`, and a `dev` script that is plain `next dev`, which becomes `enid dev`: Enid's dev store and development sign-in run only in development mode, which `enid dev` turns on), `next.config` (wrapping your export in `withEnid`), and `.gitignore` (`.enid/`). If your app has its own `app/page.tsx`, your home page stays yours and Enid serves the other paths. It does not add Enid's proxy unless you pass `--with-proxy`, because the proxy sets a strict Content-Security-Policy on every route (see [Security](security.md)).
 
 ## A token for the CLI and for agents
 

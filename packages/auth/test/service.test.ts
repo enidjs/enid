@@ -67,6 +67,22 @@ await test("the owner invite: the secret in a header, constant-time, limited, au
   assert.throws(() => site({ ownerSecret: "short" }), /32 characters/);
 });
 
+await test("a flood of wrong secrets from many addresses cannot lock the owner out of the invite", async () => {
+  const s = site();
+  const statuses = new Set<number>();
+  for (let i = 0; i < 500; i++)
+    statuses.add(
+      (await new Browser(s, `10.${i >> 8}.${i & 255}.1`).post("owner/invite", undefined, { "x-enid-owner-secret": "guess" })).status,
+    );
+  assert.deepEqual([...statuses].sort(), [401, 429], "wrong secrets meet their own ceiling across addresses");
+  // The same minute, from the owner's own address: the right secret still gets its link.
+  await status(await new Browser(s, "198.51.100.1").post("owner/invite", undefined, { "x-enid-owner-secret": SECRET }), 201);
+  // An address refused for itself is not counted overall either.
+  const noisy = new Browser(s, "198.51.100.2");
+  for (let i = 0; i < 50; i++) await noisy.post("owner/invite", undefined, { "x-enid-owner-secret": SECRET });
+  await status(await new Browser(s, "198.51.100.3").post("owner/invite", undefined, { "x-enid-owner-secret": SECRET }), 201);
+});
+
 await test("an enrollment link lasts an hour, and a challenge five minutes", async () => {
   const s = site();
   const b = new Browser(s);
