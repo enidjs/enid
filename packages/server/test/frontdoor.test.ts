@@ -6,7 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { graphFrom, type AgentVisit, type JsonObject } from "@enidjs/core";
-import { frontDoor, windowLimiter } from "../src/index";
+import { frontDoor, refusalAudits, windowLimiter } from "../src/index";
 import { MemoryStore } from "./memory";
 
 let passed = 0;
@@ -187,6 +187,23 @@ await test("rate limits are bounded: a flood of made-up keys cannot grow memory 
   for (let i = 0; i < 300; i++) assert.equal(limiter.hit(`fresh${i}`).ok, true);
   assert.equal(limiter.hit("fresh299").ok, true);
   assert.equal(limiter.hit("fresh299").ok, false, "the newest key's window is intact");
+});
+
+await test("refusal audits are bounded: the first ones a window get a row, the rest one count, handed back once", async () => {
+  const clock = { t: 1_000_000 };
+  const audits = refusalAudits({ limit: 3, windowMs: 60_000, now: () => clock.t });
+  assert.equal(audits.attempt(), null, "nothing to report before any refusal");
+  // A rate-limited refusal never gets a row, even as the window's first.
+  assert.equal(audits.refusal(false), false);
+  const rows = Array.from({ length: 10_000 }, () => audits.refusal(true)).filter(Boolean).length;
+  assert.equal(rows, 3, "10,000 refusals in a window: 3 rows");
+  assert.equal(audits.attempt(), null, "the same window: no count yet");
+  clock.t += 60_000;
+  assert.deepEqual(audits.attempt(), { count: 9_998, since: 1_000_000 }, "the next window: the count, exactly");
+  assert.equal(audits.attempt(), null, "handed back once");
+  assert.equal(audits.refusal(true), true, "a new window's first refusal gets its row");
+  clock.t += 60_000;
+  assert.equal(audits.attempt(), null, "a window with every refusal audited leaves no count");
 });
 
 await test("T-24: a burst of anonymous asks is limited per address, other callers go on, and no answer ever uses a model", async () => {

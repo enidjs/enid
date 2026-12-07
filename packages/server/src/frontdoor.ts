@@ -89,6 +89,50 @@ export function windowLimiter(options: { limit: number; windowMs?: number; now?:
   };
 }
 
+/** A window that ended with refused attempts nobody audited one by one: written once, as one row. */
+export interface UnauditedRefusals {
+  count: number;
+  /** When the window began (ms since the epoch); it lasted windowMs. */
+  since: number;
+}
+
+/**
+ * How many refusals at an unauthenticated door get their own audit row (audit_log is append-only,
+ * and hosted sites share its database). Per fixed window, in this process's memory:
+ * - the first `limit` refusals that may be audited are (the first refusal in a window always is);
+ * - past that, and for every refusal the caller never audits one by one (a rate-limited attempt),
+ *   only a count, which `attempt()` hands back once, when the next window opens, for one summary row.
+ * So a flood of any size writes at most limit + 1 rows a window, however many requests or addresses.
+ */
+export function refusalAudits(options: { limit: number; windowMs?: number; now?: () => number }) {
+  const windowMs = options.windowMs ?? 60_000;
+  const now = options.now ?? Date.now;
+  let start = Number.NEGATIVE_INFINITY;
+  let audited = 0;
+  let unaudited = 0;
+  return {
+    /** Call first on every attempt: the window that just ended, if it left refusals unaudited, once. */
+    attempt(): UnauditedRefusals | null {
+      const t = now();
+      if (t - start < windowMs) return null;
+      const ended = unaudited > 0 ? { count: unaudited, since: start } : null;
+      start = t;
+      audited = 0;
+      unaudited = 0;
+      return ended;
+    },
+    /** A refusal: true when it gets its own row; false when it is only counted. */
+    refusal(auditable: boolean): boolean {
+      if (auditable && audited < options.limit) {
+        audited++;
+        return true;
+      }
+      unaudited++;
+      return false;
+    },
+  };
+}
+
 export interface FrontDoorDeps {
   projectId: Id;
   storage: StorageAdapter & GraphScanner;

@@ -83,6 +83,34 @@ await test("a flood of wrong secrets from many addresses cannot lock the owner o
   await status(await new Browser(s, "198.51.100.3").post("owner/invite", undefined, { "x-enid-owner-secret": SECRET }), 201);
 });
 
+await test("a flood at the owner invite writes at most 11 audit rows a minute: ten refusals, then one count; the owner's link is audited", async () => {
+  const s = site();
+  const start = Date.parse("2026-12-01T12:00:00.000Z");
+  const invites = () => s.audit.filter((e) => e.action === "auth.owner_invite");
+  const MINUTES = 3;
+  for (let m = 0; m < MINUTES; m++) {
+    // 500 wrong secrets from 500 addresses (60 are 401, the rest 429), and one address past its own limit.
+    for (let i = 0; i < 500; i++)
+      await new Browser(s, `10.${m}.${i >> 8}.${i & 255}`).post("owner/invite", undefined, { "x-enid-owner-secret": "guess" });
+    const noisy = new Browser(s, "192.0.2.66");
+    for (let i = 0; i < 100; i++) await noisy.post("owner/invite", undefined, { "x-enid-owner-secret": "guess" });
+    assert.ok(invites().length <= (m + 1) * 11, `${invites().length} rows after ${m + 1} minute(s) of 600 refused attempts each`);
+    s.advance(60_000);
+  }
+  await status(await new Browser(s, "198.51.100.1").post("owner/invite", undefined, { "x-enid-owner-secret": SECRET }), 201);
+  const rows = invites();
+  assert.equal(rows.length, MINUTES * 11 + 1, "10 rows and one count a minute, then the owner's link");
+  assert.equal(rows.filter((e) => e.reason === "bad_secret").length, MINUTES * 10);
+  assert.ok(!rows.some((e) => e.reason === "rate_limited"), "no rate-limited attempt has a row of its own");
+  assert.deepEqual(
+    rows.filter((e) => e.reason?.startsWith("refusals_not_audited")).map((e) => e.reason),
+    // A minute: 50 wrong secrets past the ten audited, 440 refused overall, 100 refused for one address.
+    Array.from({ length: MINUTES }, (_, m) => `refusals_not_audited 590 since ${new Date(start + m * 60_000).toISOString()}`),
+  );
+  assert.equal(rows[0]?.reason, "bad_secret", "the first refusal is audited");
+  assert.deepEqual([rows.at(-1)?.decision, rows.at(-1)?.reason], ["allow", "owner"]);
+});
+
 await test("an enrollment link lasts an hour, and a challenge five minutes", async () => {
   const s = site();
   const b = new Browser(s);
