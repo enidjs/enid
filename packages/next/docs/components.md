@@ -6,9 +6,9 @@ A component is referenced from a page as `"name@version"`. Pages may use the pri
 
 | Component | Props | Slots |
 |---|---|---|
-| `box@1` | `as`: div, section, article, header, footer, main, aside, nav (default div); `padding`: none, xs, sm, md, lg, xl; `background`: none, surface, muted, accent; `width`: full, content, narrow (content and narrow center it at the theme's content width); `border`: boolean | `children` |
+| `box@1` | `as`: div, section, article, header, footer, main, aside, nav (default div); `padding`: none, xs, sm, md, lg, xl; `background`: none, surface, muted, accent; `width`: full, content, narrow (content and narrow center it at the theme's content width); `border`: boolean (a border with the theme's `radius`); `rounded`: boolean (the theme's `radius` without a border: a card on a background); `span`, `spanMd`, `spanLg`: 1 to 12, how many columns of its `grid@1` it spans (at all widths, from 768px, from 1024px), never more than the grid has at that width; `showOn`: all, mobile, desktop (mobile: only under 768px wide; desktop: only from 768px) | `children` |
 | `stack@1` | `direction`: vertical, horizontal (default vertical); `gap`: none, xs, sm, md, lg, xl; `align`: start, center, end, stretch; `justify`: start, center, end, between; `wrap`: boolean | `children` |
-| `text@1` | `text` (required, plain text, up to 10,000 characters); `as`: p, span, h1 to h6, strong, em, small (default p); `size`: sm, md, lg, xl, 2xl; `weight`: regular, medium, bold; `align`: start, center, end; `tone`: default, muted | none |
+| `text@1` | `text` (required, plain text, up to 10,000 characters); `as`: p, span, h1 to h6, strong, em, small (default p); `size`: sm, md, lg, xl, 2xl, display (a fluid headline in the heading font, about 44px on a phone to 88px on a wide screen); `weight`: regular, medium, bold; `align`: start, center, end; `tone`: default, muted; `variant`: plain, eyebrow (a small uppercase label over a section, in the secondary colour), pill (a short label in a rounded outline) | none |
 | `grid@1` | `columns`: 1 to 12 (default 1); `columnsMd`: 1 to 12, from 768px wide; `columnsLg`: 1 to 12, from 1024px wide; `gap`: none, xs, sm, md, lg, xl; `align`: start, center, end, stretch | `children` |
 | `image@1` | `src` (required, an image URL); `alt` (required, plain text; "" only for decoration); `width`, `height`: 1 to 4096; `fit`: cover, contain; `loading`: lazy, eager (default lazy) | none |
 | `link@1` | `href` (required, a safe URL); `text` (plain text); `newTab`: boolean | `children` |
@@ -21,6 +21,18 @@ A component is referenced from a page as `"name@version"`. Pages may use the pri
 | `embed@1` | `provider` (required): youtube, vimeo; `id` (required, the video's id: 11 letters, digits, - and _ for YouTube; digits for Vimeo); `title` (required, plain text, what the video shows); `start`: 0 to 86400 seconds; `poster`: an image shown until the video is played (a same-site path or one of the site's image hosts). The page shows a button named by the title, and loads the player only when a visitor presses it. The site must allow the provider: see [Configuration](configuration.md) | none |
 | `testimonial@1` | `testimonial` (required, the id of an approved testimonial node). The words are read from its record when the page renders, and show only while the record exists and its consent lets the site publish them; see [Forms](forms.md#testimonials) | none |
 | `richtext@1` | `doc` (required, a rich-text document, below); `size`: sm, md, lg | none |
+| `disclosure@1` | `summary` (required, plain text, up to 500 characters: the line that is always shown, such as a question or "Menu"); `open`: boolean (open when the page loads); `variant`: line, card, plain (default line: a rule under it, for a list of questions; card: a box with the theme's radius; plain: neither, for a menu). It is a `<details>` element: it opens and closes with no script, keyboard and screen readers included | `children` (what it opens) |
+
+### Marketing layouts
+
+These props cover the usual landing-page sections with primitives only:
+
+- **A hero**: `text@1` with `size: "display"`, `as: "h1"` (and often `weight: "regular"` with a serif heading font), an eyebrow above it, and buttons below.
+- **An eyebrow** over each section: `text@1` with `variant: "eyebrow"` before the section's `h2`.
+- **Feature pills**: several `text@1` with `as: "span"` and `variant: "pill"` in a `stack@1` with `direction: "horizontal"` and `wrap: true`.
+- **A bento grid** with one wide card: a `grid@1` (`columns: 1`, `columnsMd: 2`, `columnsLg: 3`) of `box@1` cards (`background: "surface"`, `rounded: true`, `padding: "lg"`), the wide one with `spanMd: 2`.
+- **FAQs**: one `disclosure@1` per question, its answer in the slot.
+- **A mobile menu**: the links in a `box@1` with `showOn: "desktop"`, and the same links inside a `disclosure@1` (summary "Menu", `variant: "plain"`) in a `box@1` with `showOn: "mobile"`.
 
 ### Icons
 
@@ -64,10 +76,11 @@ The site's look comes from one `theme` node, with id `theme`. Its data is `{ "to
 {
   "tokens": {
     "color": { "accent": "#0f766e", "accentText": "#ffffff" },
-    "font": { "heading": "serif" },
+    "font": { "body": "open-runde", "heading": "noto-serif-display" },
     "type": { "base": 17, "scale": "1.25" },
     "space": { "unit": 4 },
-    "radius": "lg",
+    "radius": "xl",
+    "radiusButton": "full",
     "contentWidth": 1200
   }
 }
@@ -76,17 +89,19 @@ The site's look comes from one `theme` node, with id `theme`. Its data is `{ "to
 | Token | Values |
 |---|---|
 | `color.background`, `surface`, `muted`, `text`, `textMuted`, `accent`, `accentText`, `border` | Six-digit hex colours, like `#1d4ed8` |
-| `font.body`, `font.heading` | sans, serif, mono, rounded, humanist (installed system fonts; no web fonts are loaded) |
+| `font.body`, `font.heading` | Installed system fonts: sans, serif, mono, rounded, humanist. Fonts that ship inside Enid: open-runde (a rounded sans, weights 400 to 700), noto-serif-display (a display serif, variable weight and width) |
 | `type.base` | Body text size, 14 to 20 (pixels) |
 | `type.scale` | Ratio between heading sizes: "1.125", "1.2", "1.25", "1.333" |
 | `space.unit` | Spacing unit, 2 to 8 (pixels); xs to xl are 1, 2, 4, 6, and 10 units |
-| `radius` | none, sm, md, lg, full |
+| `radius` | Corners of boxes with a border or `rounded`, disclosure cards, images, and fields: none, sm, md, lg, xl, full (0, 4, 8, 14, 24px, round) |
+| `radiusButton` | Corners of buttons, the same values. Without it, buttons use `radius`, so a theme from before it looks the same |
 | `contentWidth` | 640 to 1600 (pixels), used by boxes with `width` content or narrow |
 
 - Create it with `createNode` (type `theme`, id `theme`) or change one token with `setField`, for example path `["tokens", "color", "accent"]`. Another theme id, an unknown token, or a value of the wrong type is refused.
 - Text must stay readable: text, secondary text, and accent text each need a contrast of at least 4.5:1 against what they sit on (WCAG 2 AA). The finding gives the ratio and which colour to change.
 - A theme change is design (rung 2): an agent's theme change always waits for approval. Before approving, compare every page as it is and as it would be with `enid preview <change set id> --visual` (see [CLI](cli.md)); the change set carries a `visual.review` finding that says so.
 - The site serves the theme and the primitives' styles at `/_enid/theme.css`, from its own origin, and every page links the stylesheet of the version it shows.
+- **Fonts that ship inside Enid** are served from the site's own origin at `/_enid/fonts/`, so a page never fetches from another host and the Content-Security-Policy keeps `font-src 'self'`. A theme names a font; it never names a file or URL. The stylesheet declares a font's files only when the theme uses it, and a browser downloads only the weights a page shows. The files are subset to Latin (with Latin Extended-A); other characters fall back to the system font behind each (rounded for open-runde, serif for noto-serif-display). Both are under the SIL Open Font License 1.1; the licences ship in `@enidjs/react/fonts/`.
 
 ## Composite components
 

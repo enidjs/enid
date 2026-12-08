@@ -252,6 +252,118 @@ const DARK = {
   },
 };
 
+/**
+ * The marketing layout (display text, eyebrows, pills, a bento grid with spans, disclosures, a
+ * menu per screen size) under a theme with both bundled fonts and split radii: its own visual
+ * baseline, so the gallery's baselines show that themes from before these tokens look the same.
+ */
+const nav = (prefix: string) =>
+  ["Features", "Pricing", "FAQ"].map((label, i) =>
+    box(`${prefix}-${i}`, "link@1", { href: `/marketing#${label.toLowerCase()}`, text: label }),
+  );
+const card = (id: string, title: string, line: string, extra: JsonObject = {}) =>
+  box(id, "box@1", { as: "article", padding: "lg", background: "surface", rounded: true, ...extra }, [
+    box(`${id}-s`, "stack@1", { gap: "sm" }, [
+      box(`${id}-t`, "text@1", { text: title, as: "h3", size: "lg" }),
+      box(`${id}-l`, "text@1", { text: line, tone: "muted" }),
+    ]),
+  ]);
+const marketing = {
+  type: "page" as const,
+  data: {
+    title: "Marketing layout",
+    slots: {
+      header: [
+        box("m-head", "box@1", { as: "header", padding: "md", width: "content" }, [
+          box("m-head-row", "stack@1", { direction: "horizontal", justify: "between", align: "center" }, [
+            box("m-brand", "text@1", { text: "Harbor & Pine", as: "strong", size: "lg" }),
+            box("m-nav-desktop", "box@1", { as: "nav", showOn: "desktop" }, [
+              box("m-nav-d", "stack@1", { direction: "horizontal", gap: "lg", align: "center" }, [
+                ...nav("m-nd"),
+                box("m-nav-go", "button@1", { label: "Get started", href: "/marketing", size: "sm" }),
+              ]),
+            ]),
+            box("m-nav-mobile", "box@1", { as: "nav", showOn: "mobile" }, [
+              box("m-menu", "disclosure@1", { summary: "Menu", variant: "plain" }, [box("m-nav-m", "stack@1", { gap: "sm" }, nav("m-nm"))]),
+            ]),
+          ]),
+        ]),
+      ],
+      main: [
+        box("m-hero", "box@1", { as: "section", padding: "xl", width: "content" }, [
+          box("m-hero-s", "stack@1", { gap: "md", align: "center" }, [
+            box("m-eyebrow", "text@1", { text: "Websites for local businesses", variant: "eyebrow", align: "center" }),
+            box("m-h1", "text@1", {
+              text: "A website that keeps itself current",
+              as: "h1",
+              size: "display",
+              weight: "regular",
+              align: "center",
+            }),
+            box("m-lede", "text@1", {
+              text: "Pages, forms, and answers in one place, changed in plain words.",
+              tone: "muted",
+              size: "lg",
+              align: "center",
+            }),
+            box("m-ctas", "stack@1", { direction: "horizontal", gap: "sm", justify: "center", wrap: true }, [
+              box("m-go", "button@1", { label: "Start free", href: "/marketing", size: "lg" }),
+              box("m-tour", "button@1", { label: "See how", href: "/marketing", variant: "secondary", size: "lg" }),
+            ]),
+            box("m-pills", "stack@1", { direction: "horizontal", gap: "xs", justify: "center", wrap: true }, [
+              ...["Forms", "Booking", "Price lists", "Reviews", "Search ready", "Your own domain"].map((label, i) =>
+                box(`m-pill-${i}`, "text@1", { text: label, as: "span", variant: "pill" }),
+              ),
+            ]),
+          ]),
+        ]),
+        box("m-features", "box@1", { as: "section", padding: "xl", width: "content" }, [
+          box("m-features-s", "stack@1", { gap: "lg" }, [
+            box("m-features-e", "text@1", { text: "Features", variant: "eyebrow" }),
+            box("m-features-h", "text@1", { text: "Everything a small site needs", as: "h2", size: "2xl", weight: "regular" }),
+            box("m-bento", "grid@1", { columns: 1, columnsMd: 2, columnsLg: 3, gap: "md" }, [
+              card("m-c1", "Edit by asking", "Say what should change and review it before it goes live.", { spanMd: 2, spanLg: 2 }),
+              card("m-c2", "Forms that land", "Leads arrive in one list."),
+              card("m-c3", "Fast pages", "Served from the site's own host."),
+              card("m-c4", "Roll back", "Every edition is kept."),
+              card("m-c5", "A span too wide", "Spans 12, capped at the grid's columns.", { span: 12, spanMd: 12, spanLg: 1 }),
+            ]),
+          ]),
+        ]),
+        box("m-faq", "box@1", { as: "section", padding: "xl", width: "narrow" }, [
+          box("m-faq-s", "stack@1", { gap: "sm" }, [
+            box("m-faq-e", "text@1", { text: "FAQ", variant: "eyebrow" }),
+            box("m-faq-h", "text@1", { text: "Questions", as: "h2", size: "2xl", weight: "regular" }),
+            box("m-q1", "disclosure@1", { summary: "Can I use my own domain?", variant: "card", open: true }, [
+              box("m-a1", "text@1", { text: "Yes. Point it at the site and the certificate follows." }),
+            ]),
+            box("m-q2", "disclosure@1", { summary: "Is there a contract?", variant: "card" }, [box("m-a2", "text@1", { text: "No." })]),
+            box("m-q3", "disclosure@1", { summary: "Does it work on phones?" }, [box("m-a3", "text@1", { text: "Yes." })]),
+            box("m-q4", "disclosure@1", { summary: "Who owns the content?" }, [box("m-a4", "text@1", { text: "You do." })]),
+          ]),
+        ]),
+      ],
+    },
+  },
+};
+const MARKETING_THEME = {
+  tokens: {
+    color: {
+      background: "#fbfaf7",
+      surface: "#f2efe8",
+      muted: "#e9e5dc",
+      text: "#1d1b18",
+      textMuted: "#5b5750",
+      accent: "#1d1b18",
+      accentText: "#fbfaf7",
+      border: "#ddd8cd",
+    },
+    font: { body: "open-runde", heading: "noto-serif-display" },
+    radius: "xl",
+    radiusButton: "full",
+  },
+};
+
 /** A two-step contact form (M3-2): a choice that branches, then contact details and consent. */
 const leads = {
   type: "collection" as const,
@@ -546,6 +658,14 @@ function seed(): MemoryStore {
     graph: build({ gallery, "route:/gallery": route("gallery"), "component:callout": callout, theme: { type: "theme", data: DARK } }),
     changeSetId: null,
     seq: -1.25,
+    createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  // The marketing layout's baseline: the new primitives and props under bundled fonts.
+  store.versions.set("v-marketing", {
+    project: PROJECT,
+    graph: build({ marketing, "route:/marketing": route("marketing"), theme: { type: "theme", data: MARKETING_THEME } }),
+    changeSetId: null,
+    seq: -1.2,
     createdAt: "2026-01-01T00:00:00.000Z",
   });
   // Drift (A2.6): a version whose page uses a component this deployment does not provide.

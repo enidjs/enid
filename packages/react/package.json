@@ -4,6 +4,8 @@
   "license": "Apache-2.0",
   "files": [
     "src",
+    "fonts",
+    "!fonts/**/*.woff2",
     "THIRD-PARTY-NOTICES.md",
     "!src/**/*.test.*"
   ],
@@ -12,12 +14,14 @@
   },
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./fonts": "./src/fonts.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx --tsconfig tsconfig.test.json test/primitives.test.tsx && tsx --tsconfig tsconfig.test.json test/render.test.tsx && tsx --tsconfig tsconfig.test.json test/xss.test.tsx && tsx --tsconfig tsconfig.test.json test/styles.test.tsx",
-    "test:security": "tsx --tsconfig tsconfig.test.json test/xss.test.tsx"
+    "test": "node scripts/fonts.mjs --check && tsx --tsconfig tsconfig.test.json test/primitives.test.tsx && tsx --tsconfig tsconfig.test.json test/render.test.tsx && tsx --tsconfig tsconfig.test.json test/xss.test.tsx && tsx --tsconfig tsconfig.test.json test/styles.test.tsx",
+    "test:security": "tsx --tsconfig tsconfig.test.json test/xss.test.tsx",
+    "fonts": "node scripts/fonts.mjs"
   },
   "dependencies": {
     "@enidjs/core": "workspace:*",

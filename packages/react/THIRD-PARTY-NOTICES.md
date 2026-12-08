@@ -49,3 +49,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Fonts
+
+`fonts/` and `src/fonts-data.ts` contain Latin subsets of two fonts, each under the SIL Open Font
+License 1.1, whose full text is beside each font:
+
+- Open Runde 1.0.1, Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter),
+  from https://github.com/lauridskern/open-runde. Licence: `fonts/open-runde/OFL.txt`.
+- Noto Serif Display, Copyright 2012 Google Inc. All Rights Reserved, from
+  https://github.com/google/fonts (ofl/notoserifdisplay). Licence: `fonts/noto-serif-display/OFL.txt`.
+
+`fonts/README.md` says where each file came from and how it was subset.

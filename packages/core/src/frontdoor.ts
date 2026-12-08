@@ -116,6 +116,10 @@ function instanceLines(inst: Inst, ctx: MarkdownContext, out: string[], depth = 
     case "richtext":
       out.push(...richBlocks((p.doc as RichTextDoc | undefined)?.content));
       break;
+    case "disclosure":
+      // The summary (an FAQ's question), then what it opens.
+      if (str("summary")) out.push(`**${inlineMd(str("summary"))}**`);
+      break;
     case "fact": {
       const f = ctx.facts.get(str("fact"));
       if (f) out.push(md(f.statement) + (f.source ? ` (source: [${inlineMd(f.source.title ?? f.source.url)}](${f.source.url}))` : ""));

@@ -342,6 +342,31 @@ test("a composite inside a composite expands too, and an outlet with no children
   assert.match(md, /\n\nNested words\n$/);
 });
 
+test("a disclosure (an FAQ accordion) reads as its summary in bold, then what it opens", () => {
+  const nodes = [
+    route("/", "home"),
+    {
+      id: "home",
+      type: "page",
+      data: {
+        title: "Home",
+        slots: {
+          main: [
+            {
+              id: "q1",
+              component: "disclosure@1",
+              props: { summary: "Do you work weekends?", variant: "card" },
+              slots: { children: [rich(para("Yes, on Saturdays."))] },
+            },
+          ],
+        },
+      },
+    },
+  ];
+  const md = siteForAgents(nodes)[0]?.markdown ?? "";
+  assert.match(md, /\n\n\*\*Do you work weekends\?\*\*\n\nYes, on Saturdays\.\n$/);
+});
+
 test("the site's chrome is not a page's content: header and footer slots are left out, and link targets are not words", () => {
   const nodes = [
     route("/", "home"),
