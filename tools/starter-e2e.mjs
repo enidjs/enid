@@ -145,6 +145,7 @@ try {
     ENID_RECORDS_KEY: randomBytes(32).toString("base64"),
     ENID_TICK_SECRET: randomBytes(32).toString("base64"),
     ENID_OWNER_SECRET: OWNER_SECRET,
+    ENID_PREVIEW_SECRET: randomBytes(32).toString("base64"),
     ENID_RESOURCE: base,
     // Requests reach the app straight from the test: one hop, the socket address Next.js writes.
     ENID_TRUSTED_PROXIES: "1",

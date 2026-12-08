@@ -11,7 +11,15 @@
 import pg from "pg";
 import { NAMES } from "@enidjs/core";
 import { assertTenantStatement } from "./guard";
-import { loadMigrations, migrate, type MigrateResult, type Migration, type MigrationSession } from "./migrate";
+import {
+  loadMigrations,
+  migrate,
+  migrationTimeouts,
+  type MigrateOptions,
+  type MigrateResult,
+  type Migration,
+  type MigrationSession,
+} from "./migrate";
 
 export type Row = Record<string, unknown>;
 
@@ -305,11 +313,18 @@ export async function withAdminSession<T>(config: ConnectionConfig, fn: (session
   }
 }
 
-/** Applies pending migrations. Connect as the migration role (the schema owner), never as enid_app. */
+/**
+ * Applies pending migrations. Connect as the migration role (the schema owner), never as enid_app.
+ * `options` are the runner's: lockTimeout and statementTimeout (else ENID_MIGRATE_LOCK_TIMEOUT and
+ * ENID_MIGRATE_STATEMENT_TIMEOUT, else 5s and 15min), and where those variables are read from.
+ */
 export async function migrateDatabase(
   config: ConnectionConfig,
   migrations: readonly Migration[] = loadMigrations(),
+  options: MigrateOptions = {},
 ): Promise<MigrateResult> {
+  // Checked before connecting, so a bad timeout says so without a database.
+  migrationTimeouts(options);
   const { client, run } = adminClient(config);
   await client.connect();
   const session: MigrationSession = {
@@ -318,7 +333,7 @@ export async function migrateDatabase(
       (await run(() => client.query(sql, params ? [...params] : undefined))).rows as R[],
   };
   try {
-    return await migrate(session, migrations);
+    return await migrate(session, migrations, options);
   } finally {
     await client.end();
   }

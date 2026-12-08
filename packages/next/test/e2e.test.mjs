@@ -641,7 +641,12 @@ try {
   ok("operator tokens: minted by a session within its grants, used as Bearer, refused when bad, from a URL, or on another project");
 
   // N2: a preview opened with a token (enid preview --visual) lasts while the token does.
-  const previewToken = await (await send("/_enid/api/tokens", { scopes: ["graph.read"], ttlSeconds: 600 }, as("editor"))).json();
+  // Opening a preview with a token needs pages.write, as a session's does (audit 4): graph.read alone opens nothing.
+  const readOnly = await (await send("/_enid/api/tokens", { scopes: ["graph.read"], ttlSeconds: 600 }, as("editor"))).json();
+  assert.equal((await get("/_enid/preview?version=v-draft&path=/", bearer(readOnly.token))).status, 403, "a graph.read token");
+  const previewToken = await (
+    await send("/_enid/api/tokens", { scopes: ["graph.read", "pages.write"], ttlSeconds: 600 }, as("editor"))
+  ).json();
   const byToken = await get("/_enid/preview?version=v-draft&path=/", bearer(previewToken.token));
   assert.equal(byToken.status, 307, await byToken.clone().text());
   const tokenJar = {
@@ -654,7 +659,7 @@ try {
   const previewRevoked = await send("/_enid/api/tokens/revoke", { id: previewToken.id }, as("editor"));
   assert.equal(previewRevoked.status, 200, await previewRevoked.clone().text());
   assert.match(await (await get("/", tokenJar)).text(), /Welcome to Enid/, "revoking the token ends its preview at once");
-  ok("N2: a token's preview ends when the token is revoked");
+  ok("N2: a token's preview needs pages.write and ends when the token is revoked");
 
   assert.equal((await get("/_enid/api/checks")).status, 401, "monitor runs need a session");
   assert.equal((await operatorPost("/_enid/api/checks/run", {}, "viewer")).status, 403, "a viewer may not run the monitor");

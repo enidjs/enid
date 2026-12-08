@@ -34,7 +34,7 @@ behind it: the site stops until the migration gets its lock. So each transaction
 opens sets two limits with `SET LOCAL`, which end with the transaction and never stay on the
 connection:
 
-| Setting | Default | Environment | `migrate()` option |
+| Setting | Default | Environment | `migrate()` and `migrateDatabase()` option |
 | --- | --- | --- | --- |
 | `lock_timeout`, how long one statement may wait for a lock | `5s` | `ENID_MIGRATE_LOCK_TIMEOUT` | `lockTimeout` |
 | `statement_timeout`, how long one statement may run | `15min` | `ENID_MIGRATE_STATEMENT_TIMEOUT` | `statementTimeout` |

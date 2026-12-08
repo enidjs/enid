@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { devAuth, devStore, freezeService } from "@enidjs/server";
 import type { ActorRef, AuthAdapter, PolicyContextProvider } from "@enidjs/core";
 import { createEnidApp } from "../src/app";
+import { previewCookies } from "../src/preview-cookie";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void>) => {
@@ -16,10 +17,11 @@ const test = async (name: string, fn: () => Promise<void>) => {
 };
 const ORIGIN = "http://localhost:3000";
 const params = { params: Promise.resolve({ path: ["preview"] }) };
+const CSRF = "c".repeat(43);
 
-async function site(auth: AuthAdapter & PolicyContextProvider) {
+async function site(auth: AuthAdapter & PolicyContextProvider, clock?: () => Date) {
   const store = await devStore();
-  const app = createEnidApp({ projectId: "pv", storage: store, auth, inline: false });
+  const app = createEnidApp({ projectId: "pv", storage: store, auth, inline: false, ...(clock ? { clock } : {}) });
   await app.ready;
   const version = (await store.getPublishedVersion("pv", "production")) as string;
   // Allowed, the handler turns on draft mode, which needs Next's request scope: outside Next it
@@ -39,7 +41,26 @@ async function site(auth: AuthAdapter & PolicyContextProvider) {
       throw e;
     }
   };
-  return { store, preview };
+  /** An operator token minted by a signed-in user, with these scopes. */
+  const mint = async (user: string, scopes: string[]): Promise<{ token: string; id: string }> => {
+    const r = await app.POST(
+      new Request(`${ORIGIN}/_enid/api/tokens`, {
+        method: "POST",
+        headers: {
+          cookie: `enid_dev_user=${user}; __Host-enid-csrf=${CSRF}`,
+          "x-enid-csrf": CSRF,
+          origin: ORIGIN,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ scopes, ttlSeconds: 600 }),
+      }),
+      { params: Promise.resolve({ path: ["api", "tokens"] }) },
+    );
+    assert.equal(r.status, 201, await r.clone().text());
+    const body = (await r.json()) as { token: string; id?: string; info?: { id: string } };
+    return { token: body.token, id: body.id ?? (body.info?.id as string) };
+  };
+  return { app, store, version, preview, mint };
 }
 
 await test("a session's preview is decide()'s: owner, admin, and editor may; a viewer, someone unknown, or no one may not", async () => {
@@ -81,8 +102,8 @@ await test("a token is the token path's, never the session's; grants elsewhere c
   const owner = devAuth({ users: [{ id: "owner", role: "owner" }] });
   const { preview } = await site(owner);
   assert.equal(await preview("enid_dev_user=owner"), "allowed");
-  // With an Authorization header the request is the operator-token path (graph.read through the
-  // version service), and the session beside it is not consulted: a token that does not verify,
+  // With an Authorization header the request is the operator-token path (pages.write, as for a
+  // session, then graph.read through the version service), and the session beside it is not consulted: a token that does not verify,
   // or a header that is not a bearer token, is refused even with the owner's cookie.
   for (const authorization of ["Bearer abc.def", "Bearer ", "Basic b3duZXI6eA=="])
     assert.equal(await preview("enid_dev_user=owner", { authorization }), 401, authorization);
@@ -119,6 +140,82 @@ await test("a freeze stops publishing, not previewing: an editor still previews 
   await freezeService({ control: store, policy: auth, audit: async () => undefined }).set("pv", true, { type: "user", id: "owner" });
   assert.equal(await store.isFrozen("pv"), true);
   assert.equal(await preview("enid_dev_user=editor"), "allowed");
+});
+
+await test("audit 4: a token's preview needs pages.write, as a session's does; graph.read alone opens nothing", async () => {
+  const auth = devAuth({
+    users: [
+      { id: "editor", role: "editor" },
+      { id: "viewer", role: "viewer" },
+    ],
+  });
+  const { preview, mint } = await site(auth);
+  const reader = await mint("editor", ["graph.read"]);
+  assert.equal(await preview(undefined, { authorization: `Bearer ${reader.token}` }), 403, "graph.read only");
+  const writer = await mint("editor", ["graph.read", "pages.write"]);
+  assert.equal(await preview(undefined, { authorization: `Bearer ${writer.token}` }), "allowed", "graph.read and pages.write");
+  const viewers = await mint("viewer", ["graph.read"]);
+  assert.equal(await preview(undefined, { authorization: `Bearer ${viewers.token}` }), 403, "a viewer's token");
+});
+
+await test("audit 4: a preview cookie opened by a token holds only while the token is allowed pages.write", async () => {
+  process.env.ENID_PREVIEW_SECRET = "preview-secret-for-tests-only-0123456789abcdef";
+  try {
+    const auth = devAuth({ users: [{ id: "editor", role: "editor" }] });
+    const { app, version, mint } = await site(auth);
+    const seal = previewCookies({ projectId: "pv", secret: process.env.ENID_PREVIEW_SECRET });
+    const cookieFor = async (t: { token: string; id: string }) =>
+      seal.seal(version, { kind: "token", actor: { type: "user", id: "editor", token: t.id } });
+    const req = new Request(`${ORIGIN}/`);
+    const writer = await mint("editor", ["graph.read", "pages.write"]);
+    assert.equal((await app.previewFor(req, await cookieFor(writer), true)).version, version, "pages.write: shown");
+    const reader = await mint("editor", ["graph.read"]);
+    assert.deepEqual(await app.previewFor(req, await cookieFor(reader), true), { version: null, stale: true }, "graph.read only");
+  } finally {
+    delete process.env.ENID_PREVIEW_SECRET;
+  }
+});
+
+await test("audit 4: preview decisions are audited, allowed and refused, for sessions and tokens; a flood writes ten rows and a count", async () => {
+  let t = Date.parse("2026-12-07T12:00:00Z");
+  const auth = devAuth({
+    users: [
+      { id: "editor", role: "editor" },
+      { id: "viewer", role: "viewer" },
+    ],
+  });
+  const { store, version, preview, mint } = await site(auth, () => new Date(t));
+  const rows = () => store.audit.filter((e) => e.action === "preview.open").map((e) => [e.decision, e.reason, e.actor.id, e.versionId]);
+
+  assert.equal(await preview("enid_dev_user=editor"), "allowed");
+  assert.equal(await preview("enid_dev_user=viewer"), 403);
+  const writer = await mint("editor", ["graph.read", "pages.write"]);
+  assert.equal(await preview(undefined, { authorization: `Bearer ${writer.token}` }), "allowed");
+  const reader = await mint("editor", ["graph.read"]);
+  assert.equal(await preview(undefined, { authorization: `Bearer ${reader.token}` }), 403);
+  assert.equal(await preview(undefined, { authorization: "Bearer not-a-token" }), 401);
+  assert.deepEqual(rows(), [
+    ["allow", "session", "editor", version],
+    ["deny", "session:not_allowed", "viewer", version],
+    ["allow", "token", "editor", version],
+    ["deny", "token:pages.write", "editor", version],
+    ["deny", "token:invalid", "anonymous", version],
+  ]);
+  const secrets = JSON.stringify(store.audit.filter((e) => e.action === "preview.open"));
+  assert.ok(!secrets.includes(writer.token) && !secrets.includes(reader.token), "no token is ever audited");
+
+  // A flood of refusals: anyone may send them, so the rows are bounded. Next minute: a fresh ten.
+  t += 60_000;
+  const before = rows().length;
+  for (let i = 0; i < 500; i++) assert.equal(await preview(), 403);
+  assert.equal(rows().length - before, 10, "ten refusal rows in the minute");
+  t += 60_000;
+  assert.equal(await preview("enid_dev_user=editor"), "allowed");
+  const after = rows().slice(before + 10);
+  assert.deepEqual(after, [
+    ["deny", `refusals_not_audited 490 since ${new Date(t - 60_000).toISOString()}`, "anonymous", undefined],
+    ["allow", "session", "editor", version],
+  ]);
 });
 
 console.log(`\n${passed} tests passed`);
