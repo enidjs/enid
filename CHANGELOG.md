@@ -2,6 +2,19 @@
 
 Every package in `packages/` is released together, at one version.
 
+## Unreleased
+
+Fixes from the fifth audit (of 0.1.4).
+
+### Changes
+
+- **`ComputeDriver.removeDomain(id, hostname)`.** A custom hostname can now leave a site: it stops being routed and leaves the certificate ask list, so another site can add it. Removing a hostname the site does not hold, or from a site that is gone, does nothing; a site's platform hostname is refused. The server driver writes Caddy before the site's state, as `addDomain` does, so a failed reload is retried. The fake driver does the same.
+- The site image's README lists `ENID_PREVIEW_SECRET` and says what happens without it.
+
+### Upgrading
+
+- A `ComputeDriver` of your own needs a `removeDomain` method.
+
 ## 0.1.4
 
 Fixes from the fourth audit (of 0.1.3).

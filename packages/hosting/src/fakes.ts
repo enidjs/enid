@@ -8,7 +8,7 @@ import { approvedHostnames } from "./caddy";
 import type { ComputeDriver, DatabaseDriver } from "./drivers";
 import { envFile, redact, resolveSecrets } from "./env";
 import { databaseNames } from "./postgres-driver";
-import { freeSlot, mayAddHostname, platformHostname, portOf, SiteRecord, uidOf } from "./rules";
+import { freeSlot, mayAddHostname, mayRemoveHostname, platformHostname, portOf, SiteRecord, uidOf } from "./rules";
 import {
   Backup,
   DatabaseLock,
@@ -154,6 +154,14 @@ export function fakeComputeDriver(options: {
         commit({ ...site, hostnames: [...site.hostnames, hostname] });
       }
       return domain(id, hostname);
+    },
+    async removeDomain(id, input) {
+      parse(SiteId, id, "site id");
+      const hostname = parse(Hostname, input, "hostname");
+      if (mayRemoveHostname(records(), id, hostname, options.platformDomain)) {
+        const site = find(id);
+        commit({ ...site, hostnames: site.hostnames.filter((h) => h !== hostname) });
+      }
     },
     async domainStatus(id, input) {
       return domain(id, input);
