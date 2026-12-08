@@ -2,7 +2,7 @@
 
 Every package in `packages/` is released together, at one version.
 
-## Unreleased
+## 0.1.5
 
 Fixes from the fifth audit (of 0.1.4).
 
