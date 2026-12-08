@@ -18,7 +18,9 @@ mkdir -p "$out/open-runde" "$out/noto-serif-display"
 for pair in Regular:400 Medium:500 Semibold:600 Bold:700; do
   subset "$src/OpenRunde-${pair%%:*}.woff2" "$out/open-runde/open-runde-${pair##*:}.woff2"
 done
+# The variable font keeps overlapping contours: flag them, or FreeType drops their overlaps.
 subset "$src/NotoSerifDisplay[wdth,wght].ttf" "$out/noto-serif-display/noto-serif-display.woff2"
+python3 "$(dirname "$0")/set-overlap-flags.py" "$out/noto-serif-display/noto-serif-display.woff2"
 cp "$src/OpenRunde-LICENSE.txt" "$out/open-runde/OFL.txt"
 cp "$src/NotoSerifDisplay-OFL.txt" "$out/noto-serif-display/OFL.txt"
 ls -l "$out"/*/

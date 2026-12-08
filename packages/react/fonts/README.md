@@ -26,7 +26,10 @@ da42a03569a63e4ae09ea2943bd530fce8bbf72ea4609618232c86f54c705e76  OpenRunde-Regu
 
 Each source is subset to Latin (Basic Latin, Latin-1, Latin Extended-A, general punctuation, and
 a few symbols) with all its OpenType features and, for Noto, both variation axes, and written as
-woff2 by fonttools 4.60. Characters outside the subset fall back to the system stack behind the
+woff2 by fonttools 4.60. Noto Serif Display, a variable font with overlapping contours, also
+gets the overlap flags on every glyph (`scripts/set-overlap-flags.py`, as `gftools fix-font`
+does): without them FreeType, which Chrome uses on Linux and Android, drops the overlaps, such
+as the arms of a bold F. Characters outside the subset fall back to the system stack behind the
 font. The result is about 34 KB per Open Runde weight and 133 KB for Noto Serif Display.
 
 1. Download the source files above into a folder, and check their SHA-256.
