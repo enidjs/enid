@@ -32,6 +32,12 @@ export interface ComputeDriver {
   deleteSite(id: SiteId): Promise<void>;
   /** Approves a custom hostname for the site: its certificate is requested on the first visit. */
   addDomain(id: SiteId, hostname: string): Promise<DomainStatus>;
+  /**
+   * Stops routing a custom hostname to the site and takes it off the certificate ask list, so
+   * another site can add it. Removing a hostname the site does not hold, or from a site that is
+   * gone, does nothing. A site's platform hostname is removed only with the site.
+   */
+  removeDomain(id: SiteId, hostname: string): Promise<void>;
   domainStatus(id: SiteId, hostname: string): Promise<DomainStatus>;
   status(id: SiteId): Promise<SiteStatus>;
   /** The newest log lines, with every one of the site's secret values replaced by [secret]. */

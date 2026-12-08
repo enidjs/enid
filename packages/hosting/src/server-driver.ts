@@ -28,6 +28,7 @@ import {
   freeSlot,
   LABEL,
   mayAddHostname,
+  mayRemoveHostname,
   names,
   platformHostname,
   portOf,
@@ -413,6 +414,21 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
         await writeCaddy(records.filter((r) => r.id !== id).concat(site));
         if (added) for (const r of site) await writeRecord(r);
         return domainStatus(id, hostname);
+      }),
+
+    removeDomain: (id, input) =>
+      serial(async () => {
+        parse(SiteId, id, "site id");
+        const hostname = parse(Hostname, input, "hostname");
+        const records = await readAll();
+        const removed = mayRemoveHostname(records, id, hostname, platformDomain);
+        const site = records
+          .filter((r) => r.id === id)
+          .map((r) => (removed ? { ...r, hostnames: r.hostnames.filter((h) => h !== hostname) } : r));
+        // Caddy first, then the state, as addDomain does: a failed reload leaves the hostname held,
+        // and removing again after any failure writes the Caddyfile again.
+        await writeCaddy(records.filter((r) => r.id !== id).concat(site));
+        if (removed) for (const r of site) await writeRecord(r);
       }),
 
     domainStatus: (id, input) => serial(() => domainStatus(id, input)),

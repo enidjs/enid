@@ -70,6 +70,26 @@ export function checkPlatformDomain(domain: string): string {
 }
 
 /**
+ * Whether the site holds this custom hostname, so removing it changes something. False when the
+ * site is gone or does not hold it. Refused: the site's own platform hostname, which goes only
+ * with the site (deleteSite).
+ */
+export function mayRemoveHostname(
+  records: readonly SiteRecord[],
+  id: string,
+  hostname: string,
+  platformDomain: string,
+): boolean {
+  if (hostname === platformHostname(id, platformDomain))
+    throw new HostingError(
+      "invalid_input",
+      `${hostname} is the site's own platform hostname. It goes only with the site: delete the site instead.`,
+    );
+  const site = records.find((r) => r.id === id);
+  return !!site && site.hostnames.includes(hostname);
+}
+
+/**
  * Whether the site may add this custom hostname. Refused: anything under the platform domain
  * (that is where every site's own hostname lives) or a reserved domain, and a hostname another
  * site holds. Returns false when the site already holds it. This checks names, not ownership:

@@ -53,6 +53,23 @@ export async function computeContract(s: ContractSetup, ids: [string, string]): 
   assert.deepEqual((await s.approved()).filter((h) => h.includes(a) || h.includes(b)).sort(), [ha.hostname, hb.hostname, custom].sort());
   ok(`${s.label}: a custom domain is approved for one site only; the platform domain and another site's hostname are refused`);
 
+  // Removing a custom hostname frees it: it leaves routing and the ask list, and another site may add it.
+  const moved = `shop.${a}-owner.example`;
+  await d.addDomain(a, moved);
+  await d.removeDomain(a, moved);
+  assert.deepEqual((await d.status(a)).hostnames.sort(), [ha.hostname, custom].sort(), "the removed hostname is gone from the site");
+  assert.ok(!(await s.approved()).includes(moved), "a removed hostname is no longer approved for a certificate");
+  await refuses(d.domainStatus(a, moved), "not_found", /does not hold/);
+  await d.removeDomain(a, moved);
+  await d.removeDomain("nosuchsite", moved);
+  await refuses(d.removeDomain(a, ha.hostname), "invalid_input", /platform hostname/);
+  await refuses(d.removeDomain(a, "Bad.Example.com"), "invalid_input");
+  assert.equal((await d.addDomain(b, moved)).site, b, "another site can add it now");
+  assert.ok((await s.approved()).includes(moved));
+  await d.removeDomain(b, moved);
+  assert.ok((await s.approved()).includes(custom), "removing one hostname leaves the others");
+  ok(`${s.label}: removeDomain frees a custom hostname for another site, is idempotent, and keeps the platform hostname`);
+
   await d.suspendSite(a);
   assert.equal((await d.status(a)).state, "suspended");
   assert.ok((await s.approved()).includes(custom), "a suspended site keeps its hostnames (they answer paused)");

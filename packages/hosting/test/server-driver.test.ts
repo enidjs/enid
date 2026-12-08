@@ -236,6 +236,16 @@ const noSecretInArgs = (sim: ReturnType<typeof simServer>) => {
   ok("addDomain writes Caddy before the state, so a failed reload is retried, not silently skipped");
 
   sim.failCaddyWith("Error: reload failed");
+  await refuses(driver.removeDomain("site-a", "www.riverside.example"), "server", /reload failed/);
+  assert.ok(records(sim)[0]?.hostnames.includes("www.riverside.example"), "a failed reload leaves the hostname in the state");
+  sim.failCaddyWith(undefined);
+  await driver.removeDomain("site-a", "www.riverside.example");
+  assert.ok(!records(sim)[0]?.hostnames.includes("www.riverside.example"));
+  assert.ok(!(await approvedOn(sim)()).includes("www.riverside.example"), "removing again after the failure takes it off the ask list");
+  assert.doesNotMatch(sim.caddyfile(), /riverside/);
+  ok("removeDomain writes Caddy before the state, so a failed reload is retried, not left half done");
+
+  sim.failCaddyWith("Error: reload failed");
   await refuses(driver.suspendSite("site-a"), "server");
   assert.equal(must(sim.containers.get("enid-site-a-web")).state, "exited", "the site stopped even though Caddy could not be updated");
   await refuses(driver.deleteSite("site-a"), "server", /reload failed/);

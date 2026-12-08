@@ -36,11 +36,12 @@ The hosting driver ([`packages/hosting/src/server-driver.ts`](../../packages/hos
 
 | Job | Does | Reads |
 |---|---|---|
-| `start` | `next start` on port 3000. Refuses to start, naming what is missing, unless every value it needs is set. | `ENID_DATABASE_URL`, `ENID_ORG_ID`, `ENID_PROJECT_ID`, `ENID_RESOURCE`, `ENID_OWNER_SECRET`, `ENID_RECORDS_KEY`. Optional: `ENID_TICK_SECRET`, `ENID_ANTHROPIC_API_KEY`, `ENID_STARTER`. Set by the image: `ENID_TRUSTED_PROXIES=1` |
+| `start` | `next start` on port 3000. Refuses to start, naming what is missing, unless every value it needs is set. | `ENID_DATABASE_URL`, `ENID_ORG_ID`, `ENID_PROJECT_ID`, `ENID_RESOURCE`, `ENID_OWNER_SECRET`, `ENID_RECORDS_KEY`. Optional: `ENID_TICK_SECRET`, `ENID_PREVIEW_SECRET`, `ENID_ANTHROPIC_API_KEY`, `ENID_STARTER`. Set by the image: `ENID_TRUSTED_PROXIES=1` |
 | `tick` | Posts the site's `/_enid/tick` now and every 60 seconds, from one process. It logs `tick: accepted` once, after the first tick that works. A refused or failed tick is logged, and the loop goes on. The secret is never logged. | `ENID_TICK_SECRET`, `ENID_TICK_URL` |
 
 Some of these behave in ways worth knowing:
 - **No `ENID_ANTHROPIC_API_KEY`:** the site runs with AI off and says so when it starts. Its agents don't run, and owners still edit through the CLI and approvals.
+- **No `ENID_PREVIEW_SECRET`:** previews still work, but each process seals preview cookies with its own random key, so every open preview ends when the site restarts or is updated. Give each site its own random value of 32 characters or more (`openssl rand -base64 32`); never share one between sites.
 - **`ENID_STARTER`:** picks a new site's first content. It is `marketing` by default (the starter's pages), or `blank` for the welcome page. It applies only while nothing has been published.
 - **`ENID_TRUSTED_PROXIES=1`:** the image is built to run behind the server's Caddy, which replaces `X-Forwarded-For` with the address it was reached from, so the rate limits read the last entry. Run it behind exactly one such proxy, or set the variable to the number of proxies in front.
 - **The database:** must already be set up, by the hosting driver's provisioning (`enid-postgres setup`). The image runs no migrations itself.
