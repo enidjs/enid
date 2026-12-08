@@ -65,6 +65,32 @@ test("bundled fonts: @font-face for each file of the fonts a theme uses, from th
   assert.ok(!one.includes("Open Runde"));
 });
 
+test("a display heading font is used only where it is set large enough; smaller headings take the body font", () => {
+  const vars = (css: string) => Object.fromEntries([...css.matchAll(/--enid-font-heading-([a-z0-9-]+):([^;}]+)/g)].map((m) => [m[1], m[2]]));
+  // 16px base, 1.25 scale: lg 20px, xl 25px, 2xl 31.25px, 3xl (h1) 39px. Noto Serif Display needs 28px.
+  const serif = vars(themeCss(resolveTheme({ tokens: { font: { body: "open-runde", heading: "noto-serif-display" } } })));
+  for (const small of ["sm", "md", "lg", "xl", "rich-h2", "rich-h3", "rich-h4"]) assert.equal(serif[small], "var(--enid-font-body)", small);
+  for (const large of ["2xl", "3xl"]) assert.equal(serif[large], "var(--enid-font-heading)", large);
+  // A smaller scale puts h2 (2xl) below it too; a larger base lifts xl above it.
+  assert.equal(vars(themeCss(resolveTheme({ tokens: { font: { heading: "noto-serif-display" }, type: { base: 14, scale: "1.125" } } })))["2xl"], "var(--enid-font-body)");
+  assert.equal(vars(themeCss(resolveTheme({ tokens: { font: { heading: "noto-serif-display" }, type: { base: 20, scale: "1.25" } } }))).xl, "var(--enid-font-heading)");
+  // Any other heading font is used at every size.
+  const plain = vars(themeCss(resolveTheme({ tokens: { font: { heading: "serif" } } })));
+  assert.ok(Object.keys(plain).length >= 9);
+  for (const [name, value] of Object.entries(plain)) assert.equal(value, "var(--enid-font-heading)", name);
+  // The rules read them: by tag, by size option (not an eyebrow's or pill's), in rich text, and in forms.
+  assert.match(BASE_CSS, /h3\.enid-text\{font-size:[^}]*;font-family:var\(--enid-font-heading-xl\)\}/);
+  assert.match(BASE_CSS, /h1\.enid-text\{font-size:[^}]*;font-family:var\(--enid-font-heading-3xl\)\}/);
+  assert.match(BASE_CSS, /:is\(h1,h2,h3,h4,h5,h6\)\.enid-text\.enid-size-lg:not\(\.enid-variant-eyebrow\):not\(\.enid-variant-pill\)\{font-family:var\(--enid-font-heading-lg\)\}/);
+  assert.match(BASE_CSS, /\.enid-richtext h2\{font-family:var\(--enid-font-heading-rich-h2\)\}/);
+  assert.match(BASE_CSS, /\.enid-form-step-title\{font-family:var\(--enid-font-heading-lg\)/);
+  assert.deepEqual(
+    [...BASE_CSS.matchAll(/([^{}]+)\{[^}]*var\(--enid-font-heading\)/g)].map((m) => (m[1] ?? "").trim()),
+    [".enid-text.enid-size-display"],
+    "every heading rule goes through its size's font, except the display size (44px and up)",
+  );
+});
+
 test("bundled fonts: every file core names is embedded, matches fonts/, and is served by exact name only", () => {
   const named = Object.values(BUNDLED_FONTS).flatMap((f) => f.faces.map((face) => face.file));
   assert.deepEqual([...named].sort(), Object.keys(FONT_VERSIONS).sort(), "core BUNDLED_FONTS and the embedded files agree");

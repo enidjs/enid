@@ -48,6 +48,12 @@ export interface BundledFont {
   /** The system stack used while the font loads and for characters its files do not cover. */
   readonly fallback: keyof typeof FONT_STACKS;
   readonly faces: readonly BundledFontFace[];
+  /**
+   * For a display face, the smallest size in px it is set at: its hairlines vanish below it on
+   * screens that do not darken thin strokes (Chrome on Linux and Android). A heading the theme sets
+   * smaller takes the body font instead (@enidjs/react themeCss).
+   */
+  readonly minSize?: number;
   /** Where the files come from and their licence, for the docs. */
   readonly source: string;
 }
@@ -72,6 +78,8 @@ export const BUNDLED_FONTS = {
     family: "Noto Serif Display",
     fallback: "serif",
     faces: [{ file: "noto-serif-display.woff2", weight: "100 900", stretch: "62.5% 100%" }],
+    // At 24px and below, Chrome on Linux loses the hairlines of E, F, A and w at every weight.
+    minSize: 28,
     source: "Noto Serif Display, variable in weight and width, by the Noto Project Authors (github.com/google/fonts), SIL OFL 1.1",
   },
 } as const satisfies Record<string, BundledFont>;

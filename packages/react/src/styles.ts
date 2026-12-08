@@ -8,7 +8,7 @@
  * The site serves both at /_enid/theme.css, from its own origin, so the CSP's style-src 'self'
  * covers it and no inline style is needed.
  */
-import { BUNDLED_FONTS, FONT_NAMES, fontFamily, type Theme } from "@enidjs/core";
+import { BUNDLED_FONTS, FONT_NAMES, fontFamily, type BundledFont, type Theme } from "@enidjs/core";
 import { FONT_VERSIONS } from "./fonts-manifest";
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -64,6 +64,11 @@ export function themeCss(theme: Theme): string {
   if (!SCALES.includes(theme.type.scale)) throw new Error(`theme type scale must be one of ${SCALES.join(", ")}`);
   vars.push(["--enid-text-base", `${checkInt(theme.type.base, 14, 20, "type.base")}px`]);
   vars.push(["--enid-text-scale", theme.type.scale]);
+  // Each heading size's font: the heading font, or the body font where the heading font is a
+  // display face set smaller than it can draw (BundledFont.minSize).
+  const display = Object.hasOwn(BUNDLED_FONTS, theme.font.heading) ? (BUNDLED_FONTS[theme.font.heading as keyof typeof BUNDLED_FONTS] as BundledFont).minSize : undefined;
+  for (const [name, px] of headingSizes(theme.type.base, Number(theme.type.scale)))
+    vars.push([`--enid-font-heading-${name}`, display !== undefined && px < display ? "var(--enid-font-body)" : "var(--enid-font-heading)"]);
   vars.push(["--enid-space-unit", `${checkInt(theme.space.unit, 2, 8, "space.unit")}px`]);
   const radius = Object.hasOwn(RADIUS, theme.radius) ? RADIUS[theme.radius] : undefined;
   if (!radius) throw new Error(`theme radius must be one of ${Object.keys(RADIUS).join(", ")}`);
@@ -73,6 +78,19 @@ export function themeCss(theme: Theme): string {
   vars.push(["--enid-radius-button", radiusButton]);
   vars.push(["--enid-content-width", `${checkInt(theme.contentWidth, 640, 1600, "contentWidth")}px`]);
   return `${fontFaces(theme)}:root{${vars.map(([k, v]) => `${k}:${v}`).join(";")}}\n`;
+}
+
+/** Size steps a heading can be set at, by name: the size options (sm to 2xl) and h1's step. */
+const HEADING_STEPS = { sm: -1, md: 0, lg: 1, xl: 2, "2xl": 3, "3xl": 4 } as const;
+/** Rich text's headings, at the browser's sizes for them (in em of the rich text's size). */
+const RICH_HEADINGS = { "rich-h2": 1.5, "rich-h3": 1.17, "rich-h4": 1 } as const;
+
+/** Each heading size's name and its px for a theme's base and scale. */
+function headingSizes(base: number, scale: number): [string, number][] {
+  return [
+    ...Object.entries(HEADING_STEPS).map(([name, step]): [string, number] => [name, base * scale ** step]),
+    ...Object.entries(RICH_HEADINGS).map(([name, em]): [string, number] => [name, base * em]),
+  ];
 }
 
 const SPACES = { none: 0, xs: 1, sm: 2, md: 4, lg: 6, xl: 10 } as const;
@@ -85,6 +103,9 @@ const size = (step: number) =>
     : step < 0
       ? "calc(var(--enid-text-base) / var(--enid-text-scale))"
       : `calc(var(--enid-text-base)${" * var(--enid-text-scale)".repeat(step)})`;
+
+/** A heading step's name in HEADING_STEPS. */
+const stepName = (step: number): string => Object.entries(HEADING_STEPS).find(([, s]) => s === step)?.[0] ?? "md";
 
 const rules: string[] = [];
 const rule = (selector: string, body: string) => rules.push(`${selector}{${body}}`);
@@ -152,7 +173,7 @@ rules.push(`@media (min-width:1024px){${spanRule("-lg")}}`);
 rule(".enid-text", "margin:0");
 rule(
   "h1.enid-text,h2.enid-text,h3.enid-text,h4.enid-text,h5.enid-text,h6.enid-text",
-  "font-family:var(--enid-font-heading);line-height:1.2;font-weight:700",
+  "line-height:1.2;font-weight:700",
 );
 for (const [tag, step] of [
   ["h1", 4],
@@ -162,7 +183,7 @@ for (const [tag, step] of [
   ["h5", 0],
   ["h6", 0],
 ] as const)
-  rule(`${tag}.enid-text`, `font-size:${size(step)}`);
+  rule(`${tag}.enid-text`, `font-size:${size(step)};font-family:var(--enid-font-heading-${stepName(step)})`);
 rule("small.enid-text", `font-size:${size(-1)}`);
 // Variants come before sizes, so a size set on an eyebrow or pill wins.
 rule(
@@ -174,6 +195,12 @@ rule(
   `display:inline-flex;align-items:center;max-width:100%;font-family:var(--enid-font-body);font-size:${size(-1)};font-weight:500;line-height:1.3;padding:0.35em 0.9em;color:var(--enid-color-text);background:var(--enid-color-surface);border:1px solid var(--enid-color-border);border-radius:9999px`,
 );
 for (const [k, step] of Object.entries(SIZES)) rule(`.enid-text.enid-size-${k}`, `font-size:${size(step)}`);
+// A heading given a size takes that size's heading font (an eyebrow or a pill keeps the body font).
+for (const k of Object.keys(SIZES))
+  rule(
+    `:is(h1,h2,h3,h4,h5,h6).enid-text.enid-size-${k}:not(.enid-variant-eyebrow):not(.enid-variant-pill)`,
+    `font-family:var(--enid-font-heading-${k})`,
+  );
 // The display size: a fluid headline from 44px on a phone to 88px on a wide screen (in rem, so it follows the reader's font size).
 rule(
   ".enid-text.enid-size-display",
@@ -186,7 +213,8 @@ rule(".enid-text.enid-tone-muted", "color:var(--enid-color-text-muted)");
 /* rich text */
 rule(".enid-richtext", "max-width:70ch");
 rule(".enid-richtext>*", "margin:0 0 0.9em");
-rule(".enid-richtext h2,.enid-richtext h3,.enid-richtext h4", "font-family:var(--enid-font-heading);line-height:1.25;margin-top:1.4em");
+rule(".enid-richtext h2,.enid-richtext h3,.enid-richtext h4", "line-height:1.25;margin-top:1.4em");
+for (const h of ["h2", "h3", "h4"]) rule(`.enid-richtext ${h}`, `font-family:var(--enid-font-heading-rich-${h})`);
 rule(".enid-richtext li>p,.enid-richtext blockquote>p", "margin:0");
 rule(".enid-richtext ul,.enid-richtext ol", "padding-left:1.4em");
 rule(".enid-richtext li+li", "margin-top:0.3em");
@@ -296,11 +324,11 @@ rule(".enid-input-required", "color:var(--enid-color-text-muted);font-weight:400
 /* forms (M3-2) */
 rule(".enid-form", "display:flex;flex-direction:column;gap:calc(var(--enid-space-unit) * 4);max-width:40rem");
 rule(".enid-form-unavailable", "color:var(--enid-color-text-muted)");
-rule(".enid-form-title", "font-family:var(--enid-font-heading);font-size:" + size(2) + ";line-height:1.2;margin:0");
+rule(".enid-form-title", "font-family:var(--enid-font-heading-xl);font-size:" + size(2) + ";line-height:1.2;margin:0");
 rule(".enid-form-body", "display:flex;flex-direction:column;gap:calc(var(--enid-space-unit) * 4)");
 rule(".enid-form-step", "display:flex;flex-direction:column;gap:calc(var(--enid-space-unit) * 1)");
 rule(".enid-form-progress", "margin:0;color:var(--enid-color-text-muted);font-size:" + size(-1));
-rule(".enid-form-step-title", "font-family:var(--enid-font-heading);font-size:" + size(1) + ";margin:0");
+rule(".enid-form-step-title", "font-family:var(--enid-font-heading-lg);font-size:" + size(1) + ";margin:0");
 rule(".enid-form-step-text", "margin:0;color:var(--enid-color-text-muted)");
 rule(".enid-form-error", "color:var(--enid-color-danger);font-size:" + size(-1));
 rule(
@@ -340,7 +368,7 @@ rule(
   ".enid-calc-result",
   "margin:0;display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:calc(var(--enid-space-unit) * 2);border-bottom:1px solid var(--enid-color-border);padding-bottom:calc(var(--enid-space-unit) * 2)",
 );
-rule(".enid-calc-value", "font-family:var(--enid-font-heading);font-size:" + size(2) + ";font-variant-numeric:tabular-nums");
+rule(".enid-calc-value", "font-family:var(--enid-font-heading-xl);font-size:" + size(2) + ";font-variant-numeric:tabular-nums");
 rule(".enid-calc-result .enid-input-help", "flex-basis:100%");
 
 /* facts (M3-5): styled as the text around them */

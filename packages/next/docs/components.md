@@ -89,7 +89,7 @@ The site's look comes from one `theme` node, with id `theme`. Its data is `{ "to
 | Token | Values |
 |---|---|
 | `color.background`, `surface`, `muted`, `text`, `textMuted`, `accent`, `accentText`, `border` | Six-digit hex colours, like `#1d4ed8` |
-| `font.body`, `font.heading` | Installed system fonts: sans, serif, mono, rounded, humanist. Fonts that ship inside Enid: open-runde (a rounded sans, weights 400 to 700), noto-serif-display (a display serif, variable weight and width) |
+| `font.body`, `font.heading` | Installed system fonts: sans, serif, mono, rounded, humanist. Fonts that ship inside Enid: open-runde (a rounded sans, weights 400 to 700), noto-serif-display (a display serif, variable weight and width; used for headings set at 28px or more, smaller headings take the body font) |
 | `type.base` | Body text size, 14 to 20 (pixels) |
 | `type.scale` | Ratio between heading sizes: "1.125", "1.2", "1.25", "1.333" |
 | `space.unit` | Spacing unit, 2 to 8 (pixels); xs to xl are 1, 2, 4, 6, and 10 units |

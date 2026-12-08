@@ -15,6 +15,7 @@ Primitives and theme tokens for marketing layouts. Every addition is optional: e
 - **Radii:** `tokens.radiusButton` for buttons, and `xl` (24px) for both radius tokens. Without `radiusButton`, buttons use `radius` as before.
 - The marketing starter's `faq-item` is a `disclosure@1` card. Sites already created keep their own copy.
 - The site editor's theme screen offers the bundled fonts.
+- **A display heading font only where it is large enough.** `noto-serif-display` is a display cut: below about 26px its hairlines vanish in Chrome on Linux and Android. With it as the heading font, a heading the theme sets under 28px (by its tag, its `size`, in rich text, or a form's or calculator's title) takes the body font instead; the display size and larger headings keep the serif. Other heading fonts are used at every size, as before.
 
 ## 0.1.5
 
