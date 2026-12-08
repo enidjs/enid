@@ -117,8 +117,9 @@ function instanceLines(inst: Inst, ctx: MarkdownContext, out: string[], depth = 
       out.push(...richBlocks((p.doc as RichTextDoc | undefined)?.content));
       break;
     case "disclosure":
-      // The summary (an FAQ's question), then what it opens.
-      if (str("summary")) out.push(`**${inlineMd(str("summary"))}**`);
+      // The summary (an FAQ's question) heads what it opens, so the ask index reads each as a
+      // passage of its own, as it did when the starter's questions were h3 text.
+      if (str("summary")) out.push(`### ${inlineMd(str("summary"))}`);
       break;
     case "fact": {
       const f = ctx.facts.get(str("fact"));
