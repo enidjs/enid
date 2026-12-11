@@ -115,6 +115,14 @@ const toStored = (r: RecordRow): StoredRecord => ({
 });
 
 /** A record match's owner: absent (any), or an account id (a UUID). */
+/** The owner a change or an archive must name: never absent, so no change reaches every owner's records. */
+function requiredOwner(owner: unknown): string {
+  if (typeof owner !== "string" || !UUID.test(owner))
+    throw new RecordStorageError(
+      "A change or an archive must name the owner's account id (a UUID): records are changed only by their owner.",
+    );
+  return owner.toLowerCase();
+}
 function ownerOf(owner: string | undefined): string | null {
   if (owner === undefined) return null;
   if (typeof owner !== "string" || !UUID.test(owner)) throw new RecordStorageError("owner must be an account id (a UUID).");
@@ -289,7 +297,9 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
                   and ($4::uuid is null or r.owner_account_id = $4::uuid)
                   and ($5::boolean or r.archived_at is null)
                   and r.data @> $6::jsonb
-                  and ($7::uuid is null or (r.created_at, r.id) < (select c.created_at, c.id from records c where c.id = $7::uuid and c.project_id = $1))
+                  and ($7::uuid is null or (r.created_at, r.id) < (select c.created_at, c.id from records c
+                       where c.id = $7::uuid and c.project_id = $1 and c.collection = $2
+                         and ($4::uuid is null or c.owner_account_id = $4::uuid)))
                 order by r.created_at desc, r.id desc limit $3`,
               [p, query.collection, n, owner, query.includeArchived === true, JSON.stringify(query.where ?? {}), cursor],
             )
@@ -303,7 +313,7 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
       if (!UUID.test(id)) return null;
       if (!COLLECTION.test(match.collection))
         throw new RecordStorageError(`Collection name ${JSON.stringify(match.collection)} is not valid.`);
-      const owner = ownerOf(match.owner);
+      const owner = requiredOwner(match.owner);
       const data = fieldsOf(change.data);
       const pii = sealed(change.pii, "Personal fields");
       const row = await run(
@@ -312,7 +322,7 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
             await tx.query<RecordRow & Record<string, unknown>>(
               `update records set data = $5::jsonb, pii_ciphertext = decode($6, 'base64'), pii_key_id = $7, updated_at = greatest(now(), created_at)
                 where id = $1 and project_id = $2 and collection = $3 and archived_at is null
-                  and ($4::uuid is null or owner_account_id = $4::uuid)
+                  and owner_account_id = $4::uuid
                returning ${RECORD_COLUMNS}`,
               [id, p, match.collection, owner, JSON.stringify(data), pii?.ciphertext ?? null, pii?.keyId ?? null],
             )
@@ -326,14 +336,14 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
       if (!UUID.test(id)) return false;
       if (!COLLECTION.test(match.collection))
         throw new RecordStorageError(`Collection name ${JSON.stringify(match.collection)} is not valid.`);
-      const owner = ownerOf(match.owner);
+      const owner = requiredOwner(match.owner);
       const n = await run(
         async (tx) =>
           (
             await tx.query(
               `update records set archived_at = greatest(now(), created_at)
                 where id = $1 and project_id = $2 and collection = $3 and archived_at is null
-                  and ($4::uuid is null or owner_account_id = $4::uuid)
+                  and owner_account_id = $4::uuid
                returning id`,
               [id, p, match.collection, owner],
             )

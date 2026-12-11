@@ -204,5 +204,7 @@ A collection can also hold records that belong to the app's own signed-in custom
 - `"own"`: a visitor creates records they own, and reads, changes, and archives only those. The capabilities behind it, `records.own.read` and `records.own.write`, are granted by the rule, never by a role or a token, and `decide()` refuses them to anyone but a visitor. Every query names the visitor as the owner, so another visitor's record is never read, changed, or archived.
 - Archiving is a soft delete: the record leaves the app, and stays stored until its retention ends.
 - Personal fields are encrypted as a form's are, and opened only for the visitor who owns the record. A list can match on fields that are not personal; personal ones are sealed and cannot be matched.
+- A visitor adds at most 60 records an hour to a collection (`createsPerHour` on `appRecordsService` changes it); past that, a create is refused with 429 until the hour has passed.
+- A testimonials collection cannot give visitors access: its words are published as given.
 - Each write is audited, and so is each refusal, never with the values.
 - Staff read these records as they read any other, with `GET /_enid/api/records`.

@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict";
 import type { ActorRef, Id, Operation, PolicyContext, PolicyContextProvider } from "@enidjs/core";
-import { AppRecordsError, appRecordsService, ephemeralKeys, PolicyDeniedError } from "../src/index";
+import { AppRecordsError, appRecordsService, DEFAULT_CREATES_PER_HOUR, ephemeralKeys, PolicyDeniedError } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
 let passed = 0;
@@ -135,7 +135,8 @@ await test("security: a visitor cannot read, change or archive another visitor's
   const mine = await w.svc.get(P, w.alice, { collection: "todo-items", id: a.id });
   assert.deepEqual(mine?.fields, { title: "Alice's", note: "secret" });
   // Another visitor's idempotency key never finds her record.
-  await assert.rejects(make(w, w.bob, "Alice's", 1));
+  const his = await make(w, w.bob, "Bob's", 1);
+  assert.notEqual(his.id, a.id, "the same key stores Bob his own record");
   // Her record is not found through a collection whose rule is none.
   await assert.rejects(w.svc.get(P, w.alice, { collection: "notes", id: a.id }), PolicyDeniedError);
 });
@@ -238,6 +239,83 @@ await test("input is checked against the collection: types, unknown fields, the 
   assert.equal(w.store.records.length, 0);
   assert.deepEqual(await w.svc.list(P, w.alice, { collection: "todo-items", cursor: "not-an-id" }), { records: [], next: null });
   assert.equal(await w.svc.get(P, w.alice, { collection: "todo-items", id: "not-an-id" }), null);
+});
+
+await test("security: a store change or archive that names no owner is refused (security review of A1)", async () => {
+  const w = await world();
+  const a1 = await make(w, w.alice, "Buy milk", 1);
+  const noOwner = { collection: "todo-items" } as unknown as Parameters<typeof w.store.archiveRecord>[2];
+  await assert.rejects(w.store.updateRecord(P, a1.id, noOwner, { data: { title: "x" }, pii: null }), /must name the owner/);
+  await assert.rejects(w.store.archiveRecord(P, a1.id, noOwner), /must name the owner/);
+  assert.equal(await w.store.archiveRecord(P, a1.id, { collection: "todo-items", owner: BOB }), false);
+  assert.equal((await w.svc.get(P, w.alice, { collection: "todo-items", id: a1.id }))?.fields.title, "Buy milk");
+});
+
+await test("pages: a cursor is found wherever its record is now (archived too), only among the same owner's", async () => {
+  const w = await world();
+  const a1 = await make(w, w.alice, "one", 1);
+  const a2 = await make(w, w.alice, "two", 2);
+  const a3 = await make(w, w.alice, "three", 3);
+  const b1 = await make(w, w.bob, "bob", 4);
+  await w.svc.archive(P, w.alice, { collection: "todo-items", id: a2.id });
+  // The page after an archived cursor goes on from where it was, as PostgreSQL does.
+  const after = await w.store.listRecords(P, { collection: "todo-items", owner: ALICE, cursor: a2.id, limit: 5 });
+  assert.deepEqual(
+    after.map((r) => r.id),
+    [a1.id],
+  );
+  assert.deepEqual(
+    (await w.store.listRecords(P, { collection: "todo-items", owner: ALICE, cursor: a3.id, limit: 5 })).map((r) => r.id),
+    [a1.id],
+  );
+  assert.deepEqual(await w.store.listRecords(P, { collection: "todo-items", owner: ALICE, cursor: b1.id, limit: 5 }), []);
+});
+
+await test("security: a visitor may create only so many records an hour in a collection (security review of A1)", async () => {
+  const w = await world();
+  const svc = appRecordsService({
+    records: w.store,
+    storage: w.store,
+    policy: w.people,
+    audit: (e) => w.store.appendAudit(e),
+    createsPerHour: 3,
+  });
+  const add = (by: ActorRef, n: number) =>
+    svc.create(P, by, { collection: "todo-items", values: { title: `t${n}` }, idempotencyKey: key(n) });
+  for (const n of [1, 2, 3]) assert.equal((await add(w.alice, n)).created, true);
+  const first = (await w.store.listRecords(P, { collection: "todo-items", owner: ALICE, limit: 5 })).at(-1);
+  await svc.archive(P, w.alice, { collection: "todo-items", id: first?.id ?? "" });
+  await assert.rejects(
+    add(w.alice, 4),
+    (e: unknown) => e instanceof AppRecordsError && e.status === 429 && /in the last hour/.test(e.message),
+  );
+  assert.equal((await add(w.bob, 5)).created, true, "another visitor has their own allowance");
+  assert.ok(w.store.audit.some((e) => e.action === "records.create" && e.decision === "deny" && e.reason === "create_limit"));
+  // An hour later the allowance is back.
+  const later = appRecordsService({
+    records: w.store,
+    storage: w.store,
+    policy: w.people,
+    audit: (e) => w.store.appendAudit(e),
+    createsPerHour: 3,
+    now: () => new Date(Date.now() + 3_700_000),
+  });
+  assert.equal(
+    (await later.create(P, w.alice, { collection: "todo-items", values: { title: "t6" }, idempotencyKey: key(6) })).created,
+    true,
+  );
+  // The default is generous for a person, small for a script.
+  assert.equal(DEFAULT_CREATES_PER_HOUR, 60);
+});
+
+await test("security: two visitors may send the same key; each gets their own record, and neither learns of the other's", async () => {
+  const w = await world();
+  const a = await make(w, w.alice, "Alice's", 7);
+  const b = await make(w, w.bob, "Bob's", 7);
+  assert.deepEqual([a.created, b.created], [true, true]);
+  assert.notEqual(a.id, b.id);
+  assert.deepEqual(await make(w, w.bob, "again", 7), { id: b.id, created: false });
+  assert.ok(!w.store.records.some((r) => r.idempotencyKey === key(7)), "stored under each owner's own key");
 });
 
 console.log(`\n${passed} tests passed`);

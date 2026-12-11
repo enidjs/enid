@@ -1026,20 +1026,26 @@ export class DevStore
   async listRecords(project: Id, query: RecordQuery) {
     checkRecordQuery(query);
     const where = Object.entries(query.where ?? {});
+    const scoped = (r: (typeof this.records)[number]) =>
+      r.projectId === project && r.collection === query.collection && (query.owner === undefined || r.ownerAccountId === query.owner);
+    // Newest first, as PostgreSQL orders them by (created_at, id). This clock has only millisecond
+    // resolution, so ties fall back to insertion order, which stands in for PostgreSQL's microseconds.
+    const order = new Map(this.records.map((r, i) => [r, i]));
+    const newerFirst = (x: (typeof this.records)[number], y: (typeof this.records)[number]) =>
+      x.createdAt === y.createdAt ? (order.get(y) ?? 0) - (order.get(x) ?? 0) : x.createdAt < y.createdAt ? 1 : -1;
     let rows = this.records
       .filter(
         (r) =>
-          r.projectId === project &&
-          r.collection === query.collection &&
-          (query.owner === undefined || r.ownerAccountId === query.owner) &&
+          scoped(r) &&
           (query.includeArchived || r.archivedAt === null) &&
           where.every(([k, v]) => Object.hasOwn(r.data, k) && r.data[k] === v),
       )
-      .reverse();
+      .sort(newerFirst);
     if (query.cursor) {
-      // Records are kept in insertion order, which is newest-last: the page starts after the cursor's record.
-      const at = rows.findIndex((r) => r.id === query.cursor);
-      rows = at === -1 ? [] : rows.slice(at + 1);
+      // The page starts after the cursor's record, wherever it is now (archived too), in the same
+      // project, collection, and owner; a cursor from elsewhere gives an empty page.
+      const at = this.records.find((r) => r.id === query.cursor && scoped(r));
+      rows = at ? rows.filter((r) => newerFirst(r, at) > 0) : [];
     }
     return rows.slice(0, query.limit).map((r) => this.stored(r));
   }
@@ -1050,13 +1056,15 @@ export class DevStore
   }
 
   private matching(project: Id, id: string, match: RecordMatch) {
+    if (typeof match.owner !== "string" || !/^[0-9a-f-]{36}$/i.test(match.owner))
+      throw new Error("A change or an archive must name the owner's account id (a UUID): records are changed only by their owner.");
     return this.records.find(
       (r) =>
         r.id === id &&
         r.projectId === project &&
         r.collection === match.collection &&
         r.archivedAt === null &&
-        (match.owner === undefined || r.ownerAccountId === match.owner),
+        r.ownerAccountId === match.owner,
     );
   }
 

@@ -206,6 +206,17 @@ test("testimonials (M3-14): the collection holds a quote and a display name give
   assert.deepEqual(codes([node("t", "collection", { ...said, fields: { ...words, quote: { type: "number", label: "x" } } })]), [
     "collection.testimonials",
   ]);
+  // A visitor may never own, change or archive a testimonial's record (security review of A1).
+  for (const op of ["create", "read", "update", "archive"]) {
+    const found = buildForms([node("t", "collection", { ...said, access: { visitor: { [op]: "own" } } })]).findings;
+    assert.deepEqual(
+      found.map((f) => f.code),
+      ["collection.testimonials"],
+      op,
+    );
+    assert.match(found[0]?.message ?? "", /gives visitors access to its records/);
+  }
+  assert.deepEqual(codes([node("t", "collection", { ...said, access: { visitor: { update: "none" } } })]), []);
 
   for (const consent of [undefined, { ...publish, publish: undefined }, { ...publish, required: false }]) {
     const found = buildForms([node("t", "collection", said), node("f", "form", asks(consent))]).findings;

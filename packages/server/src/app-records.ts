@@ -52,8 +52,8 @@ const KEY = /^[A-Za-z0-9_-]{16,64}$/;
 export class AppRecordsError extends Error {
   override name = "AppRecordsError";
   constructor(
-    /** 400: the caller's input; 404: no such collection; 503: no key for personal fields. */
-    readonly status: 400 | 404 | 503,
+    /** 400: the caller's input; 404: no such collection; 429: too many new records; 503: no key for personal fields. */
+    readonly status: 400 | 404 | 429 | 503,
     message: string,
   ) {
     super(message);
@@ -80,10 +80,26 @@ export interface AppRecordsDeps {
   /** Seals and opens personal fields. Without it, a write with personal fields is refused (503). */
   keys?: KeyProvider;
   now?: () => Date;
+  /**
+   * The most records one visitor may create in one collection in an hour (archived ones count).
+   * Default 60. Read from the store, so it holds across processes.
+   */
+  createsPerHour?: number;
 }
+
+/** A visitor's new records per collection per hour, unless the deployment sets its own. */
+export const DEFAULT_CREATES_PER_HOUR = 60;
 
 /** Values sent for a record: field name to value, as JSON gives them (strings from an HTML form). */
 export type RecordValues = Readonly<Record<string, unknown>>;
+
+/** The key a visitor's record is stored under: SHA-256 of the owner and the key they sent, in hex. */
+async function ownerKey(owner: string, key: string): Promise<string> {
+  const subtle = (globalThis as { crypto?: { subtle?: { digest(a: string, d: Uint8Array): Promise<ArrayBuffer> } } }).crypto?.subtle;
+  if (!subtle) throw new Error("Records need the Web Crypto API (globalThis.crypto.subtle). Run on Node 20+ or an edge runtime.");
+  const digest = new Uint8Array(await subtle.digest("SHA-256", new TextEncoder().encode(`visitor:${owner}|${key}`)));
+  return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 const capabilityFor = (op: RecordOp): Capability => (op === "read" ? "records.own.read" : "records.own.write");
 
@@ -294,7 +310,27 @@ export function appRecordsService(deps: AppRecordsDeps) {
         throw new AppRecordsError(400, "idempotencyKey must be 16 to 64 characters of A-Z, a-z, 0-9, _ and -.");
       const { collection, owner, actor, reason } = await gate(projectId, by, input.collection, "create");
       const { data, personal } = checked(collection, input.values);
-      const pii = await sealPersonal(projectId, collection.name, input.idempotencyKey, personal);
+      // A per-visitor cap (security review of A1): the newest records this visitor made here, archived
+      // too; if the cap-th newest is under an hour old, the hour is full.
+      const cap = deps.createsPerHour ?? DEFAULT_CREATES_PER_HOUR;
+      const recent = await deps.records.listRecords(projectId, { collection: collection.name, owner, includeArchived: true, limit: cap });
+      const oldest = recent.length >= cap ? recent[cap - 1] : undefined;
+      if (oldest && now().getTime() - Date.parse(oldest.createdAt) < 3_600_000) {
+        await deps.audit({
+          at: now().toISOString(),
+          projectId,
+          actor,
+          action: "records.create",
+          target: `collection:${collection.name}`,
+          decision: "deny",
+          reason: "create_limit",
+        });
+        throw new AppRecordsError(429, `You have added ${cap} records here in the last hour, the most allowed. Try again later.`);
+      }
+      // Stored under a key of this owner's own, so another visitor's key can never meet it: a repeat
+      // finds only the same visitor's record, and no key reveals that someone else used it.
+      const storeKey = await ownerKey(owner, input.idempotencyKey);
+      const pii = await sealPersonal(projectId, collection.name, storeKey, personal);
       const at = now();
       const stored = await deps.records.insertRecord({
         projectId,
@@ -303,7 +339,7 @@ export function appRecordsService(deps: AppRecordsDeps) {
         pii,
         consent: null,
         source: "app",
-        idempotencyKey: input.idempotencyKey,
+        idempotencyKey: storeKey,
         deleteAfter: collection.retentionDays ? new Date(at.getTime() + collection.retentionDays * 86_400_000).toISOString() : null,
         jobs: [],
         ownerAccountId: owner,

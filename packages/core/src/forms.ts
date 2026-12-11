@@ -131,6 +131,13 @@ export const isTestimonialCollection = (c: CollectionData): boolean => c.testimo
 function testimonialFieldProblems(c: CollectionData): string[] {
   if (!isTestimonialCollection(c)) return [];
   const out: string[] = [];
+  // A testimonial publishes words as they were given with consent. A visitor who could change or
+  // archive the record would change what is published, so these records are never a visitor's.
+  const visitor = c.access?.visitor;
+  if (visitor && Object.values(visitor).some((rule) => rule === "own"))
+    out.push(
+      `Testimonials collection "${c.name}" gives visitors access to its records. Its words are published as given, so remove "access.visitor" (or set each operation to "none"), and keep visitors' own records in another collection.`,
+    );
   for (const name of [...TESTIMONIAL_FIELDS.required, ...TESTIMONIAL_FIELDS.optional]) {
     const f = Object.hasOwn(c.fields, name) ? c.fields[name] : undefined;
     const required = (TESTIMONIAL_FIELDS.required as readonly string[]).includes(name);
@@ -561,8 +568,11 @@ export interface RecordQuery {
 /** Which record a change applies to: its collection, and its owner when the change is a visitor's. */
 export interface RecordMatch {
   collection: string;
-  /** The record must be owned by this visitor account. Absent: any owner (staff). */
-  owner?: string;
+  /**
+   * The record must be owned by this visitor account. Required: a store refuses a change or an
+   * archive that names no owner, so no call can reach every owner's records (security review of A1).
+   */
+  owner: string;
 }
 
 export interface RecordChange {

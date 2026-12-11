@@ -107,6 +107,47 @@ try {
   assert.equal((await a.getRecord(pA, b1.id))?.data.title, "bob");
   ok("a change or archive that names another owner, or another collection, matches nothing; archiving is a soft delete");
 
+  /* ---------- a change or archive must name an owner (security review of A1) ---------- */
+  const noOwner = { collection: "todo-items" } as unknown as Parameters<typeof a.archiveRecord>[2];
+  await assert.rejects(a.updateRecord(pA, a2.id, noOwner, { data: { title: "pwned" }, pii: null }), /must name the owner/);
+  await assert.rejects(a.archiveRecord(pA, a2.id, noOwner), /must name the owner/);
+  await assert.rejects(a.archiveRecord(pA, a2.id, { collection: "todo-items", owner: "" }), /must name the owner/);
+  // A record with no owner (a form's) is changed by no one through these calls.
+  assert.equal(await a.archiveRecord(pA, form.id, { collection: "todo-items", owner: alice }), false);
+  assert.equal((await a.getRecord(pA, a2.id))?.data.title, "two");
+  ok("a change or an archive that names no owner is refused before SQL: no call reaches every owner's records");
+
+  /* ---------- a record's identity never changes (records_guard, 0024) ---------- */
+  const asApp = (sql: string, params: unknown[]) => storage.withTenant(orgA, (tx) => tx.query(sql, params));
+  for (const [column, value] of [
+    ["owner_account_id", bob],
+    ["project_id", pA2],
+    ["collection", "other-items"],
+    ["created_at", "2020-01-01T00:00:00Z"],
+    ["idempotency_key", "another-key-000000"],
+    ["source", "forged"],
+    ["consent", JSON.stringify({ publish: true })],
+  ] as const) {
+    await assert.rejects(asApp(`update records set ${column} = $2 where id = $1`, [a2.id, value]), /do not change/, column);
+  }
+  await assert.rejects(asApp(`update records set archived_at = null where id = $1`, [a1.id]), /stays archived/);
+  const still = await a.getRecord(pA, a2.id);
+  assert.deepEqual([still?.ownerAccountId, still?.collection], [alice, "todo-items"]);
+  // The owner's own change still works: fields, updated_at.
+  assert.ok(await a.updateRecord(pA, a2.id, { collection: "todo-items", owner: alice }, { data: { title: "two", done: true }, pii: null }));
+  ok(
+    "the database refuses any update that moves a record's owner, project, collection, creation time, key, consent or source, or un-archives it",
+  );
+
+  /* ---------- pages: a cursor from another owner gives nothing ---------- */
+  assert.deepEqual(await titles({ collection: "todo-items", owner: alice, cursor: b1.id, limit: 5 }), []);
+  assert.deepEqual(
+    await titles({ collection: "todo-items", owner: alice, cursor: a1.id, limit: 5 }),
+    [],
+    "an archived cursor: nothing older",
+  );
+  ok("a page cursor is found only among the same owner's records in the same collection");
+
   /* ---------- the same key, another owner ---------- */
   const key = record(pA, alice, { title: "keyed" });
   const k1 = await a.insertRecord(key);
@@ -123,8 +164,8 @@ try {
   /* ---------- cross-tenant ---------- */
   assert.equal(await b.getRecord(pA, a2.id), null);
   assert.deepEqual(await b.listRecords(pA, { collection: "todo-items", owner: alice, limit: 10 }), []);
-  assert.equal(await b.updateRecord(pA, a2.id, { collection: "todo-items" }, { data: { title: "x" }, pii: null }), null);
-  assert.equal(await b.archiveRecord(pA, a2.id, { collection: "todo-items" }), false);
+  assert.equal(await b.updateRecord(pA, a2.id, { collection: "todo-items", owner: alice }, { data: { title: "x" }, pii: null }), null);
+  assert.equal(await b.archiveRecord(pA, a2.id, { collection: "todo-items", owner: alice }), false);
   await assert.rejects(b.insertRecord(record(pA, alice, { title: "x" })), /not found in this organization/);
   // An account of org B named as the owner of org B's own record works; naming org A's account does not.
   assert.equal((await b.insertRecord(record(pB, dave, { title: "dave" }))).created, true);

@@ -116,6 +116,13 @@ export function recordProblem(record: StoredRecord | null, collection: Collectio
   if (!record) return "The cited record does not exist in this project. Cite a record from a testimonials collection.";
   if (!collection || collection.name !== record.collection || !isTestimonialCollection(collection))
     return `Record ${record.id} is not in a testimonials collection (it is in "${record.collection}"). Testimonials come only from a collection marked "testimonials": true.`;
+  // Words are published as they were given: a record changed, archived or owned by a visitor since is not.
+  if (record.archivedAt !== null && record.archivedAt !== undefined)
+    return `Record ${record.id} is archived. Retire the testimonial, or cite a record that is not archived.`;
+  if (record.updatedAt !== null && record.updatedAt !== undefined)
+    return `Record ${record.id} was changed after it was given, so its words are not the ones consented to. Cite a record as it was given.`;
+  if (record.ownerAccountId !== null && record.ownerAccountId !== undefined)
+    return `Record ${record.id} belongs to a visitor account, who may change it. Testimonials come only from a testimonials form's records.`;
   if (record.consent?.publish !== true)
     return `Record ${record.id}'s consent does not let the site publish it. Only words given through a form whose consent has "publish": true can be shown.`;
   const text = (k: string) => (typeof record.data[k] === "string" ? (record.data[k] as string).trim() : "");

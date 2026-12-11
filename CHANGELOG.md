@@ -10,6 +10,12 @@ Every package in `packages/` is released together, at one version.
 - **`RecordStore.updateRecord`, `archiveRecord` and `listRecords(projectId, { collection, owner, where, cursor, limit })`** in core, the Postgres adapter and the dev store. Archive is a soft delete: an archived record leaves lists and can no longer change. Each query filters on the owner, so a visitor's request never reaches another visitor's row.
 - **`appRecordsService`** (server) lists, reads, creates, updates and archives a visitor's own records. Personal fields are opened only for their owner, and every write and refusal is audited.
 - Collection names may use `-` and `_` everywhere. Before this release the Postgres adapter took only `_` and core took only `-`.
+- **Hardening:**
+  - `updateRecord` and `archiveRecord` require `owner`, and a store refuses a call without one.
+  - A database trigger (`records_guard`, in 0024) refuses any update that changes a record's owner, project, collection, creation time, key, consent or source, or that un-archives it.
+  - A visitor may create at most 60 records an hour in a collection (`createsPerHour`).
+  - Each visitor's idempotency keys are their own.
+  - A testimonials collection cannot give visitors access, and a testimonial never shows a record that was changed, archived or owned by a visitor.
 
 ### Upgrading
 
