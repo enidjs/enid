@@ -699,6 +699,9 @@ function seed(): MemoryStore {
     idempotencyKey: `seed-${id}`,
     deleteAfter: null,
     createdAt: "2026-11-01T00:00:00.000Z",
+    ownerAccountId: null,
+    updatedAt: null,
+    archivedAt: null,
   });
   store.records.push(
     said(TESTIMONIAL_RECORDS.consented, "They fixed our heater the same day.", true),
