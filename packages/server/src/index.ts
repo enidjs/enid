@@ -59,5 +59,6 @@ export * from "./report";
 export * from "./frontdoor";
 export * from "./owner";
 export * from "./agent-reads";
+export * from "./agent-memory";
 export * from "./digest";
 export * from "./record-actions";

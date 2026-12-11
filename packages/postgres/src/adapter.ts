@@ -48,6 +48,7 @@ import {
   type WatchStore,
   type MaintenanceCase,
   type MaintenanceStore,
+  type MemoryStore,
   OPEN_STATUSES,
   decodeCursor,
   encodeCursor,
@@ -102,6 +103,7 @@ import {
 } from "@enidjs/core";
 import { appendAudit } from "./audit";
 import { recordMethods } from "./records";
+import { memoryMethods } from "./memory";
 import type { Storage, Tx } from "./connect";
 
 export class StorageError extends Error {
@@ -388,10 +390,11 @@ const toRun = (r: RunRow): RunRecord => ({
 });
 
 const SCOPE = /^(project|ask-endpoint|(agent|task|delivery|link):[a-z0-9][a-z0-9._:-]{0,127})$/;
-/** Today's and this month's rows, in UTC. */
-const OPEN = `((period = 'day' and period_start = (now() at time zone 'UTC')::date) or (period = 'month' and period_start = date_trunc('month', now() at time zone 'UTC')::date))`;
+/** This hour's, today's and this month's rows, in UTC. An hour's row is period 'hour:HH' of the day (0025). */
+const HOUR = `'hour:' || to_char(now() at time zone 'UTC', 'HH24')`;
+const OPEN = `((period = 'day' and period_start = (now() at time zone 'UTC')::date) or (period = 'month' and period_start = date_trunc('month', now() at time zone 'UTC')::date) or (period = ${HOUR} and period_start = (now() at time zone 'UTC')::date))`;
 
-/** Opens the current periods of a scope from its limits (migration 0008 writes the owner's limit). */
+/** Opens the current periods of a scope from its limits (migrations 0008 and 0025 write the owner's limit). */
 async function openPeriods(
   tx: { orgId: string; query: (sql: string, params?: unknown[]) => Promise<unknown> },
   project: string,
@@ -399,9 +402,9 @@ async function openPeriods(
 ) {
   await tx.query(
     `insert into budgets (org_id, project_id, scope, period, period_start, limit_usd)
-     select l.org_id, l.project_id, l.scope, l.period,
-            case l.period when 'day' then (now() at time zone 'UTC')::date else date_trunc('month', now() at time zone 'UTC')::date end, l.limit_usd
-       from budget_limits l where l.project_id = $1 and l.scope = $2 and l.period in ('day', 'month')
+     select l.org_id, l.project_id, l.scope, case l.period when 'hour' then ${HOUR} else l.period end,
+            case l.period when 'month' then date_trunc('month', now() at time zone 'UTC')::date else (now() at time zone 'UTC')::date end, l.limit_usd
+       from budget_limits l where l.project_id = $1 and l.scope = $2 and l.period in ('hour', 'day', 'month')
      on conflict (project_id, scope, period, period_start) do nothing`,
     [project, scope],
   );
@@ -432,7 +435,8 @@ export interface PostgresStorageAdapter
     AgentSwitch,
     WatchStore,
     AutonomyStore,
-    MaintenanceStore {
+    MaintenanceStore,
+    MemoryStore {
   /** Enid Auth's records for one project of this organization (migration 0022). */
   identity(projectId: Id): IdentityStore;
   /**
@@ -448,6 +452,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
   return {
     // Form records, their outbox jobs, and drafts (M3-3): records.ts.
     ...recordMethods(run),
+    // Agent memory (M4-15; migration 0025): memory.ts.
+    ...memoryMethods(run),
 
     identity: (projectId) => postgresIdentityStore(storage, orgId, projectId),
 
@@ -635,13 +641,11 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       try {
         return await run(async (tx) => {
           await openPeriods(tx, project, scope);
-          // Today's and this month's budgets for the scope, in UTC. All must accept, or none is charged.
+          // This hour's, today's and this month's budgets for the scope, in UTC. All must accept, or none is charged.
           const budgets = await tx.query<{ id: string }>(
             `select id::text as id from budgets
-              where project_id = $1 and scope = $2
-                and ((period = 'day' and period_start = (now() at time zone 'UTC')::date)
-                  or (period = 'month' and period_start = date_trunc('month', now() at time zone 'UTC')::date))
-              order by period desc`, // month first, so a refusing day budget must undo the month charge
+              where project_id = $1 and scope = $2 and ${OPEN}
+              order by period desc`, // a refusing budget undoes what the others were charged (one transaction)
             [project, scope],
           );
           if (budgets.rows.length === 0) return false; // no budget means no spend
@@ -1294,7 +1298,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         ).rows;
         for (const s of scopes) await openPeriods(tx, project, s.scope);
         return (
-          await tx.query<{ scope: string; period: "day" | "month"; start: string; limit_usd: string; spent_usd: string }>(
+          await tx.query<{ scope: string; period: string; start: string; limit_usd: string; spent_usd: string }>(
             `select scope, period, to_char(period_start, 'YYYY-MM-DD') as start, limit_usd::text as limit_usd, spent_usd::text as spent_usd
                from budgets where project_id = $1 and ${OPEN} order by scope, period`,
             [project],
@@ -1303,8 +1307,9 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       });
       return rows.map((r) => ({
         scope: r.scope,
-        period: r.period,
-        start: r.start,
+        // An hour's row is "hour:HH" of its day: reported as the hour, starting YYYY-MM-DDTHH.
+        period: r.period.startsWith("hour:") ? ("hour" as const) : (r.period as "day" | "month"),
+        start: r.period.startsWith("hour:") ? `${r.start}T${r.period.slice(5)}` : r.start,
         limitUsd: Number(r.limit_usd),
         spentUsd: Number(r.spent_usd),
       }));

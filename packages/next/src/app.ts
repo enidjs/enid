@@ -61,6 +61,8 @@ import {
   type UrgentNotice,
   type AutonomyStore,
   type WatchStore,
+  type MemoryStore,
+  type Rejection,
 } from "@enidjs/core";
 import { PRIMITIVES, type EmbedProvider, type SitePolicy } from "@enidjs/react";
 import {
@@ -117,6 +119,10 @@ import {
   memoryIdempotencyStore,
   agentSwitchService,
   frameworkReads,
+  agentEvents,
+  memoryActions,
+  memoryLearning,
+  memoryService,
   meter,
   tokenScoped,
   tokenService,
@@ -232,6 +238,12 @@ export interface EnidAppOptions {
    * breach at once (an enid.urgent notice). Default false.
    */
   watchPeople?: boolean;
+  /**
+   * How long one tick may keep starting agent runs, in milliseconds (default 45 seconds). A run
+   * that is still going when the slice ends is checkpointed and resumed on the next tick, so a
+   * tick never holds the web process for minutes.
+   */
+  agentSliceMs?: number;
   /**
    * Site-wide SEO (M3-7): siteName, titleTemplate ("%s | Acme"), defaultDescription, logo, image,
    * and organization (Organization or LocalBusiness). Pages add their own under "seo". See SEO in the docs.
@@ -628,6 +640,28 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     advanceWatch: async (p, id, n, u) => (await stateOf()).advanceWatch(p, id, n, u),
   };
   const policy = tokenScoped(runPolicy(people, { runs: runStore, installs, autonomy: autonomyStore }), storage);
+  // Agent memory (M4-15), when the storage keeps it. Only installs with memory on read or write it.
+  const memoryOf = async (): Promise<MemoryStore> => {
+    const s = (await raw()) as Partial<MemoryStore>;
+    if (typeof s.remember !== "function") throw new Error("This storage keeps no agent memory. Use the Postgres adapter or the dev store.");
+    return s as MemoryStore;
+  };
+  const memoryStore: MemoryStore = {
+    remember: async (p, m) => (await memoryOf()).remember(p, m),
+    recall: async (p, node, q) => (await memoryOf()).recall(p, node, q),
+    listMemory: async (p, q) => (await memoryOf()).listMemory(p, q),
+    getMemory: async (p, id) => (await memoryOf()).getMemory(p, id),
+    editMemory: async (p, id, c) => (await memoryOf()).editMemory(p, id, c),
+    forgetMemory: async (p, id) => (await memoryOf()).forgetMemory(p, id),
+  };
+  // A run's install, read from the published version now: memory follows the install's memory field.
+  const installOfRun = async (p: Id, runId: Id) => {
+    const run = await runStore.getRun(p, runId);
+    const found = run ? await installs.install(p, run.agentNode) : null;
+    return run && found ? { agentNode: run.agentNode, install: found.install } : null;
+  };
+  // Zero-token learning: people's rejections, rollbacks, and kept changes become preferences.
+  const learning = memoryLearning({ projectId, memory: memoryStore, installOfRun });
   const audit0 = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
   const autonomy = classAutonomy({
     store: autonomyStore,
@@ -639,9 +673,24 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   });
   // The hooks both change-set services share: the watch at publish, demotion on "wrong", the run's cost.
   const changeSetHooks = {
-    watch: { published: (...a: Parameters<ReturnType<typeof watchService>["published"]>) => watch.published(...a) },
-    onRejected: async (cs: ChangeSetRecord, rejection: { kind: string }) =>
-      void (rejection.kind === "wrong" ? await autonomy.demote(projectId, cs, "rejected_wrong") : undefined),
+    watch: {
+      published: async (...a: Parameters<ReturnType<typeof watchService>["published"]>) => {
+        try {
+          return await watch.published(...a);
+        } finally {
+          // Installs that subscribe to change.published (M4-15); never the agent whose change it was.
+          const [cs, env] = a;
+          if (env === "production") {
+            const first = cs.ops.find((o) => "nodeId" in o) as { nodeId?: string } | undefined;
+            await events.emit("change.published", { ...(first?.nodeId ? { subject: first.nodeId } : {}), by: cs.actor });
+          }
+        }
+      },
+    },
+    onRejected: async (cs: ChangeSetRecord, rejection: Rejection) => {
+      if (rejection.kind === "wrong") await autonomy.demote(projectId, cs, "rejected_wrong");
+      await learning.rejected(cs, rejection);
+    },
     runCost: async (p: string, runId: string) => (await runStore.getRun(p, runId))?.costUsd ?? null,
     // Step 4 (M4-4, E5): model review through the gateway, paid from the enid.review budget.
     review: (input: { added: string[]; facts: string[]; published: string[] }) => review.review(input),
@@ -827,7 +876,12 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     return typeof s.insertRecord === "function" ? (s as RecordStore) : unavailableRecords;
   };
   const records: RecordStore = {
-    insertRecord: async (r: NewRecord) => (await recordsOf()).insertRecord(r),
+    insertRecord: async (r: NewRecord) => {
+      const stored = await (await recordsOf()).insertRecord(r);
+      // Installs that subscribe to record.created (M4-15): the run is tainted, and gets no words.
+      await events.emit("record.created");
+      return stored;
+    },
     listRecords: async (project, query): Promise<StoredRecord[]> => (await recordsOf()).listRecords(project, query),
     getRecord: async (project, id) => (await recordsOf()).getRecord(project, id),
     updateRecord: async (project, id, match, change) => {
@@ -1020,6 +1074,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     control: readyStorage,
     gateway,
     budget: (runId) => meter({ projectId, scope: `agent:${SEO_MANAGER.id}`, runId, budgets, ledger, prices }),
+    memory: memoryStore,
     ...(options.clock ? { now: options.clock } : {}),
   });
   // The API Maintenance agent (M4-13): built-in, runs only when installed, after each monitor run.
@@ -1069,7 +1124,11 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     registry,
     provides,
     changeSets: readyStorage,
-    onRolledBack: async (cs) => void (await autonomy.demote(projectId, cs, "rolled_back")),
+    onRolledBack: async (cs) => {
+      await autonomy.demote(projectId, cs, "rolled_back");
+      await learning.rolledBack(cs);
+      await events.emit("change.rolled_back", { ...(cs.ops[0] && "nodeId" in cs.ops[0] ? { subject: cs.ops[0].nodeId } : {}) });
+    },
     // A rollback by anyone but the watch stops the watches it replaced, so a version put back
     // live by hand is never rolled back from under them.
     onMoved: async ({ env, to, by }) => void (by.type === WATCH_ACTOR.type && by.id === WATCH_ACTOR.id ? 0 : await watch.stop(env, to)),
@@ -1125,7 +1184,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     rollback: (env, to, o) => versions.rollback(projectId, env, to, WATCH_ACTOR, o),
     notify,
     autonomy: {
-      kept: async (cs) => void (await autonomy.kept(projectId, cs)),
+      kept: async (cs) => {
+        await autonomy.kept(projectId, cs);
+        await learning.kept(cs);
+      },
       demote: async (cs) => void (await autonomy.demote(projectId, cs, "rolled_back")),
     },
     ...(options.watchPeople ? { watchPeople: true } : {}),
@@ -1193,6 +1255,28 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         },
       };
     });
+  // Site events (M4-15): each starts one run per subscribing install per window. The SEO Manager
+  // is driven by the framework: its event runs wait for this process's next tick.
+  const seoEvents = new Map<string, { agentNode: string; event: { name: "change.published" | "change.rolled_back"; id: string } }>();
+  const events = agentEvents({
+    projectId,
+    // The storage itself, not readyStorage: the first publish happens during setup, and an event
+    // then must not wait for the setup it is part of.
+    agentNodes: async () => {
+      const live = await storage.getPublishedVersion(projectId, "production");
+      return live ? storage.listNodes(projectId, live, ["agent"]) : [];
+    },
+    start: async (node, trigger, key) =>
+      agentRuns ? agentRuns.start(node, trigger as Parameters<AgentRunner["start"]>[1], key) : { id: "", created: false },
+    direct: {
+      [`${SEO_MANAGER.id}@${SEO_MANAGER.version}`]: (agentNode, event) => {
+        if ((event.name === "change.published" || event.name === "change.rolled_back") && seoEvents.size < 64)
+          seoEvents.set(`${agentNode}|${event.id}`, { agentNode, event: { name: event.name, id: event.id } });
+      },
+    },
+    ...(options.clock ? { now: options.clock } : {}),
+  });
+  let lastFailing = "";
   const work = makeExecutor({
     projectId,
     ...(options.clock ? { now: options.clock } : {}),
@@ -1206,7 +1290,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         cron: "*/15 * * * *",
         timeoutMs: 120_000,
         run: async () => {
-          await monitor.run();
+          const checked = await monitor.run();
+          // probe.failed (M4-15): when what fails changes, not on every run while it stays broken.
+          const failing = checked.results
+            .filter((r) => !r.ok)
+            .map((r) => r.target)
+            .sort()
+            .join("|");
+          if (failing && failing !== lastFailing) await events.emit("probe.failed");
+          lastFailing = failing;
           await maintenance.run();
         },
       },
@@ -1234,6 +1326,11 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const tick = async () => {
     await ensureReady();
     const done = await work.tick();
+    // The SEO Manager's event runs: one per install per event window, idempotent by its key.
+    for (const [k, e] of [...seoEvents]) {
+      seoEvents.delete(k);
+      await seoMgr.run(e).catch(() => null);
+    }
     await agentRuns?.tick();
     return done;
   };
@@ -1303,6 +1400,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       audit,
     }),
     freeze: freezeService({ control: storage, policy, audit }),
+    memory: memoryService({ memory: memoryStore, policy, audit, ...(options.clock ? { now: options.clock } : {}) }),
     agentSwitch: agentSwitchService({ control: runStore, policy, audit }),
     tokens,
     ...(owner ? { owner } : {}),
@@ -1358,6 +1456,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
           visits: { visitStats: (p, from, to) => visits.visitStats(p, from, to) },
           storage: readyStorage,
         }),
+        // Memory (M4-15): offered to every run, refused unless the run's install has memory on.
+        ...memoryActions({ memory: memoryStore, installOfRun, runs: runStore }),
       ],
       policy,
       control: storage,
@@ -1375,6 +1475,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       installs,
       actions: agentActions,
       gateway,
+      memory: memoryStore,
+      // Phase 0: one tick starts runs for at most this long, so it never holds the web process.
+      sliceMs: options.agentSliceMs ?? 45_000,
       budgetFor: (run, m) => meter({ projectId, scope: `agent:${m.id}`, runId: run.id, budgets, ledger, prices }),
       onBudgetStop: (stop) =>
         notify({

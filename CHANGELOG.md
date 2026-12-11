@@ -30,6 +30,21 @@ Every package in `packages/` is released together, at one version.
 - Run migrations: `0024_app_records.sql` adds `owner_account_id`, `updated_at` and `archived_at` to `records`, plus an index. It only adds.
 - A `RecordStore` of your own needs `updateRecord` and `archiveRecord`, and its `listRecords` must honour the new query fields: `owner`, `where`, `cursor` and `includeArchived`.
 
+### Agent memory and event triggers (Track B)
+
+- **Agents can remember, off by default.** An install's node takes `memory: true` (a security change). It then keeps the owner's decisions on its proposals (rejected, rolled back, kept), an episode for each run, and, with the new capability `memory.write` in its grants, facts it writes with `enid.memory.write`. Preferences and episodes are written by the framework, with no model call. `enid.memory.read` searches them with PostgreSQL full text, and its result reaches the model only in a data slot. An entry from a tainted run or a tainted change set is marked, and reading it taints the run.
+- **`memory.write` is granted to nothing.** No role holds it, `decide()` allows it to agents only, and a run holds it only while its install has memory on.
+- **Event triggers.** An install's `events` lists any of `change.published`, `record.created`, `probe.failed` and `change.rolled_back`. Each starts at most one run per install per 5-minute window, never for the agent's own change; `record.created` runs start tainted.
+- **The owner's view.** The approvals page lists what agents remember, with a note to edit and a button to forget, and so does the operator API (`GET /_enid/api/memory`, `POST /_enid/api/memory/<id>/edit` and `/forget`). Both are `agents.manage` on a security-class decision, and audited.
+- **The SEO Manager** uses memory and events when they are on: it leaves an episode, stops proposing a kind of change the owner rejected as wrong twice, and scans again after a publish or a rollback.
+- **Hourly budgets** (`period: "hour"`), and a tick that starts agent runs for at most 45 seconds (`agentSliceMs`), where it used to run one for up to 10 minutes.
+
+### Upgrading (Track B)
+
+- Run migrations: `0025_agent_memory.sql` adds the `agent_memory` table (with row-level security), the `hour` budget period and `memory.write` in operator token scopes. It only adds.
+- A storage adapter of your own needs the `MemoryStore` methods (`remember`, `recall`, `listMemory`, `getMemory`, `editMemory`, `forgetMemory`) before an install turns memory on; without them its memory reads and writes fail with an error that says so.
+- Going back to an older version: an install node with `memory` or `events`, or a run checkpoint holding a memory read, no longer parses there. Remove the fields first.
+
 ## 0.1.6
 
 Primitives and theme tokens for marketing layouts. 0.1.5 was tagged but never published to npm, so 0.1.6 is the first release on the registry. Every addition is optional: existing pages and themes validate and render as before (the visual baselines for the gallery are unchanged).

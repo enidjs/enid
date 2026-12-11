@@ -159,7 +159,10 @@ export function runPolicy(
       const classLevel = row?.level ?? found.manifest.autonomy.start;
       return {
         actor: { type: "agent", id: actor.id, runId: run.id },
-        granted: found.install.grants.filter((c) => asked.has(c) && (!capped || capped.has(c))),
+        // memory.write only while the install keeps memory (M4-15): turning memory off takes it away at once.
+        granted: found.install.grants.filter(
+          (c) => asked.has(c) && (!capped || capped.has(c)) && (c !== "memory.write" || found.install.memory),
+        ),
         // Never above the install's level or what the manifest says the agent may earn.
         autonomy: effectiveLevel(classLevel, found.install.autonomy, found.manifest.autonomy.max),
         tainted: run.tainted,

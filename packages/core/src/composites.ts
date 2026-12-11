@@ -489,7 +489,7 @@ export function checkAgainstHost(registry: Registry, nodes: readonly ScannedNode
           step: "structural",
           code: "agent.invalid",
           nodeId: node.id,
-          message: `Agent node "${node.id}" is an install: { "agent": "<id>@<version>", "grants": [capabilities], "autonomy": "L0" to "L3" }, nothing else${issue ? ` (${issue.path.join(".") || "data"}: ${issue.message})` : ""}.`,
+          message: `Agent node "${node.id}" is an install: { "agent": "<id>@<version>", "grants": [capabilities], "autonomy": "L0" to "L3", "memory": true or false, "events": [event names] }, nothing else${issue ? ` (${issue.path.join(".") || "data"}: ${issue.message})` : ""}.`,
         });
       } else if (!agents.has(ref)) {
         const id = ref.split("@")[0] ?? "";

@@ -2,8 +2,9 @@
  * Budgets and prices (BUILD_PLAN M3-10; SPEC §10 and §19.12; invariant I5; threat T-16). Pure code:
  * the scopes and periods a limit can have, the store a host provides, and how a quantity is priced.
  *
- * - A limit is set by an owner per scope and period. "day" and "month" are hard caps: spending
- *   is charged to both of a scope's open periods at once, or to neither. "run" is the most one run
+ * - A limit is set by an owner per scope and period. "hour", "day" and "month" are hard caps:
+ *   spending is charged to every open period of a scope at once, or to none. "hour" (UTC) is the
+ *   circuit breaker for a run that loops: it stops within the hour, not the day. "run" is the most one run
  *   may spend; a run estimated above it waits for a person to approve it.
  * - A run's spending goes to "project" and to the run's own scope ("task:<name>",
  *   "delivery:<kind>", "agent:<id>"). The project must have a day or month limit before anything
@@ -12,7 +13,7 @@
  */
 import type { CostEntry } from "./changeset-store";
 
-export const BUDGET_PERIODS = ["day", "month", "run"] as const;
+export const BUDGET_PERIODS = ["hour", "day", "month", "run"] as const;
 export type BudgetPeriod = (typeof BUDGET_PERIODS)[number];
 
 const SCOPE = /^(project|ask-endpoint|(agent|task|delivery|link):[a-z0-9][a-z0-9._:-]{0,127})$/;
@@ -40,7 +41,7 @@ export function budgetLimitProblems(input: unknown): string[] {
     if (k !== "scope" && k !== "period" && k !== "limitUsd") out.push(`"${k}" is not a budget field. Use scope, period, and limitUsd.`);
   const scope = budgetScopeProblem(o.scope);
   if (scope) out.push(scope);
-  if (!BUDGET_PERIODS.includes(o.period as BudgetPeriod)) out.push(`period is day, month, or run.`);
+  if (!BUDGET_PERIODS.includes(o.period as BudgetPeriod)) out.push(`period is hour, day, month, or run.`);
   const n = o.limitUsd;
   if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > MAX_LIMIT_USD || Math.round(n * 1e6) / 1e6 !== n)
     out.push(`limitUsd is a number of dollars from 0 to ${MAX_LIMIT_USD}, with at most 6 decimals.`);
@@ -56,8 +57,8 @@ export interface BudgetLimit extends BudgetLimitInput {
 /** One open period of a scope's budget. */
 export interface BudgetPeriodState {
   scope: string;
-  period: "day" | "month";
-  /** The period's first day, YYYY-MM-DD (UTC). */
+  period: "hour" | "day" | "month";
+  /** The period's first day, YYYY-MM-DD (UTC); for an hour, YYYY-MM-DDTHH (UTC). */
   start: string;
   limitUsd: number;
   spentUsd: number;
@@ -68,8 +69,8 @@ export type SpendResult = { ok: true } | { ok: false; scope: string; reason: "no
 /** Where limits and open periods live. Spending is atomic and never exceeds a limit (I5). */
 export interface BudgetStore {
   /**
-   * Charges amountUsd to today's and this month's budget of every listed scope that has one, all
-   * or nothing. "project", when listed, must have one: without it nothing is charged.
+   * Charges amountUsd to this hour's, today's and this month's budget of every listed scope that
+   * has one, all or nothing. "project", when listed, must have one: without it nothing is charged.
    */
   spend(projectId: string, scopes: readonly string[], amountUsd: number): Promise<SpendResult>;
   /**

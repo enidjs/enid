@@ -732,4 +732,37 @@ test("an audit event may name the call it records by its idempotency key, and on
     assert.equal(AuditEvent.safeParse({ ...base, callKey: bad }).success, false, bad);
 });
 
+/* ---------------- agent memory (M4-15) ---------------- */
+
+test("memory.write: only an agent's run writes memory, and only with the grant (deny by default)", () => {
+  assert.ok((CAPABILITIES as readonly string[]).includes("memory.write"));
+  const run = { type: "agent" as const, id: "core.seo", runId: "run-1" };
+  assert.deepEqual(decide({ actor: run, granted: [], capability: "memory.write" }).reason, "capability_not_granted");
+  assert.deepEqual(decide({ actor: run, granted: ["memory.write"], capability: "memory.write" }), { decision: "allow", reason: "agent_memory" });
+  // A tainted run keeps it: what it writes is stored tainted, and taints whoever reads it.
+  assert.ok(!(TAINT_REVOKED as ReadonlySet<string>).has("memory.write"));
+  assert.equal(decide({ actor: run, granted: ["memory.write"], capability: "memory.write", tainted: true }).decision, "allow");
+  // Nobody else writes it, whatever they are granted: people edit it as agents.manage.
+  for (const actor of [
+    { type: "user" as const, id: "owner", role: "owner" as const },
+    { type: "external-agent" as const, id: "peer" },
+    { type: "app" as const, id: "app" },
+    { type: "visitor" as const, id: "22222222-2222-4222-8222-222222222222" },
+  ]) {
+    const d = decide({ actor, granted: ["memory.write"], capability: "memory.write", stepUp: true });
+    assert.equal(d.decision, "deny", actor.type);
+  }
+  // It is not a write to the app: a freeze does not stop it, and it never needs a change set.
+  assert.equal(decide({ actor: run, granted: ["memory.write"], capability: "memory.write", projectFrozen: true }).decision, "allow");
+});
+
+test("a tool result marked data is accepted in a model turn; any other value is refused", () => {
+  const turn = (data: unknown) =>
+    ModelTurn.safeParse({ role: "tool", results: [{ callId: "c1", value: {}, untrusted: false, ...(data === undefined ? {} : { data }) }] });
+  assert.equal(turn(undefined).success, true);
+  assert.equal(turn(true).success, true);
+  assert.equal(turn(false).success, false);
+  assert.equal(turn("yes").success, false);
+});
+
 console.log(`\n${passed} tests passed`);

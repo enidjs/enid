@@ -162,14 +162,29 @@ With no `enid.digest` handler the digest is only stored, and the approvals page 
 
 ## Running
 
-Agents run when [models](models.md) are configured (`ENID_ANTHROPIC_API_KEY`, or `enid/models.ts`). A `schedule` trigger starts a run of every install of that agent at its slot; every tick (the inline executor, cron, or `enid worker`) runs what is due. `event` and `threshold` triggers are accepted in a manifest but do not start runs yet.
+Agents run when [models](models.md) are configured (`ENID_ANTHROPIC_API_KEY`, or `enid/models.ts`). A `schedule` trigger starts a run of every install of that agent at its slot; an install's `events` (below) start runs on the site's events; every tick (the inline executor, cron, or `enid worker`) runs what is due. `threshold` triggers are accepted in a manifest but do not start runs yet.
 
 - **A run** acts as `{ type: "agent", id, runId }`. Each tool call is an action, called through the action runner as the run, with `decide()` on every call. Idempotency keys include the run id.
 - **Tools** are exactly the actions the install's grants allow, and the framework's reads (`enid.graph.node`, `enid.records.list`, `enid.visits.stats`). An action whose `dataClasses` include `personal` is never offered.
 - **Limits** end a run with their status: `max_turns`, `max_tool_calls`, `max_seconds` (counted across ticks), and `budget_stopped` (see [Budgets](budgets.md)). At most `maxConcurrency` runs of one agent hold a lease at a time.
-- **Across ticks.** A tick runs a run for at most 10 minutes, then saves its checkpoint (at most 1 MiB: every turn, each tool call, the counters, and its taint) and lets it go; the next tick resumes it.
+- **Across ticks.** A tick starts runs for at most 45 seconds (`agentSliceMs` in `createEnidApp`), and runs a run for at most that slice, then saves its checkpoint (at most 1 MiB: every turn, each tool call, the counters, and its taint) and lets it go; the next tick resumes it.
 - **Stop agents.** A switch stored with the project stops every agent run at once: each ends with status `stopped` at its next turn or tool call, and no new run starts. It changes nothing else. Flip it with `enid stop-agents` and `enid resume-agents` (`POST /_enid/api/agents/stop`). It is decided like freeze: stopping needs no step-up (owners and admins), resuming does, and every attempt is audited.
 - **Egress.** An agent's tools have no outbound requests yet. When they do, a run's hosts will be its manifest's `egress` list, kept only where the app's `egress.allow` covers it.
+
+## Memory and events
+
+Both are off for every install until the owner turns them on in its node, which is a security change (owner or admin, step-up):
+
+```json
+{ "agent": "seo@1.0.0", "grants": ["graph.read", "pages.write"], "memory": true, "events": ["change.published"] }
+```
+
+- **Memory** keeps three kinds of entry per install: facts the agent writes (`enid.memory.write`, which needs `memory.write` in its grants and its manifest), the owner's decisions on its proposals (preferences: rejected, rolled back, or kept, by the kind of change), and what each run did (an episode, written when the run ends). Preferences and episodes are written by the framework and cost no tokens. With memory off nothing is written, and both memory actions refuse.
+- **Reading it** is `enid.memory.read` (`graph.read`), newest first, searched with PostgreSQL full text. Its result always goes to the model in a data slot, never where instructions go. An entry written by a tainted run, or learned from a tainted change set, is marked tainted, and reading it taints the run, as reading a tainted node does. The marks never clear.
+- **Limits:** a note is at most 500 characters, an entry's data is checked for its kind, and an install holds at most 500 live entries (100 episodes; the oldest go first). A new value of a fact closes the old one (it keeps its dates), and the same fact again changes nothing.
+- **The owner's view:** the approvals page lists what agents remember, with a note to edit and a button to forget; so do `GET /_enid/api/memory` and `POST /_enid/api/memory/<id>/edit` or `/forget` ([Operator API](operator-api.md)). Editing and forgetting are `agents.manage` on a security-class decision, audited; an edit keeps the taint, and a forgotten entry's words are wiped for good.
+- **Events** an install may list: `change.published`, `record.created`, `probe.failed` (the monitor's checks start failing), and `change.rolled_back`. Each starts at most one run per install per 5-minute window (key `event:<node>:<event>@<window>`), and an agent is never woken by its own change. A run carries the event's name and the id of the node it is about, never anyone's words. A run started by `record.created` is tainted from its first turn.
+- **The SEO Manager** uses both when they are on: it leaves an episode of each run, stops proposing a kind of change the owner rejected as wrong twice (from clean preferences only), and scans again after `change.published` or `change.rolled_back`.
 
 ## Taint
 

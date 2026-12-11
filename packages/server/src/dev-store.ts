@@ -35,6 +35,14 @@ import {
   decisionProblems,
   listLimit,
   type MaintenanceCase,
+  type MemoryEntry,
+  type MemoryQuery,
+  type MemoryStore,
+  type MemoryWrite,
+  type NewMemory,
+  MEMORY_LIMITS,
+  memoryProblems,
+  parseMemoryData,
   type MaintenanceStore,
   type NewMaintenanceCase,
   type OpenStatus,
@@ -120,6 +128,13 @@ interface Version {
 
 const uuid = () => globalThis.crypto.randomUUID();
 
+/** A memory entry as the store hands it out: without the dev store's own forgotten mark. */
+function withoutForgotten(m: MemoryEntry & { forgotten?: boolean }): MemoryEntry {
+  const copy: MemoryEntry & { forgotten?: boolean } = { ...m };
+  delete copy.forgotten;
+  return copy;
+}
+
 /** A copy of a stored row without the project it is kept under. */
 function withoutProject<T extends { projectId: Id }>(row: T): Omit<T, "projectId"> {
   const copy: Partial<T> = { ...row };
@@ -159,7 +174,8 @@ export class DevStore
     AgentSwitch,
     WatchStore,
     AutonomyStore,
-    MaintenanceStore
+    MaintenanceStore,
+    MemoryStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
@@ -208,6 +224,8 @@ export class DevStore
   readonly monitorRuns: (MonitorRun & { projectId: Id })[] = [];
   /** Open budget periods, by project, scope, period, and start; saved in the snapshot. */
   readonly budgetRows = new Map<string, BudgetPeriodState & { projectId: Id }>();
+  /** Agent memory (M4-15), as 0025 keeps it: per install, one-way taint, forgotten entries wiped. */
+  readonly memory = new Map<Id, MemoryEntry & { forgotten: boolean }>();
   /** Agent runs (M4-2), as 0016 keeps them: a lease, a checkpoint, one-way taint. */
   readonly agentRuns = new Map<Id, RunRecord & { leaseHolder: Id | null }>();
   commits = 0;
@@ -660,16 +678,17 @@ export class DevStore
 
   /* ---------- BudgetStore (M3-10): the same rules as migration 0008 ---------- */
 
-  private periodStarts(): { day: string; month: string } {
-    const day = this.clock().toISOString().slice(0, 10);
-    return { day, month: `${day.slice(0, 7)}-01` };
+  private periodStarts(): { hour: string; day: string; month: string } {
+    const iso = this.clock().toISOString();
+    const day = iso.slice(0, 10);
+    return { hour: iso.slice(0, 13), day, month: `${day.slice(0, 7)}-01` };
   }
 
-  /** Opens today's and this month's rows of a scope from its limits, and returns them. */
+  /** Opens this hour's, today's and this month's rows of a scope from its limits (as 0025), and returns them. */
   private openPeriods(project: Id, scope: string): (BudgetPeriodState & { projectId: Id })[] {
     const starts = this.periodStarts();
     const out: (BudgetPeriodState & { projectId: Id })[] = [];
-    for (const period of ["day", "month"] as const) {
+    for (const period of ["hour", "day", "month"] as const) {
       const key = `${project}:${scope}:${period}:${starts[period]}`;
       let row = this.budgetRows.get(key);
       const limit = this.limits.get(`${project}:${scope}:${period}`);
@@ -771,6 +790,131 @@ export class DevStore
       decision: "allow",
       reason: "limit_set",
     });
+  }
+
+  /* ---------- MemoryStore (M4-15): the same rules as migration 0025 ---------- */
+
+  private liveMemory(project: Id, agentNode?: string) {
+    // Newest first: by start, then the later written (the map keeps insertion order; the sort is stable).
+    return [...this.memory.values()]
+      .filter((m) => m.projectId === project && m.validTo === null && (agentNode === undefined || m.agentNode === agentNode))
+      .reverse()
+      .sort((a, b) => (a.validFrom < b.validFrom ? 1 : a.validFrom > b.validFrom ? -1 : 0));
+  }
+  private closeMemory(m: MemoryEntry & { forgotten: boolean }, forget: boolean) {
+    const at = this.clock().toISOString();
+    m.validTo = at < m.validFrom ? m.validFrom : at;
+    m.updatedAt = at;
+    if (forget) {
+      m.forgotten = true;
+      m.note = null;
+      m.data = {} as MemoryEntry["data"];
+    }
+  }
+
+  async remember(project: Id, e: NewMemory): Promise<MemoryWrite> {
+    const problems = memoryProblems(e.kind, e.data, e.note);
+    if (problems.length) throw new Error(`The memory entry was not written. ${problems.join(" ")}`);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(e.agentNode)) throw new Error(`"${e.agentNode.slice(0, 80)}" is not an agent node id.`);
+    const data = parseMemoryData(e.kind, e.data) as Record<string, unknown>;
+    const live = this.liveMemory(project, e.agentNode);
+    let replaced = false;
+    const copy = (m: MemoryEntry) => ({ ...m, data: structuredClone(m.data) });
+    if (e.kind === "fact") {
+      const old = live.find((m) => m.kind === "fact" && (m.data as { subject: string }).subject === data.subject && (m.data as { predicate: string }).predicate === data.predicate);
+      if (old) {
+        const same = JSON.stringify((old.data as { value: unknown }).value) === JSON.stringify(data.value) && old.note === (e.note ?? null);
+        if (same && (old.tainted === e.tainted || !old.tainted)) return { result: "ignored", entry: withoutForgotten(copy(old)) };
+        this.closeMemory(old, false);
+        replaced = true;
+      }
+    } else if (e.kind === "preference") {
+      const old = live.find((m) => m.kind === "preference" && (m.data as { topic: string }).topic === data.topic && (m.data as { verdict: string }).verdict === data.verdict);
+      if (old) {
+        const count = Math.min((old.data as { count: number }).count + Number(data.count ?? 1), 1_000_000);
+        if (old.tainted === e.tainted) {
+          old.data = { ...data, count } as MemoryEntry["data"];
+          if (e.note != null) old.note = e.note;
+          old.updatedAt = this.clock().toISOString();
+          this.changed();
+          return { result: "updated", entry: withoutForgotten(copy(old)) };
+        }
+        this.closeMemory(old, false);
+        data.count = count;
+        replaced = true;
+      }
+    } else {
+      const episodes = live.filter((m) => m.kind === "episode").reverse();
+      for (const old of episodes.slice(0, Math.max(0, episodes.length - MEMORY_LIMITS.episodes + 1))) this.closeMemory(old, true);
+    }
+    if (this.liveMemory(project, e.agentNode).length >= MEMORY_LIMITS.live) return { result: "full" };
+    const at = this.clock().toISOString();
+    const entry: MemoryEntry & { forgotten: boolean } = {
+      id: uuid(),
+      projectId: project,
+      agentNode: e.agentNode,
+      kind: e.kind,
+      data: data as MemoryEntry["data"],
+      note: e.note ?? null,
+      tainted: e.tainted,
+      source: e.source,
+      runId: e.runId ?? null,
+      validFrom: at,
+      validTo: null,
+      updatedAt: at,
+      forgotten: false,
+    };
+    this.memory.set(entry.id, entry);
+    this.changed();
+    return { result: replaced ? "updated" : "added", entry: withoutForgotten(copy(entry)) };
+  }
+
+  async recall(project: Id, agentNode: string, query: MemoryQuery = {}): Promise<MemoryEntry[]> {
+    const words = (query.text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const limit = Number.isInteger(query.limit) && (query.limit as number) >= 1 ? Math.min(query.limit as number, MEMORY_LIMITS.read) : MEMORY_LIMITS.read;
+    return this.liveMemory(project, agentNode)
+      .filter((m) => !query.kinds?.length || query.kinds.includes(m.kind))
+      .filter((m) => {
+        if (!words.length) return true;
+        const text = `${m.note ?? ""} ${JSON.stringify(m.data)}`.toLowerCase();
+        return words.every((w) => text.split(/[^a-z0-9]+/).includes(w));
+      })
+      .slice(0, limit)
+      .map((m) => withoutForgotten({ ...m, data: structuredClone(m.data) }));
+  }
+
+  async listMemory(project: Id, query: { agentNode?: string; limit?: number } = {}): Promise<MemoryEntry[]> {
+    return this.liveMemory(project, query.agentNode)
+      .sort((a, b) => (a.agentNode < b.agentNode ? -1 : a.agentNode > b.agentNode ? 1 : 0))
+      .slice(0, Math.min(query.limit ?? 500, 500))
+      .map((m) => withoutForgotten({ ...m, data: structuredClone(m.data) }));
+  }
+
+  async getMemory(project: Id, id: Id): Promise<MemoryEntry | null> {
+    const m = this.memory.get(id);
+    return m && m.projectId === project && !m.forgotten ? withoutForgotten({ ...m, data: structuredClone(m.data) }) : null;
+  }
+
+  async editMemory(project: Id, id: Id, change: { note?: string | null; data?: unknown }): Promise<MemoryEntry | null> {
+    const m = this.memory.get(id);
+    if (!m || m.projectId !== project || m.validTo !== null) return null;
+    const data = change.data === undefined ? m.data : change.data;
+    const note = change.note === undefined ? m.note : change.note;
+    const problems = memoryProblems(m.kind, data, note);
+    if (problems.length) throw new Error(`The memory entry was not changed. ${problems.join(" ")}`);
+    m.data = parseMemoryData(m.kind, data);
+    m.note = note ?? null;
+    m.updatedAt = this.clock().toISOString();
+    this.changed();
+    return withoutForgotten({ ...m, data: structuredClone(m.data) });
+  }
+
+  async forgetMemory(project: Id, id: Id): Promise<boolean> {
+    const m = this.memory.get(id);
+    if (!m || m.projectId !== project || m.validTo !== null) return false;
+    this.closeMemory(m, true);
+    this.changed();
+    return true;
   }
 
   async recordCost(entry: CostEntry) {
@@ -1335,6 +1479,7 @@ export class DevStore
       watches: [...this.watches],
       classLevels: [...this.classLevels],
       maintenanceCases: [...this.maintenanceCases],
+      memory: [...this.memory],
     });
   }
 
@@ -1363,6 +1508,7 @@ export class DevStore
       watches?: [Id, Watch][];
       classLevels?: [string, ClassAutonomy & { projectId: Id }][];
       maintenanceCases?: [Id, MaintenanceCase][];
+      memory?: [Id, MemoryEntry & { forgotten: boolean }][];
     };
     if (s.format !== 1)
       throw new Error(`The dev store snapshot has format ${String(s.format)}; this version reads format 1. Delete it to start over.`);
@@ -1404,6 +1550,8 @@ export class DevStore
     for (const [k, r] of s.budgetRows ?? []) this.budgetRows.set(k, r);
     this.agentRuns.clear();
     for (const [k, r] of s.agentRuns ?? []) this.agentRuns.set(k, r);
+    this.memory.clear();
+    for (const [k, m] of s.memory ?? []) this.memory.set(k, m);
     this.seq = s.seq;
   }
 }

@@ -40,7 +40,9 @@ const processEnv = () => (globalThis as { process?: { env?: Record<string, strin
  * granted per operation by a collection's access rule. decide() refuses it to staff anyway.
  */
 const VISITOR_ONLY: ReadonlySet<Capability> = new Set<Capability>(["records.own.read", "records.own.write"]);
-const STAFF_CAPABILITIES: readonly Capability[] = Object.freeze(CAPABILITIES.filter((c) => !VISITOR_ONLY.has(c)));
+/** What only an agent's run acts with: memory.write (M4-15). People edit memory as agents.manage. */
+const AGENT_ONLY: ReadonlySet<Capability> = new Set<Capability>(["memory.write"]);
+const STAFF_CAPABILITIES: readonly Capability[] = Object.freeze(CAPABILITIES.filter((c) => !VISITOR_ONLY.has(c) && !AGENT_ONLY.has(c)));
 
 /** Default capabilities per role. decide() still applies role rules, approvals, and step-up. */
 export const ROLE_CAPABILITIES: Readonly<Record<Role, readonly Capability[]>> = {

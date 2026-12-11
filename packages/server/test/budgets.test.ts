@@ -396,7 +396,7 @@ await test("the budget service: who may read, who may set, and input that says w
   const bad: [unknown, RegExp][] = [
     [{ scope: "project", period: "month", limitUsd: 20, extra: 1 }, /"extra" is not a budget field/],
     [{ scope: "everything", period: "month", limitUsd: 20 }, /not a budget scope/],
-    [{ scope: "project", period: "week", limitUsd: 20 }, /period is day, month, or run/],
+    [{ scope: "project", period: "week", limitUsd: 20 }, /period is hour, day, month, or run/],
     [{ scope: "project", period: "month", limitUsd: -1 }, /from 0 to 1000000/],
     [{ scope: "project", period: "month", limitUsd: 0.0000001 }, /at most 6 decimals/],
     [{ scope: "project", period: "month", limitUsd: "20" }, /limitUsd is a number/],

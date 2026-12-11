@@ -9,6 +9,7 @@
  */
 import { z } from "zod";
 import { AutonomyLevel, Capability, type Id } from "./contracts";
+import { AgentEventName } from "./memory";
 
 /**
  * An agent node's data: the install (M4-2). The agent it runs ("id@version"), the capabilities
@@ -21,8 +22,17 @@ export const AgentInstall = z
     // Deny by default: an install that grants nothing grants nothing, and starts at L1.
     grants: z.array(Capability).max(30).default([]),
     autonomy: AutonomyLevel.default("L1"),
+    /**
+     * Persistent features (M4-15), each off unless the owner turns it on in this node, which is a
+     * security-class change set. memory: the install keeps memory (episodes, the owner's
+     * preferences, and facts if it is granted memory.write); absent or false, nothing is written or read.
+     */
+    memory: z.boolean().optional(),
+    /** The site's events that start a run of this install, at most one per event window (absent: none). */
+    events: z.array(AgentEventName).max(8).optional(),
   })
-  .strict();
+  .strict()
+  .refine((i) => new Set(i.events ?? []).size === (i.events ?? []).length, "List each event once.");
 export type AgentInstall = z.infer<typeof AgentInstall>;
 
 /** The most bytes of JSON a run's checkpoint may hold (0016 checks it too). */

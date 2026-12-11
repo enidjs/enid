@@ -25,7 +25,7 @@ test("a limit to set: scope, period, and dollars with at most six decimals; noth
   assert.deepEqual(budgetLimitProblems({ scope: "project", period: "day", limitUsd: 0 }), [], "zero means nothing may be spent");
   const all = budgetLimitProblems({ scope: "?", period: "year", limitUsd: 1e7, by: "me" });
   assert.equal(all.length, 4);
-  assert.match(all.join(" "), /"by" is not a budget field.*not a budget scope.*period is day, month, or run.*from 0 to 1000000/);
+  assert.match(all.join(" "), /"by" is not a budget field.*not a budget scope.*period is hour, day, month, or run.*from 0 to 1000000/);
   assert.match(budgetLimitProblems([]).join(""), /Send/);
   assert.match(budgetLimitProblems({ scope: "project", period: "day", limitUsd: Number.NaN }).join(""), /limitUsd/);
 });
@@ -55,6 +55,12 @@ test("prices: per millisecond, per gigabyte; zero unless set; rounded to a milli
     /prices\.gpuUsd is not a price.*egressGbUsd is a number of dollars/,
   );
   assert.match(pricesProblems("free").join(""), /prices is/);
+});
+
+test("an hourly limit (M4-15, phase 0): accepted, and never a run limit", () => {
+  assert.deepEqual(budgetLimitProblems({ scope: "agent:core.seo", period: "hour", limitUsd: 0.5 }), []);
+  const limits: BudgetLimit[] = [{ scope: "project", period: "hour", limitUsd: 1, setBy: "user:o", setAt: "" }];
+  assert.equal(runLimitOf(limits, ["project"]), null);
 });
 
 console.log(`\n${passed} tests passed`);

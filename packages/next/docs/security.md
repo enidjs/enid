@@ -43,7 +43,9 @@ The first `X-Forwarded-For` entry is never used: a client can put anything there
 
 ## Capabilities
 
-`graph.read`, `pages.write`, `data.read`, `data.write`, `records.create`, `records.own.read`, `records.own.write`, `leads.read`, `logic.write`, `components.write`, `modules.write`, `publish`, `rollback`, `analytics.read`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`. Roles grant them as listed in [Concepts](concepts.md). Nothing new is granted to anything by default.
+`graph.read`, `pages.write`, `data.read`, `data.write`, `records.create`, `records.own.read`, `records.own.write`, `leads.read`, `logic.write`, `components.write`, `modules.write`, `publish`, `rollback`, `analytics.read`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`, `memory.write`. Roles grant them as listed in [Concepts](concepts.md). Nothing new is granted to anything by default.
+
+`memory.write` is an agent's: no role grants it, `decide()` allows it to agents only, and a run holds it only while its install has memory on (see [Agents](agents.md)).
 
 No role grants `records.create`: a published form grants it to the visitor submitting it, for that one record (see [Forms](forms.md)).
 
