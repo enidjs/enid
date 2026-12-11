@@ -19,8 +19,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx test/gateway.test.ts && tsx test/anthropic.test.ts && tsx test/openai.test.ts && tsx test/outage.test.ts && tsx test/runs.test.ts && tsx test/runner.test.ts && tsx test/handoff.test.ts && tsx test/autonomy.test.ts && tsx test/review.test.ts",
-    "test:security": "tsx test/gateway.test.ts && tsx test/anthropic.test.ts && tsx test/openai.test.ts && tsx test/outage.test.ts && tsx test/runs.test.ts && tsx test/runner.test.ts && tsx test/handoff.test.ts && tsx test/autonomy.test.ts && tsx test/review.test.ts"
+    "test": "tsx test/gateway.test.ts && tsx test/anthropic.test.ts && tsx test/openai.test.ts && tsx test/outage.test.ts && tsx test/runs.test.ts && tsx test/runner.test.ts && tsx test/memory.test.ts && tsx test/handoff.test.ts && tsx test/autonomy.test.ts && tsx test/review.test.ts",
+    "test:security": "tsx test/gateway.test.ts && tsx test/anthropic.test.ts && tsx test/openai.test.ts && tsx test/outage.test.ts && tsx test/runs.test.ts && tsx test/runner.test.ts && tsx test/memory.test.ts && tsx test/handoff.test.ts && tsx test/autonomy.test.ts && tsx test/review.test.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.7.0",

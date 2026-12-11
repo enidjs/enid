@@ -122,6 +122,7 @@ import {
   type CollectionData as CollectionDataT,
   type FieldView,
   type FormData as FormDataT,
+  type MemoryEntry,
 } from "@enidjs/core";
 import {
   calculator as calculatorPrimitive,
@@ -167,6 +168,8 @@ import {
   RecordsError,
   BudgetError,
   type BudgetService,
+  MemoryError,
+  type MemoryService,
   type MonitorService,
   MaintenanceError,
   type MaintenanceService,
@@ -262,6 +265,11 @@ export interface EnidSiteConfig {
   actions?: Omit<ActionRouterDeps, "authenticate"> & Partial<Pick<ActionRouterDeps, "authenticate">> & { runner: ActionRunner };
   /** The kill switch at GET and POST /_enid/api/freeze, for signed-in callers. */
   freeze?: FreezeService;
+  /**
+   * What agents remember (M4-15): GET /_enid/api/memory, POST /_enid/api/memory/<id>/edit and
+   * /forget, and its section of the approvals page.
+   */
+  memory?: MemoryService;
   /** The stop-agents switch at GET and POST /_enid/api/agents/stop (M4-2), for signed-in callers. */
   agentSwitch?: AgentSwitchService;
   /** Form records and the outbox, for signed-in callers (M3-3): GET /_enid/api/records, /_enid/api/outbox. */
@@ -1097,6 +1105,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     approved: "Approved. It publishes when you publish it, or on its own where the policy allows.",
     rejected: "Rejected.",
     invalid: "It no longer validates against the site as it is now, so it was marked invalid. Ask for it to be proposed again.",
+    memory: "Saved. The agent reads it that way from its next run.",
   };
   const doneNotice = (code: string | null) => (code && DONE[code] ? ({ kind: "done", text: DONE[code] } as const) : undefined);
 
@@ -1123,6 +1132,14 @@ export function createEnidSite(config: EnidSiteConfig) {
       throw e;
     }
     const mayAct = await (config.changeSets as ChangeSetService).mayDecide(config.projectId, person.by, page.items);
+    // What agents remember, for a person who may read it (decided by the service); otherwise not shown.
+    let memory: MemoryEntry[] | undefined;
+    if (config.memory)
+      try {
+        memory = (await config.memory.list(config.projectId, person.by)).entries;
+      } catch {
+        memory = undefined;
+      }
     const body = renderApprovals({
       who: person.who,
       mayAct,
@@ -1132,12 +1149,14 @@ export function createEnidSite(config: EnidSiteConfig) {
       ...(notice ? { notice } : {}),
       digestDelivered: config.digestDelivered === true,
       ask: config.siteManager !== undefined,
+      ...(memory ? { memory } : {}),
     });
     return new Response(body, { status, headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
   }
 
   /** POST /_enid/approvals/<id>/approve | reject | preview: a form post through the same service and decide() as the API. */
   async function approvalsPost(request: Request, rest: string[]): Promise<Response> {
+    if (rest[0] === "memory") return approvalsMemoryPost(request, rest.slice(1));
     const [id, verb, ...more] = rest;
     const asking = id === "ask" && verb === undefined && config.siteManager !== undefined;
     if (!asking && (!id || !verb || more.length || !["approve", "reject", "preview"].includes(verb)))
@@ -1203,6 +1222,35 @@ export function createEnidSite(config: EnidSiteConfig) {
       throw e;
     }
     return new Response(null, { status: 303, headers: { Location: `/_enid/approvals?done=${done}`, "Cache-Control": "no-store" } });
+  }
+
+  /** POST /_enid/approvals/memory/<id>/edit | forget: the owner's edit of what an agent remembers. */
+  async function approvalsMemoryPost(request: Request, rest: string[]): Promise<Response> {
+    const [id, verb, ...more] = rest;
+    if (!config.memory || !id || !verb || more.length || (verb !== "edit" && verb !== "forget"))
+      return textPage(404, "Use the buttons on /_enid/approvals.");
+    const raw = await readCapped(request, 8192);
+    if (!raw) return textPage(413, "That form is too large. A note is at most 500 characters.");
+    const form = new URLSearchParams(new TextDecoder().decode(raw));
+    const checked = checkFormToken(request, form.get("csrf"), { allowedOrigins: config.allowedOrigins ?? [] });
+    if (!checked.ok) return textPage(403, checked.message);
+    const allowed = verb === "edit" ? ["csrf", "note"] : ["csrf"];
+    const keys = [...form.keys()];
+    if (keys.some((k) => !allowed.includes(k)) || new Set(keys).size !== keys.length)
+      return textPage(400, `This form sends ${allowed.join(", ")} and nothing else. Use the buttons on /_enid/approvals.`);
+    const person = await approvalsPerson(request);
+    if ("response" in person) return person.response;
+    try {
+      if (verb === "edit") {
+        const note = (form.get("note") ?? "").trim();
+        await config.memory.edit(config.projectId, person.by, id, { note: note ? note : null });
+      } else await config.memory.forget(config.projectId, person.by, id);
+    } catch (e) {
+      if (e instanceof PolicyDeniedError) return approvalsPage(request, null, { kind: "error", text: refusal(request, e) }, 403);
+      if (e instanceof MemoryError) return approvalsPage(request, null, { kind: "error", text: e.message }, e.status);
+      throw e;
+    }
+    return new Response(null, { status: 303, headers: { Location: `/_enid/approvals?done=memory`, "Cache-Control": "no-store" } });
   }
 
   /**
@@ -1576,6 +1624,19 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof MaintenanceError) return json(e.status, { error: e.message });
+        throw e;
+      }
+    }
+
+    if (route === "api/memory") {
+      const by = await operator(request, Boolean(config.memory), "Sign in to read what agents remember.");
+      if (by instanceof Response || !config.memory) return by as Response;
+      const agent = url.searchParams.get("agent");
+      try {
+        return json(200, await config.memory.list(config.projectId, by, agent === null ? {} : { agentNode: agent }));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof MemoryError) return json(e.status, { error: e.message });
         throw e;
       }
     }
@@ -2207,6 +2268,23 @@ export function createEnidSite(config: EnidSiteConfig) {
         return json(200, await config.monitor.runNow(config.projectId, by));
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
+        throw e;
+      }
+    }
+    if (first === "memory" && id && rest.length === 1 && (rest[0] === "edit" || rest[0] === "forget")) {
+      const by = await operator(request, Boolean(config.memory), "Sign in to change what agents remember.");
+      if (by instanceof Response || !config.memory) return by as Response;
+      try {
+        if (rest[0] === "forget") {
+          if (!(await strictBody(request, []))) return json(400, { error: "Send {} to forget an entry." });
+          return json(200, await config.memory.forget(config.projectId, by, id));
+        }
+        const body = await strictBody(request, ["note", "data"]);
+        if (!body) return json(400, { error: 'Send {"note": "..."} or {"data": {...}}, nothing else.' });
+        return json(200, await config.memory.edit(config.projectId, by, id, body));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof MemoryError) return json(e.status, { error: e.message });
         throw e;
       }
     }

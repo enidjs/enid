@@ -101,12 +101,12 @@ await test("the capability list and the role table match the code", () => {
       `concepts.md: the ${role} row`,
     );
   }
-  assert.match(row(concepts, "owner, admin"), /all capabilities but a visitor's own records \(`records\.own\.\*`\)/);
-  // Every capability but a visitor's own records, which no staff role holds.
+  assert.match(row(concepts, "owner, admin"), /all capabilities but a visitor's own records \(`records\.own\.\*`\) and an agent's memory \(`memory\.write`\)/);
+  // Every capability but a visitor's own records and an agent's memory, which no staff role holds.
   for (const role of ["owner", "admin"] as const)
     assert.deepEqual(
       [...ROLE_CAPABILITIES[role]],
-      CAPABILITIES.filter((c) => !c.startsWith("records.own.")),
+      CAPABILITIES.filter((c) => !c.startsWith("records.own.") && c !== "memory.write"),
     );
 });
 

@@ -14,10 +14,16 @@
  * - Proposals go through the change-set service as the SEO Manager's run, so decide(), validation,
  *   model review, and the watch apply as to any agent. A day with no new finding starts no run and
  *   spends no tokens (A3.3).
+ * - Memory (M4-15), only for an install with memory on: each run that starts leaves an episode,
+ *   and a kind of change the owner rejected as wrong SEO_DECLINE_AFTER times or more (a clean
+ *   preference the framework wrote) is no longer proposed. Zero tokens either way.
+ * - Events (M4-15): an install that subscribes to change.published (or change.rolled_back) is
+ *   scanned again after one, as a run keyed by the event's window: one per window.
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
+  eventRunKey,
   seoOf,
   visibleText,
   withoutContacts,
@@ -25,7 +31,9 @@ import {
   type ChangeSetStore,
   type GraphScanner,
   type Id,
+  type AgentEvent,
   type JsonObject,
+  type MemoryStore,
   type ModelBudget,
   type ModelGateway,
   type Operation,
@@ -162,14 +170,27 @@ export interface SeoManagerDeps {
   control: Pick<ProjectControl, "isFrozen">;
   gateway: ModelGateway | null;
   budget: (runId: Id) => ModelBudget;
+  /** Agent memory (M4-15): read and written only when the install has memory on. */
+  memory?: Pick<MemoryStore, "remember" | "recall">;
   now?: () => Date;
+}
+
+/** A kind of change rejected as wrong this many times is no longer proposed (memory on only). */
+export const SEO_DECLINE_AFTER = 2;
+
+/** The preference topics a finding's proposal would have (preferenceTopic of its operations). */
+export function seoTopics(rule: SeoRule): string[] {
+  if (rule.startsWith("title.")) return ["field.seo.title"];
+  if (rule.startsWith("description.")) return ["field.seo.description"];
+  if (rule === "alt.empty") return ["prop.alt"];
+  return ["prop.href", "instance.remove"];
 }
 
 export interface SeoManagerResult {
   findings: number;
   proposed: number;
   /** Findings it did not propose: already proposed once, or nothing safe to write (an image with no text around it). */
-  skipped: { key: string; why: "proposed_before" | "no_text" | "no_model" | "unreadable" | "failed" }[];
+  skipped: { key: string; why: "proposed_before" | "owner_declined" | "no_text" | "no_model" | "unreadable" | "failed" }[];
   runId: Id | null;
 }
 
@@ -177,13 +198,21 @@ export function seoManager(deps: SeoManagerDeps) {
   const now = deps.now ?? (() => new Date());
   const P = deps.projectId;
   return {
-    /** Turns today's SEO problems into proposals, if the SEO Manager is installed. */
-    async run(): Promise<SeoManagerResult | null> {
+    /**
+     * Turns today's SEO problems into proposals, if the SEO Manager is installed. With an event
+     * (one the install subscribes to), the run is that event's, keyed by its window.
+     */
+    async run(opts: { event?: { name: AgentEvent; id: string }; agentNode?: string } = {}): Promise<SeoManagerResult | null> {
       const live = await deps.storage.getPublishedVersion(P, "production");
       if (!live) return null;
       const ref = `${SEO_MANAGER.id}@${SEO_MANAGER.version}`;
-      const install = (await deps.storage.listNodes(P, live, ["agent"])).find((n) => AgentInstall.safeParse(n.data).data?.agent === ref);
+      const install = (await deps.storage.listNodes(P, live, ["agent"])).find(
+        (n) => AgentInstall.safeParse(n.data).data?.agent === ref && (!opts.agentNode || n.id === opts.agentNode),
+      );
       if (!install) return null;
+      const settings = AgentInstall.parse(install.data);
+      if (opts.event && !(settings.events ?? []).includes(opts.event.name)) return null;
+      const memory = settings.memory && deps.memory ? deps.memory : null;
       const nodes = (await deps.storage.listNodes(P, live, ["page", "route", "redirect"])) as Node[];
       const findings = seoProblems(nodes);
       // Proposed before, in any status: never again. Every agent change set is read, a page at a time.
@@ -198,11 +227,27 @@ export function seoManager(deps: SeoManagerDeps) {
         if (batch.length < 500 || !last || last.createdAt === since) break;
         since = last.createdAt;
       }
-      const fresh = findings.filter((f) => !seen.has(f.key));
+      // What the owner keeps rejecting as wrong (memory on): clean preferences only, so nothing a
+      // tainted run led to decides what this run does. Structured data, no words, no model.
+      const declined = new Set<string>();
+      if (memory)
+        try {
+          for (const e of await memory.recall(P, install.id, { kinds: ["preference"], limit: 50 })) {
+            const d = e.data as { topic?: string; verdict?: string; reason?: string; count?: number };
+            if (!e.tainted && d.verdict === "rejected" && d.reason === "wrong" && (d.count ?? 0) >= SEO_DECLINE_AFTER && d.topic)
+              declined.add(d.topic);
+          }
+        } catch {
+          // Memory is a help: without it the run goes on as before.
+        }
+      const isDeclined = (f: SeoFinding) => seoTopics(f.rule).some((t) => declined.has(t));
+      const fresh = findings.filter((f) => !seen.has(f.key) && !isDeclined(f));
       const result: SeoManagerResult = {
         findings: findings.length,
         proposed: 0,
-        skipped: findings.filter((f) => seen.has(f.key)).map((f) => ({ key: f.key, why: "proposed_before" as const })),
+        skipped: findings
+          .filter((f) => seen.has(f.key) || isDeclined(f))
+          .map((f) => ({ key: f.key, why: seen.has(f.key) ? ("proposed_before" as const) : ("owner_declined" as const) })),
         runId: null,
       };
       // Stopped or frozen: nothing runs, nothing is spent.
@@ -223,12 +268,15 @@ export function seoManager(deps: SeoManagerDeps) {
       // Nothing new to write: no run, no tokens.
       if (!writable.length) return result;
       const day = now().toISOString().slice(0, 10);
+      const event = opts.event;
       const { id: runId } = await deps.runs.createRun(P, {
         agentNode: install.id,
         agent: SEO_MANAGER.id,
         // Direct: the runner never runs it as a model agent.
-        trigger: { type: "schedule", task: `The SEO findings of ${day}.`, direct: true },
-        idempotencyKey: `seo:${install.id}:${day}`,
+        trigger: event
+          ? { type: "event", task: `The SEO findings after ${event.name}.`, direct: true, event: { name: event.name, id: event.id } }
+          : { type: "schedule", task: `The SEO findings of ${day}.`, direct: true },
+        idempotencyKey: event ? eventRunKey(install.id, event.id) : `seo:${install.id}:${day}`,
       });
       result.runId = runId;
       const holder = globalThis.crypto.randomUUID();
@@ -342,6 +390,28 @@ export function seoManager(deps: SeoManagerDeps) {
           ...(failed ? { error: `${failed} finding(s) could not be proposed.` } : {}),
           costUsd: cost,
         });
+        // The episode (memory on): what this run did, in numbers. Tainted when the run is.
+        if (memory)
+          await memory
+            .remember(P, {
+              agentNode: install.id,
+              kind: "episode",
+              data: {
+                runId,
+                trigger: event ? "event" : "schedule",
+                ...(event ? { event: event.name } : {}),
+                status: failed ? "failed" : "succeeded",
+                turns: 0,
+                toolCalls: 0,
+                proposed: result.proposed,
+                costUsd: cost,
+              },
+              note: `Proposed ${result.proposed} of ${result.findings} SEO findings; skipped ${result.skipped.length}.`,
+              tainted,
+              source: "framework",
+              runId,
+            })
+            .catch(() => undefined);
       }
       return result;
     },

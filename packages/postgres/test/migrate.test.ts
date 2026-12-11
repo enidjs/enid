@@ -61,6 +61,7 @@ assert.deepEqual(
     "0022_identity.sql",
     "0023_maintenance_cases.sql",
     "0024_app_records.sql",
+    "0025_agent_memory.sql",
   ],
 );
 const core = shipped[0];

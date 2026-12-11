@@ -96,6 +96,11 @@ export const CAPABILITIES = [
   "links.manage",
   "agents.manage",
   "policy.manage",
+  // Write to the calling agent's own memory (M4-15). An agent's capability, never a person's: no
+  // role grants it, decide() allows it to agents only, and a run holds it only when its install
+  // has memory on. It changes nothing of the app, so it is not a write capability; a tainted run
+  // keeps it, and what it writes is marked tainted.
+  "memory.write",
 ] as const;
 export const Capability = z.enum(CAPABILITIES);
 export type Capability = z.infer<typeof Capability>;
@@ -373,6 +378,11 @@ export interface ActionDef<I, O> {
    */
   trusted?: true;
   /**
+   * Its output always goes back to a model in a data slot, even when it does not taint the run
+   * (agent memory, M4-15): text a model wrote earlier is never put where instructions go.
+   */
+  dataSlot?: true;
+  /**
    * What the API Maintenance agent may do when this action regresses (M4-13, SPEC §19.2): "none",
    * "propose" (the default: every proposal waits for a person, code goes to a pull request), or
    * "data" (data fixes publish under policy). Consequential semantics are never repaired either way.
@@ -526,6 +536,11 @@ export const ModelTurn = z.discriminatedUnion("role", [
       role: z.literal("user"),
       text: z.string().min(1).max(200_000),
       untrusted: z.array(z.string().max(200_000)).max(50).optional(),
+      /**
+       * Framework-supplied values that go in a data slot without tainting (an event's node id,
+       * M4-15): short, and never read as instructions. Untrusted text goes in `untrusted`.
+       */
+      data: z.array(z.string().max(512)).max(4).optional(),
     })
     .strict(),
   z.object({ role: z.literal("assistant"), raw: z.unknown() }).strict(),
@@ -533,7 +548,20 @@ export const ModelTurn = z.discriminatedUnion("role", [
     .object({
       role: z.literal("tool"),
       results: z
-        .array(z.object({ callId: z.string().min(1).max(128), value: z.unknown(), untrusted: z.boolean() }).strict())
+        .array(
+          z
+            .object({
+              callId: z.string().min(1).max(128),
+              value: z.unknown(),
+              untrusted: z.boolean(),
+              /**
+               * Goes in a data slot although it does not taint (agent memory, M4-15): what it holds
+               * is never read as instructions. Untrusted results go in a data slot anyway.
+               */
+              data: z.literal(true).optional(),
+            })
+            .strict(),
+        )
         .min(1)
         .max(50),
     })
@@ -880,6 +908,11 @@ export function decide(i: PolicyInput): PolicyDecision {
   // (records.own.*) were decided above; every other capability is a change to the app or a staff
   // read (the graph's drafts, leads, records, analytics), and is refused whatever is granted.
   if (i.actor.type === "visitor") return deny("visitor");
+
+  // An agent's own memory (M4-15): only an agent writes it, and only where its run holds the grant
+  // (runPolicy gives it only to an install with memory on). People edit memory from the approvals
+  // page, decided as agents.manage; nobody else writes it.
+  if (i.capability === "memory.write") return i.actor.type === "agent" ? allow("agent_memory") : deny("memory_agents_only");
 
   if (i.actor.type === "external-agent" || i.actor.type === "app") {
     // Outside callers reach the app only through exposed actions; they never publish.

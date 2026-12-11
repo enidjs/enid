@@ -451,6 +451,7 @@ export function actionRunner(deps: ActionRunnerDeps) {
         input: a.input,
         requires: a.requires,
         untrusted: isUntrusted(a),
+        ...(a.dataSlot ? { dataSlot: true as const } : {}),
         ...(a.dataClasses ? { dataClasses: a.dataClasses } : {}),
       }));
 

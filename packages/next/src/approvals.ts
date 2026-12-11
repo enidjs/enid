@@ -11,7 +11,10 @@
  * - Who may use it, and what each button does, is decided by the change-set service through
  *   decide(), as for the API. The page only hides buttons from a viewer.
  * - The response forbids framing and caching, and sets a Content-Security-Policy with no script.
+ * - What agents remember (M4-15) is text a model or a person wrote: shown escaped like the rest.
+ *   Editing or forgetting an entry is a form post decided by the memory service (agents.manage).
  */
+import type { MemoryEntry } from "@enidjs/core";
 import type { ChangeSetSummary } from "@enidjs/server";
 
 /** HTML that is already safe: only html`` and esc() make one. */
@@ -56,6 +59,8 @@ export interface ApprovalsModel {
   digestDelivered: boolean;
   /** Show the box that asks the Site Manager (M4-3). Starting a run is decided again when it is asked. */
   ask?: boolean;
+  /** What agents with memory on remember (M4-15), when this person may read it. */
+  memory?: readonly MemoryEntry[];
 }
 
 const STYLE = `body{font:15px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
@@ -66,6 +71,7 @@ main{max-width:960px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 
 .taint{background:#fff4e5;border-left:4px solid #e65100;padding:6px 10px;margin:0 0 8px;font-size:14px}
 ul{margin:0 0 8px;padding-left:20px}li{overflow-wrap:anywhere}.warning{color:#8a5300}.err{color:#b00020}
 form{display:inline-block;margin:4px 8px 0 0}input[type=text]{width:220px;max-width:100%}button{padding:4px 10px}
+.memory h2{font-size:18px;margin:24px 0 8px}.data{font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px}
 .digest{color:#555;font-size:13px;margin:16px 0 0}.ask{display:block;margin:0 0 16px}.ask textarea{display:block;width:100%;max-width:640px}`;
 
 function row(cs: ChangeSetSummary, model: ApprovalsModel): Html {
@@ -110,6 +116,21 @@ function row(cs: ChangeSetSummary, model: ApprovalsModel): Html {
   </section>`;
 }
 
+function memoryRow(e: MemoryEntry, csrf: string): Html {
+  const id = encodeURIComponent(e.id);
+  const token = html`<input type="hidden" name="csrf" value="${csrf}" />`;
+  return html`<section class="row">
+    <p class="meta">${e.agentNode} · ${e.kind} · written by ${e.source} · since ${e.validFrom}</p>
+    ${e.tainted ? html`<p class="taint">Written while reading untrusted content: an agent that reads it is treated as tainted.</p>` : html``}
+    <p class="data">${JSON.stringify(e.data)}</p>
+    ${e.note ? html`<p>${e.note}</p>` : html``}
+    <form method="post" action="/_enid/approvals/memory/${id}/edit">
+      ${token}<input type="text" name="note" maxlength="500" value="${e.note ?? ""}" /><button type="submit">Save note</button>
+    </form>
+    <form method="post" action="/_enid/approvals/memory/${id}/forget">${token}<button type="submit">Forget</button></form>
+  </section>`;
+}
+
 /** The whole page, as HTML text. */
 export function renderApprovals(model: ApprovalsModel): string {
   const body = html`<!doctype html>
@@ -141,6 +162,16 @@ export function renderApprovals(model: ApprovalsModel): string {
           }
           ${model.items.length ? model.items.map((cs) => row(cs, model)) : html`<p>Nothing is waiting for a person.</p>`}
           ${model.next ? html`<p><a href="/_enid/approvals?cursor=${encodeURIComponent(model.next)}">Older</a></p>` : html``}
+          ${
+            model.memory
+              ? html`<div class="memory">
+                  <h2>What agents remember</h2>
+                  ${model.memory.length
+                    ? model.memory.map((e) => memoryRow(e, model.csrf))
+                    : html`<p class="meta">Nothing. An agent remembers only when its install has memory on.</p>`}
+                </div>`
+              : html``
+          }
           <p class="digest">
             ${model.digestDelivered ? "The daily digest is sent through the app's enid.digest handler." : "The daily digest is stored but not sent: the app has no enid.digest handler. Read it at /_enid/api/digests."}
           </p>

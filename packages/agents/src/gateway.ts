@@ -9,6 +9,8 @@
  *    fields to begin with.
  * 4. Puts untrusted text in a data slot, <data-NONCE>, with a fresh nonce per call, never in the
  *    system prompt. Delimiting is defence in depth; the controls are taint, decide(), and limits.
+ *    A tool result marked data (agent memory, M4-15), and a user turn's data (an event's node id),
+ *    go in a data slot as well, without tainting.
  * 5. Bounds the worst case: one token per byte of everything sent, plus 2,000 for the provider's
  *    framing, plus maxOutputTokens, at the model's prices. It reserves that from the run's budgets
  *    (all of them, atomically) before the call. A refused reservation means no call.
@@ -279,6 +281,10 @@ export function modelGateway(deps: GatewayDeps): ModelGateway {
         (t) => (t.role === "user" && (t.untrusted?.length ?? 0) > 0) || (t.role === "tool" && t.results.some((r) => r.untrusted)),
       );
       if (untrusted) await req.run.taint();
+      // Agent memory and an event's node id (M4-15) go in a data slot too, without tainting.
+      const remembered = turns.some(
+        (t) => (t.role === "tool" && t.results.some((r) => r.data === true)) || (t.role === "user" && (t.data?.length ?? 0) > 0),
+      );
 
       /* 4. Build what goes out: untrusted text in data slots. */
       const n = nonce();
@@ -288,7 +294,12 @@ export function modelGateway(deps: GatewayDeps): ModelGateway {
         if (t.role === "user")
           return {
             role: "user",
-            content: [{ type: "text", text: [t.text, ...(t.untrusted ?? []).map((u) => dataSlot(n, slot++, u))].join("\n\n") }],
+            content: [
+              {
+                type: "text",
+                text: [t.text, ...[...(t.data ?? []), ...(t.untrusted ?? [])].map((u) => dataSlot(n, slot++, u))].join("\n\n"),
+              },
+            ],
           };
         if (t.role === "assistant") return { role: "assistant", content: [{ type: "raw", blocks: t.raw }] };
         return {
@@ -296,7 +307,7 @@ export function modelGateway(deps: GatewayDeps): ModelGateway {
           content: t.results.map((r) => ({
             type: "tool_result" as const,
             callId: r.callId,
-            text: r.untrusted ? dataSlot(n, slot++, json(r.value)) : json(r.value),
+            text: r.untrusted || r.data === true ? dataSlot(n, slot++, json(r.value)) : json(r.value),
           })),
         };
       });
@@ -308,6 +319,8 @@ export function modelGateway(deps: GatewayDeps): ModelGateway {
         tools: tools.map((t) => ({ name: names.name(t.action), description: t.description, inputSchema: t.inputSchema })),
         maxTokens: req.maxOutputTokens,
       };
+      // Memory alone in data slots still gets the rule that says what a data slot is.
+      if (remembered && !untrusted) request.system = `${request.system}${DATA_RULE(n)}`;
       const outgoing = JSON.stringify(request);
 
       /* 3. Personal data never leaves. */

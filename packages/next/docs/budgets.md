@@ -30,6 +30,7 @@ An owner sets limits per scope and period:
 
 | Period | What it limits |
 |---|---|
+| `hour` | Spending per UTC hour. A hard cap, for an agent that runs often (events). |
 | `day` | Spending per UTC day. A hard cap. |
 | `month` | Spending per UTC month. A hard cap. Each charge goes to the day and the month together, or to neither. |
 | `run` | The most one run in the scope may spend. A run estimated above it waits for approval (below). |
