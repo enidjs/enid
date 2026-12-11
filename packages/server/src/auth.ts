@@ -35,10 +35,17 @@ export function devModeOn(env: Record<string, string | undefined> = processEnv()
 }
 const processEnv = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 
+/**
+ * What only a visitor acts with, so no staff role holds it: their own records (records.own.*),
+ * granted per operation by a collection's access rule. decide() refuses it to staff anyway.
+ */
+const VISITOR_ONLY: ReadonlySet<Capability> = new Set<Capability>(["records.own.read", "records.own.write"]);
+const STAFF_CAPABILITIES: readonly Capability[] = Object.freeze(CAPABILITIES.filter((c) => !VISITOR_ONLY.has(c)));
+
 /** Default capabilities per role. decide() still applies role rules, approvals, and step-up. */
 export const ROLE_CAPABILITIES: Readonly<Record<Role, readonly Capability[]>> = {
-  owner: CAPABILITIES,
-  admin: CAPABILITIES,
+  owner: STAFF_CAPABILITIES,
+  admin: STAFF_CAPABILITIES,
   editor: ["graph.read", "pages.write", "data.write", "components.write", "publish", "analytics.read", "leads.read"],
   viewer: ["graph.read", "analytics.read"],
 };

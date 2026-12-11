@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import type { NodeType } from "./contracts";
 import {
   buildForms,
+  checkRecordQuery,
   CollectionData,
   collectionChange,
   FieldSpec,
@@ -18,6 +19,7 @@ import {
   nextStep,
   parseAnswer,
   SUBMIT,
+  visitorAccess,
   type FormData,
 } from "./forms";
 
@@ -245,6 +247,45 @@ test("pages place forms by id; a form the version lacks is a finding", () => {
     missingForms("home", slots, new Map()).map((f) => [f.nodeId, f.instanceId, f.code]),
     [["home", "f1", "form.unknown"]],
   );
+});
+
+test("access rules (Track A): per operation, own or none, default none; strict", () => {
+  const base = { name: "todos", fields: { title: { type: "text", label: "Title" } } };
+  const plain = CollectionData.parse(base);
+  for (const op of ["create", "read", "update", "archive"] as const) assert.equal(visitorAccess(plain, op), "none", `${op} by default`);
+  const some = CollectionData.parse({ ...base, access: { visitor: { read: "own", update: "none" } } });
+  assert.deepEqual(
+    (["create", "read", "update", "archive"] as const).map((op) => visitorAccess(some, op)),
+    ["none", "own", "none", "none"],
+  );
+  // Strict: no other rule values, operations, or audiences; no way to say "all" or "public".
+  for (const bad of [
+    { visitor: { read: "all" } },
+    { visitor: { read: "public" } },
+    { visitor: { delete: "own" } },
+    { anonymous: { read: "own" } },
+    { visitor: { read: "own" }, staff: {} },
+  ])
+    assert.equal(CollectionData.safeParse({ ...base, access: bad }).success, false, JSON.stringify(bad));
+});
+
+test("record queries are checked before any store runs them", () => {
+  const ok = { collection: "todo-items", limit: 10 };
+  checkRecordQuery(ok);
+  checkRecordQuery({ ...ok, owner: "11111111-1111-4111-8111-111111111111", where: { done: true, n: 2, title: "x" }, cursor: null });
+  for (const bad of [
+    { ...ok, collection: "Todo" },
+    { ...ok, collection: "todo_items; drop table records" },
+    { ...ok, limit: 0 },
+    { ...ok, limit: 501 },
+    { ...ok, owner: "x'; --" },
+    { ...ok, cursor: "../../etc" },
+    { ...ok, where: { "a.b": 1 } },
+    { ...ok, where: { title: { $ne: null } } },
+    { ...ok, where: { n: Number.NaN } },
+    { ...ok, where: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`f${i}`, 1])) },
+  ])
+    assert.throws(() => checkRecordQuery(bad as never), JSON.stringify(bad));
 });
 
 console.log(`\n${passed} tests passed`);

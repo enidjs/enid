@@ -71,6 +71,34 @@ export type FieldSpec = z.infer<typeof FieldSpec>;
 /** Whether a field holds personal data: as marked, else true for free text, email, phone, and URL. */
 export const isPersonal = (f: FieldSpec): boolean => f.personal ?? ["text", "longtext", "email", "tel", "url"].includes(f.type);
 
+/** Who may do what to a collection's records from the app itself: "own" (their own records) or "none". */
+export const RecordAccessRule = z.enum(["own", "none"]);
+export type RecordAccessRule = z.infer<typeof RecordAccessRule>;
+
+/** What a record can have done to it by a signed-in visitor of the app. */
+export const RECORD_OPS = ["create", "read", "update", "archive"] as const;
+export type RecordOp = (typeof RECORD_OPS)[number];
+
+/**
+ * A collection's access rules for the app's own signed-in customers (Enid Auth "visitor"
+ * accounts). Every operation is "none" unless set to "own": a visitor then creates records they
+ * own, and reads, changes or archives only those. Staff read records through the operator API.
+ */
+export const CollectionAccess = z
+  .object({
+    visitor: z
+      .object({
+        create: RecordAccessRule.optional(),
+        read: RecordAccessRule.optional(),
+        update: RecordAccessRule.optional(),
+        archive: RecordAccessRule.optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type CollectionAccess = z.infer<typeof CollectionAccess>;
+
 export const CollectionData = z
   .object({
     /** Records are stored under this name. It does not change. */
@@ -85,9 +113,14 @@ export const CollectionData = z
      * forms ask consent to publish. A testimonial node cites one record; the words stay in it.
      */
     testimonials: z.boolean().optional(),
+    /** Who may use this collection's records from the app (records.own.*). Default: nobody. */
+    access: CollectionAccess.optional(),
   })
   .strict();
 export type CollectionData = z.infer<typeof CollectionData>;
+
+/** A collection's rule for one operation by a signed-in visitor: "none" unless it says "own". */
+export const visitorAccess = (c: CollectionData, op: RecordOp): RecordAccessRule => (c.access?.visitor?.[op] === "own" ? "own" : "none");
 
 /** The fields of a testimonial record: required ones first. */
 export const TESTIMONIAL_FIELDS = { required: ["quote", "displayName"], optional: ["location"] } as const;
@@ -487,6 +520,8 @@ export interface NewRecord {
   deleteAfter: string | null;
   /** Delivery jobs, stored with the record or not at all. A repeat stores neither. */
   jobs: NewJob[];
+  /** The visitor account that owns it (records.own.*), or null/absent for a form's or staff's record. */
+  ownerAccountId?: string | null;
 }
 
 /** A record as stored. Personal fields stay sealed until a reader with the key opens them. */
@@ -499,15 +534,86 @@ export interface StoredRecord {
   source: string | null;
   idempotencyKey: string;
   createdAt: string;
+  /** The visitor account that owns it, or null. */
+  ownerAccountId: string | null;
+  /** When it was last changed after it was stored, or null. */
+  updatedAt: string | null;
+  /** When it was archived (a soft delete), or null. */
+  archivedAt: string | null;
+}
+
+/** The most fields a record query may match on. */
+export const RECORD_WHERE_MAX = 8;
+
+export interface RecordQuery {
+  collection: string;
+  /** Only records this visitor account owns. Absent: every owner (staff reads). */
+  owner?: string;
+  /** Only records whose non-personal fields equal these values. Personal fields are sealed and cannot be matched. */
+  where?: Record<string, FieldValue>;
+  /** The id of the last record of the page before: the next page starts after it. */
+  cursor?: string | null;
+  limit: number;
+  /** Archived records too. Default false. */
+  includeArchived?: boolean;
+}
+
+/** Which record a change applies to: its collection, and its owner when the change is a visitor's. */
+export interface RecordMatch {
+  collection: string;
+  /** The record must be owned by this visitor account. Absent: any owner (staff). */
+  owner?: string;
+}
+
+export interface RecordChange {
+  /** The record's non-personal fields, whole (not a patch). */
+  data: Record<string, FieldValue>;
+  /** Its personal fields, sealed, whole; null when there are none. */
+  pii: Sealed | null;
+}
+
+export class RecordQueryError extends Error {
+  override name = "RecordQueryError";
+}
+
+const COLLECTION_NAME = /^[a-z][a-z0-9-]{0,63}$/;
+/** Whether a name is a collection name (CollectionData.name): lowercase letters, digits, and dashes. */
+export const isCollectionName = (name: unknown): name is string => typeof name === "string" && COLLECTION_NAME.test(name);
+
+/** Refuses a record query a store should not run, as fix instructions. Every RecordStore calls it. */
+export function checkRecordQuery(q: RecordQuery, max = 500): void {
+  if (!isCollectionName(q.collection))
+    throw new RecordQueryError(`Collection name ${JSON.stringify(q.collection)} is not valid: lowercase letters, digits, and dashes.`);
+  if (!Number.isInteger(q.limit) || q.limit < 1 || q.limit > max)
+    throw new RecordQueryError(`limit must be a whole number from 1 to ${max}, got ${q.limit}.`);
+  if (q.owner !== undefined && (typeof q.owner !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(q.owner)))
+    throw new RecordQueryError("owner must be an account id.");
+  if (q.cursor !== undefined && q.cursor !== null && (typeof q.cursor !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(q.cursor)))
+    throw new RecordQueryError("cursor must be the id of the last record of the page before.");
+  const where = Object.entries(q.where ?? {});
+  if (where.length > RECORD_WHERE_MAX) throw new RecordQueryError(`Match on at most ${RECORD_WHERE_MAX} fields.`);
+  for (const [k, v] of where) {
+    if (!FIELD_NAME.test(k)) throw new RecordQueryError(`"${k.slice(0, 40)}" is not a field name.`);
+    const okValue = typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v)) || (typeof v === "string" && v.length <= 2000);
+    if (!okValue)
+      throw new RecordQueryError(`Field "${k}" is matched by a string (at most 2000 characters), a finite number, or true/false.`);
+  }
 }
 
 export interface RecordStore {
   /** Stores a record and its jobs in one transaction, once per idempotency key; created is false for a repeat. */
   insertRecord(record: NewRecord): Promise<{ id: string; created: boolean }>;
-  /** Records of a collection, newest first. */
-  listRecords(projectId: Id, query: { collection: string; limit: number }): Promise<StoredRecord[]>;
-  /** One record by id, or null. */
+  /** Records of a collection, newest first, without archived ones unless asked. */
+  listRecords(projectId: Id, query: RecordQuery): Promise<StoredRecord[]>;
+  /** One record by id, or null. Archived records are returned too (archivedAt says so). */
   getRecord(projectId: Id, id: string): Promise<StoredRecord | null>;
+  /**
+   * Replaces a record's fields when it matches (collection, owner) and is not archived, and sets
+   * updatedAt. Returns the record as stored, or null when no record matched.
+   */
+  updateRecord(projectId: Id, id: string, match: RecordMatch, change: RecordChange): Promise<StoredRecord | null>;
+  /** Archives a record that matches and is not archived yet. True when this call archived it. */
+  archiveRecord(projectId: Id, id: string, match: RecordMatch): Promise<boolean>;
 }
 
 /**

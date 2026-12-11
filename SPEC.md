@@ -306,7 +306,7 @@ All authorization goes through `decide()` (reference implementation and tests in
 
 - **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication for rung 3 and above and for security-class changes.
 - **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own.
-- **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted and refuses every other capability, whatever is granted. What a visitor may read of their own comes with per-collection grants (Enid Identity Phase 3).
+- **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted, and their own records (`records.own.read`, `records.own.write`) only where the collection's `access` rule for that operation is `"own"`; it refuses every other capability, whatever is granted. No role or token holds `records.own.*`, and `decide()` refuses it to anyone but a visitor. The records service names the visitor as the owner in every query, so another visitor's record is never read, changed, or archived.
 - **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
 - **Autonomy levels** per agent and per change class:
 

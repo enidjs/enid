@@ -453,6 +453,9 @@ test("a visitor account (Enid Auth, plan P5) submits forms and nothing more, wha
   for (const capability of CAPABILITIES) {
     const granted = decide({ actor: visitor, granted: all, capability, classification: content });
     if (capability === "records.create") assert.deepEqual([granted.decision, granted.reason], ["allow", "record_create"], capability);
+    // Their own records need a collection's rule too (below): granted alone is not enough.
+    else if (capability === "records.own.read" || capability === "records.own.write")
+      assert.deepEqual([granted.decision, granted.reason], ["deny", "collection_access_none"], `${capability}, with no collection rule`);
     else assert.deepEqual([granted.decision, granted.reason], ["deny", "visitor"], `${capability}, even when granted`);
     // Deny by default: nothing is allowed without a grant.
     assert.deepEqual(decide({ actor: visitor, granted: [], capability }).reason, "capability_not_granted", capability);
@@ -478,6 +481,44 @@ test("a visitor account (Enid Auth, plan P5) submits forms and nothing more, wha
     decide({ actor: { ...visitor, role: "owner" }, granted: all, capability: "publish", classification: content }).reason,
     "visitor",
   );
+});
+
+test("records.own.* (Track A): a visitor's own records, only where the collection's rule says own", () => {
+  const visitor = { type: "visitor" as const, id: "22222222-2222-4222-8222-222222222222" };
+  for (const capability of ["records.own.read", "records.own.write"] as const) {
+    const own = (extra: Partial<Parameters<typeof decide>[0]> = {}) =>
+      decide({ actor: visitor, granted: [capability], capability, recordAccess: "own", ...extra });
+    assert.deepEqual([own().decision, own().reason], ["allow", "record_own"], capability);
+    // The collection's rule: "none", or no rule at all, refuses.
+    assert.deepEqual([own({ recordAccess: "none" }).decision, own({ recordAccess: "none" }).reason], ["deny", "collection_access_none"]);
+    assert.equal(decide({ actor: visitor, granted: [capability], capability }).reason, "collection_access_none", "absent counts as none");
+    // Deny by default: the collection's rule does not stand in for the grant.
+    assert.equal(decide({ actor: visitor, granted: [], capability, recordAccess: "own" }).reason, "capability_not_granted");
+    // Holding one does not give the other.
+    const other = capability === "records.own.read" ? "records.own.write" : "records.own.read";
+    assert.equal(
+      decide({ actor: visitor, granted: [capability], capability: other, recordAccess: "own" }).reason,
+      "capability_not_granted",
+    );
+    // Only a visitor: staff, agents, outside agents and apps are refused even when granted and the rule says own.
+    for (const actor of [
+      { type: "user" as const, id: "u", role: "owner" as const },
+      { type: "agent" as const, id: "a" },
+      { type: "external-agent" as const, id: "anonymous", tier: "anonymous" as const },
+      { type: "app" as const, id: "app", tier: "linked" as const },
+    ])
+      assert.equal(
+        decide({ actor, granted: [...CAPABILITIES], capability, recordAccess: "own", stepUp: true }).reason,
+        "records_own_visitors_only",
+        `${actor.type} ${capability}`,
+      );
+    // Not a change to the app: a freeze does not stop it, and it is not lost to taint.
+    assert.equal(own({ projectFrozen: true }).decision, "allow");
+    assert.ok(!(TAINT_REVOKED as ReadonlySet<string>).has(capability));
+    // Holding it grants nothing else to a visitor.
+    for (const c of ["data.read", "leads.read", "data.write", "publish"] as const)
+      assert.equal(decide({ actor: visitor, granted: [capability, c], capability: c, recordAccess: "own" }).reason, "visitor", c);
+  }
 });
 
 test("grantsRole: a person gives a staff role no higher than their own (Enid Auth invites)", () => {

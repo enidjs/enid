@@ -96,6 +96,9 @@ test("a record backs a testimonial only from a testimonials collection, with con
     source: "form:form:testimonial@v1",
     idempotencyKey: "k",
     createdAt: "2026-11-24T10:00:00.000Z",
+    ownerAccountId: null,
+    updatedAt: null,
+    archivedAt: null,
   });
   const ok = { text: "You may publish this.", version: "t1", acceptedAt: "2026-11-24T10:00:00.000Z", publish: true as const };
   assert.equal(recordProblem(record(ok), said), null);

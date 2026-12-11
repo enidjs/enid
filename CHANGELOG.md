@@ -2,6 +2,20 @@
 
 Every package in `packages/` is released together, at one version.
 
+## Unreleased
+
+### Records an app can use (Track A1)
+
+- **Visitors can keep their own records.** A collection says what a signed-in visitor may do with records in it: `access: { visitor: { create, read, update, archive } }`, each `"own"` or `"none"`, `"none"` when left out. Two new capabilities, `records.own.read` and `records.own.write`, are granted to nothing: `decide()` allows them only for a visitor, and only where the collection's rule is `"own"`. Staff roles do not hold them.
+- **`RecordStore.updateRecord`, `archiveRecord` and `listRecords(projectId, { collection, owner, where, cursor, limit })`** in core, the Postgres adapter and the dev store. Archive is a soft delete: an archived record leaves lists and can no longer change. Each query filters on the owner, so a visitor's request never reaches another visitor's row.
+- **`appRecordsService`** (server) lists, reads, creates, updates and archives a visitor's own records. Personal fields are opened only for their owner, and every write and refusal is audited.
+- Collection names may use `-` and `_` everywhere. Before this release the Postgres adapter took only `_` and core took only `-`.
+
+### Upgrading
+
+- Run migrations: `0024_app_records.sql` adds `owner_account_id`, `updated_at` and `archived_at` to `records`, plus an index. It only adds.
+- A `RecordStore` of your own needs `updateRecord` and `archiveRecord`, and its `listRecords` must honour the new query fields: `owner`, `where`, `cursor` and `includeArchived`.
+
 ## 0.1.6
 
 Primitives and theme tokens for marketing layouts. 0.1.5 was tagged but never published to npm, so 0.1.6 is the first release on the registry. Every addition is optional: existing pages and themes validate and render as before (the visual baselines for the gallery are unchanged).

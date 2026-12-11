@@ -43,9 +43,11 @@ The first `X-Forwarded-For` entry is never used: a client can put anything there
 
 ## Capabilities
 
-`graph.read`, `pages.write`, `data.read`, `data.write`, `records.create`, `leads.read`, `logic.write`, `components.write`, `modules.write`, `publish`, `rollback`, `analytics.read`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`. Roles grant them as listed in [Concepts](concepts.md). Nothing new is granted to anything by default.
+`graph.read`, `pages.write`, `data.read`, `data.write`, `records.create`, `records.own.read`, `records.own.write`, `leads.read`, `logic.write`, `components.write`, `modules.write`, `publish`, `rollback`, `analytics.read`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`. Roles grant them as listed in [Concepts](concepts.md). Nothing new is granted to anything by default.
 
 No role grants `records.create`: a published form grants it to the visitor submitting it, for that one record (see [Forms](forms.md)).
+
+No role grants `records.own.read` or `records.own.write` either, and no operator token can carry them. They are a signed-in visitor's own records: a collection's `access` rule grants them, one operation at a time, to the visitor who owns the records, and `decide()` refuses them to anyone but a visitor and wherever the rule is not `"own"`. Every query names the visitor as the owner, so another visitor's record is never read, changed, or archived (see [Forms](forms.md#records-an-app-can-use)).
 
 ## Step-up
 

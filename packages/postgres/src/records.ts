@@ -28,7 +28,7 @@ import type {
   TaskRun,
   TaskRunStore,
 } from "@enidjs/core";
-import { TASK_RUN_STATUSES } from "@enidjs/core";
+import { TASK_RUN_STATUSES, checkRecordQuery } from "@enidjs/core";
 import type { Tx } from "./connect";
 
 export class RecordStorageError extends Error {
@@ -56,7 +56,11 @@ const KEY = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY_ID = /^k_[0-9a-f]{16}$/;
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const KIND = /^[a-z][a-z0-9._-]{0,63}$/;
-const COLLECTION = /^[a-z][a-z0-9_]{0,63}$/;
+/**
+ * Collection names as the core schema allows them (lowercase letters, digits, dashes), and "_",
+ * which this check allowed before (it refused dashes), so a record stored under such a name still reads.
+ */
+const COLLECTION = /^[a-z][a-z0-9_-]{0,63}$/;
 const STATUSES: readonly JobStatus[] = ["pending", "sent", "failed", "dead"];
 
 const iso = (column: string) => `to_char(${column} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
@@ -89,9 +93,13 @@ interface RecordRow {
   source: string | null;
   idempotency_key: string;
   created_at: string;
+  owner_account_id: string | null;
+  updated_at: string | null;
+  archived_at: string | null;
 }
 const RECORD_COLUMNS = `id::text, collection, data, ${b64("pii_ciphertext")} as pii, pii_key_id, consent, source, idempotency_key,
-  ${iso("created_at")} as created_at`;
+  ${iso("created_at")} as created_at, owner_account_id::text as owner_account_id, ${iso("updated_at")} as updated_at,
+  ${iso("archived_at")} as archived_at`;
 const toStored = (r: RecordRow): StoredRecord => ({
   id: r.id,
   collection: r.collection,
@@ -101,7 +109,26 @@ const toStored = (r: RecordRow): StoredRecord => ({
   source: r.source,
   idempotencyKey: r.idempotency_key,
   createdAt: r.created_at,
+  ownerAccountId: r.owner_account_id,
+  updatedAt: r.updated_at,
+  archivedAt: r.archived_at,
 });
+
+/** A record match's owner: absent (any), or an account id (a UUID). */
+function ownerOf(owner: string | undefined): string | null {
+  if (owner === undefined) return null;
+  if (typeof owner !== "string" || !UUID.test(owner)) throw new RecordStorageError("owner must be an account id (a UUID).");
+  return owner.toLowerCase();
+}
+/** The non-personal fields to store: a plain object of strings, finite numbers, and booleans. */
+function fieldsOf(data: unknown): Record<string, string | number | boolean> {
+  if (data === null || typeof data !== "object" || Array.isArray(data))
+    throw new RecordStorageError("A record's data is an object of field values.");
+  for (const [k, v] of Object.entries(data))
+    if (!(typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))))
+      throw new RecordStorageError(`Field "${k.slice(0, 40)}" must be a string, a finite number, or true/false.`);
+  return data as Record<string, string | number | boolean>;
+}
 
 interface JobRow {
   id: string;
@@ -191,12 +218,14 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
         if (!KIND.test(j.kind))
           throw new RecordStorageError(`Job kind ${JSON.stringify(j.kind)} is not valid: use lowercase letters, digits, ".", "_" and "-".`);
       const pii = sealed(r.pii, "Personal fields");
+      const owner = r.ownerAccountId == null ? null : ownerOf(r.ownerAccountId);
       return run(async (tx) => {
         await ownProject(tx, p);
         const row = (
           await tx.query<{ id: string }>(
-            `insert into records (org_id, project_id, collection, data, pii_ciphertext, pii_key_id, consent, source, idempotency_key, delete_after)
-             values ($1, $2, $3, $4::jsonb, decode($5, 'base64'), $6, $7::jsonb, $8, $9, $10)
+            `insert into records (org_id, project_id, collection, data, pii_ciphertext, pii_key_id, consent, source, idempotency_key, delete_after,
+                                  owner_account_id)
+             values ($1, $2, $3, $4::jsonb, decode($5, 'base64'), $6, $7::jsonb, $8, $9, $10, $11::uuid)
              on conflict (project_id, collection, idempotency_key) do nothing
              returning id::text as id`,
             [
@@ -210,14 +239,17 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
               r.source,
               r.idempotencyKey,
               r.deleteAfter,
+              owner,
             ],
           )
         ).rows[0];
         if (!row) {
+          // A repeat is the same record only for the same owner: another visitor's key finds nothing of theirs.
           const same = (
             await tx.query<{ id: string }>(
-              `select id::text as id from records where project_id = $1 and collection = $2 and idempotency_key = $3`,
-              [p, r.collection, r.idempotencyKey],
+              `select id::text as id from records where project_id = $1 and collection = $2 and idempotency_key = $3
+                  and owner_account_id is not distinct from $4::uuid`,
+              [p, r.collection, r.idempotencyKey, owner],
             )
           ).rows[0];
           if (!same) throw new RecordStorageError("The record was neither stored nor found. Send it again.");
@@ -238,16 +270,76 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
     async listRecords(projectId, query) {
       const p = project(projectId);
       const n = limit(query.limit, 500);
+      if (!COLLECTION.test(query.collection))
+        throw new RecordStorageError(`Collection name ${JSON.stringify(query.collection)} is not valid.`);
+      try {
+        checkRecordQuery({ ...query, collection: query.collection.replace(/_/g, "-") });
+      } catch (e) {
+        throw new RecordStorageError(e instanceof Error ? e.message : String(e));
+      }
+      const owner = ownerOf(query.owner);
+      const cursor = query.cursor ?? null;
+      if (cursor !== null && !UUID.test(cursor)) return [];
       const rows = await run(
         async (tx) =>
           (
             await tx.query<RecordRow & Record<string, unknown>>(
-              `select ${RECORD_COLUMNS} from records where project_id = $1 and collection = $2 order by created_at desc, id desc limit $3`,
-              [p, query.collection, n],
+              `select ${RECORD_COLUMNS} from records r
+                where r.project_id = $1 and r.collection = $2
+                  and ($4::uuid is null or r.owner_account_id = $4::uuid)
+                  and ($5::boolean or r.archived_at is null)
+                  and r.data @> $6::jsonb
+                  and ($7::uuid is null or (r.created_at, r.id) < (select c.created_at, c.id from records c where c.id = $7::uuid and c.project_id = $1))
+                order by r.created_at desc, r.id desc limit $3`,
+              [p, query.collection, n, owner, query.includeArchived === true, JSON.stringify(query.where ?? {}), cursor],
             )
           ).rows,
       );
       return rows.map(toStored);
+    },
+
+    async updateRecord(projectId, id, match, change) {
+      const p = project(projectId);
+      if (!UUID.test(id)) return null;
+      if (!COLLECTION.test(match.collection))
+        throw new RecordStorageError(`Collection name ${JSON.stringify(match.collection)} is not valid.`);
+      const owner = ownerOf(match.owner);
+      const data = fieldsOf(change.data);
+      const pii = sealed(change.pii, "Personal fields");
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<RecordRow & Record<string, unknown>>(
+              `update records set data = $5::jsonb, pii_ciphertext = decode($6, 'base64'), pii_key_id = $7, updated_at = greatest(now(), created_at)
+                where id = $1 and project_id = $2 and collection = $3 and archived_at is null
+                  and ($4::uuid is null or owner_account_id = $4::uuid)
+               returning ${RECORD_COLUMNS}`,
+              [id, p, match.collection, owner, JSON.stringify(data), pii?.ciphertext ?? null, pii?.keyId ?? null],
+            )
+          ).rows[0],
+      );
+      return row ? toStored(row) : null;
+    },
+
+    async archiveRecord(projectId, id, match) {
+      const p = project(projectId);
+      if (!UUID.test(id)) return false;
+      if (!COLLECTION.test(match.collection))
+        throw new RecordStorageError(`Collection name ${JSON.stringify(match.collection)} is not valid.`);
+      const owner = ownerOf(match.owner);
+      const n = await run(
+        async (tx) =>
+          (
+            await tx.query(
+              `update records set archived_at = greatest(now(), created_at)
+                where id = $1 and project_id = $2 and collection = $3 and archived_at is null
+                  and ($4::uuid is null or owner_account_id = $4::uuid)
+               returning id`,
+              [id, p, match.collection, owner],
+            )
+          ).rows.length,
+      );
+      return n === 1;
     },
 
     async getRecord(projectId, id) {

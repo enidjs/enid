@@ -86,8 +86,8 @@ export function recordsService(deps: RecordsServiceDeps) {
   return {
     /** Records of a collection, newest first. */
     async list(projectId: Id, by: ActorRef, query: { collection: string; limit?: number }): Promise<{ records: RecordView[] }> {
-      if (!/^[a-z][a-z0-9_]{0,63}$/.test(query.collection))
-        throw new RecordsError("Pass ?collection=<collection name>: lowercase letters, digits, and _.");
+      if (!/^[a-z][a-z0-9_-]{0,63}$/.test(query.collection))
+        throw new RecordsError("Pass ?collection=<collection name>: lowercase letters, digits, and dashes.");
       const limit = limitOf(query.limit, 200);
       const full = await allowed(projectId, by, "leads.read");
       const open_ = full.decision.decision === "allow" && !MODEL_FACING.has(full.ctx?.actor.type ?? "");

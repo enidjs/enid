@@ -83,8 +83,12 @@ import {
   type NewRecord,
   type OutboxJob,
   type OutboxStore,
+  type RecordChange,
+  type RecordMatch,
+  type RecordQuery,
   type RecordStore,
   type StoredRecord,
+  checkRecordQuery,
   type Graph,
   type GraphNode,
   type GraphScanner,
@@ -173,7 +177,13 @@ export class DevStore
    * Form submissions (M3-2), their delivery jobs, and drafts (M3-3). Kept in memory only, so
    * records never reach the snapshot file; personal fields are sealed even here.
    */
-  readonly records: (Omit<NewRecord, "jobs"> & { id: string; createdAt: string })[] = [];
+  readonly records: (Omit<NewRecord, "jobs" | "ownerAccountId"> & {
+    id: string;
+    createdAt: string;
+    ownerAccountId: string | null;
+    updatedAt: string | null;
+    archivedAt: string | null;
+  })[] = [];
   readonly outbox: OutboxJob[] = [];
   readonly digests = new Map<string, { projectId: Id; digest: Digest }>();
   /** Post-publish watches (M4-6), by id; saved in the snapshot. */
@@ -969,12 +979,17 @@ export class DevStore
     const same = this.records.find(
       (r) => r.projectId === record.projectId && r.collection === record.collection && r.idempotencyKey === record.idempotencyKey,
     );
-    if (same) return { id: same.id, created: false };
+    if (same) {
+      // A repeat is the same record only for the same owner, as in PostgreSQL.
+      if (same.ownerAccountId !== (record.ownerAccountId ?? null))
+        throw new Error("The record was neither stored nor found. Send it again.");
+      return { id: same.id, created: false };
+    }
     const id = uuid();
     const at = this.clock().toISOString();
-    const { jobs, ...rest } = structuredClone(record);
+    const { jobs, ownerAccountId, ...rest } = structuredClone(record);
     // One step, nothing awaited in between: the record and its jobs are stored together or not at all.
-    this.records.push({ ...rest, id, createdAt: at });
+    this.records.push({ ...rest, id, createdAt: at, ownerAccountId: ownerAccountId ?? null, updatedAt: null, archivedAt: null });
     for (const job of jobs) {
       this.outbox.push({
         id: uuid(),
@@ -1002,20 +1017,63 @@ export class DevStore
       source: r.source,
       idempotencyKey: r.idempotencyKey,
       createdAt: r.createdAt,
+      ownerAccountId: r.ownerAccountId,
+      updatedAt: r.updatedAt,
+      archivedAt: r.archivedAt,
     });
   }
 
-  async listRecords(project: Id, query: { collection: string; limit: number }) {
-    return this.records
-      .filter((r) => r.projectId === project && r.collection === query.collection)
-      .reverse()
-      .slice(0, query.limit)
-      .map((r) => this.stored(r));
+  async listRecords(project: Id, query: RecordQuery) {
+    checkRecordQuery(query);
+    const where = Object.entries(query.where ?? {});
+    let rows = this.records
+      .filter(
+        (r) =>
+          r.projectId === project &&
+          r.collection === query.collection &&
+          (query.owner === undefined || r.ownerAccountId === query.owner) &&
+          (query.includeArchived || r.archivedAt === null) &&
+          where.every(([k, v]) => Object.hasOwn(r.data, k) && r.data[k] === v),
+      )
+      .reverse();
+    if (query.cursor) {
+      // Records are kept in insertion order, which is newest-last: the page starts after the cursor's record.
+      const at = rows.findIndex((r) => r.id === query.cursor);
+      rows = at === -1 ? [] : rows.slice(at + 1);
+    }
+    return rows.slice(0, query.limit).map((r) => this.stored(r));
   }
 
   async getRecord(project: Id, id: string) {
     const r = this.records.find((x) => x.id === id && x.projectId === project);
     return r ? this.stored(r) : null;
+  }
+
+  private matching(project: Id, id: string, match: RecordMatch) {
+    return this.records.find(
+      (r) =>
+        r.id === id &&
+        r.projectId === project &&
+        r.collection === match.collection &&
+        r.archivedAt === null &&
+        (match.owner === undefined || r.ownerAccountId === match.owner),
+    );
+  }
+
+  async updateRecord(project: Id, id: string, match: RecordMatch, change: RecordChange) {
+    const r = this.matching(project, id, match);
+    if (!r) return null;
+    r.data = structuredClone(change.data);
+    r.pii = change.pii ? structuredClone(change.pii) : null;
+    r.updatedAt = this.clock().toISOString();
+    return this.stored(r);
+  }
+
+  async archiveRecord(project: Id, id: string, match: RecordMatch) {
+    const r = this.matching(project, id, match);
+    if (!r) return false;
+    r.archivedAt = this.clock().toISOString();
+    return true;
   }
 
   async enqueue(project: Id, kind: string, payload: Record<string, string>) {

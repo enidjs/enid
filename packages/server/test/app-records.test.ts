@@ -1,0 +1,243 @@
+/**
+ * Records an app can use (Track A, A1): a signed-in visitor creates, reads, changes and archives
+ * only their own records, only where the collection's access rule says "own" (records.own.*).
+ * Security cases: another visitor's record is never read, changed or archived; access "none"
+ * refuses; staff, agents and anonymous callers are refused; another project's records are not
+ * found; personal fields are sealed at rest and opened only for their owner.
+ * Run: tsx test/app-records.test.ts
+ */
+import assert from "node:assert/strict";
+import type { ActorRef, Id, Operation, PolicyContext, PolicyContextProvider } from "@enidjs/core";
+import { AppRecordsError, appRecordsService, ephemeralKeys, PolicyDeniedError } from "../src/index";
+import { Directory, MemoryStore } from "./memory";
+
+let passed = 0;
+const test = async (name: string, fn: () => Promise<void>) => {
+  await fn();
+  passed++;
+  console.log(`ok  ${name}`);
+};
+
+const P = "site";
+const OTHER = "other-site";
+const ALICE = "11111111-1111-4111-8111-111111111111";
+const BOB = "22222222-2222-4222-8222-222222222222";
+const own = { create: "own", read: "own", update: "own", archive: "own" } as const;
+/** The test collection; access null means it has no access rule at all. */
+const todos = (access: Record<string, string> | null) => ({
+  name: "todo-items",
+  fields: {
+    title: { type: "text", label: "Title", personal: false },
+    done: { type: "boolean", label: "Done" },
+    note: { type: "longtext", label: "Private note" }, // personal by default
+    old: { type: "text", label: "Old", personal: false, deprecated: true },
+  },
+  ...(access !== null ? { access: { visitor: access } } : {}),
+});
+const key = (n: number) => `key-${String(n).padStart(16, "0")}`;
+
+async function world(options: { access?: Record<string, string> | null; noKeys?: boolean; policy?: PolicyContextProvider } = {}) {
+  const store = new MemoryStore();
+  const keys = await ephemeralKeys();
+  for (const project of [P, OTHER]) {
+    const v0 = store.bootstrap(project);
+    store.sets.set(`cs-${project}`, { id: `cs-${project}` } as never);
+    const v1 = await store.commit(project, v0, `cs-${project}`, [
+      {
+        op: "createNode",
+        nodeId: "collection:todos",
+        type: "collection",
+        data: todos(options.access === undefined ? own : options.access),
+      },
+      { op: "createNode", nodeId: "collection:notes", type: "collection", data: { ...todos(null), name: "notes" } },
+    ] as Operation[]);
+    store.envs.set(`${project}:production`, v1);
+  }
+  const people = new Directory();
+  const alice = people.add({ type: "visitor", id: ALICE, session: "s-a" }, { granted: [] });
+  const bob = people.add({ type: "visitor", id: BOB, session: "s-b" }, { granted: [] });
+  const owner = people.add(
+    { type: "user", id: "owner" },
+    { role: "owner", granted: ["graph.read", "data.read", "data.write", "leads.read"] },
+  );
+  const agent = people.add({ type: "agent", id: "core.site" }, { granted: ["graph.read", "data.read", "data.write"] });
+  const svc = appRecordsService({
+    records: store,
+    storage: store,
+    policy: options.policy ?? people,
+    audit: (e) => store.appendAudit(e),
+    ...(options.noKeys ? {} : { keys }),
+  });
+  return { store, svc, people, alice, bob, owner, agent, anonymous: { type: "external-agent", id: "anonymous" } as ActorRef };
+}
+type World = Awaited<ReturnType<typeof world>>;
+const make = (w: World, by: ActorRef, title: string, n: number, extra: Record<string, unknown> = {}) =>
+  w.svc.create(P, by, { collection: "todo-items", values: { title, ...extra }, idempotencyKey: key(n) });
+
+await test("a visitor creates records they own and lists only theirs, newest first, with pages", async () => {
+  const w = await world();
+  const a1 = await make(w, w.alice, "Buy milk", 1);
+  const a2 = await make(w, w.alice, "Call mum", 2, { note: "her birthday" });
+  await make(w, w.bob, "Bob's own", 3);
+  assert.equal(a1.created, true);
+  const list = await w.svc.list(P, w.alice, { collection: "todo-items" });
+  assert.deepEqual(
+    list.records.map((r) => [r.fields.title, r.fields.note ?? null, r.personal]),
+    [
+      ["Call mum", "her birthday", "opened"],
+      ["Buy milk", null, "none"],
+    ],
+  );
+  assert.equal(list.next, null);
+  const page1 = await w.svc.list(P, w.alice, { collection: "todo-items", limit: 1 });
+  assert.deepEqual([page1.records.map((r) => r.id), page1.next], [[a2.id], a2.id]);
+  const page2 = await w.svc.list(P, w.alice, { collection: "todo-items", limit: 1, cursor: page1.next });
+  assert.deepEqual([page2.records.map((r) => r.id), page2.next], [[a1.id], null]);
+  assert.deepEqual(
+    (await w.svc.list(P, w.bob, { collection: "todo-items" })).records.map((r) => r.fields.title),
+    ["Bob's own"],
+  );
+  // The same key stores it once.
+  assert.deepEqual(await make(w, w.alice, "Buy milk", 1), { id: a1.id, created: false });
+  // Stored with its owner; the personal field sealed at rest, never in data or the audit.
+  const stored = w.store.records.find((r) => r.id === a2.id);
+  assert.equal(stored?.ownerAccountId, ALICE);
+  assert.ok(stored?.pii && !JSON.stringify(stored.data).includes("birthday"));
+  assert.ok(!JSON.stringify(w.store.audit).includes("birthday") && !JSON.stringify(w.store.audit).includes("Buy milk"));
+  assert.equal(w.store.audit.filter((e) => e.action === "records.create" && e.decision === "allow").length, 3);
+});
+
+await test("matching on non-personal fields, never on sealed ones", async () => {
+  const w = await world();
+  await make(w, w.alice, "One", 1, { done: true });
+  await make(w, w.alice, "Two", 2, { done: false });
+  await make(w, w.bob, "Bob done", 3, { done: true });
+  const done = await w.svc.list(P, w.alice, { collection: "todo-items", where: { done: true } });
+  assert.deepEqual(
+    done.records.map((r) => r.fields.title),
+    ["One"],
+  );
+  await assert.rejects(w.svc.list(P, w.alice, { collection: "todo-items", where: { note: "x" } }), /personal, so it is sealed/);
+  await assert.rejects(w.svc.list(P, w.alice, { collection: "todo-items", where: { nope: 1 } }), /not a field/);
+});
+
+await test("security: a visitor cannot read, change or archive another visitor's record", async () => {
+  const w = await world();
+  const a = await make(w, w.alice, "Alice's", 1, { note: "secret" });
+  assert.equal(await w.svc.get(P, w.bob, { collection: "todo-items", id: a.id }), null);
+  assert.equal(await w.svc.update(P, w.bob, { collection: "todo-items", id: a.id, values: { title: "pwned" } }), null);
+  assert.deepEqual(await w.svc.archive(P, w.bob, { collection: "todo-items", id: a.id }), { archived: false });
+  // The store refuses too: a change that names another owner matches nothing.
+  assert.equal(await w.store.updateRecord(P, a.id, { collection: "todo-items", owner: BOB }, { data: { title: "x" }, pii: null }), null);
+  assert.equal(await w.store.archiveRecord(P, a.id, { collection: "todo-items", owner: BOB }), false);
+  assert.deepEqual(await w.store.listRecords(P, { collection: "todo-items", owner: BOB, limit: 10 }), []);
+  // Alice's record is as she left it.
+  const mine = await w.svc.get(P, w.alice, { collection: "todo-items", id: a.id });
+  assert.deepEqual(mine?.fields, { title: "Alice's", note: "secret" });
+  // Another visitor's idempotency key never finds her record.
+  await assert.rejects(make(w, w.bob, "Alice's", 1));
+  // Her record is not found through a collection whose rule is none.
+  await assert.rejects(w.svc.get(P, w.alice, { collection: "notes", id: a.id }), PolicyDeniedError);
+});
+
+await test("a visitor changes and archives their own record; archived records are gone from the app", async () => {
+  const w = await world();
+  const a = await make(w, w.alice, "Draft", 1, { note: "keep me", done: false });
+  const changed = await w.svc.update(P, w.alice, { collection: "todo-items", id: a.id, values: { title: "Final", done: "on" } });
+  assert.deepEqual(changed?.fields, { title: "Final", done: true, note: "keep me" }, "fields not sent keep their values");
+  assert.ok(changed?.updatedAt);
+  const cleared = await w.svc.update(P, w.alice, { collection: "todo-items", id: a.id, values: { note: "" } });
+  assert.deepEqual(cleared?.fields, { title: "Final", done: true }, "a field sent empty is cleared");
+  await assert.rejects(w.svc.update(P, w.alice, { collection: "todo-items", id: a.id, values: { old: "x" } }), /deprecated/);
+  await assert.rejects(w.svc.update(P, w.alice, { collection: "todo-items", id: a.id, values: { nope: "x" } }), AppRecordsError);
+  assert.deepEqual(await w.svc.archive(P, w.alice, { collection: "todo-items", id: a.id }), { archived: true });
+  assert.deepEqual(await w.svc.archive(P, w.alice, { collection: "todo-items", id: a.id }), { archived: false }, "once");
+  assert.equal(await w.svc.get(P, w.alice, { collection: "todo-items", id: a.id }), null);
+  assert.deepEqual((await w.svc.list(P, w.alice, { collection: "todo-items" })).records, []);
+  assert.equal(await w.svc.update(P, w.alice, { collection: "todo-items", id: a.id, values: { title: "back" } }), null, "no changes after");
+  // Soft delete: the row is still stored, marked archived.
+  assert.ok(w.store.records.find((r) => r.id === a.id)?.archivedAt);
+  assert.deepEqual(
+    w.store.audit.filter((e) => e.action.startsWith("records.") && e.decision === "allow").map((e) => e.action),
+    ["records.create", "records.update", "records.update", "records.archive"],
+  );
+});
+
+await test("security: access none (or no rule) refuses every operation, audited", async () => {
+  for (const access of [null, { create: "none", read: "none", update: "none", archive: "none" }]) {
+    const w = await world({ access });
+    // The rule grants nothing, so decide() refuses for the missing grant (and would for the rule).
+    await assert.rejects(make(w, w.alice, "x", 1), (e: unknown) => e instanceof PolicyDeniedError && e.reason === "capability_not_granted");
+    await assert.rejects(w.svc.list(P, w.alice, { collection: "todo-items" }), PolicyDeniedError);
+    assert.equal(w.store.records.length, 0);
+    assert.ok(w.store.audit.some((e) => e.action === "records.create" && e.decision === "deny" && e.reason === "capability_not_granted"));
+  }
+  // Each operation by its own rule: read only, no writes.
+  const w = await world({ access: { read: "own" } });
+  await assert.rejects(make(w, w.alice, "x", 1), PolicyDeniedError);
+  assert.deepEqual((await w.svc.list(P, w.alice, { collection: "todo-items" })).records, []);
+  // A collection that is not published is not found.
+  await assert.rejects(w.svc.list(P, w.alice, { collection: "nope" }), (e: unknown) => e instanceof AppRecordsError && e.status === 404);
+});
+
+await test("security: staff, agents and anonymous callers are refused; grants are read on every call", async () => {
+  const w = await world();
+  for (const by of [w.owner, w.agent, w.anonymous]) {
+    await assert.rejects(make(w, by, "x", 1), PolicyDeniedError, by.type);
+    await assert.rejects(w.svc.list(P, by, { collection: "todo-items" }), PolicyDeniedError, by.type);
+  }
+  assert.ok(w.store.audit.some((e) => e.reason === "records_own_visitors_only"));
+  assert.ok(w.store.audit.some((e) => e.reason === "unknown_actor"));
+  // Rule 3: a visitor whose account goes away is refused at once.
+  await make(w, w.alice, "x", 1);
+  w.people.people.delete(`visitor:${ALICE}`);
+  await assert.rejects(
+    w.svc.list(P, w.alice, { collection: "todo-items" }),
+    (e: unknown) => e instanceof PolicyDeniedError && e.reason === "unknown_actor",
+  );
+});
+
+await test("security: another project's records are not found (cross-tenant)", async () => {
+  // A provider that knows each visitor in their own project only, as Enid Auth's does.
+  const directory = new Directory();
+  directory.add({ type: "visitor", id: ALICE }, { granted: [] });
+  const scoped: PolicyContextProvider = {
+    policyContext: async (project: Id, actor: ActorRef): Promise<PolicyContext | null> =>
+      project === P ? directory.policyContext(project, actor) : null,
+  };
+  const w = await world({ policy: scoped });
+  const a = await make(w, w.alice, "Alice's", 1);
+  await assert.rejects(
+    w.svc.list(OTHER, w.alice, { collection: "todo-items" }),
+    (e: unknown) => e instanceof PolicyDeniedError && e.reason === "unknown_actor",
+  );
+  // The store keeps projects apart even for the right owner.
+  assert.equal(await w.store.getRecord(OTHER, a.id), null);
+  assert.deepEqual(await w.store.listRecords(OTHER, { collection: "todo-items", owner: ALICE, limit: 10 }), []);
+  assert.equal(await w.store.archiveRecord(OTHER, a.id, { collection: "todo-items", owner: ALICE }), false);
+});
+
+await test("personal fields need the records key; without it nothing is stored", async () => {
+  const w = await world({ noKeys: true });
+  await assert.rejects(make(w, w.alice, "x", 1, { note: "private" }), (e: unknown) => e instanceof AppRecordsError && e.status === 503);
+  assert.equal(w.store.records.length, 0);
+  // Non-personal fields alone need no key.
+  assert.equal((await make(w, w.alice, "plain", 2)).created, true);
+});
+
+await test("input is checked against the collection: types, unknown fields, the key's shape", async () => {
+  const w = await world();
+  await assert.rejects(make(w, w.alice, "x".repeat(201), 1), /at most 200/);
+  await assert.rejects(make(w, w.alice, "x", 2, { done: "maybe" }), /true or false/);
+  await assert.rejects(make(w, w.alice, "x", 3, { title: { $gt: "" } }), /Send text/);
+  await assert.rejects(
+    w.svc.create(P, w.alice, { collection: "todo-items", values: { title: "x" }, idempotencyKey: "short" }),
+    /idempotencyKey/,
+  );
+  await assert.rejects(w.svc.list(P, w.alice, { collection: "todo-items", limit: 1000 }), /limit/);
+  assert.equal(w.store.records.length, 0);
+  assert.deepEqual(await w.svc.list(P, w.alice, { collection: "todo-items", cursor: "not-an-id" }), { records: [], next: null });
+  assert.equal(await w.svc.get(P, w.alice, { collection: "todo-items", id: "not-an-id" }), null);
+});
+
+console.log(`\n${passed} tests passed`);
