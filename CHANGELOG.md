@@ -2,9 +2,9 @@
 
 Every package in `packages/` is released together, at one version.
 
-## Unreleased
+## 0.1.6
 
-Primitives and theme tokens for marketing layouts. Every addition is optional: existing pages and themes validate and render as before (the visual baselines for the gallery are unchanged).
+Primitives and theme tokens for marketing layouts. 0.1.5 was tagged but never published to npm, so 0.1.6 is the first release on the registry. Every addition is optional: existing pages and themes validate and render as before (the visual baselines for the gallery are unchanged).
 
 ### Changes
 
