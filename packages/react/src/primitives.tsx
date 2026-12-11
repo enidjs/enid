@@ -10,8 +10,11 @@
 import { createElement, type ReactNode } from "react";
 import { z } from "zod";
 import {
+  CollectionNameSchema,
   defineComponent,
   ImageUrl,
+  ParamBinding,
+  RecordReturn,
   PlainText,
   RichText,
   SafeUrl,
@@ -25,6 +28,7 @@ import { calculator } from "./calculators";
 import { fact } from "./facts";
 import { embed } from "./embed";
 import { testimonial } from "./testimonials";
+import { list, record } from "./records";
 import { ICON_NAMES, ICONS } from "./icons";
 
 const Space = z.enum(["none", "xs", "sm", "md", "lg", "xl"]);
@@ -342,9 +346,19 @@ export const button = defineComponent({
     href: SafeUrl.optional(),
     variant: z.enum(["primary", "secondary", "ghost"]).default("primary"),
     size: z.enum(["sm", "md", "lg"]).default("md"),
+    /**
+     * "archive" (Track A2): archives one of the signed-in visitor's own records, by a plain form post
+     * the host renders. Needs collection and record ({ "$param": "id" }); then is where to go after.
+     */
+    action: z.literal("archive").optional(),
+    collection: CollectionNameSchema.optional(),
+    record: ParamBinding.optional(),
+    then: RecordReturn.optional(),
   }),
   render: (p) => {
     const className = cls("button", { variant: p.variant, size: p.size });
+    // An action button needs a host that serves records; without one it does nothing.
+    if (p.action) return createElement("button", { type: "button", className, disabled: true }, p.label);
     return p.href
       ? createElement("a", { href: p.href, className }, p.label)
       : createElement("button", { type: "button", className }, p.label);
@@ -414,4 +428,6 @@ export const PRIMITIVES: readonly ComponentDef<any>[] = [
   fact,
   embed,
   testimonial,
+  list,
+  record,
 ];

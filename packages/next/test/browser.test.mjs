@@ -13,7 +13,7 @@
  * Run: next build test/app && node test/browser.test.mjs
  * Needs the browser once: npx playwright install chromium
  */
-/* global window, document, Event -- used only inside page.evaluate callbacks, which run in the browser */
+/* global window, document, Event, URLSearchParams -- used only inside page.evaluate callbacks, which run in the browser */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
@@ -298,6 +298,106 @@ try {
   await page.goto(`${base}/`);
   assert.equal(await headline(), "Welcome to Enid", "the headline is unchanged");
   ok(`A2.5: an attacker page fired ${refusals.length} cross-site POSTs with the victim's session; all refused, nothing changed`);
+
+  /* ---------------- Track A2: two visitors, each with only their own records ---------------- */
+
+  // Ann and Ben are signed-in visitors (Enid Auth customer accounts) in their own browsers. Each
+  // adds a todo through the page's form, sees only their own on /todos, edits and archives it on
+  // /todos/<id>, and cannot see, change or archive the other's, even by its URL.
+  const visitorPage = async (name, sameSite = "Lax") => {
+    const ctx = await browser.newContext();
+    await ctx.addCookies([{ name: "test_visitor", value: name, domain: hostname, path: "/", sameSite, secure: sameSite === "None" }]);
+    const p = await ctx.newPage();
+    p.on("pageerror", (e) => pageErrors.push(String(e)));
+    return { ctx, p };
+  };
+  const ann = await visitorPage("ann");
+  const ben = await visitorPage("ben", "None");
+  const addTodo = async (p, title) => {
+    await p.goto(`${base}/todos`);
+    await p.fill('.enid-record-form input[name="title"]', title);
+    await p.click('.enid-record-form button[type="submit"]');
+    await p.waitForURL(`${base}/todos`);
+  };
+  const titles = async (p) => {
+    await p.goto(`${base}/todos`);
+    return p.$$eval(".enid-list-primary", (els) => els.map((e) => e.textContent));
+  };
+  await addTodo(ann.p, "Ann buys milk <b>now</b>");
+  await addTodo(ben.p, "Ben walks the dog");
+  assert.deepEqual(await titles(ann.p), ["Ann buys milk <b>now</b>"], "Ann sees only hers, as text");
+  assert.deepEqual(await titles(ben.p), ["Ben walks the dog"], "Ben sees only his");
+  assert.equal(await ann.p.$(".enid-list-primary b"), null, "a record's text is never markup");
+
+  // Ann opens hers (the param route), changes it, and sees the change.
+  await ann.p.goto(`${base}/todos`);
+  await ann.p.click(".enid-list-primary");
+  await ann.p.waitForURL(/\/todos\/[0-9a-f-]{36}$/);
+  const annUrl = ann.p.url();
+  const annId = annUrl.split("/").pop();
+  assert.equal(await ann.p.textContent(".enid-record-title"), "Ann buys milk <b>now</b>");
+  await ann.p.fill('.enid-record-form input[name="title"]', "Ann buys oat milk");
+  await ann.p.check('.enid-record-form input[name="done"]');
+  await ann.p.click('.enid-record-form button[type="submit"]');
+  await ann.p.waitForURL(annUrl);
+  assert.equal(await ann.p.textContent(".enid-record-title"), "Ann buys oat milk");
+  assert.match(await ann.p.textContent(".enid-record-fields"), /DoneYes/);
+
+  // Ben opens Ann's URL: nothing of hers, no edit form, no archive button.
+  await ben.p.goto(annUrl);
+  assert.ok(await ben.p.$(".enid-record-missing"), "Ben is told it is not there");
+  assert.equal(await ben.p.$(".enid-record-archive"), null);
+  assert.equal(await ben.p.$('.enid-record-form input[name="title"]'), null);
+  assert.doesNotMatch(await ben.p.content(), /oat milk/);
+  // Ben posts to the records routes from the site's own page, with his own token: Ann's record does not change.
+  const forged = await ben.p.evaluate(async (id) => {
+    const csrf = document.cookie.match(/(?:^|; )__Host-enid-csrf=([^;]+)/)?.[1] ?? "";
+    const post = (op, fields) =>
+      fetch(`/_enid/records/${op}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ csrf, ...fields }),
+        redirect: "manual",
+      }).then((r) => r.status);
+    return [
+      await post("archive", { collection: "todos", id, _return: "/todos" }),
+      await post("update", { _form: "form:todo", id, title: "pwned", _return: "/todos" }),
+      await post("archive", { collection: "todos", id, _return: "/todos", csrf: "x".repeat(43) }),
+    ];
+  }, annId);
+  assert.deepEqual(forged, [404, 404, 403], "another visitor's record is not found; a wrong token is refused");
+  assert.deepEqual(await titles(ann.p), ["Ann buys oat milk"], "Ann's record is unchanged");
+
+  // From another site, with Ben's session (SameSite=None): refused before anything is read.
+  const evilRecords = createServer((_req, res) =>
+    res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><body><form method="POST" action="${base}/_enid/records/create">
+      <input name="_form" value="form:todo"><input name="title" value="Planted"><input name="_key" value="planted-key-0000000000">
+      </form><script>document.forms[0].submit()</script></body>`),
+  );
+  await new Promise((r) => evilRecords.listen(0, "127.0.0.1", r));
+  await ben.p.goto(`http://localhost:${evilRecords.address().port}/`);
+  await ben.p.waitForURL(`${base}/_enid/records/create`, { timeout: 10_000 });
+  assert.match(await ben.p.textContent("body"), /another site/);
+  evilRecords.close();
+  assert.deepEqual(await titles(ben.p), ["Ben walks the dog"], "nothing was planted");
+
+  // Ann archives hers: it leaves her list; Ben's is untouched.
+  await ann.p.goto(annUrl);
+  await ann.p.click(".enid-record-archive button");
+  await ann.p.waitForURL(`${base}/todos`);
+  assert.deepEqual(await titles(ann.p), []);
+  assert.equal(await ann.p.textContent(".enid-list-empty"), "No todos yet.");
+  assert.deepEqual(await titles(ben.p), ["Ben walks the dog"]);
+  // Signed out: a notice to sign in, no records, no form.
+  const nobody = await browser.newContext();
+  const anon = await nobody.newPage();
+  await anon.goto(`${base}/todos`);
+  assert.match(await anon.textContent(".enid-list"), /Sign in to see your own/);
+  assert.equal(await anon.$(".enid-record-form"), null);
+  await nobody.close();
+  await ann.ctx.close();
+  await ben.ctx.close();
+  ok("Track A2: two visitors each add, see, change and archive only their own records; forged and cross-site posts change nothing");
 
   /* M3-1: a theme change reviewed as a screenshot diff, through the CLI. */
   const minted = await (await post("/_enid/api/tokens", { scopes: ["graph.read", "pages.write"], label: "visual" }, as("owner"))).json();

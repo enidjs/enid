@@ -17,6 +17,14 @@ Every package in `packages/` is released together, at one version.
   - Each visitor's idempotency keys are their own.
   - A testimonials collection cannot give visitors access, and a testimonial never shows a record that was changed, archived or owned by a visitor.
 
+### Pages that show and change data (Track A2)
+
+- **Param routes.** `route:/todos/:id` matches `/todos/<id>`; exact routes win, then the route with more fixed segments. The renderer gets the values; param routes stay out of the sitemap and the front door, and their pages are noindex.
+- **`list@1` and `record@1`** show the signed-in visitor's own records; **`form@1`** gains `record` (fill from and update one record) and `owner: "visitor"` (store an owned record); **`button@1`** gains `action: "archive"`. Props are strict schemas with `{ "$field" }` and `{ "$param" }` bindings; record values render as text.
+- **`POST /_enid/records/create | update | archive`** for those forms, checked with `checkRecordPost` (same origin and the session token in a form field).
+- **`records.create`, `records.update`, `records.archive`** actions through the shared runner, which gains a `recordAccess` hook that grants `records.own.*` per decision from the collection's rule.
+- The proxy hands a first visit's session token to that same render, so its forms work without a second load.
+
 ### Upgrading
 
 - Run migrations: `0024_app_records.sql` adds `owner_account_id`, `updated_at` and `archived_at` to `records`, plus an index. It only adds.

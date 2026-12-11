@@ -30,6 +30,7 @@ import {
   type Classification,
   type PolicyContextProvider,
   type ProjectControl,
+  type RecordAccessRule,
 } from "@enidjs/core";
 import { ChangeSetError, PolicyDeniedError, type ProposeResult } from "./changesets";
 import { frozenAware } from "./policy";
@@ -204,6 +205,14 @@ export interface ActionRunnerDeps {
   /** Per-action telemetry (M3-11). A failure to record never fails the call. */
   metrics?: ActionMetricsStore;
   /** The change-set service, for ctx.propose. Without it, actions cannot propose changes. */
+  /**
+   * The collection rule for an action that requires records.own.read or records.own.write (Track A2):
+   * "own" or "none" for this action and its parsed input, read from the published graph (the records
+   * actions use appRecordsService.rule). The rule grants the capability for this decision only, and
+   * decide() allows it only for a visitor and only where the rule is "own". Without this hook, or
+   * when it answers null, such an action is decided with "none" and refused.
+   */
+  recordAccess?: (actionId: string, input: unknown) => Promise<RecordAccessRule | null>;
   changeSets?: {
     propose(input: unknown, by: ActorRef): Promise<ProposeResult>;
     /** A dry run's check (M4-3): without it, a dry run's propose is refused rather than stored. */
@@ -285,7 +294,16 @@ export function actionRunner(deps: ActionRunnerDeps) {
     }
 
     const ctx = await policy.policyContext(deps.projectId, actor, NO_CLASSIFICATION);
-    const d = ctx ? decide({ ...ctx, capability: action.requires }) : { decision: "deny" as const, reason: "unknown_actor" };
+    // A visitor's own records (Track A2): the collection's rule, computed here, never the caller's.
+    const ownRecords = action.requires === "records.own.read" || action.requires === "records.own.write";
+    const rule: RecordAccessRule | undefined = ownRecords ? ((await deps.recordAccess?.(actionId, parsed.data)) ?? "none") : undefined;
+    const d = ctx
+      ? decide({
+          ...ctx,
+          capability: action.requires,
+          ...(rule ? { granted: rule === "own" ? [...ctx.granted, action.requires] : ctx.granted, recordAccess: rule } : {}),
+        })
+      : { decision: "deny" as const, reason: "unknown_actor" };
     const inputHash = await sha256(canonical(parsed.data));
     const audit = (decision: AuditEvent["decision"], reason: string) =>
       deps.audit({

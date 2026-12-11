@@ -27,6 +27,9 @@ import type { Finding, Id, NodeType } from "./contracts";
 const FIELD_NAME = /^[a-z][a-zA-Z0-9]{0,31}$/;
 const FieldName = z.string().regex(FIELD_NAME, "Field names start with a lowercase letter, then letters and digits (at most 32).");
 const CollectionName = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/, "Collection names are lowercase letters, digits, and dashes.");
+/** A field name and a collection name, as the graph spells them: for other schemas that name one (app-pages.ts). */
+export const FieldNameSchema = FieldName;
+export const CollectionNameSchema = CollectionName;
 const OptionValue = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/, "Option values are lowercase letters, digits, and dashes.");
 
 const fieldCommon = {

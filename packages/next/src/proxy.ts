@@ -100,13 +100,20 @@ export function enidProxy(options: EnidProxyOptions = {}) {
     const requestHeaders = new Headers(request.headers);
     requestHeaders.set("x-nonce", nonce);
     requestHeaders.set("Content-Security-Policy", csp);
+    // A first visit gets its token now. A page load (GET or HEAD) carries it too, so the page
+    // rendered for it can put it in its record forms (Track A2) without a second load; any other
+    // request is left as sent, so a cookie-less client (the CLI, a bearer token) stays cookie-less
+    // to the cross-site check.
+    const csrf = request.cookies.get(CSRF_COOKIE) ? null : newCsrfToken();
+    if (csrf && (request.method === "GET" || request.method === "HEAD")) {
+      const jar = request.headers.get("cookie");
+      requestHeaders.set("cookie", `${jar ? `${jar}; ` : ""}${CSRF_COOKIE}=${csrf}`);
+    }
     const response = NextResponse.next({ request: { headers: requestHeaders } });
     // The site editor sends its own, stricter policy (no script at all; its styles carry this
     // nonce): a policy set here would replace it.
     if (!OWN_POLICY.test(request.nextUrl.pathname)) response.headers.set("Content-Security-Policy", csp);
-    if (!request.cookies.get(CSRF_COOKIE)) {
-      response.cookies.set(CSRF_COOKIE, newCsrfToken(), { path: "/", secure: true, sameSite: "strict" });
-    }
+    if (csrf) response.cookies.set(CSRF_COOKIE, csrf, { path: "/", secure: true, sameSite: "strict" });
     return secure(response);
   };
 }

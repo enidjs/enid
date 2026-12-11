@@ -390,6 +390,11 @@ export function appRecordsService(deps: AppRecordsDeps) {
       return { archived };
     },
 
+    /** The published collection's definition (its fields and labels, no records), for a page that shows records. Null if there is none. */
+    async collection(projectId: Id, name: string): Promise<CollectionData | null> {
+      return (await collections(projectId)).get(name) ?? null;
+    },
+
     /** The published collection's rule for each operation, for a page deciding what to offer. Null if there is none. */
     async access(projectId: Id, name: string): Promise<Record<RecordOp, "own" | "none"> | null> {
       const c = (await collections(projectId)).get(name);

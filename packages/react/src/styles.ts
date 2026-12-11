@@ -261,6 +261,23 @@ rule(
 );
 rule(".enid-testimonial-quote", `margin:0;font-size:${size(SIZES.lg)}`);
 rule(".enid-testimonial-name", `margin-top:${space(2)};color:var(--enid-color-text-muted);font-size:${size(SIZES.sm)}`);
+/* A visitor's own records (Track A2): list@1, record@1, and their forms and notices. */
+rule(".enid-list,.enid-record,.enid-records-blocked,.enid-records-signin", `margin:${space(4)} 0`);
+rule(".enid-list-unavailable,.enid-record-unavailable,.enid-record-missing", "color:var(--enid-color-text-muted)");
+rule(".enid-list-title,.enid-record-title", `margin:0 0 ${space(3)};font-family:var(--enid-font-heading);font-size:${size(SIZES.lg)}`);
+rule(".enid-list-empty", "color:var(--enid-color-text-muted)");
+rule(".enid-list-items", "list-style:none;margin:0;padding:0;border-top:1px solid var(--enid-color-border)");
+rule(
+  ".enid-list-item",
+  `display:flex;flex-wrap:wrap;gap:${space(1)} ${space(3)};align-items:baseline;padding:${space(3)} 0;border-bottom:1px solid var(--enid-color-border)`,
+);
+rule(".enid-list-primary", "font-weight:600");
+rule(".enid-list-secondary", `color:var(--enid-color-text-muted);font-size:${size(SIZES.sm)}`);
+rule(".enid-record-fields", `display:grid;grid-template-columns:max-content 1fr;gap:${space(2)} ${space(4)};margin:0`);
+rule(".enid-record-label", "color:var(--enid-color-text-muted)");
+rule(".enid-record-value", "margin:0;overflow-wrap:anywhere");
+rule(".enid-record-archive", `display:inline-block;margin:${space(2)} 0`);
+rule(".enid-record-form", `margin:${space(4)} 0`);
 rule(".enid-image.enid-fit-cover", "object-fit:cover");
 rule(".enid-image.enid-fit-contain", "object-fit:contain");
 rule(".enid-icon", "display:inline-block;vertical-align:middle;flex:none;width:1.25em;height:1.25em");

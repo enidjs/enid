@@ -3,7 +3,7 @@
  * Run: tsx test/primitives.test.tsx
  */
 import assert from "node:assert/strict";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRegistry, validateTree, type ComponentDef, type Instance } from "@enidjs/core";
 import {
@@ -22,7 +22,14 @@ import {
   image,
   input,
   link,
+  list,
   PRIMITIVES,
+  record,
+  renderArchiveButton,
+  renderRecordDetail,
+  renderRecordForm,
+  renderRecordList,
+  renderRecordsBlocked,
   stack,
   text,
 } from "../src/index";
@@ -39,7 +46,7 @@ const test = (name: string, fn: () => void) => {
 const html = (def: ComponentDef<any>, props: Record<string, unknown>, slots: Record<string, unknown> = {}) =>
   renderToStaticMarkup(def.render(def.props.parse(props), slots) as ReactElement);
 
-test("the primitives register as box, button, calculator, disclosure, embed, fact, form, grid, icon, image, input, link, richtext, stack, testimonial, text (all @1)", () => {
+test("the primitives register as box, button, calculator, disclosure, embed, fact, form, grid, icon, image, input, link, list, record, richtext, stack, testimonial, text (all @1)", () => {
   assert.deepEqual(createRegistry(PRIMITIVES).refs(), [
     "box@1",
     "button@1",
@@ -53,6 +60,8 @@ test("the primitives register as box, button, calculator, disclosure, embed, fac
     "image@1",
     "input@1",
     "link@1",
+    "list@1",
+    "record@1",
     "richtext@1",
     "stack@1",
     "testimonial@1",
@@ -254,6 +263,11 @@ test("the base stylesheet has a rule for every class any primitive emits", () =>
       fact: "apr.min",
       testimonial: "testimonial:a",
       summary: "x",
+      collection: "todos",
+      mine: true,
+      primary: { $field: "title" },
+      id: { $param: "id" },
+      fields: [{ field: "title" }],
     } as Record<string, unknown>;
     const props = Object.fromEntries(Object.entries(base).filter(([k]) => k in shape));
     if (def.id === "icon") props.name = "check";
@@ -266,6 +280,51 @@ test("the base stylesheet has a rule for every class any primitive emits", () =>
         for (const option of f.options) collect(html(def, { ...props, [key]: option }, { children: "x" }));
     }
   }
+  // The hosts' markup for records (Track A2).
+  const markup = (node: ReactNode) => renderToStaticMarkup(node as ReactElement);
+  collect(
+    markup(
+      renderRecordList({
+        collection: "todos",
+        title: "T",
+        empty: "none",
+        items: [{ id: "a", href: "/a", primary: "p", secondary: ["s"] }],
+      }),
+    ),
+  );
+  collect(markup(renderRecordList({ collection: "todos", items: [], empty: "none" })));
+  collect(markup(renderRecordDetail({ collection: "todos", id: "a", title: "T", fields: [{ label: "L", value: "V" }] })));
+  collect(markup(renderRecordDetail({ missing: "gone" })));
+  collect(markup(renderRecordsBlocked("list", { kind: "signin", signInUrl: "/_enid/sign-in" })));
+  collect(markup(renderRecordsBlocked("form", { kind: "unavailable", text: "x" })));
+  collect(
+    markup(
+      renderArchiveButton({
+        action: "/_enid/records/archive",
+        csrf: "t",
+        collection: "todos",
+        recordId: "a",
+        returnPath: "/",
+        label: "Archive",
+        variant: "secondary",
+        size: "sm",
+      }),
+    ),
+  );
+  collect(
+    markup(
+      renderRecordForm({
+        formId: "form:todo",
+        action: "/_enid/records/create",
+        csrf: "t",
+        mode: "create",
+        key: "k",
+        fields: [],
+        submitLabel: "Add",
+        returnPath: "/",
+      }),
+    ),
+  );
   collect(html(grid, { columns: 3, columnsMd: 4, columnsLg: 6 }, { children: "x" }));
   collect(html(box, { border: true, rounded: true, span: 12, spanMd: 6, spanLg: 1 }, { children: "x" }));
   collect(html(disclosure, { summary: "x", open: true }, { children: "x" }));
@@ -344,6 +403,77 @@ test("embed@1: ids are checked per provider, a title is required, and nothing el
     { provider: "youtube", id: "dQw4w9WgXcQ", title: "x", src: "https://evil.example/" },
   ])
     assert.equal(strictEmbed.safeParse(bad).success, false, JSON.stringify(bad));
+});
+
+test("list@1 and record@1 (Track A2): strict props, bindings as plain objects, links only as /path/:id", () => {
+  const ok = { collection: "todos", mine: true, primary: { $field: "title" } };
+  assert.ok(list.props.safeParse({ ...ok, link: "/todos/:id", secondary: [{ $field: "due" }], where: { done: false } }).success);
+  assert.equal(list.props.safeParse({ ...ok, mine: false }).success, false, "only the visitor's own records");
+  assert.equal(list.props.safeParse({ ...ok, link: "javascript:alert(1)" }).success, false);
+  assert.equal(list.props.safeParse({ ...ok, link: "//evil.example/:id" }).success, false);
+  assert.equal(list.props.safeParse({ ...ok, link: "/todos/:slug" }).success, false, "a record link names :id only");
+  assert.equal(list.props.safeParse({ ...ok, primary: { $field: "title", $eval: "x" } }).success, false, "a binding is exactly one key");
+  assert.equal(list.props.safeParse({ ...ok, primary: "title" }).success, false);
+  assert.equal(list.props.safeParse({ ...ok, collection: "Todos!" }).success, false);
+  const r = { collection: "todos", id: { $param: "id" }, fields: [{ field: "title" }] };
+  assert.ok(record.props.safeParse(r).success);
+  assert.equal(record.props.safeParse({ ...r, id: "1234" }).success, false, "the id comes from the route, never a literal");
+  assert.equal(record.props.safeParse({ ...r, fields: [] }).success, false);
+  assert.equal(record.props.safeParse({ ...r, fields: [{ field: "title", html: "<b>" }] }).success, false);
+  assert.ok(
+    button.props.safeParse({ label: "Archive", action: "archive", collection: "todos", record: { $param: "id" }, then: "/todos" }).success,
+  );
+  assert.equal(button.props.safeParse({ label: "x", action: "delete" }).success, false);
+  // Outside a host that serves records: a notice, and an action button that does nothing.
+  assert.match(html(list, ok), /not available here/);
+  assert.equal(
+    html(button, { label: "Archive", action: "archive" }),
+    '<button type="button" class="enid-button enid-variant-primary enid-size-md" disabled="">Archive</button>',
+  );
+});
+
+test("records render visitor input as text only: no markup, no script, no URL from a record", () => {
+  const evil = "<img src=x onerror=alert(1)><script>alert(2)</script>\"'&";
+  const out = (node: ReactNode) => renderToStaticMarkup(node as ReactElement);
+  const listed = out(
+    renderRecordList({ collection: "todos", items: [{ id: "a1", href: "/todos/a1", primary: evil, secondary: [evil] }], empty: "none" }),
+  );
+  assert.doesNotMatch(listed, /<img|<script/);
+  assert.match(listed, /&lt;img src=x onerror=alert\(1\)&gt;&lt;script&gt;/);
+  assert.match(listed, /href="\/todos\/a1"/);
+  const detail = out(renderRecordDetail({ collection: "todos", id: "a1", title: evil, fields: [{ label: evil, value: evil }] }));
+  assert.doesNotMatch(detail, /<img|<script/);
+  const formed = out(
+    renderRecordForm({
+      formId: "form:todo",
+      action: "/_enid/records/update",
+      csrf: "tok",
+      mode: "update",
+      recordId: "a1",
+      fields: [{ name: "title", label: "Title", type: "text", required: true, value: evil }],
+      submitLabel: "Save",
+      returnPath: "/todos",
+    }),
+  );
+  assert.doesNotMatch(formed, /<img|<script/);
+  assert.match(formed, /name="csrf" value="tok"/);
+  assert.match(formed, /name="id" value="a1"/);
+  assert.match(formed, /value="&lt;img src=x onerror=alert\(1\)&gt;&lt;script&gt;alert\(2\)&lt;\/script&gt;&quot;&#x27;&amp;"/);
+  const archive = out(
+    renderArchiveButton({
+      action: "/_enid/records/archive",
+      csrf: "tok",
+      collection: "todos",
+      recordId: "a1",
+      returnPath: "/todos",
+      label: evil,
+      variant: "secondary",
+      size: "sm",
+    }),
+  );
+  assert.doesNotMatch(archive, /<img|<script/);
+  assert.match(archive, /action="\/_enid\/records\/archive" method="post"/);
+  assert.match(out(renderRecordsBlocked("list", { kind: "signin", signInUrl: null })), /Sign in to see your own/);
 });
 
 console.log(`\n${passed} tests passed`);
