@@ -335,6 +335,10 @@ for (const frozen of [false, true]) {
     cells += 25;
   }
 }
+// A visitor's own records (T-44): no staff role holds records.own.*, so no operator token can carry them.
+for (const role of ["owner", "admin", "editor", "viewer"] as const)
+  for (const capability of ["records.own.read", "records.own.write"] as const)
+    assert.ok(!ROLE_CAPABILITIES[role].includes(capability), `${role} holds ${capability}`);
 // The token-only owner sign-in (M3-14): only the owner principal gets grants, and exactly the owner role's.
 {
   const owner = ownerTokenAuth();

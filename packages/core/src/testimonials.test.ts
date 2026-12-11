@@ -96,6 +96,9 @@ test("a record backs a testimonial only from a testimonials collection, with con
     source: "form:form:testimonial@v1",
     idempotencyKey: "k",
     createdAt: "2026-11-24T10:00:00.000Z",
+    ownerAccountId: null,
+    updatedAt: null,
+    archivedAt: null,
   });
   const ok = { text: "You may publish this.", version: "t1", acceptedAt: "2026-11-24T10:00:00.000Z", publish: true as const };
   assert.equal(recordProblem(record(ok), said), null);
@@ -106,6 +109,13 @@ test("a record backs a testimonial only from a testimonials collection, with con
   assert.match(recordProblem(record(noPublish), said) ?? "", /consent does not let the site publish/);
   assert.match(recordProblem(record(null), said) ?? "", /consent does not let the site publish/);
   assert.match(recordProblem({ ...record(ok), data: { displayName: "Maria G." } }, said) ?? "", /no quote/);
+  // Words are published as given: never after a change, an archive, or from a visitor's own record.
+  assert.match(recordProblem({ ...record(ok), archivedAt: "2026-12-01T00:00:00.000Z" }, said) ?? "", /is archived/);
+  assert.match(recordProblem({ ...record(ok), updatedAt: "2026-12-01T00:00:00.000Z" }, said) ?? "", /changed after it was given/);
+  assert.match(
+    recordProblem({ ...record(ok), ownerAccountId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }, said) ?? "",
+    /belongs to a visitor account/,
+  );
 });
 
 console.log(`\n${passed} tests passed`);

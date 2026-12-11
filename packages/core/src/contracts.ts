@@ -79,6 +79,11 @@ export const CAPABILITIES = [
   // Create one record through a published form (M3-2). No role grants it; a published form grants
   // it to the visitor submitting it. It does not change the app, so it is not a write capability.
   "records.create",
+  // A signed-in visitor's own records (records.own.*): read, or create, change and archive. No role
+  // grants them. A collection's access rule grants them, per operation, to the visitor who owns the
+  // records, and decide() checks that rule again; staff read records with data.read and leads.read.
+  "records.own.read",
+  "records.own.write",
   "leads.read",
   "logic.write",
   "components.write",
@@ -809,6 +814,12 @@ export interface PolicyInput {
    * role no higher than their own: owner > admin > editor > viewer.
    */
   grantsRole?: Role;
+  /**
+   * For records.own.*: the collection's access rule for this operation, read from the published
+   * graph by the records service each time it decides, never accepted from a caller. Only "own"
+   * lets a visitor act on their own records; absent counts as "none".
+   */
+  recordAccess?: "own" | "none";
   stepUp?: boolean; // user re-authenticated recently
   projectFrozen?: boolean;
 }
@@ -856,10 +867,18 @@ export function decide(i: PolicyInput): PolicyDecision {
   // It changes no part of the app, so a freeze does not stop leads; it grants nothing else.
   if (i.capability === "records.create") return allow("record_create");
 
-  // The app's own customers (Enid Auth, plan P5). A form (records.create) was allowed above; every
-  // other capability is a change to the app or a staff read (the graph's drafts, leads, records,
-  // analytics), and is refused whatever is granted. What a visitor may read of their own comes with
-  // per-collection grants (Enid Identity Phase 3), not with a capability here.
+  // A visitor's own records: only a visitor (staff use data.read and leads.read; agents and outside
+  // callers never act as a customer), and only where the collection's rule for this operation is
+  // "own". Which records are theirs is enforced by the records service and the store's query. Like
+  // a form, it changes no part of the app, so a freeze does not stop it.
+  if (i.capability === "records.own.read" || i.capability === "records.own.write") {
+    if (i.actor.type !== "visitor") return deny("records_own_visitors_only");
+    return i.recordAccess === "own" ? allow("record_own") : deny("collection_access_none");
+  }
+
+  // The app's own customers (Enid Auth, plan P5). A form (records.create) and their own records
+  // (records.own.*) were decided above; every other capability is a change to the app or a staff
+  // read (the graph's drafts, leads, records, analytics), and is refused whatever is granted.
   if (i.actor.type === "visitor") return deny("visitor");
 
   if (i.actor.type === "external-agent" || i.actor.type === "app") {

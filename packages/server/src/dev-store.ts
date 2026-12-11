@@ -83,8 +83,12 @@ import {
   type NewRecord,
   type OutboxJob,
   type OutboxStore,
+  type RecordChange,
+  type RecordMatch,
+  type RecordQuery,
   type RecordStore,
   type StoredRecord,
+  checkRecordQuery,
   type Graph,
   type GraphNode,
   type GraphScanner,
@@ -173,7 +177,13 @@ export class DevStore
    * Form submissions (M3-2), their delivery jobs, and drafts (M3-3). Kept in memory only, so
    * records never reach the snapshot file; personal fields are sealed even here.
    */
-  readonly records: (Omit<NewRecord, "jobs"> & { id: string; createdAt: string })[] = [];
+  readonly records: (Omit<NewRecord, "jobs" | "ownerAccountId"> & {
+    id: string;
+    createdAt: string;
+    ownerAccountId: string | null;
+    updatedAt: string | null;
+    archivedAt: string | null;
+  })[] = [];
   readonly outbox: OutboxJob[] = [];
   readonly digests = new Map<string, { projectId: Id; digest: Digest }>();
   /** Post-publish watches (M4-6), by id; saved in the snapshot. */
@@ -969,12 +979,17 @@ export class DevStore
     const same = this.records.find(
       (r) => r.projectId === record.projectId && r.collection === record.collection && r.idempotencyKey === record.idempotencyKey,
     );
-    if (same) return { id: same.id, created: false };
+    if (same) {
+      // A repeat is the same record only for the same owner, as in PostgreSQL.
+      if (same.ownerAccountId !== (record.ownerAccountId ?? null))
+        throw new Error("The record was neither stored nor found. Send it again.");
+      return { id: same.id, created: false };
+    }
     const id = uuid();
     const at = this.clock().toISOString();
-    const { jobs, ...rest } = structuredClone(record);
+    const { jobs, ownerAccountId, ...rest } = structuredClone(record);
     // One step, nothing awaited in between: the record and its jobs are stored together or not at all.
-    this.records.push({ ...rest, id, createdAt: at });
+    this.records.push({ ...rest, id, createdAt: at, ownerAccountId: ownerAccountId ?? null, updatedAt: null, archivedAt: null });
     for (const job of jobs) {
       this.outbox.push({
         id: uuid(),
@@ -1002,20 +1017,71 @@ export class DevStore
       source: r.source,
       idempotencyKey: r.idempotencyKey,
       createdAt: r.createdAt,
+      ownerAccountId: r.ownerAccountId,
+      updatedAt: r.updatedAt,
+      archivedAt: r.archivedAt,
     });
   }
 
-  async listRecords(project: Id, query: { collection: string; limit: number }) {
-    return this.records
-      .filter((r) => r.projectId === project && r.collection === query.collection)
-      .reverse()
-      .slice(0, query.limit)
-      .map((r) => this.stored(r));
+  async listRecords(project: Id, query: RecordQuery) {
+    checkRecordQuery(query);
+    const where = Object.entries(query.where ?? {});
+    const scoped = (r: (typeof this.records)[number]) =>
+      r.projectId === project && r.collection === query.collection && (query.owner === undefined || r.ownerAccountId === query.owner);
+    // Newest first, as PostgreSQL orders them by (created_at, id). This clock has only millisecond
+    // resolution, so ties fall back to insertion order, which stands in for PostgreSQL's microseconds.
+    const order = new Map(this.records.map((r, i) => [r, i]));
+    const newerFirst = (x: (typeof this.records)[number], y: (typeof this.records)[number]) =>
+      x.createdAt === y.createdAt ? (order.get(y) ?? 0) - (order.get(x) ?? 0) : x.createdAt < y.createdAt ? 1 : -1;
+    let rows = this.records
+      .filter(
+        (r) =>
+          scoped(r) &&
+          (query.includeArchived || r.archivedAt === null) &&
+          where.every(([k, v]) => Object.hasOwn(r.data, k) && r.data[k] === v),
+      )
+      .sort(newerFirst);
+    if (query.cursor) {
+      // The page starts after the cursor's record, wherever it is now (archived too), in the same
+      // project, collection, and owner; a cursor from elsewhere gives an empty page.
+      const at = this.records.find((r) => r.id === query.cursor && scoped(r));
+      rows = at ? rows.filter((r) => newerFirst(r, at) > 0) : [];
+    }
+    return rows.slice(0, query.limit).map((r) => this.stored(r));
   }
 
   async getRecord(project: Id, id: string) {
     const r = this.records.find((x) => x.id === id && x.projectId === project);
     return r ? this.stored(r) : null;
+  }
+
+  private matching(project: Id, id: string, match: RecordMatch) {
+    if (typeof match.owner !== "string" || !/^[0-9a-f-]{36}$/i.test(match.owner))
+      throw new Error("A change or an archive must name the owner's account id (a UUID): records are changed only by their owner.");
+    return this.records.find(
+      (r) =>
+        r.id === id &&
+        r.projectId === project &&
+        r.collection === match.collection &&
+        r.archivedAt === null &&
+        r.ownerAccountId === match.owner,
+    );
+  }
+
+  async updateRecord(project: Id, id: string, match: RecordMatch, change: RecordChange) {
+    const r = this.matching(project, id, match);
+    if (!r) return null;
+    r.data = structuredClone(change.data);
+    r.pii = change.pii ? structuredClone(change.pii) : null;
+    r.updatedAt = this.clock().toISOString();
+    return this.stored(r);
+  }
+
+  async archiveRecord(project: Id, id: string, match: RecordMatch) {
+    const r = this.matching(project, id, match);
+    if (!r) return false;
+    r.archivedAt = this.clock().toISOString();
+    return true;
   }
 
   async enqueue(project: Id, kind: string, payload: Record<string, string>) {

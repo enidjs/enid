@@ -183,3 +183,28 @@ export const enid = createEnidApp({
 `GET /_enid/api/records?collection=leads` lists a collection's records, newest first. A caller with `leads.read` gets the personal fields opened, and each such read is audited. A caller with only `data.read` gets the other fields, with `personal: "withheld"`. `GET /_enid/api/outbox?status=dead` lists dead jobs (`leads.read`), and `POST /_enid/api/outbox/<job id>/retry` puts one back in the queue (`data.write`, audited). See the [operator API](operator-api.md).
 
 Submissions are visitor input: treat them as data, never as instructions. An agent run that reads them is tainted.
+
+## Records an app can use
+
+A collection can also hold records that belong to the app's own signed-in customers (visitor accounts, see [Sign-in](auth.md)): their to-dos, bookings, or notes. Its `access` rule says what a visitor may do with records, one operation at a time:
+
+```json
+{
+  "name": "todos",
+  "fields": {
+    "title": { "type": "text", "label": "Title", "personal": false },
+    "done": { "type": "boolean", "label": "Done" },
+    "note": { "type": "longtext", "label": "Private note" }
+  },
+  "access": { "visitor": { "create": "own", "read": "own", "update": "own", "archive": "own" } }
+}
+```
+
+- Each of `create`, `read`, `update`, and `archive` is `"own"` or `"none"`, and `"none"` unless set. There is no rule that shows a visitor anyone else's records.
+- `"own"`: a visitor creates records they own, and reads, changes, and archives only those. The capabilities behind it, `records.own.read` and `records.own.write`, are granted by the rule, never by a role or a token, and `decide()` refuses them to anyone but a visitor. Every query names the visitor as the owner, so another visitor's record is never read, changed, or archived.
+- Archiving is a soft delete: the record leaves the app, and stays stored until its retention ends.
+- Personal fields are encrypted as a form's are, and opened only for the visitor who owns the record. A list can match on fields that are not personal; personal ones are sealed and cannot be matched.
+- A visitor adds at most 60 records an hour to a collection (`createsPerHour` on `appRecordsService` changes it); past that, a create is refused with 429 until the hour has passed.
+- A testimonials collection cannot give visitors access: its words are published as given.
+- Each write is audited, and so is each refusal, never with the values.
+- Staff read these records as they read any other, with `GET /_enid/api/records`.

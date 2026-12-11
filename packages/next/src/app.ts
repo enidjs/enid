@@ -827,6 +827,22 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     insertRecord: async (r: NewRecord) => (await recordsOf()).insertRecord(r),
     listRecords: async (project, query): Promise<StoredRecord[]> => (await recordsOf()).listRecords(project, query),
     getRecord: async (project, id) => (await recordsOf()).getRecord(project, id),
+    updateRecord: async (project, id, match, change) => {
+      const s = await recordsOf();
+      if (typeof s.updateRecord !== "function")
+        throw new Error(
+          "This storage cannot change records. Use a storage that implements it: the Postgres adapter or the dev store of this release.",
+        );
+      return s.updateRecord(project, id, match, change);
+    },
+    archiveRecord: async (project, id, match) => {
+      const s = await recordsOf();
+      if (typeof s.archiveRecord !== "function")
+        throw new Error(
+          "This storage cannot archive records. Use a storage that implements it: the Postgres adapter or the dev store of this release.",
+        );
+      return s.archiveRecord(project, id, match);
+    },
   };
   const drafts = sealedDrafts(
     {

@@ -562,4 +562,10 @@ export const unavailableRecords: RecordStore = {
   },
   listRecords: async () => [],
   getRecord: async () => null,
+  updateRecord: async () => {
+    throw new Error("This storage does not store records.");
+  },
+  archiveRecord: async () => {
+    throw new Error("This storage does not store records.");
+  },
 };

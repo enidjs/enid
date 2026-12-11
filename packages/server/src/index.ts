@@ -16,6 +16,7 @@ export * from "./forms";
 export * from "./keys";
 export * from "./outbox";
 export * from "./records";
+export * from "./app-records";
 export * from "./uploads";
 export * from "./executor";
 // Not providerEgress: the ModelGateway's own guard is internal (@enidjs/server/internal).
