@@ -1,7 +1,7 @@
 /**
  * Migration 0025 (M4-15), as the application role: agent memory belongs to one organization (row-
  * level security, forced); another organization reads and writes none of it; an install holds at
- * most 500 live entries; an entry keeps its identity, its taint is one-way, a closed entry may only
+ * most 500 live entries, 50 of them tainted facts or preferences; an entry keeps its identity, its taint is one-way, a closed entry may only
  * be forgotten and a forgotten one never changes; the application cannot delete; and the hour
  * budget opens only for the current hour with the owner's limit, and stops spending at it.
  * Security-critical: never weaken a case here to make a change pass.
@@ -120,6 +120,27 @@ await db.query(`update agent_memory set valid_to = now() where id = (select id f
 await remember(A, pA, { node: "agent:full" });
 await remember(A, pA, { node: "agent:other" });
 ok("an install holds at most 500 live entries; a closed one frees a place; other installs are not limited");
+
+/* ---------- 4b. at most 50 live tainted facts and preferences per install ---------- */
+await asAdmin();
+await db.query(
+  `insert into agent_memory (org_id, project_id, agent_node, kind, data, tainted, source)
+     select $1, $2, 'agent:flood', 'fact', '{}', true, 'agent' from generate_series(1, 50)`,
+  [A, pA],
+);
+await asApp(A);
+await fails(
+  `insert into agent_memory (org_id, project_id, agent_node, kind, data, tainted, source) values ($1, $2, 'agent:flood', 'preference', '{}', true, 'framework')`,
+  [A, pA],
+  /already holds 50 live tainted memory entries/,
+);
+// Clean entries, and tainted episodes (capped by count in the store), still go in.
+await db.query(`insert into agent_memory (org_id, project_id, agent_node, kind, data, source) values ($1, $2, 'agent:flood', 'fact', '{}', 'agent')`, [A, pA]);
+await db.query(
+  `insert into agent_memory (org_id, project_id, agent_node, kind, data, tainted, source) values ($1, $2, 'agent:flood', 'episode', '{}', true, 'framework')`,
+  [A, pA],
+);
+ok("an install holds at most 50 live tainted facts and preferences, so a tainted run cannot fill memory; clean writes still go in");
 
 /* ---------- 5. full-text search ---------- */
 await remember(A, pA, { node: "agent:search", note: "The owner wants shorter titles." });

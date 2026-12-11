@@ -765,4 +765,13 @@ test("a tool result marked data is accepted in a model turn; any other value is 
   assert.equal(turn("yes").success, false);
 });
 
+test("a user turn's data (an event's node id) is short strings only, a few of them", () => {
+  const user = (data: unknown) => ModelTurn.safeParse({ role: "user", text: "A change was published.", data });
+  assert.equal(user(["Node: page:home"]).success, true);
+  assert.equal(user(["x".repeat(513)]).success, false, "at most 512 characters each");
+  assert.equal(user(["a", "b", "c", "d", "e"]).success, false, "at most four");
+  assert.equal(user([{ text: "x" }]).success, false);
+  assert.equal(user("Node: page:home").success, false);
+});
+
 console.log(`\n${passed} tests passed`);

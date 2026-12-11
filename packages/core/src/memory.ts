@@ -44,6 +44,11 @@ export const MEMORY_LIMITS = Object.freeze({
   live: 500,
   /** Live episodes per install: past this the oldest is forgotten. */
   episodes: 100,
+  /**
+   * Live tainted facts and preferences per install: a tainted run can fill this much and no more,
+   * so clean writes never find memory full because of it.
+   */
+  tainted: 50,
   /** Entries one read returns. */
   read: 50,
 });

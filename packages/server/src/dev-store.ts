@@ -501,6 +501,13 @@ export class DevStore
 
   /* ---------- RunStore (M4-2) ---------- */
 
+  async countEventRuns(project: Id, agentNode: string, since: Date) {
+    const prefix = `event:${agentNode}:`;
+    return [...this.agentRuns.values()].filter(
+      (x) => x.projectId === project && x.idempotencyKey.startsWith(prefix) && Date.parse(x.createdAt) > since.getTime(),
+    ).length;
+  }
+
   async createRun(project: Id, r: NewRun) {
     const existing = [...this.agentRuns.values()].find((x) => x.projectId === project && x.idempotencyKey === r.idempotencyKey);
     if (existing) return { id: existing.id, created: false };
@@ -818,36 +825,43 @@ export class DevStore
     if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(e.agentNode)) throw new Error(`"${e.agentNode.slice(0, 80)}" is not an agent node id.`);
     const data = parseMemoryData(e.kind, e.data) as Record<string, unknown>;
     const live = this.liveMemory(project, e.agentNode);
-    let replaced = false;
+    let replace: (MemoryEntry & { forgotten: boolean }) | null = null;
     const copy = (m: MemoryEntry) => ({ ...m, data: structuredClone(m.data) });
     if (e.kind === "fact") {
       const old = live.find((m) => m.kind === "fact" && (m.data as { subject: string }).subject === data.subject && (m.data as { predicate: string }).predicate === data.predicate);
       if (old) {
         const same = JSON.stringify((old.data as { value: unknown }).value) === JSON.stringify(data.value) && old.note === (e.note ?? null);
-        if (same && (old.tainted === e.tainted || !old.tainted)) return { result: "ignored", entry: withoutForgotten(copy(old)) };
-        this.closeMemory(old, false);
-        replaced = true;
+        // As in Postgres: a repeat keeps the old entry's taint, and a tainted write never closes a clean fact.
+        if (same || (e.tainted && !old.tainted)) return { result: "ignored", entry: withoutForgotten(copy(old)) };
+        replace = old;
       }
     } else if (e.kind === "preference") {
-      const old = live.find((m) => m.kind === "preference" && (m.data as { topic: string }).topic === data.topic && (m.data as { verdict: string }).verdict === data.verdict);
+      const old = live.find(
+        (m) =>
+          m.kind === "preference" &&
+          m.tainted === e.tainted &&
+          (m.data as { topic: string }).topic === data.topic &&
+          (m.data as { verdict: string }).verdict === data.verdict,
+      );
       if (old) {
         const count = Math.min((old.data as { count: number }).count + Number(data.count ?? 1), 1_000_000);
-        if (old.tainted === e.tainted) {
-          old.data = { ...data, count } as MemoryEntry["data"];
-          if (e.note != null) old.note = e.note;
-          old.updatedAt = this.clock().toISOString();
-          this.changed();
-          return { result: "updated", entry: withoutForgotten(copy(old)) };
-        }
-        this.closeMemory(old, false);
-        data.count = count;
-        replaced = true;
+        old.data = { ...data, count } as MemoryEntry["data"];
+        if (e.note != null) old.note = e.note;
+        old.updatedAt = this.clock().toISOString();
+        this.changed();
+        return { result: "updated", entry: withoutForgotten(copy(old)) };
       }
     } else {
       const episodes = live.filter((m) => m.kind === "episode").reverse();
       for (const old of episodes.slice(0, Math.max(0, episodes.length - MEMORY_LIMITS.episodes + 1))) this.closeMemory(old, true);
     }
-    if (this.liveMemory(project, e.agentNode).length >= MEMORY_LIMITS.live) return { result: "full" };
+    if (!replace) {
+      const now = this.liveMemory(project, e.agentNode);
+      if (e.tainted && e.kind !== "episode" && now.filter((m) => m.tainted && m.kind !== "episode").length >= MEMORY_LIMITS.tainted)
+        return { result: "full" };
+      if (now.length >= MEMORY_LIMITS.live) return { result: "full" };
+    }
+    if (replace) this.closeMemory(replace, false);
     const at = this.clock().toISOString();
     const entry: MemoryEntry & { forgotten: boolean } = {
       id: uuid(),
@@ -866,7 +880,7 @@ export class DevStore
     };
     this.memory.set(entry.id, entry);
     this.changed();
-    return { result: replaced ? "updated" : "added", entry: withoutForgotten(copy(entry)) };
+    return { result: replace ? "updated" : "added", entry: withoutForgotten(copy(entry)) };
   }
 
   async recall(project: Id, agentNode: string, query: MemoryQuery = {}): Promise<MemoryEntry[]> {

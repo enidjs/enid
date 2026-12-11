@@ -117,4 +117,9 @@ export interface RunStore {
   runTainted(projectId: Id, runId: Id): Promise<boolean | null>;
   /** Ends the run with a final status and releases its lease, only while `holder` holds it. */
   finishRun(projectId: Id, runId: Id, holder: Id, end: { status: RunStatus; error?: string; costUsd: number }): Promise<boolean>;
+  /**
+   * Runs of this install that a site event started (key event:<node>:...) since then: the hourly
+   * cap on event runs (M4-15). A store without it leaves the cap to each process's own count.
+   */
+  countEventRuns?(projectId: Id, agentNode: string, since: Date): Promise<number>;
 }

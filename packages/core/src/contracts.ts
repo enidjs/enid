@@ -536,6 +536,11 @@ export const ModelTurn = z.discriminatedUnion("role", [
       role: z.literal("user"),
       text: z.string().min(1).max(200_000),
       untrusted: z.array(z.string().max(200_000)).max(50).optional(),
+      /**
+       * Framework-supplied values that go in a data slot without tainting (an event's node id,
+       * M4-15): short, and never read as instructions. Untrusted text goes in `untrusted`.
+       */
+      data: z.array(z.string().max(512)).max(4).optional(),
     })
     .strict(),
   z.object({ role: z.literal("assistant"), raw: z.unknown() }).strict(),

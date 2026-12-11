@@ -123,7 +123,17 @@ export function memoryMethods(run: Run): MemoryStore {
               )
             ).rows[0]?.n ?? 0,
           );
-        let replaced = false;
+        const taintedLive = async () =>
+          Number(
+            (
+              await tx.query<{ n: string }>(
+                `select count(*)::text as n from agent_memory
+                  where project_id = $1 and agent_node = $2 and valid_to is null and tainted and kind <> 'episode'`,
+                [project, e.agentNode],
+              )
+            ).rows[0]?.n ?? 0,
+          );
+        let replace: string | null = null;
         if (e.kind === "fact") {
           const old = (
             await tx.query<Row>(
@@ -135,33 +145,30 @@ export function memoryMethods(run: Run): MemoryStore {
           if (old) {
             const same =
               JSON.stringify((old.data as { value?: unknown }).value) === JSON.stringify(data.value) && old.note === (e.note ?? null);
-            // The same thing again: nothing to add. A tainted repeat of a clean entry adds nothing either.
-            if (same && (old.tainted === e.tainted || !old.tainted)) return { result: "ignored", entry: toEntry(old) as MemoryEntry };
-            await close(tx, old.id);
-            replaced = true;
+            // The same thing again adds nothing, and keeps the old entry's taint: a clean repeat of a
+            // tainted fact does not clean it. A tainted write never closes a clean fact.
+            if (same || (e.tainted && !old.tainted)) return { result: "ignored", entry: toEntry(old) as MemoryEntry };
+            replace = old.id;
           }
         } else if (e.kind === "preference") {
+          // Counts merge only with an entry of the same taint: a clean count never takes in a tainted
+          // decision, and a tainted one stays tainted.
           const old = (
             await tx.query<Row>(
               `select ${COLUMNS} from agent_memory where project_id = $1 and agent_node = $2 and kind = 'preference' and valid_to is null
-                 and data->>'topic' = $3 and data->>'verdict' = $4 order by valid_from desc limit 1`,
-              [project, e.agentNode, data.topic, data.verdict],
+                 and data->>'topic' = $3 and data->>'verdict' = $4 and tainted = $5 order by valid_from desc limit 1`,
+              [project, e.agentNode, data.topic, data.verdict, e.tainted],
             )
           ).rows[0];
           if (old) {
             const count = Math.min(Number((old.data as { count?: unknown }).count ?? 0) + Number(data.count ?? 1), 1_000_000);
-            if (old.tainted === e.tainted) {
-              const row = (
-                await tx.query<Row>(
-                  `update agent_memory set data = $2, note = coalesce($3, note), updated_at = now() where id = $1 returning ${COLUMNS}`,
-                  [old.id, JSON.stringify({ ...data, count }), e.note ?? null],
-                )
-              ).rows[0] as Row;
-              return { result: "updated", entry: toEntry(row) as MemoryEntry };
-            }
-            await close(tx, old.id);
-            data.count = count;
-            replaced = true;
+            const row = (
+              await tx.query<Row>(
+                `update agent_memory set data = $2, note = coalesce($3, note), updated_at = now() where id = $1 returning ${COLUMNS}`,
+                [old.id, JSON.stringify({ ...data, count }), e.note ?? null],
+              )
+            ).rows[0] as Row;
+            return { result: "updated", entry: toEntry(row) as MemoryEntry };
           }
         } else {
           // An episode past the cap forgets the oldest live episodes first.
@@ -174,8 +181,14 @@ export function memoryMethods(run: Run): MemoryStore {
           ).rows;
           for (const old of episodes.slice(0, Math.max(0, episodes.length - MEMORY_LIMITS.episodes + 1))) await wipe(tx, old.id);
         }
-        if ((await live()) >= MEMORY_LIMITS.live) return { result: "full" };
-        return { result: replaced ? "updated" : "added", entry: await insert(tx, project, e, data) };
+        // Full is decided before anything closes: a refused write changes nothing. A replacement adds
+        // no live entry. Tainted facts and preferences have their own, smaller cap.
+        if (!replace) {
+          if (e.tainted && e.kind !== "episode" && (await taintedLive()) >= MEMORY_LIMITS.tainted) return { result: "full" };
+          if ((await live()) >= MEMORY_LIMITS.live) return { result: "full" };
+        }
+        if (replace) await close(tx, replace);
+        return { result: replace ? "updated" : "added", entry: await insert(tx, project, e, data) };
       });
     },
 

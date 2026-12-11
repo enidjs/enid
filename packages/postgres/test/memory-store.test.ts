@@ -44,16 +44,28 @@ const added = await store.remember(pA, { agentNode: NODE, kind: "fact", data: fa
 assert.equal(added.result, "added");
 const again = await store.remember(pA, { agentNode: NODE, kind: "fact", data: fact("plain"), note: "Plain words.", tainted: false, source: "agent" });
 assert.equal(again.result, "ignored");
-const changed = await store.remember(pA, { agentNode: NODE, kind: "fact", data: fact("warm"), note: "Warmer now.", tainted: true, source: "agent" });
-assert.equal(changed.result, "updated");
+// A tainted run never closes a clean fact.
+const flooded = await store.remember(pA, { agentNode: NODE, kind: "fact", data: fact("shouty"), note: "Shout.", tainted: true, source: "agent" });
+assert.equal(flooded.result, "ignored");
 let live = await store.recall(pA, NODE, { kinds: ["fact"] });
+assert.deepEqual(live.map((e) => [e.data, e.tainted]), [[fact("plain"), false]], "the clean fact stays, untouched");
+const changed = await store.remember(pA, { agentNode: NODE, kind: "fact", data: fact("warm"), note: "Warmer now.", tainted: false, source: "agent" });
+assert.equal(changed.result, "updated");
+live = await store.recall(pA, NODE, { kinds: ["fact"] });
 assert.equal(live.length, 1, "one live value per subject and predicate");
 assert.deepEqual(live[0]?.data, fact("warm"));
-assert.equal(live[0]?.tainted, true);
 const old = await store.getMemory(pA, (added as { entry: { id: string } }).entry.id);
 assert.ok(old?.validTo, "the old value is closed, not deleted (valid_from / valid_to)");
 await assert.rejects(store.remember(pA, { agentNode: NODE, kind: "fact", data: { ...fact("x"), extra: 1 }, tainted: false, source: "agent" }));
-ok("a fact is added; the same again is ignored; a new value closes the old one and is the live one");
+// A tainted fact: a clean write of the same value does not clean it.
+const about = { subject: "page:about", predicate: "tone", value: "warm" };
+const tf = await store.remember(pA, { agentNode: NODE, kind: "fact", data: about, note: "Warmer now.", tainted: true, source: "agent" });
+assert.equal(tf.result, "added");
+const cleanRepeat = await store.remember(pA, { agentNode: NODE, kind: "fact", data: about, note: "Warmer now.", tainted: false, source: "agent" });
+assert.equal(cleanRepeat.result, "ignored");
+assert.equal((await store.getMemory(pA, (tf as { entry: { id: string } }).entry.id))?.tainted, true, "the taint stays");
+live = [(tf as { entry: (typeof live)[number] }).entry];
+ok("a fact is added; the same again is ignored and keeps its taint; a tainted write never closes a clean fact; a clean new value replaces");
 
 /* ---------- preferences are counted ---------- */
 const pref = (changeSet: string) => ({
@@ -68,7 +80,34 @@ await store.remember(pA, pref("cs-2"));
 const prefs = await store.recall(pA, NODE, { kinds: ["preference"] });
 assert.equal(prefs.length, 1);
 assert.equal((prefs[0]?.data as { count: number }).count, 2);
-ok("the same preference again is counted, not repeated");
+// A tainted decision never merges into a clean count, and stays tainted.
+await store.remember(pA, { ...pref("cs-3"), tainted: true });
+const both = await store.recall(pA, NODE, { kinds: ["preference"] });
+assert.deepEqual(
+  both.map((e) => [e.tainted, (e.data as { count: number }).count]).sort(),
+  [
+    [false, 2],
+    [true, 1],
+  ],
+);
+ok("the same preference again is counted, not repeated; clean and tainted counts stay apart");
+
+/* ---------- a tainted run cannot fill memory ---------- */
+const FLOOD = "agent:flood";
+const many = (i: number, tainted: boolean) =>
+  store.remember(pA, { agentNode: FLOOD, kind: "fact", data: { subject: `page:p${i}`, predicate: "tone", value: "x" }, tainted, source: "agent" });
+for (let i = 0; i < 50; i++) assert.equal((await many(i, true)).result, "added");
+assert.equal((await many(50, true)).result, "full", "the 51st tainted fact is refused");
+assert.equal((await many(51, false)).result, "added", "a clean write still finds room");
+await assert.rejects(
+  db.query(
+    `insert into agent_memory (org_id, project_id, agent_node, kind, data, tainted, source) values ($1, $2, $3, 'fact', '{"subject":"page:x","predicate":"tone","value":"y"}', true, 'agent')`,
+    [A, pA, FLOOD],
+  ),
+  /50 live tainted/,
+  "the database refuses it too",
+);
+ok("tainted facts and preferences are capped at 50 per install, in the store and in the database; clean writes are not");
 
 /* ---------- full text, newest first ---------- */
 await store.remember(pA, {
@@ -107,7 +146,7 @@ assert.equal(await store.forgetMemory(pA, id), true);
 const gone = await store.getMemory(pA, id);
 assert.ok(gone === null || (gone.note === null && JSON.stringify(gone.data) === "{}"));
 live = await store.recall(pA, NODE, { kinds: ["fact"] });
-assert.equal(live.length, 0);
+assert.ok(!live.some((e) => e.id === id), "a forgotten entry is gone from recall");
 assert.equal(await store.editMemory(pA, id, { note: "back" }), null);
 ok("an edit keeps the taint; a forgotten entry is wiped, closed, and cannot change");
 

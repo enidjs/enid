@@ -1141,6 +1141,22 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
 
     /* ---------- RunStore (M4-2; 0016) ---------- */
 
+    async countEventRuns(projectId, agentNode, since) {
+      const project = uuid("projectId", projectId);
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(agentNode))
+        throw new StorageError(`countEventRuns: "${agentNode.slice(0, 80)}" is not an agent node id.`);
+      return run(async (tx) =>
+        Number(
+          (
+            await tx.query<{ n: string }>(
+              `select count(*)::text as n from runs where project_id = $1 and starts_with(idempotency_key, $2) and created_at > $3`,
+              [project, `event:${agentNode}:`, since.toISOString()],
+            )
+          ).rows[0]?.n ?? 0,
+        ),
+      );
+    },
+
     async createRun(projectId, r: NewRun) {
       const project = uuid("projectId", projectId);
       if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(r.agentNode))

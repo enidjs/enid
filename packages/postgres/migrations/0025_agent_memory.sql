@@ -5,12 +5,13 @@
 --
 -- 1. agent_memory: what an agent install remembers (packages/core/src/memory.ts). One row per
 --    entry, per project and install (agent_node), of kind fact, preference, or episode, with typed
---    data (checked strictly in code, sized here), a note of at most 500 characters, and a taint mark.
+--    data (checked strictly in code at 4 KiB of JSON; the bound here is 8 KiB of jsonb text, which
+--    writes the same value with spaces, so it only backs up the code's), a note of at most 500 characters, and a taint mark.
 --    Entries are valid from valid_from until valid_to (null while live): a newer fact closes the
 --    one it replaces, after Graphiti. Memory is mutable, so it is not one of the append-only
 --    tables, but the database keeps what decides:
 --    - row-level security, forced, as on every tenant table;
---    - at most 500 live entries per install (agent_memory_cap);
+--    - at most 500 live entries per install, 50 of them tainted facts or preferences (agent_memory_cap);
 --    - the taint mark is one-way, a closed entry stays closed, and who wrote it, for which run,
 --      and when it became true never change (agent_memory_update);
 --    - the application role has no delete. An owner forgets an entry: its data and note are wiped
@@ -62,20 +63,25 @@ create policy org_isolation on agent_memory using (org_id = enid.current_org()) 
 grant select, insert on agent_memory to enid_app;
 grant update (data, note, tainted, valid_to, forgotten_at, updated_at) on agent_memory to enid_app;
 
--- At most 500 live entries per install. Counted under the caller's row-level security, which
+-- At most 500 live entries per install, and at most 50 tainted facts and preferences, so a tainted
+-- run cannot fill memory for clean writes. Counted under the caller's row-level security, which
 -- shows exactly the project's rows.
 create or replace function enid.agent_memory_cap() returns trigger
 language plpgsql as $$
 declare
   live int;
+  tainted_live int;
 begin
   if new.valid_to is not null then
     return new;
   end if;
-  select count(*) into live from public.agent_memory m
+  select count(*), count(*) filter (where m.tainted and m.kind <> 'episode') into live, tainted_live from public.agent_memory m
    where m.project_id = new.project_id and m.agent_node = new.agent_node and m.valid_to is null;
   if live >= 500 then
     raise exception 'enid: agent % already holds 500 live memory entries; forget some first', new.agent_node;
+  end if;
+  if new.tainted and new.kind <> 'episode' and tainted_live >= 50 then
+    raise exception 'enid: agent % already holds 50 live tainted memory entries; forget some first', new.agent_node;
   end if;
   return new;
 end $$;

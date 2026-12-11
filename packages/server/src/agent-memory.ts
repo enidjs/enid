@@ -14,11 +14,15 @@
  *   kept change of an agent's change set becomes a preference of the install that proposed it,
  *   tainted when the change set is. Only the framework writes preferences.
  * - memoryService: the owner's view (approvals page and /_enid/api/memory). Reading needs
- *   analytics.read; editing and forgetting change what an agent reads, so they are decided as
- *   agents.manage on a security-class decision: an owner or admin, with step-up. Each is audited.
+ *   analytics.read, and a tainted entry's note and fact value show only to a reader who also holds
+ *   leads.read (a tainted run may have copied a lead's words). Editing and forgetting change what
+ *   an agent reads, so they are decided as agents.manage on a security-class decision: an owner or
+ *   admin, with step-up. Each is audited; an edit with hashes of the entry before and after.
  * - agentEvents: the site's events start runs of the installs that subscribe to them, one per
- *   event window per install (debounce), with the idempotency key event:<node>:<window id>. An
- *   install is never woken by its own agent's change. Ids only travel; no visitor's words do.
+ *   event window per install (debounce), with the idempotency key event:<node>:<window id>, and
+ *   at most EVENT_RUNS_PER_HOUR per install. An event an agent caused wakes no agent, so agents
+ *   cannot wake each other in a loop. Ids only travel, and never in the task's text: the node id
+ *   goes to the model in a data slot. An event from a tainted cause starts a tainted run.
  */
 import { z } from "zod";
 import {
@@ -210,6 +214,20 @@ export function memoryLearning(deps: MemoryLearningDeps) {
 /* The owner's view                                                                            */
 /* ------------------------------------------------------------------------------------------ */
 
+/** Shown in place of what a tainted run wrote, to a reader without leads.read. */
+export const HIDDEN_TAINTED = "[hidden: written by a run that read untrusted content; seeing it needs leads.read]";
+function hiddenTainted(e: MemoryEntry): MemoryEntry {
+  const data = e.kind === "fact" ? { ...(e.data as Record<string, unknown>), value: HIDDEN_TAINTED } : e.data;
+  return { ...e, data: data as MemoryEntry["data"], note: e.note === null ? null : HIDDEN_TAINTED };
+}
+
+/** SHA-256 of an entry's data and note, hex: what changed, never the words. */
+async function digestOf(e: MemoryEntry): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify({ data: e.data, note: e.note }));
+  const hash = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export class MemoryError extends Error {
   override name = "MemoryError";
   constructor(
@@ -237,12 +255,14 @@ export function memoryService(deps: MemoryServiceDeps) {
   const now = deps.now ?? (() => new Date());
   const policy = tokenGuard(deps.policy);
 
-  async function reading(projectId: Id, by: ActorRef) {
+  /** Decides the read; returns whether the reader may also see what tainted runs wrote (leads.read). */
+  async function reading(projectId: Id, by: ActorRef): Promise<{ seesTainted: boolean }> {
     const ctx = await policy.policyContext(projectId, by, READ);
     const decision = ctx
       ? decide({ ...ctx, capability: "analytics.read", classification: READ })
       : { decision: "deny" as const, reason: "unknown_actor" };
-    if (decision.decision !== "allow") throw new PolicyDeniedError(decision.reason);
+    if (decision.decision !== "allow" || !ctx) throw new PolicyDeniedError(decision.reason);
+    return { seesTainted: decide({ ...ctx, capability: "leads.read", classification: READ }).decision === "allow" };
   }
   async function editing(projectId: Id, by: ActorRef, action: string, target: string) {
     const ctx = await policy.policyContext(projectId, by, EDIT);
@@ -268,8 +288,9 @@ export function memoryService(deps: MemoryServiceDeps) {
     /** Every install's live entries (or one install's), newest first. */
     async list(projectId: Id, by: ActorRef, query: { agentNode?: string } = {}): Promise<{ entries: MemoryEntry[] }> {
       if (query.agentNode !== undefined && !NODE.test(query.agentNode)) throw new MemoryError("agent is an agent node id, e.g. agent:seo.");
-      await reading(projectId, by);
-      return { entries: await deps.memory.listMemory(projectId, query) };
+      const { seesTainted } = await reading(projectId, by);
+      const entries = await deps.memory.listMemory(projectId, query);
+      return { entries: entries.map((e) => (e.tainted && !seesTainted ? hiddenTainted(e) : e)) };
     },
 
     /** Changes a live entry's note (and its data, checked for its kind). Its taint stays. */
@@ -287,6 +308,17 @@ export function memoryService(deps: MemoryServiceDeps) {
       if (problems.length) throw new MemoryError(problems.join(" "));
       const done = await deps.memory.editMemory(projectId, id, change);
       if (!done) throw new MemoryError("There is no such live memory entry.", 404);
+      // What changed, as hashes only: the audit log never holds an entry's words.
+      await deps.audit({
+        at: now().toISOString(),
+        projectId,
+        actor: { type: by.type, id: by.id },
+        action: "memory.edited",
+        target: `memory:${id}`,
+        decision: "allow",
+        reason: `before:${await digestOf(entry)}`,
+        inputHash: await digestOf(done),
+      });
       return done;
     },
 
@@ -312,10 +344,23 @@ export interface AgentEventDeps {
   /** Starts a model run (the agent runner's start); null when no model is configured. */
   start: ((agentNode: string, trigger: Record<string, unknown>, idempotencyKey: string) => Promise<{ id: Id; created: boolean }>) | null;
   /** Agents the framework drives itself, by "id@version": called instead of starting a model run. */
-  direct?: Readonly<Record<string, (agentNode: string, event: { name: AgentEvent; id: string; subject?: string }) => void>>;
+  direct?: Readonly<Record<string, (agentNode: string, event: EventPayload) => void>>;
+  /** Event runs of this install started since then (RunStore.countEventRuns), for the hourly cap. */
+  eventRunsSince?: (agentNode: string, since: Date) => Promise<number>;
   now?: () => Date;
   windowMs?: number;
 }
+
+/** What a run is told of its event: ids only. */
+export interface EventPayload {
+  name: AgentEvent;
+  id: string;
+  subject?: string;
+  tainted?: true;
+}
+
+/** Event runs one install may start in an hour, whatever the events: a rate limit, not just a debounce. */
+export const EVENT_RUNS_PER_HOUR = 6;
 
 const EVENT_TASK: Readonly<Record<AgentEvent, string>> = {
   "change.published": "A change to the site was just published",
@@ -327,40 +372,74 @@ const EVENT_TASK: Readonly<Record<AgentEvent, string>> = {
 /** The site's events, sent to the installs that subscribe to them. Emitting never throws and never waits on a run. */
 export function agentEvents(deps: AgentEventDeps) {
   const now = deps.now ?? (() => new Date());
+  /** Each event window this process has already sent, so a burst (a form flood) stops here, before the database. */
+  const sent = new Map<string, number>();
+  /** Event runs this process started per install in the current hour, for when the store cannot count them. */
+  const perHour = new Map<string, { hour: string; n: number }>();
+  const hourOf = (d: Date) => d.toISOString().slice(0, 13);
+  async function underCap(node: string, at: Date): Promise<boolean> {
+    const hour = hourOf(at);
+    const local = perHour.get(node);
+    const mine = local && local.hour === hour ? local.n : 0;
+    const counted = deps.eventRunsSince ? await deps.eventRunsSince(node, new Date(at.getTime() - 3_600_000)) : 0;
+    return Math.max(mine, counted) < EVENT_RUNS_PER_HOUR;
+  }
+  function count(node: string, at: Date) {
+    const hour = hourOf(at);
+    const local = perHour.get(node);
+    perHour.set(node, { hour, n: local && local.hour === hour ? local.n + 1 : 1 });
+  }
   return {
     /**
-     * One event: its name, the node it is about (an id, never words), and who caused it (an
-     * agent's own install is not woken by it). Returns how many runs it started.
+     * One event: its name, the node it is about (an id, never words), who caused it, and whether
+     * that cause was tainted. An event an agent caused wakes no agent. Returns how many runs it started.
      */
-    async emit(name: AgentEvent, about: { subject?: string; by?: Pick<ActorRef, "type" | "id"> } = {}): Promise<number> {
+    async emit(
+      name: AgentEvent,
+      about: { subject?: string; by?: Pick<ActorRef, "type" | "id">; tainted?: boolean } = {},
+    ): Promise<number> {
       let started = 0;
       try {
-        const id = eventWindowId(name, now(), deps.windowMs);
+        // Agents never wake agents: a change one agent made (or rolled back) starts no run, of any
+        // agent, so two agents cannot answer each other in a loop.
+        if (about.by?.type === "agent") return 0;
+        const at = now();
+        const id = eventWindowId(name, at, deps.windowMs);
+        const key = `${name}|${id}`;
+        if (sent.has(key)) return 0;
+        sent.set(key, at.getTime());
+        for (const [k, t] of sent) if (at.getTime() - t > 3_600_000) sent.delete(k);
         const subject = about.subject && NODE.test(about.subject) ? about.subject : undefined;
+        // A cause from outside (an outside agent or a linked app) is as untrusted as a tainted change set.
+        const tainted = about.tainted === true || about.by?.type === "external-agent" || about.by?.type === "app";
         for (const n of await deps.agentNodes()) {
           const parsed = AgentInstall.safeParse(n.data);
           if (!parsed.success || !(parsed.data.events ?? []).includes(name)) continue;
-          // Never woken by its own agent's change: no loop of an agent answering itself.
-          if (about.by?.type === "agent" && parsed.data.agent.split("@")[0] === about.by.id) continue;
-          const event = { name, id, ...(subject ? { subject } : {}) };
+          const event: EventPayload = { name, id, ...(subject ? { subject } : {}), ...(tainted ? { tainted: true as const } : {}) };
           try {
+            if (!(await underCap(n.id, at))) continue;
             const direct = deps.direct?.[parsed.data.agent];
             if (direct) {
               direct(n.id, event);
+              count(n.id, at);
               started++;
               continue;
             }
             if (!deps.start) continue; // no model configured: nothing to run
+            // The task is the framework's words only: the node id goes to the model in a data slot (runner).
             const r = await deps.start(
               n.id,
               {
                 type: "event",
-                task: `${EVENT_TASK[name]}${subject ? ` (${subject})` : ""}. Look at what it changed and do your part, if there is any.`,
+                task: `${EVENT_TASK[name]}.${subject ? " The node it is about is given below, as data." : ""} Look at what it changed and do your part, if there is any.`,
                 event,
               },
               eventRunKey(n.id, id),
             );
-            if (r.created) started++;
+            if (r.created) {
+              count(n.id, at);
+              started++;
+            }
           } catch {
             // Stopped agents or a store refusing: this install misses this event, and only it.
           }

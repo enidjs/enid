@@ -682,7 +682,11 @@ export function createEnidApp(options: EnidAppOptions = {}) {
           const [cs, env] = a;
           if (env === "production") {
             const first = cs.ops.find((o) => "nodeId" in o) as { nodeId?: string } | undefined;
-            await events.emit("change.published", { ...(first?.nodeId ? { subject: first.nodeId } : {}), by: cs.actor });
+            await events.emit("change.published", {
+              ...(first?.nodeId ? { subject: first.nodeId } : {}),
+              by: cs.actor,
+              tainted: cs.tainted === true,
+            });
           }
         }
       },
@@ -1124,10 +1128,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     registry,
     provides,
     changeSets: readyStorage,
-    onRolledBack: async (cs) => {
+    onRolledBack: async (cs, _breach, by) => {
       await autonomy.demote(projectId, cs, "rolled_back");
       await learning.rolledBack(cs);
-      await events.emit("change.rolled_back", { ...(cs.ops[0] && "nodeId" in cs.ops[0] ? { subject: cs.ops[0].nodeId } : {}) });
+      await events.emit("change.rolled_back", {
+        ...(cs.ops[0] && "nodeId" in cs.ops[0] ? { subject: cs.ops[0].nodeId } : {}),
+        by,
+        tainted: cs.tainted === true,
+      });
     },
     // A rollback by anyone but the watch stops the watches it replaced, so a version put back
     // live by hand is never rolled back from under them.
@@ -1274,6 +1282,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
           seoEvents.set(`${agentNode}|${event.id}`, { agentNode, event: { name: event.name, id: event.id } });
       },
     },
+    // The hourly cap counts event runs in the store, across processes, when the store can.
+    ...(typeof runStore.countEventRuns === "function"
+      ? { eventRunsSince: (node: string, since: Date) => (runStore.countEventRuns as NonNullable<RunStore["countEventRuns"]>).call(runStore, projectId, node, since) }
+      : {}),
     ...(options.clock ? { now: options.clock } : {}),
   });
   let lastFailing = "";
