@@ -221,6 +221,8 @@ const BASELINE: Record<string, Record<string, unknown>> = {
   embed: { provider: "youtube", id: "dQw4w9WgXcQ", title: "ok" },
   testimonial: { testimonial: "testimonial:a" },
   disclosure: { summary: "ok" },
+  list: { collection: "todos", mine: true, primary: { $field: "title" }, link: "/todos/:id" },
+  record: { collection: "todos", id: { $param: "id" }, fields: [{ field: "title" }] },
   richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
 };
 

@@ -168,3 +168,26 @@ export function checkFormToken(request: Request, field: string | null, options: 
     };
   return { ok: true };
 }
+
+/**
+ * Whether a plain HTML form post from a signed-in visitor may change their own records (Track A2:
+ * POST /_enid/records/<op>): everything checkFormPost asks, and the per-session token, sent in a
+ * hidden "csrf" field (a form cannot set a header) and compared with the __Host-enid-csrf cookie
+ * (SameSite=Strict, so another site's post never carries it). Like checkFormToken, a post with no
+ * browser signals is refused: these routes are for a visitor's own browser.
+ */
+export function checkRecordPost(request: Request, field: string | null, options: CrossSiteOptions = {}): CrossSiteResult {
+  if (SAFE_METHODS.has(request.method.toUpperCase())) return { ok: true };
+  if (request.headers.get("origin") === null && request.headers.get("sec-fetch-site") === null)
+    return {
+      ok: false,
+      reason: "origin_missing",
+      message: "Change your records from this site's own pages in your browser, or call the records actions with a session.",
+    };
+  const posted = checkFormPost(request, options);
+  if (!posted.ok) return posted;
+  const cookie = readCookie(request, CSRF_COOKIE) ?? "";
+  if (!TOKEN.test(cookie) || field === null || !sameToken(cookie, field))
+    return { ok: false, reason: "csrf_token", message: "This form's session token does not match. Reload the page and try again." };
+  return { ok: true };
+}

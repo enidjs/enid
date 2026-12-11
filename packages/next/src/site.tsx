@@ -114,6 +114,14 @@ import {
   type RecordStore,
   type TestimonialData,
   type AutonomyLevel,
+  buildForms,
+  fillLink,
+  isParamRoute,
+  LIST_COMPONENT,
+  RECORD_COMPONENT,
+  type CollectionData as CollectionDataT,
+  type FieldView,
+  type FormData as FormDataT,
 } from "@enidjs/core";
 import {
   calculator as calculatorPrimitive,
@@ -129,6 +137,16 @@ import {
   stylesheet,
   type Plan,
   type SitePolicy,
+  button as buttonPrimitive,
+  list as listPrimitive,
+  record as recordPrimitive,
+  recordValueText,
+  renderArchiveButton,
+  renderRecordDetail,
+  renderRecordForm,
+  renderRecordList,
+  renderRecordsBlocked,
+  type RecordsBlocked,
 } from "@enidjs/react";
 import { bundledFontFile } from "@enidjs/react/fonts";
 import {
@@ -156,6 +174,11 @@ import {
   type ReportService,
   UploadError,
   resolveInVersion,
+  resolveRoute,
+  checkRecordPost,
+  CSRF_COOKIE,
+  AppRecordsError,
+  type AppRecordsService,
   type ActionRouterDeps,
   type ActionRunner,
   type Environment,
@@ -321,6 +344,12 @@ export interface EnidSiteConfig {
   frontDoor?: FrontDoor;
   /** Starting points the site editor offers for a new page (/_enid/edit/new-page), besides a blank page and copies. */
   pageTemplates?: readonly PageTemplate[];
+  /**
+   * A signed-in visitor's own records (Track A2): list@1, record@1, form@1 with record or owner, and
+   * the archive button render from it, and POST /_enid/records/create | update | archive changes
+   * through it. Without it, those components show a notice and the routes are off.
+   */
+  appRecords?: AppRecordsService;
 }
 
 /** The cache tag for one node. Tags are at most 256 characters (Next.js cacheTag). */
@@ -334,7 +363,15 @@ export function createEnidSite(config: EnidSiteConfig) {
   const registries = new Map<string, Registry>();
   /** The code's components plus the version's composites (M3-1). Versions never change, so it is cached. */
   /** The page, version, and query string this request renders, for its forms and calculators (React's per-request cache). */
-  const formRequest = cache(() => ({ path: "/", version: "", query: new URLSearchParams() }));
+  const formRequest = cache(() => ({
+    path: "/",
+    version: "",
+    query: new URLSearchParams(),
+    /** A param route's values (Track A2), e.g. { id: "..." } for route:/todos/:id. */
+    params: {} as Readonly<Record<string, string>>,
+    /** The signed-in visitor, read once per request when a component asks (visitorInRender). */
+    visitor: (async () => null) as () => Promise<ActorRef | null>,
+  }));
   /** A form's draft cookie: one per form, holding only the draft's random id. */
   const draftCookie = (formId: string) => {
     let h = 0x811c9dc5;
@@ -352,7 +389,190 @@ export function createEnidSite(config: EnidSiteConfig) {
   /** form@1 rendered by this host: the form, its step, and the visitor's draft. */
   const hostedForm = {
     ...formPrimitive,
-    render: (p: { form: string }) => createElement(FormHost, { formId: p.form }),
+    render: (p: FormProps) => (p.record || p.owner ? createElement(RecordFormHost, { p }) : createElement(FormHost, { formId: p.form })),
+  } as unknown as ComponentDef<unknown>;
+
+  /* ---------- a visitor's own records (Track A2) ---------- */
+
+  type FormProps = { form: string; record?: { $param: string }; owner?: "visitor" };
+  type ListProps = Parameters<typeof listPrimitive.render>[0];
+  type RecordProps = Parameters<typeof recordPrimitive.render>[0];
+  type ButtonProps = Parameters<typeof buttonPrimitive.render>[0];
+  const RECORDS_ACTION = (op: "create" | "update" | "archive") => `/_enid/records/${op}`;
+  const signIn = (): RecordsBlocked => ({ kind: "signin", signInUrl: config.enidAuth ? "/_enid/sign-in" : null });
+  /** The visitor's per-session token for record forms (the proxy sets __Host-enid-csrf); "" if missing. */
+  const csrfInRender = async (): Promise<string> => {
+    const v = (await cookies()).get(CSRF_COOKIE)?.value ?? "";
+    return /^[A-Za-z0-9_-]{43}$/.test(v) ? v : "";
+  };
+  /** A record link filled with its id, as a normalized same-site path, or null. */
+  const recordHref = (pattern: string | undefined, id: string): string | null => {
+    const filled = pattern ? fillLink(pattern, { id }) : null;
+    return filled ? normalizePath(filled) : null;
+  };
+  /** A refusal or a bad binding as a notice: never the error's details. */
+  const blockedBy = (e: unknown, kind: "list" | "record" | "form" | "button") => {
+    if (e instanceof PolicyDeniedError) return renderRecordsBlocked(kind, { kind: "unavailable", text: "You may not see these records." });
+    if (e instanceof AppRecordsError) return renderRecordsBlocked(kind, { kind: "unavailable", text: "This is not available." });
+    throw e;
+  };
+  async function ListHost({ p }: { p: ListProps }): Promise<ReactNode> {
+    const svc = config.appRecords;
+    if (!svc) return listPrimitive.render(p, {}) as ReactNode;
+    const visitor = await formRequest().visitor();
+    if (!visitor) return renderRecordsBlocked("list", signIn()) as ReactNode;
+    try {
+      const out = await svc.list(config.projectId, visitor, {
+        collection: p.collection,
+        ...(p.where ? { where: p.where } : {}),
+        limit: p.limit ?? 50,
+      });
+      return renderRecordList({
+        collection: p.collection,
+        ...(p.title ? { title: p.title } : {}),
+        empty: p.empty ?? "Nothing here yet.",
+        items: out.records.map((r) => ({
+          id: r.id,
+          href: recordHref(p.link, r.id),
+          primary: recordValueText(r.fields[p.primary.$field]) || "(untitled)",
+          secondary: (p.secondary ?? []).map((b) => recordValueText(r.fields[b.$field])),
+        })),
+      }) as ReactNode;
+    } catch (e) {
+      return blockedBy(e, "list") as ReactNode;
+    }
+  }
+  async function RecordHost({ p }: { p: RecordProps }): Promise<ReactNode> {
+    const svc = config.appRecords;
+    if (!svc) return recordPrimitive.render(p, {}) as ReactNode;
+    const req = formRequest();
+    const visitor = await req.visitor();
+    if (!visitor) return renderRecordsBlocked("record", signIn()) as ReactNode;
+    const missing = { missing: p.missing ?? "This record is not here. It may have been archived, or it is not yours." };
+    const id = req.params[p.id.$param];
+    if (!id) return renderRecordDetail(missing) as ReactNode;
+    try {
+      const [r, collection] = await Promise.all([
+        svc.get(config.projectId, visitor, { collection: p.collection, id }),
+        svc.collection(config.projectId, p.collection),
+      ]);
+      if (!r) return renderRecordDetail(missing) as ReactNode;
+      return renderRecordDetail({
+        collection: p.collection,
+        id: r.id,
+        title: p.title ? recordValueText(r.fields[p.title.$field]) : null,
+        fields: p.fields.map((f) => ({
+          label: f.label ?? collection?.fields[f.field]?.label ?? f.field,
+          value: recordValueText(r.fields[f.field]),
+        })),
+      }) as ReactNode;
+    } catch (e) {
+      return blockedBy(e, "record") as ReactNode;
+    }
+  }
+  /** A version's forms and collections (Track A2 record forms). Versions never change, so it is cached. */
+  const formSets = new Map<string, { forms: ReadonlyMap<string, FormDataT>; collections: ReadonlyMap<string, CollectionDataT> }>();
+  async function formsFor(version: string) {
+    const cached = formSets.get(version);
+    if (cached) return cached;
+    const built = buildForms(await (await getStorage()).listNodes(config.projectId, version, ["form", "collection"]));
+    const set = { forms: built.forms, collections: new Map([...built.collections.values()].map((c) => [c.data.name, c.data])) };
+    if (formSets.size >= PLAN_CACHE_LIMIT) formSets.delete(formSets.keys().next().value as string);
+    formSets.set(version, set);
+    return set;
+  }
+  /** Every field a form asks for, once each, in order: a record form shows them on one page. */
+  const formFields = (form: FormDataT) => {
+    const seen = new Set<string>();
+    return form.steps.flatMap((s) => s.fields).filter((f) => !seen.has(f.field) && Boolean(seen.add(f.field)));
+  };
+  const asAnswer = (v: unknown): string =>
+    typeof v === "boolean" ? (v ? "on" : "") : typeof v === "number" ? String(v) : typeof v === "string" ? v : "";
+  async function RecordFormHost({ p }: { p: FormProps }): Promise<ReactNode> {
+    const svc = config.appRecords;
+    if (!svc) return formPrimitive.render({ form: p.form }, {}) as ReactNode;
+    const req = formRequest();
+    const visitor = await req.visitor();
+    if (!visitor) return renderRecordsBlocked("form", signIn()) as ReactNode;
+    const set = await formsFor(req.version);
+    const form = set.forms.get(p.form);
+    const collection = form ? set.collections.get(form.collection) : undefined;
+    // A record form whose form or collection is not published: a notice, never another form in its place.
+    if (!form || !collection)
+      return renderRecordsBlocked("form", { kind: "unavailable", text: "This form is not available." }) as ReactNode;
+    let values: Record<string, unknown> = {};
+    let recordId: string | undefined;
+    if (p.record) {
+      const id = req.params[p.record.$param];
+      try {
+        const r = id ? await svc.get(config.projectId, visitor, { collection: collection.name, id }) : null;
+        if (!r)
+          return renderRecordsBlocked("form", { kind: "unavailable", text: "This record is not here, or it is not yours." }) as ReactNode;
+        values = r.fields;
+        recordId = r.id;
+      } catch (e) {
+        return blockedBy(e, "form") as ReactNode;
+      }
+    }
+    const fields: FieldView[] = formFields(form).flatMap((e) => {
+      const spec = collection.fields[e.field];
+      if (!spec) return [];
+      return [
+        {
+          name: e.field,
+          label: e.label ?? spec.label,
+          type: spec.type,
+          required: e.required ?? false,
+          ...(e.help ? { help: e.help } : {}),
+          ...(e.placeholder ? { placeholder: e.placeholder } : {}),
+          value: asAnswer(values[e.field]),
+          ...(spec.type === "enum" ? { options: spec.options } : {}),
+        },
+      ];
+    });
+    return renderRecordForm({
+      formId: p.form,
+      action: RECORDS_ACTION(recordId ? "update" : "create"),
+      csrf: await csrfInRender(),
+      mode: recordId ? "update" : "create",
+      ...(recordId ? { recordId } : { key: crypto.randomUUID() }),
+      ...(form.title ? { title: form.title } : {}),
+      fields,
+      submitLabel: form.submitLabel ?? (recordId ? "Save" : "Add"),
+      returnPath: form.successPath ?? req.path,
+    }) as ReactNode;
+  }
+  async function ArchiveHost({ p }: { p: ButtonProps }): Promise<ReactNode> {
+    const req = formRequest();
+    const id = p.record ? req.params[p.record.$param] : undefined;
+    const visitor = await req.visitor();
+    if (!config.appRecords || !p.collection || !id || !visitor) return null;
+    // Offered only on the visitor's own record (the archive route decides again).
+    // A refusal or a bad binding hides the button; a store failure surfaces, as on any other page.
+    const mine = await config.appRecords.get(config.projectId, visitor, { collection: p.collection, id }).catch((e: unknown) => {
+      if (e instanceof PolicyDeniedError || e instanceof AppRecordsError) return null;
+      throw e;
+    });
+    if (!mine) return null;
+    return renderArchiveButton({
+      action: RECORDS_ACTION("archive"),
+      csrf: await csrfInRender(),
+      collection: p.collection,
+      recordId: id,
+      returnPath: recordHref(p.then, id) ?? "/",
+      label: p.label,
+      variant: p.variant,
+      size: p.size,
+    }) as ReactNode;
+  }
+  const hostedList = { ...listPrimitive, render: (p: ListProps) => createElement(ListHost, { p }) } as unknown as ComponentDef<unknown>;
+  const hostedRecord = {
+    ...recordPrimitive,
+    render: (p: RecordProps) => createElement(RecordHost, { p }),
+  } as unknown as ComponentDef<unknown>;
+  const hostedButton = {
+    ...buttonPrimitive,
+    render: (p: ButtonProps) => (p.action === "archive" ? createElement(ArchiveHost, { p }) : buttonPrimitive.render(p, {})),
   } as unknown as ComponentDef<unknown>;
 
   /** A version's calculators, compiled with their test vectors checked (M3-4). Versions never change, so it is cached. */
@@ -454,7 +674,13 @@ export function createEnidSite(config: EnidSiteConfig) {
               ? hostedFact
               : ref === TESTIMONIAL_COMPONENT
                 ? hostedTestimonial
-                : built.get(ref),
+                : ref === LIST_COMPONENT
+                  ? hostedList
+                  : ref === RECORD_COMPONENT
+                    ? hostedRecord
+                    : ref === "button@1"
+                      ? hostedButton
+                      : built.get(ref),
       refs: () => built.refs(),
     };
     if (registries.size >= PLAN_CACHE_LIMIT) registries.delete(registries.keys().next().value as string);
@@ -523,6 +749,18 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (!request) return { version: null, stale: true };
     return previewFor(request, raw, (await draftMode()).isEnabled);
   });
+  /**
+   * The signed-in visitor this render shows records for (Track A2), once per request: an Enid Auth
+   * customer account, with its session so decide() re-reads it. Staff and agents are not visitors.
+   */
+  const visitorInRender = cache(async (): Promise<ActorRef | null> => {
+    if (!config.auth) return null;
+    const request = await pageRequest();
+    if (!request) return null;
+    const session = await config.auth.authenticate(request).catch(() => null);
+    if (session?.actor.type !== "visitor") return null;
+    return { type: "visitor", id: session.actor.id, ...(session.sessionId ? { session: session.sessionId } : {}) };
+  });
   async function previewOf(request?: Request): Promise<{ version: string | null; stale: boolean }> {
     return request ? previewCheck(request) : previewInRender();
   }
@@ -589,7 +827,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     const path = `/${(slug ?? []).join("/")}`;
     const { version, preview } = await requestVersion();
     if (!version) return null;
-    const page = await resolveInVersion(storage, config.projectId, version, path);
+    const page = await resolveRoute(storage, config.projectId, version, path);
     return page ? { ...page, preview, path } : null;
   }
 
@@ -616,6 +854,8 @@ export function createEnidSite(config: EnidSiteConfig) {
       if (one !== undefined && k.length <= 200) query.set(k, one);
     }
     request.query = query;
+    request.params = page.params;
+    request.visitor = visitorInRender;
     const slots = renderPlan(await planFor(page.version, page.pageId, page.page.slots));
     const names = [
       ...SLOT_ORDER.filter((s) => s in slots),
@@ -663,7 +903,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (!page) return {};
     const meta = pageMetadata(config.seo, page.page, { baseUrl: await baseUrl(), path: page.path }, allowedImage);
     // In preview, or a page that asks for it (a thin combination page, M3-5): not indexed.
-    const noindex = page.preview || meta.noindex;
+    // A param route shows one visitor's record (Track A2): never indexed.
+    const noindex = page.preview || meta.noindex || Object.keys(page.params).length > 0;
     return {
       ...(meta.title ? { title: { absolute: meta.title } } : {}),
       ...(meta.description ? { description: meta.description } : {}),
@@ -714,6 +955,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     for (const r of nodes) {
       if (r.type !== "route" || !r.id.startsWith("route:")) continue;
       const path = r.id.slice("route:".length);
+      if (isParamRoute(path)) continue; // a pattern, not a page (Track A2)
       const page = pages.get(String((r.data as { page?: unknown }).page));
       if (page && inSitemap(page, path)) out.push({ url: `${origin}${path}` });
       if (out.length >= 50_000) break;
@@ -1757,6 +1999,65 @@ export function createEnidSite(config: EnidSiteConfig) {
     return new Response(null, { status: 303, headers: { Location: out.location, "Cache-Control": "no-store" } });
   }
 
+  /**
+   * POST /_enid/records/create | update | archive (Track A2): a record form or archive button, from a
+   * plain HTML form post by a signed-in visitor. checkRecordPost first (same origin, and the
+   * session token in the "csrf" field); then the visitor, and appRecordsService decides through
+   * decide() and names them as owner. Only the fields the published form asks for are taken.
+   */
+  async function recordsRoute(request: Request, rest: string[]): Promise<Response> {
+    const text = (status: number, message: string) =>
+      new Response(message, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    const svc = config.appRecords;
+    const op = rest.length === 1 ? rest[0] : undefined;
+    if (!svc || (op !== "create" && op !== "update" && op !== "archive")) return text(404, "There are no records here.");
+    if (!(request.headers.get("content-type") ?? "").startsWith("application/x-www-form-urlencoded"))
+      return text(415, "Send the form as application/x-www-form-urlencoded, as a browser does.");
+    const raw = await readCapped(request, 65_536);
+    if (!raw) return text(413, "This form post is larger than 64 KB.");
+    const fields: Record<string, string> = {};
+    for (const [k, v] of new URLSearchParams(new TextDecoder().decode(raw)))
+      if (!Object.hasOwn(fields, k) && Object.keys(fields).length < 200) fields[k] = v;
+    const checked = checkRecordPost(request, fields.csrf ?? null, { allowedOrigins: config.allowedOrigins ?? [] });
+    if (!checked.ok) return text(403, checked.message);
+    const who = await callerFor(request);
+    if ("response" in who) return who.response;
+    if (!who.ref || who.ref.type !== "visitor") return text(401, "Sign in to change your own records.");
+    const back = (path: string) => new Response(null, { status: 303, headers: { Location: path, "Cache-Control": "no-store" } });
+    const returnPath = normalizePath(fields._return ?? "/") ?? "/";
+    try {
+      if (op === "archive") {
+        const out = await svc.archive(config.projectId, who.ref, { collection: fields.collection ?? "", id: fields.id ?? "" });
+        return out.archived ? back(returnPath) : text(404, "You have no such record to archive. It may be archived already.");
+      }
+      const version = await (await getStorage()).getPublishedVersion(config.projectId, env);
+      const set = version ? await formsFor(version) : null;
+      const form = set?.forms.get(fields._form ?? "");
+      const collection = form ? set?.collections.get(form.collection) : undefined;
+      if (!form || !collection) return text(404, "This form is not published. Reload the page and try again.");
+      const values: Record<string, string | boolean> = {};
+      for (const e of formFields(form)) {
+        const spec = collection.fields[e.field];
+        if (!spec) continue;
+        const v = spec.type === "boolean" ? fields[e.field] === "on" : (fields[e.field] ?? "");
+        if (e.required && (v === "" || v === false)) return text(400, `${e.label ?? spec.label} is required. Go back and fill it in.`);
+        values[e.field] = v;
+      }
+      if (op === "create") {
+        // The key is the visitor's own: the records service stores it hashed with their account, so
+        // another visitor's _key neither finds nor blocks their record (as for records.create).
+        await svc.create(config.projectId, who.ref, { collection: collection.name, values, idempotencyKey: fields._key ?? "" });
+        return back(returnPath);
+      }
+      const after = await svc.update(config.projectId, who.ref, { collection: collection.name, id: fields.id ?? "", values });
+      return after ? back(returnPath) : text(404, "You have no such record to change. It may have been archived.");
+    } catch (e) {
+      if (e instanceof PolicyDeniedError) return text(403, `That was refused: ${e.reason}. ${e.message}`);
+      if (e instanceof AppRecordsError) return text(e.status, e.message);
+      throw e;
+    }
+  }
+
   async function POST(request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
     const route0 = ((await context.params).path ?? [])[0];
     // The tick (M3-8) comes from cron or enid worker, with a secret and no cookies; it is checked
@@ -1764,6 +2065,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route0 === "tick" && ((await context.params).path ?? []).length === 1) return tickRoute(request);
     // Plain HTML forms cannot send the session token header; their check is checkFormPost.
     if (route0 === "forms") return formRoute(request, ((await context.params).path ?? []).slice(1).join("/") || undefined);
+    // A visitor's record forms carry the session token in a field; their check is checkRecordPost.
+    if (route0 === "records") return recordsRoute(request, ((await context.params).path ?? []).slice(1));
     // The approvals page's forms carry the session token in a field; their check is checkFormToken.
     if (route0 === "approvals") return approvalsPost(request, ((await context.params).path ?? []).slice(1));
     // Enid Auth's routes make their own cross-site check, first, and their own limits.

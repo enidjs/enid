@@ -78,4 +78,21 @@ await test("the proxy sends it on pages, handlers, and uploaded files; reading r
   assert.throws(() => enidProxy({ hsts: { preload: true } }), /preload needs includeSubDomains/, "checked when the proxy is made");
 });
 
+await test("the session token (Track A2): a first page load carries it to its own render; other requests stay as sent", () => {
+  const proxy = enidProxy();
+  const forwarded = (r: Response) => r.headers.get("x-middleware-request-cookie");
+  const get = proxy(new NextRequest("https://www.example.com/todos"));
+  const set = get.cookies.get("__Host-enid-csrf")?.value ?? "";
+  assert.match(set, /^[A-Za-z0-9_-]{43}$/, "the browser gets a token");
+  assert.equal(forwarded(get), `__Host-enid-csrf=${set}`, "and the page rendered now sees the same one");
+  const withJar = proxy(new NextRequest("https://www.example.com/todos", { headers: { cookie: "test=1" } }));
+  assert.match(forwarded(withJar) ?? "", /^test=1; __Host-enid-csrf=[A-Za-z0-9_-]{43}$/);
+  // A POST without cookies (the CLI, a bearer token) must stay cookie-less to the cross-site check.
+  const post = proxy(new NextRequest("https://www.example.com/_enid/api/freeze", { method: "POST" }));
+  assert.equal(forwarded(post), null);
+  // A browser that has one keeps it.
+  const kept = proxy(new NextRequest("https://www.example.com/", { headers: { cookie: `__Host-enid-csrf=${"a".repeat(43)}` } }));
+  assert.equal(kept.cookies.get("__Host-enid-csrf"), undefined);
+});
+
 console.log(`\n${passed} tests passed`);

@@ -34,6 +34,9 @@ import {
   executor,
   uploadService,
   recordsService,
+  appRecordsService,
+  appRecordActions,
+  recordActionAccess,
   budgetService,
   apiMonitor,
   monitorService,
@@ -571,6 +574,76 @@ const testimonialsCollection = {
   } as JsonObject,
 };
 
+/**
+ * Records an app can use (Track A2): a todos collection visitors keep their own records in, a
+ * list page with an add form, and a param route showing one record with its edit form and an
+ * archive button. Both pages are noindex: they show one visitor's data.
+ */
+const todosCollection = {
+  type: "collection" as const,
+  data: {
+    name: "todos",
+    fields: { title: { type: "text", label: "Title", personal: false }, done: { type: "boolean", label: "Done" } },
+    access: { visitor: { create: "own", read: "own", update: "own", archive: "own" } },
+  } as JsonObject,
+};
+const todoForm = {
+  type: "form" as const,
+  data: {
+    title: "A todo",
+    collection: "todos",
+    steps: [{ id: "todo", fields: [{ field: "title", required: true }, { field: "done" }] }],
+    submitLabel: "Save",
+  } as JsonObject,
+};
+const todosPage = {
+  type: "page" as const,
+  data: {
+    title: "My todos",
+    noindex: true,
+    slots: {
+      main: [
+        box("todo-list", "list@1", {
+          collection: "todos",
+          mine: true,
+          primary: { $field: "title" },
+          secondary: [{ $field: "done" }],
+          link: "/todos/:id",
+          title: "My todos",
+          empty: "No todos yet.",
+        }),
+        box("todo-add", "form@1", { form: "form:todo", owner: "visitor" }),
+      ],
+    },
+  },
+};
+const todoPage = {
+  type: "page" as const,
+  data: {
+    title: "A todo",
+    noindex: true,
+    slots: {
+      main: [
+        box("todo-one", "record@1", {
+          collection: "todos",
+          id: { $param: "id" },
+          title: { $field: "title" },
+          fields: [{ field: "title" }, { field: "done" }],
+        }),
+        box("todo-edit", "form@1", { form: "form:todo", record: { $param: "id" } }),
+        box("todo-archive", "button@1", {
+          label: "Archive",
+          action: "archive",
+          collection: "todos",
+          record: { $param: "id" },
+          then: "/todos",
+          variant: "secondary",
+        }),
+      ],
+    },
+  },
+};
+
 function seed(): MemoryStore {
   const store = new MemoryStore();
   // Fixed ids, ordered before anything the tests publish (the store numbers new versions from 0).
@@ -635,6 +708,12 @@ function seed(): MemoryStore {
         } as JsonObject,
       },
       "route:/services/roofing": route("roofing"),
+      "collection:todos": todosCollection,
+      "form:todo": todoForm,
+      todos: todosPage,
+      "route:/todos": route("todos"),
+      todo: todoPage,
+      "route:/todos/:id": route("todo"),
       ...xssPages(),
     }),
     changeSetId: null,
@@ -719,11 +798,19 @@ const keys: KeyProvider = { current: async () => (await testKeys).current(), byI
 const PEOPLE: Record<string, Role> = { olive: "owner", oscar: "owner", eddie: "editor", vic: "viewer" };
 /** oscar is an owner whose sign-in is not recent: no step-up. */
 const BY_HEADER: Record<string, string> = { owner: "olive", "owner-stale": "oscar", editor: "eddie", viewer: "vic" };
+/** Test visitors (Track A2): Enid Auth customer accounts, from a test_visitor cookie. */
+const VISITORS: Record<string, string> = {
+  ann: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  ben: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+};
+const VISITOR_IDS = new Set(Object.values(VISITORS));
 /** A design agent at the highest autonomy level, for A3.4: its composites still wait for a person. */
 const DESIGNER = { type: "agent" as const, id: "e2e.designer" };
 const people: PolicyContextProvider = {
   async policyContext(_project, actor) {
     if (actor.id === "anonymous") return { actor: { ...actor }, granted: ["graph.read"] };
+    // A visitor holds nothing; a collection's rule grants their own records (records.own.*), per decision.
+    if (actor.type === "visitor") return VISITOR_IDS.has(actor.id) ? { actor: { type: "visitor", id: actor.id }, granted: [] } : null;
     if (actor.type === DESIGNER.type && actor.id === DESIGNER.id)
       // It may publish what L3 allows by itself (rung 0-1), so only the composite can make its change wait.
       return { actor: { ...DESIGNER }, granted: ["components.write", "pages.write", "publish"], autonomy: "L3" };
@@ -795,12 +882,16 @@ const auth: AuthAdapter = {
     if (request.headers.get("x-test-user") === "agent-designer") return { actor: { ...DESIGNER } };
     const id = BY_HEADER[request.headers.get("x-test-user") ?? readCookie(request, "test_user") ?? ""];
     const role = id ? PEOPLE[id] : undefined;
-    return id && role ? { actor: { type: "user", id, role } } : null;
+    if (id && role) return { actor: { type: "user", id, role } };
+    const visitor = VISITORS[readCookie(request, "test_visitor") ?? ""];
+    return visitor ? { actor: { type: "visitor", id: visitor }, sessionId: `test-session-${visitor.slice(0, 4)}` } : null;
   },
   stepUpUrl: () => "/sign-in?step-up=1",
 };
 
 const ACTIONS = [echo, partner, publishHeadline, ...appActions];
+/** A visitor's own records (Track A2): pages, record forms, and the records actions. */
+const appRecords = appRecordsService({ records: store, storage: store, policy, audit, keys });
 /** What this deployment provides beyond its components (the drift check reads it). */
 const hostProvides = { actions: ACTIONS.map((a) => a.id), agents: provides.agents };
 
@@ -870,6 +961,7 @@ export const site = createEnidSite({
   // Deliveries (M3-3): the handler stands in for a notification; the e2e test reads its job back.
   deliver: () => outboxWorker({ outbox: store, records: store, keys, handlers: { "lead.notify": async () => undefined } }).runDue(PROJECT),
   records: recordsService({ records: store, outbox: store, keys, policy, audit }),
+  appRecords,
   // Budgets and scheduled runs (M3-10).
   budgets: budgetService({ budgets: store, runs: store, policy, audit }),
   monitor: monitorService({ monitor: monitorRuns, seo: seoRuns, runs: store, metrics: store, policy, audit }),
@@ -902,12 +994,13 @@ export const site = createEnidSite({
   actions: {
     runner: actionRunner({
       projectId: PROJECT,
-      actions: ACTIONS,
+      actions: [...ACTIONS, ...appRecordActions(appRecords)],
       policy,
       control: store,
       idempotency: memoryIdempotencyStore(),
       audit: (event) => store.appendAudit(event),
       metrics: store,
+      recordAccess: recordActionAccess(appRecords, PROJECT),
     }),
     exposure: (id) => ACTIONS.find((a) => a.id === id)?.expose,
   },

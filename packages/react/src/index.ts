@@ -8,3 +8,4 @@ export * from "./calculators";
 export * from "./facts";
 export * from "./embed";
 export * from "./testimonials";
+export * from "./records";

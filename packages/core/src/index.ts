@@ -29,3 +29,4 @@ export * from "./digest";
 export * from "./autonomy";
 export * from "./watch";
 export * from "./maintenance";
+export * from "./app-pages";

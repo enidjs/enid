@@ -255,6 +255,8 @@ Budget for steps 1–3 on rungs 0–2: under 5 seconds at p95.
 
 A request resolves its route in the published version, loads the page node, validates the tree against the registry (cached per version), and renders. Each render reads exactly one version id at its start, so a response never mixes versions. Output is cached with a tag per node; publish purges the tags of affected nodes. A page tree is compiled to a render plan once per version. Target: no measurable difference in Core Web Vitals against the same pages built statically.
 
+A route may name parameters (`route:/todos/:id`): an exact route wins, then the route with more fixed segments, and a value is 1 to 64 id characters, never a path. The renderer receives the values and, read once per request when a component asks, the signed-in visitor. Hosted components show and change that visitor's own records (`list@1`, `record@1`, `form@1` with `record` or `owner`, and the archive button) from strict props with `{ "$field" }` and `{ "$param" }` bindings, never code; their posts need this site's origin and the session token (T-45). Param routes are noindex and are not in the sitemap or the front door.
+
 The host's tag-based invalidation API is used through the adapter. Confirm the exact Next.js API against the version-matched docs bundled with the installed release at implementation time; these APIs changed in Next.js 16.
 
 ---

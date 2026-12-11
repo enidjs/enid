@@ -16,7 +16,7 @@
  */
 import { createElement, type ReactNode } from "react";
 import { z } from "zod";
-import { defineComponent, Id, type FieldView, type FormView } from "@enidjs/core";
+import { defineComponent, Id, ParamBinding, type FieldView, type FormView } from "@enidjs/core";
 
 const h = createElement;
 
@@ -27,6 +27,17 @@ export const form = defineComponent({
   props: z.object({
     /** The id of a form node in this version. */
     form: Id,
+    /**
+     * Changes one of the signed-in visitor's own records (Track A2): { "$param": "id" }. The form's
+     * fields are filled from the record, on one page, and saving updates it. The collection must
+     * allow update "own".
+     */
+    record: ParamBinding.optional(),
+    /**
+     * "visitor": what is sent is stored as a record the signed-in visitor owns, on one page (the
+     * collection must allow create "own"). Without record or owner, the form is a lead form.
+     */
+    owner: z.literal("visitor").optional(),
   }),
   render: (p) =>
     h(
@@ -206,6 +217,49 @@ export function renderForm(view: FormView, returnPath: string): ReactNode {
               { type: "submit", name: "_action", value: "back", formNoValidate: true, className: "enid-button enid-variant-secondary" },
               "Back",
             ),
+      ),
+    ),
+  );
+}
+
+/** A form that creates or changes one of the visitor's own records (Track A2): every field on one page. */
+export interface RecordFormView {
+  formId: string;
+  /** Where it posts: /_enid/records/create or /_enid/records/update. */
+  action: string;
+  csrf: string;
+  mode: "create" | "update";
+  /** create: the idempotency key of this visitor's submission. */
+  key?: string;
+  /** update: the record it changes. */
+  recordId?: string;
+  title?: string;
+  fields: FieldView[];
+  submitLabel: string;
+  /** Where to go after it is saved. */
+  returnPath: string;
+}
+
+export function renderRecordForm(view: RecordFormView): ReactNode {
+  const hidden = (name: string, value: string) => h("input", { type: "hidden", name, value, key: name });
+  const asForm = { formId: view.formId } as FormView;
+  return h(
+    "div",
+    { className: "enid-form enid-record-form", id: `enid-form-${view.formId}` },
+    view.title ? h("h2", { className: "enid-form-title" }, view.title) : null,
+    h(
+      "form",
+      { method: "post", action: view.action, className: "enid-form-body" },
+      hidden("csrf", view.csrf),
+      hidden("_form", view.formId),
+      view.key ? hidden("_key", view.key) : null,
+      view.recordId ? hidden("id", view.recordId) : null,
+      hidden("_return", view.returnPath),
+      ...view.fields.map((f) => control(asForm, f)),
+      h(
+        "div",
+        { className: "enid-form-actions" },
+        h("button", { type: "submit", className: "enid-button enid-variant-primary" }, view.submitLabel),
       ),
     ),
   );

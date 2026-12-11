@@ -70,6 +70,9 @@ import {
   memoryDrafts,
   outboxWorker,
   recordsService,
+  appRecordsService,
+  appRecordActions,
+  recordActionAccess,
   uploadService,
   executor as makeExecutor,
   scheduleProblems,
@@ -1163,6 +1166,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     visits: { visitStats: async (p, from, to) => ((await visitsOf()) ? visits.visitStats(p, from, to) : null) },
   });
   const recordsSvc = recordsService({ records, outbox, keys, policy, audit });
+  // A signed-in visitor's own records (Track A): pages (list@1, record@1, record forms) and the
+  // records.create / update / archive actions, decided per collection rule through decide().
+  const appRecords = appRecordsService({ records, storage: readyStorage, policy, audit, keys });
   // An agent's schedule triggers start runs of its installs (M4-2); every tick resumes due runs.
   // Built after the change-set service (below), which its tools propose through.
   let agentRuns: AgentRunner | null = null;
@@ -1316,6 +1322,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     forms,
     deliver: () => worker.runDue(projectId),
     records: recordsSvc,
+    appRecords,
     budgets: budgetService({ budgets, runs: taskRuns, policy, audit }),
     monitor: monitorService({ monitor, seo: seoScan, runs: monitorRuns, metrics, policy, audit }),
     maintenance: maintenanceService({ cases: maintenanceCases, policy, control: readyStorage, audit, code: options.codeChanges ?? null }),
@@ -1327,13 +1334,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       // Actions propose through the API's change-set service, as their caller (ctx.propose).
       runner: actionRunner({
         projectId,
-        actions,
+        actions: [...actions, ...appRecordActions(appRecords)],
         policy,
         control: storage,
         idempotency: memoryIdempotencyStore(),
         audit,
         metrics,
         changeSets: apiChangeSets,
+        recordAccess: recordActionAccess(appRecords, projectId),
       }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
     },

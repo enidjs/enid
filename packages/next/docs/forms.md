@@ -208,3 +208,21 @@ A collection can also hold records that belong to the app's own signed-in custom
 - A testimonials collection cannot give visitors access: its words are published as given.
 - Each write is audited, and so is each refusal, never with the values.
 - Staff read these records as they read any other, with `GET /_enid/api/records`.
+
+### Pages that show and change them
+
+A page shows a visitor's own records with `list@1` and `record@1`, and changes them with `form@1` and an archive button (see [Components](components.md)). Their props name a collection and fields; they never hold code:
+
+```json
+{ "id": "route:/todos", "type": "route", "data": { "page": "todos" } }
+{ "id": "route:/todos/:id", "type": "route", "data": { "page": "todo" } }
+```
+
+- **Param routes.** `route:/todos/:id` matches `/todos/<value>`; an exact route such as `route:/todos/new` wins over it, and a route with more fixed segments wins over one with fewer. A value is 1 to 64 letters, digits, `_` and `-`, so it is an id, never a path. Param routes are not in the sitemap, the front door, or breadcrumbs, and their pages are never indexed.
+- **`list@1`** lists the signed-in visitor's own records, newest first: `{ "collection": "todos", "mine": true, "primary": { "$field": "title" }, "link": "/todos/:id" }`.
+- **`record@1`** shows one of them, the one the route names: `{ "collection": "todos", "id": { "$param": "id" }, "fields": [{ "field": "title" }, { "field": "done" }] }`. Another visitor's id shows the `missing` text, as a record that does not exist does.
+- **`form@1`** with `"owner": "visitor"` stores what is sent as a record the visitor owns; with `"record": { "$param": "id" }` it is filled from that record and saving changes it. Both show every field of the form on one page.
+- **`button@1`** with `"action": "archive"`, `"collection"`, `"record": { "$param": "id" }` and `"then": "/todos"` archives the record; it is shown only on the visitor's own record.
+- Signed out, each shows a notice to sign in. Everything a record holds is shown as text.
+
+The forms and the button post to `/_enid/records/create`, `update`, and `archive`, plain HTML posts that need this site's origin and the visitor's session token, so another site cannot post them. The token lives in a `__Host-` cookie, which a browser keeps only over HTTPS: on plain `http://` (other than `localhost`) the cookie is dropped and every post is refused with 403, so serve record pages over HTTPS. Pages that show a visitor's records are sent `Cache-Control: private, no-store`. The same operations are actions, `records.create`, `records.update`, and `records.archive` (`POST /_enid/api/actions/<id>`), for a script on the site or an outside client signed in as the visitor; each is decided by the collection's rule.

@@ -12,6 +12,7 @@
  * - Only published content and approved facts are read. Drafts, retired facts, records, and
  *   anything personal never are: none of it is in a published page's tree.
  */
+import { isParamRoute } from "./app-pages";
 import type { FactData } from "./facts";
 import type { RichTextDoc } from "./richtext";
 import { bindProps } from "./composites";
@@ -203,6 +204,7 @@ export function siteForAgents(nodes: readonly Node[]): PageForAgents[] {
     if (!page || page.type !== "page") continue;
     const data = page.data as Record<string, unknown>;
     if (data.noindex === true) continue;
+    if (isParamRoute(r.id.slice("route:".length))) continue; // a pattern for visitors' records, not a page (Track A2)
     out.push(pageMarkdown(r.id.slice("route:".length) || "/", data, { facts, titles, composites }));
   }
   return out;

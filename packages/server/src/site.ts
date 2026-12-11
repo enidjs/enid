@@ -9,7 +9,7 @@
  * read uses that version id, so one response never mixes two versions.
  */
 import { z } from "zod";
-import { Id, type Instance, type StorageAdapter, type VersionId } from "@enidjs/core";
+import { Id, matchRoute, orderParamRoutes, type GraphScanner, type Instance, type StorageAdapter, type VersionId } from "@enidjs/core";
 import type { Environment } from "./changesets";
 
 export const ROUTE_PREFIX = "route:";
@@ -35,6 +35,8 @@ export interface ResolvedPage {
   routeId: string;
   pageId: string;
   page: PageData;
+  /** A param route's values ("route:/todos/:id" at /todos/abc: { id: "abc" }); empty for an exact route. */
+  params: Readonly<Record<string, string>>;
 }
 
 /** "/pricing/" -> "/pricing"; null if the path cannot be a route (it would not be a valid node id). */
@@ -65,7 +67,51 @@ export async function resolveInVersion(
   if (!page || page.type !== "page") return null;
   const p = PageData.safeParse(page.data);
   if (!p.success) return null;
-  return { version, path, routeId: routeId(path), pageId: r.data.page, page: p.data };
+  return { version, path, routeId: routeId(path), pageId: r.data.page, page: p.data, params: {} };
+}
+
+/** A version's param route paths, in the order they are tried. Versions never change, so they are cached. */
+const patternCache = new WeakMap<object, Map<string, readonly string[]>>();
+async function paramRoutes(storage: StorageAdapter & GraphScanner, projectId: Id, version: VersionId): Promise<readonly string[]> {
+  let byVersion = patternCache.get(storage);
+  if (!byVersion) patternCache.set(storage, (byVersion = new Map()));
+  const key = `${projectId}:${version}`;
+  const cached = byVersion.get(key);
+  if (cached) return cached;
+  const routes = await storage.listNodes(projectId, version, ["route"]);
+  const paths = orderParamRoutes(routes.filter((r) => r.id.startsWith(ROUTE_PREFIX)).map((r) => r.id.slice(ROUTE_PREFIX.length)));
+  if (byVersion.size >= 500) byVersion.delete(byVersion.keys().next().value as string);
+  byVersion.set(key, paths);
+  return paths;
+}
+
+/**
+ * Resolves a path in one version, exact routes first, then param routes (Track A2): the first
+ * pattern that matches, in orderParamRoutes's order, with its parameters in `params`.
+ */
+export async function resolveRoute(
+  storage: StorageAdapter & GraphScanner,
+  projectId: Id,
+  version: VersionId,
+  rawPath: string,
+): Promise<ResolvedPage | null> {
+  const exact = await resolveInVersion(storage, projectId, version, rawPath);
+  if (exact) return exact;
+  const path = normalizePath(rawPath);
+  if (!path) return null;
+  for (const pattern of await paramRoutes(storage, projectId, version)) {
+    const params = matchRoute(pattern, path);
+    if (!params) continue;
+    const route = await storage.readNode(projectId, version, routeId(pattern));
+    const r = route?.type === "route" ? RouteData.safeParse(route.data) : null;
+    if (!r?.success) continue;
+    const page = await storage.readNode(projectId, version, r.data.page);
+    if (!page || page.type !== "page") continue;
+    const p = PageData.safeParse(page.data);
+    if (!p.success) continue;
+    return { version, path, routeId: routeId(pattern), pageId: r.data.page, page: p.data, params };
+  }
+  return null;
 }
 
 /** Reads the published version once, then resolves the path in it. */

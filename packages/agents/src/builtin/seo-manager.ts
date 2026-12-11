@@ -33,6 +33,7 @@ import {
   type ProjectControl,
   type RunStore,
   type StorageAdapter,
+  isParamRoute,
 } from "@enidjs/core";
 import { AgentInstall } from "../runs";
 import { SEO_MANAGER } from "./index";
@@ -236,7 +237,11 @@ export function seoManager(deps: SeoManagerDeps) {
         return result;
       const by: ActorRef = { type: "agent", id: SEO_MANAGER.id, runId };
       const pages = pagesById;
-      const paths = nodes.filter((n) => n.type === "route").map((r) => r.id.slice("route:".length) || "/");
+      // Param routes (Track A2) are patterns for visitors' own records, not pages to tune.
+      const paths = nodes
+        .filter((n) => n.type === "route")
+        .map((r) => r.id.slice("route:".length) || "/")
+        .filter((p) => !isParamRoute(p));
       let cost = 0;
       let tainted = false;
       // A page a tainted change set wrote taints the run, so its proposals are marked.
