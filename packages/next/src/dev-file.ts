@@ -12,6 +12,8 @@
  */
 import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { memoryIdentityStore, type MemoryIdentityState, type MemoryIdentityStore } from "@enidjs/auth";
+import type { IdentityStore } from "@enidjs/identity";
 import type { DevStorePersistence } from "@enidjs/server";
 
 const STALE_MS = 10_000;
@@ -19,7 +21,7 @@ const WAIT_MS = 20_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const code = (e: unknown) => (e as { code?: string }).code;
 
-export function snapshotFile(file: string): DevStorePersistence {
+export function snapshotFile(file: string): Required<DevStorePersistence> {
   const lock = `${file}.lock`;
   return {
     load: () => readFile(file, "utf8").catch((e: unknown) => (code(e) === "ENOENT" ? null : Promise.reject(e))),
@@ -69,4 +71,70 @@ export function snapshotFile(file: string): DevStorePersistence {
       }
     },
   };
+}
+
+const STATE_KEYS = ["accounts", "passkeys", "sessions", "emailTokens", "recoveryCodes", "challenges"] as const;
+
+/** A dev identity file, checked before use: an object of the six lists, each row an object with a string id. */
+function readIdentityState(text: string, file: string): MemoryIdentityState {
+  const refuse = (why: string) =>
+    new Error(
+      `The dev identity file ${file} is not valid (${why}). Stop enid dev, delete the file, and sign up again: it holds development accounts only.`,
+    );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw refuse("not JSON");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw refuse("not an object");
+  const o = parsed as Record<string, unknown>;
+  const extra = Object.keys(o).filter((k) => !(STATE_KEYS as readonly string[]).includes(k));
+  if (extra.length) throw refuse(`unknown key ${extra[0]}`);
+  for (const k of STATE_KEYS) {
+    const rows = o[k];
+    if (!Array.isArray(rows)) throw refuse(`${k} is not a list`);
+    if (rows.some((r) => !r || typeof r !== "object" || typeof (r as { id?: unknown }).id !== "string"))
+      throw refuse(`a row of ${k} has no id`);
+  }
+  return o as unknown as MemoryIdentityState;
+}
+
+/**
+ * Enid Auth's records in development (Track A3), kept in a file beside the dev store's snapshot,
+ * so every process of next dev sees the same visitors and their sessions, and they survive a restart.
+ *
+ * Each call holds the file's lock, reloads the file if another process changed it, runs on an
+ * in-memory store, and saves only when the call changed something. The file holds the accounts
+ * (with their email addresses), passkeys' public keys, and only hashes of session, link, and
+ * recovery secrets, as the PostgreSQL store does. Development only: createEnidApp uses it only
+ * when development with visitors is on, which production never is.
+ */
+export function devIdentityFile(file: string): IdentityStore {
+  const disk = snapshotFile(file);
+  let mem: MemoryIdentityStore | undefined;
+  let seen: string | null = null;
+  const call = (prop: PropertyKey, args: unknown[]) =>
+    disk.exclusive(async () => {
+      const now = await disk.stamp();
+      if (!mem || now !== seen) {
+        const text = await disk.load();
+        mem = memoryIdentityStore(text ? { state: readIdentityState(text, file) } : {});
+        seen = now;
+      }
+      const store = mem as unknown as Record<PropertyKey, unknown>;
+      const fn = store[prop];
+      if (typeof fn !== "function") throw new Error(`Enid Auth's store has no ${String(prop)}.`);
+      const before = JSON.stringify(mem.state());
+      const out: unknown = await (fn as (...a: unknown[]) => unknown).apply(mem, args);
+      const after = JSON.stringify(mem.state());
+      if (after !== before) {
+        await disk.save(after);
+        seen = await disk.stamp();
+      }
+      return out;
+    });
+  return new Proxy({} as IdentityStore, {
+    get: (_t, prop) => (prop === "then" ? undefined : (...args: unknown[]) => call(prop, args)),
+  });
 }

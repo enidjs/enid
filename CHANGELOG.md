@@ -25,6 +25,13 @@ Every package in `packages/` is released together, at one version.
 - **`records.create`, `records.update`, `records.archive`** actions through the shared runner, which gains a `recordAccess` hook that grants `records.own.*` per decision from the collection's rule.
 - The proxy hands a first visit's session token to that same render, so its forms work without a second load.
 
+### An app as graph data (Track A3)
+
+- **`create-enid-app my-app --template app`**: a todo app written as graph data in `enid/app.json`, a `todos` collection each visitor keeps their own records in, `/todos` (a list and a form to add one) and `/todos/:id` (the todo, a form to edit it, and an archive button), with visitors' sign-up on and the same production setup as the other templates. `enid/mailer.ts` is where production sign-up's mail goes.
+- **Visitors sign in during development.** With `visitors` set, `createEnidApp` in development (`enid dev`) serves Enid Auth for visitors beside development sign-in: they sign up with an emailed link, printed in the terminal when there is no `mailer`, and may add a passkey. Their accounts and sessions are kept in a file beside the dev store's snapshot (`.enid/dev-store.identity.<project>.json`, only hashes of secrets), shared by every process of `next dev` and kept across restarts; the terminal mailer refuses to print outside development. Enid Auth accepts only visitors there: no owner enrollment, and a staff session is refused. Without `visitors`, development is as before.
+- `@enidjs/next` exports the `Mailer` type.
+- Docs: [Build an app](packages/next/docs/build-an-app.md). `packages/next/test/app-starter.test.ts` (`test:app`, in CI) runs the whole quickstart on `next dev`.
+
 ### Upgrading
 
 - Run migrations: `0024_app_records.sql` adds `owner_account_id`, `updated_at` and `archived_at` to `records`, plus an index. It only adds.

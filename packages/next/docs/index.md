@@ -7,6 +7,7 @@ These docs ship inside the `@enidjs/next` package, so they always match the vers
 ## Start here
 
 - [Quickstart](quickstart.md): a new app, or Enid in an existing Next.js app, and your first change.
+- [Build an app](build-an-app.md): a todo app as graph data, with visitors who sign up and keep their own records.
 - [Marketing starter](starter.md): a lead-generation site to start from, running in production with `docker compose up`.
 - [Publish your first site](publish-your-first-site.md): an owner's site on Nidlo, the hosting service, from signing up to a custom domain.
 - [Deploy with the CLI](deploy-with-the-cli.md): from create-enid-app to a live site, with preview links.

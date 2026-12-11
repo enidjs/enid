@@ -11,4 +11,5 @@ next-env.d.ts
 *.tsbuildinfo
 packages/cli/test/tmp-app-*/
 packages/next/test/tmp-fresh-*/
+packages/next/test/tmp-app-*/
 packages/next/test/visual/out/

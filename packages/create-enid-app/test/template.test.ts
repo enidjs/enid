@@ -6,6 +6,10 @@
  *
  * create-enid-app --template blank (Nidlo v1): the blank starter with the same production
  * setup; tools/pack-install.test.mjs builds it from the packed packages and serves its page.
+ *
+ * create-enid-app --template app (Track A3): a todo app as graph data in enid/app.json, with
+ * visitors' sign-up on and the same production setup; packages/next/test/app-starter.test.ts runs
+ * it on next dev, from sign-up to an agent's change.
  * Run: tsx test/template.test.ts
  */
 import assert from "node:assert/strict";
@@ -15,6 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp, main } from "../src/main";
+import { APP_HOME, appGraph } from "../src/app";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void> | void) => {
@@ -55,6 +60,8 @@ try {
   const files = await createApp(site, { template: "marketing", enidVersion: "^0.2.0" });
   const blank = join(root, "blank-site");
   const blankFiles = await createApp(blank, { template: "blank", enidVersion: "^0.2.0" });
+  const todo = join(root, "todo-app");
+  const appFiles = await createApp(todo, { template: "app", enidVersion: "^0.2.0" });
 
   await test("the marketing template writes the app plus its seed, Docker files, and starter assets", () => {
     const extra = files.filter((f) => !plainFiles.includes(f));
@@ -132,6 +139,7 @@ try {
 
   await test("secrets stay out of git and out of the image", () => {
     assert.match(read(site, ".gitignore"), /^\.env$/m);
+    assert.match(read(site, ".gitignore"), /^\.enid\/\*\.identity\.\*\.json$/m, "dev visitor accounts stay out of git");
     const ignore = read(site, ".dockerignore");
     for (const line of ["node_modules", ".next", ".env", ".env.*", "!.env.example", ".npmrc", ".enid", ".git"])
       assert.ok(ignore.split("\n").includes(line), `.dockerignore has ${line}`);
@@ -219,9 +227,9 @@ try {
     assert.equal(await main(["cli-site", "--template", "marketing"], io), 0, err.join("\n"));
     assert.match(out.join("\n"), /docker compose up/);
     assert.equal(await main(["other-site", "--template=shop"], io), 2);
-    assert.match(err.join("\n"), /Unknown template "shop"\. The templates are: marketing, blank\./);
+    assert.match(err.join("\n"), /Unknown template "shop"\. The templates are: marketing, blank, app\./);
     assert.equal(await main(["third-site", "--template"], io), 2);
-    assert.match(err.join("\n"), /--template needs a value: marketing, blank\./);
+    assert.match(err.join("\n"), /--template needs a value: marketing, blank, app\./);
     assert.equal(await main(["fourth-site", "--enid-version="], io), 2);
     assert.match(err.join("\n"), /--enid-version needs a range, e\.g\. --enid-version=\^0\.1\.0\./);
   });
@@ -294,6 +302,92 @@ try {
     const plainOut: string[] = [];
     assert.equal(await main(["cli-plain"], { ...io, out: (l: string) => plainOut.push(l) }), 0);
     assert.doesNotMatch(plainOut.join("\n"), /docker compose up/, "a plain app has no production setup to run");
+  });
+
+  /* ---------- the app template ---------- */
+
+  await test("the app template writes the app plus its graph, seed, mailer, and the Docker files, and keeps enid init's proxy", () => {
+    const extra = appFiles.filter((f) => !plainFiles.includes(f));
+    assert.deepEqual(extra.sort(), [
+      ".dockerignore",
+      ".env.example",
+      ".gitattributes",
+      "Dockerfile",
+      "compose.yaml",
+      "docker/entrypoint.sh",
+      "enid/app.json",
+      "enid/mailer.ts",
+      "enid/seed.ts",
+    ]);
+    assert.match(read(todo, "enid/site.ts"), /create-enid-app --template app/);
+    assert.equal(read(todo, "proxy.ts"), read(plain, "proxy.ts"), "no players to allow: the plain app's proxy");
+  });
+
+  await test("the app is graph data: enid/app.json is appGraph(), the todos collection is each visitor's own, and nothing is personal", () => {
+    const graph = JSON.parse(read(todo, "enid/app.json")) as ReturnType<typeof appGraph>;
+    assert.deepEqual(graph, appGraph());
+    assert.deepEqual(Object.keys(graph).sort(), [
+      "collection:todos",
+      "form:todo",
+      "form:todo-new",
+      "home",
+      "route:/",
+      "route:/todos",
+      "route:/todos/:id",
+      "todo",
+      "todos",
+    ]);
+    const todos = graph["collection:todos"]?.data as { access: unknown; fields: Record<string, { type: string; personal?: boolean }> };
+    assert.deepEqual(todos.access, { visitor: { create: "own", read: "own", update: "own", archive: "own" } });
+    assert.deepEqual(Object.keys(todos.fields).sort(), ["done", "notes", "title"]);
+    for (const [name, f] of Object.entries(todos.fields)) assert.equal(f.personal, false, `${name} is marked not personal`);
+    const text = JSON.stringify(graph);
+    // The pages bind the record to the route's id, list only the visitor's own, and post to the records routes.
+    assert.match(text, /"mine":true/);
+    assert.match(text, /"record":\{"\$param":"id"\}/);
+    assert.match(text, /"owner":"visitor"/);
+    assert.match(text, /"action":"archive"/);
+    assert.equal((graph.todos?.data as { noindex?: boolean }).noindex, true, "one visitor's data is never indexed");
+    assert.equal((graph.todo?.data as { noindex?: boolean }).noindex, true);
+    assert.doesNotMatch(text, /https?:\/\/|"src"|<[a-z]/i, "no links off the site, no images, no markup");
+    assert.match(text, new RegExp(APP_HOME.heading));
+    // Each call is a new copy.
+    const first = appGraph();
+    (first["collection:todos"]?.data as { name: string }).name = "changed";
+    assert.equal((appGraph()["collection:todos"]?.data as { name: string }).name, "todos");
+  });
+
+  await test("the app's site turns visitors' sign-up on, takes the mailer only when one is set, and uses PostgreSQL in production only", () => {
+    const config = read(todo, "enid/site.ts");
+    assert.match(config, /visitors: \{ signUp: true \},/);
+    assert.match(config, /\.\.\.\(mailer \? \{ mailer \} : \{\}\),/);
+    assert.match(config, /seo: \{ siteName: "todo-app", titleTemplate: "%s \| todo-app" \}/);
+    assert.match(config, /const database = production \? process\.env\.ENID_DATABASE_URL : undefined;/);
+    assert.match(read(todo, "enid/mailer.ts"), /export const mailer: Mailer \| undefined = undefined;/);
+    assert.match(read(todo, "enid/seed.ts"), /import app from "\.\/app\.json";/);
+    const pkg = JSON.parse(read(todo, "package.json")) as { dependencies: Record<string, string>; scripts: Record<string, string> };
+    assert.equal(pkg.dependencies["@enidjs/postgres"], "^0.2.0");
+    assert.equal(pkg.dependencies["@enidjs/starter-blank"], undefined);
+    assert.equal(pkg.scripts.setup, "enid-postgres setup");
+    assert.match(read(todo, "README.md"), /## The todo app/);
+    assert.match(read(todo, "README.md"), /enid\/mailer\.ts/);
+  });
+
+  await test("the app template's production files are the marketing template's, but for its name and template", () => {
+    for (const file of [".dockerignore", ".env.example", ".gitattributes", "Dockerfile", "compose.yaml", "docker/entrypoint.sh"]) {
+      const same = read(todo, file).replaceAll("--template app", "--template marketing").replaceAll("todo-app-site", "my-site-site");
+      assert.equal(same, read(site, file), file);
+    }
+    assert.equal(check(todo, FULL).status, 0);
+  });
+
+  await test("main takes --template app", async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { cwd: root, out: (l: string) => out.push(l), err: (l: string) => err.push(l) };
+    assert.equal(await main(["cli-app", "--template", "app"], io), 0, err.join("\n"));
+    assert.match(out.join("\n"), /docker compose up/);
+    assert.match(read(join(root, "cli-app"), "enid/app.json"), /collection:todos/);
   });
 } finally {
   rmSync(root, { recursive: true, force: true });

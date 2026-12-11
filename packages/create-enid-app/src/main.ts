@@ -16,10 +16,16 @@
  *
  * The blank starter (blank.ts): one page with a heading and a short text, and the theme, as the
  * first content, with the same production setup.
+ *
+ *   npx create-enid-app my-app --template app
+ *
+ * The app starter (app.ts): a todo app as graph data, a collection visitors keep their own records
+ * in, with pages to list, open, add, edit, and archive them, and visitor sign-up with Enid Auth.
  */
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { init, InitError } from "@enidjs/cli/init";
+import { APP_README, appFiles } from "./app";
 import { BLANK_README, blankFiles } from "./blank";
 import { MARKETING_README, marketingFiles } from "./marketing";
 
@@ -36,7 +42,7 @@ export interface CreateOptions {
   template?: Template;
 }
 
-export const TEMPLATES = ["marketing", "blank"] as const;
+export const TEMPLATES = ["marketing", "blank", "app"] as const;
 export type Template = (typeof TEMPLATES)[number];
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,213}$/;
@@ -50,8 +56,9 @@ export async function createApp(dir: string, options: CreateOptions = {}): Promi
   if (entries && entries.length) throw new InitError(`${dir} is not empty. Pick a new directory name.`);
   const marketing = options.template === "marketing";
   const blank = options.template === "blank";
-  /** Both templates run in production with docker compose up and PostgreSQL. */
-  const production = marketing || blank;
+  const app = options.template === "app";
+  /** Every template runs in production with docker compose up and PostgreSQL. */
+  const production = marketing || blank || app;
   const version = options.enidVersion ?? "^0.1.0";
   const files: Record<string, string> = {
     "package.json": `${JSON.stringify(
@@ -114,7 +121,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   );
 }
 `,
-    ".gitignore": `node_modules\n.next\nnext-env.d.ts\n*.tsbuildinfo\n${production ? ".env\n" : ""}`,
+    // Development's visitor accounts (email addresses, session hashes) stay out of git.
+    ".gitignore": `node_modules\n.next\nnext-env.d.ts\n*.tsbuildinfo\n.enid/*.identity.*.json\n${production ? ".env\n" : ""}`,
     "README.md": `# ${name}
 
 An Enid site. The pages are data, changed through typed, permissioned change sets.
@@ -131,10 +139,11 @@ npx enid publish <change set id>
 
 Agents connect over MCP at http://localhost:3000/_enid/mcp with \`Authorization: Bearer $ENID_TOKEN\`.
 Add components in components/, actions in actions/, and agents in agents/<name>/agent.ts.
-${marketing ? MARKETING_README : blank ? BLANK_README : ""}`,
+${marketing ? MARKETING_README : blank ? BLANK_README : app ? APP_README : ""}`,
     // The template's own enid/site.ts and proxy.ts are written first, so enid init leaves them as they are.
     ...(marketing ? marketingFiles(name) : {}),
     ...(blank ? blankFiles(name) : {}),
+    ...(app ? appFiles(name) : {}),
   };
   await mkdir(dir, { recursive: true });
   for (const [file, content] of Object.entries(files)) {
