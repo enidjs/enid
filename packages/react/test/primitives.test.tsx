@@ -10,6 +10,7 @@ import {
   BASE_CSS,
   box,
   button,
+  disclosure,
   embed,
   embedSrc,
   embedFrame,
@@ -38,11 +39,12 @@ const test = (name: string, fn: () => void) => {
 const html = (def: ComponentDef<any>, props: Record<string, unknown>, slots: Record<string, unknown> = {}) =>
   renderToStaticMarkup(def.render(def.props.parse(props), slots) as ReactElement);
 
-test("the primitives register as box, button, calculator, embed, fact, form, grid, icon, image, input, link, richtext, stack, testimonial, text (all @1)", () => {
+test("the primitives register as box, button, calculator, disclosure, embed, fact, form, grid, icon, image, input, link, richtext, stack, testimonial, text (all @1)", () => {
   assert.deepEqual(createRegistry(PRIMITIVES).refs(), [
     "box@1",
     "button@1",
     "calculator@1",
+    "disclosure@1",
     "embed@1",
     "fact@1",
     "form@1",
@@ -186,6 +188,48 @@ test("box and text: width, border, and tone", () => {
   assert.equal(html(text, { text: "x", tone: "muted" }), '<p class="enid-text enid-tone-muted">x</p>');
 });
 
+/* ---------- marketing layouts: display text, eyebrows, pills, spans, disclosure ---------- */
+
+test("text: the display size, and the eyebrow and pill variants, as fixed classes", () => {
+  assert.equal(html(text, { text: "Big", as: "h1", size: "display" }), '<h1 class="enid-text enid-size-display">Big</h1>');
+  assert.equal(html(text, { text: "Features", variant: "eyebrow" }), '<p class="enid-text enid-variant-eyebrow">Features</p>');
+  assert.equal(html(text, { text: "SEO", as: "span", variant: "pill" }), '<span class="enid-text enid-variant-pill">SEO</span>');
+  assert.equal(html(text, { text: "x", variant: "plain" }), '<p class="enid-text">x</p>', "plain adds nothing");
+  for (const bad of [{ variant: "badge" }, { variant: "<b>" }, { size: "3xl" }, { size: "88px" }])
+    assert.equal(text.props.safeParse({ text: "x", ...bad }).success, false, JSON.stringify(bad));
+});
+
+test("box: rounded corners, a span in its grid at each width, and showOn", () => {
+  assert.equal(
+    html(box, { background: "surface", rounded: true, span: 1, spanMd: 2, spanLg: 3 }, { children: "x" }),
+    '<div class="enid-box enid-background-surface enid-rounded enid-span-1 enid-span-md-2 enid-span-lg-3">x</div>',
+  );
+  assert.equal(html(box, { showOn: "mobile" }, { children: "x" }), '<div class="enid-box enid-show-on-mobile">x</div>');
+  assert.equal(html(box, { showOn: "all" }, { children: "x" }), '<div class="enid-box">x</div>');
+  for (const bad of [{ span: 0 }, { span: 13 }, { spanMd: 1.5 }, { spanLg: "2" }, { showOn: "tablet" }])
+    assert.equal(box.props.safeParse(bad).success, false, JSON.stringify(bad));
+  // A span never exceeds the grid's columns at that width: it is capped by the inherited --enid-columns.
+  assert.match(BASE_CSS, /\.enid-box\.enid-span-2\{grid-column:span min\(2,var\(--enid-columns,1\)\)\}/);
+  assert.match(BASE_CSS, /@media \(min-width:1024px\)\{[^@]*\.enid-box\.enid-span-lg-12\{/);
+  assert.match(BASE_CSS, /@media \(min-width:768px\)\{\.enid-box\.enid-show-on-mobile\{display:none\}\}/);
+});
+
+test("disclosure@1: details and summary, no script; a decorative marker; open by default only when asked", () => {
+  assert.equal(
+    html(disclosure, { summary: "Do you work weekends?" }, { children: "Yes." }),
+    '<details class="enid-disclosure enid-variant-line"><summary class="enid-disclosure-summary"><span class="enid-disclosure-label">Do you work weekends?</span><span class="enid-disclosure-marker" aria-hidden="true"></span></summary><div class="enid-disclosure-body">Yes.</div></details>',
+  );
+  assert.match(
+    html(disclosure, { summary: "Menu", open: true, variant: "card" }, { children: "x" }),
+    /^<details class="enid-disclosure enid-variant-card" open="">/,
+  );
+  assert.equal(html(disclosure, { summary: "<b>x</b>" }).includes("&lt;b&gt;x&lt;/b&gt;"), true, "the summary is text");
+  assert.equal(disclosure.props.safeParse({}).success, false, "a summary is required");
+  assert.match(html(disclosure, { summary: "Menu", variant: "plain" }), /^<details class="enid-disclosure enid-variant-plain">/);
+  assert.equal(disclosure.props.safeParse({ summary: "x", variant: "drawer" }).success, false);
+  assert.deepEqual(disclosure.slots, ["children"]);
+});
+
 test("the base stylesheet has a rule for every class any primitive emits", () => {
   // Render each primitive across its enum props, collect the classes, and look each one up.
   const classes = new Set<string>();
@@ -209,6 +253,7 @@ test("the base stylesheet has a rule for every class any primitive emits", () =>
       tool: "tool:loan",
       fact: "apr.min",
       testimonial: "testimonial:a",
+      summary: "x",
     } as Record<string, unknown>;
     const props = Object.fromEntries(Object.entries(base).filter(([k]) => k in shape));
     if (def.id === "icon") props.name = "check";
@@ -222,7 +267,8 @@ test("the base stylesheet has a rule for every class any primitive emits", () =>
     }
   }
   collect(html(grid, { columns: 3, columnsMd: 4, columnsLg: 6 }, { children: "x" }));
-  collect(html(box, { border: true }, { children: "x" }));
+  collect(html(box, { border: true, rounded: true, span: 12, spanMd: 6, spanLg: 1 }, { children: "x" }));
+  collect(html(disclosure, { summary: "x", open: true }, { children: "x" }));
   collect(html(stack, { wrap: true }, { children: "x" }));
   const missing = [...classes].filter((c) => !new RegExp(`\\.${c.replace(/[-]/g, "\\-")}(?![\\w-])`).test(BASE_CSS));
   assert.deepEqual(missing, [], "classes with no rule in BASE_CSS");

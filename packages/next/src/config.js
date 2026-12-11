@@ -70,14 +70,14 @@ export function withEnid(config = {}) {
           ],
         },
         {
-          // Every handler is noindex, except the stylesheet and uploaded files (M3-6).
-          source: "/_enid/:path((?!theme\\.css$|assets/).*)",
+          // Every handler is noindex, except the stylesheet, its fonts, and uploaded files (M3-6).
+          source: "/_enid/:path((?!theme\\.css$|fonts/|assets/).*)",
           headers: [{ key: "X-Robots-Tag", value: "noindex" }],
         },
         {
-          // Every handler is uncached, except the stylesheet, uploaded files, and the front door's
-          // artifacts (M3-13), which set their own caching per published version.
-          source: "/_enid/:path((?!theme\\.css$|assets/|llms\\.txt$|agent-card\\.json$|ai-catalog\\.json$|md/).*)",
+          // Every handler is uncached, except the stylesheet, its fonts, uploaded files, and the
+          // front door's artifacts (M3-13), which set their own caching per published version.
+          source: "/_enid/:path((?!theme\\.css$|fonts/|assets/|llms\\.txt$|agent-card\\.json$|ai-catalog\\.json$|md/).*)",
           headers: [{ key: "Cache-Control", value: "no-store" }],
         },
         ...(userHeaders ? await userHeaders() : []),

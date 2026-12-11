@@ -49,6 +49,8 @@ const ELEMENTS = new Set([
   ...["label", "input", "textarea"],
   // A form step (M3-2): its form, choices, and buttons.
   ...["form", "select", "option"],
+  // disclosure@1: opens and closes with no script.
+  ...["details", "summary"],
 ]);
 const ATTRIBUTES = new Set([
   ...["class", "href", "src", "alt", "width", "height", "loading", "decoding", "target", "rel", "type"],
@@ -58,6 +60,8 @@ const ATTRIBUTES = new Set([
   ...["role", "aria-hidden", "aria-invalid", "aria-describedby"],
   // A calculator (M3-4): number bounds.
   ...["min", "max", "step"],
+  // disclosure@1: open by default.
+  "open",
 ]);
 
 /**
@@ -216,6 +220,7 @@ const BASELINE: Record<string, Record<string, unknown>> = {
   fact: { fact: "apr.min" },
   embed: { provider: "youtube", id: "dQw4w9WgXcQ", title: "ok" },
   testimonial: { testimonial: "testimonial:a" },
+  disclosure: { summary: "ok" },
   richtext: { doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "ok" }] }] } },
 };
 

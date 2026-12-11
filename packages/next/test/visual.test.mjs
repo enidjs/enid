@@ -63,14 +63,38 @@ try {
       headers: { "x-test-user": "owner" },
       open: async (page) => page.goto(`${base}/_enid/preview?version=v-gallery-dark&path=/gallery`, { waitUntil: "networkidle" }),
     },
+    // Display text, eyebrows, pills, a bento grid, disclosures, and the two bundled fonts, at
+    // desktop and phone widths (the phone shows the menu disclosure instead of the links).
+    ...[
+      ["marketing", undefined],
+      ["marketing-mobile", { width: 390, height: 844 }],
+    ].map(([name, viewport]) => ({
+      name,
+      viewport,
+      headers: { "x-test-user": "owner" },
+      open: async (page) => page.goto(`${base}/_enid/preview?version=v-marketing&path=/marketing`, { waitUntil: "networkidle" }),
+      // The bundled fonts must have loaded, or the screenshot would be of the fallback.
+      fonts: ["Open Runde", "Noto Serif Display"],
+    })),
   ];
   mkdirSync(baselines, { recursive: true });
   for (const shot of shots) {
-    const ctx = await browser.newContext({ ...context, ...(shot.headers ? { extraHTTPHeaders: shot.headers } : {}) });
+    const ctx = await browser.newContext({
+      ...context,
+      ...(shot.viewport ? { viewport: shot.viewport } : {}),
+      ...(shot.headers ? { extraHTTPHeaders: shot.headers } : {}),
+    });
     const page = await ctx.newPage();
     const res = await shot.open(page);
     assert.equal(res?.status(), 200, `${shot.name}: ${log.slice(-1500)}`);
     await page.evaluate(() => document.fonts.ready);
+    for (const family of shot.fonts ?? []) {
+      const loaded = await page.evaluate(
+        (f) => [...document.fonts].some((face) => face.family.replace(/"/g, "") === f && face.status === "loaded"),
+        family,
+      );
+      assert.ok(loaded, `${shot.name}: the bundled font ${family} loaded from /_enid/fonts/`);
+    }
     const png = await page.screenshot({ fullPage: true, animations: "disabled", caret: "hide" });
     await ctx.close();
     const file = `${baselines}${shot.name}.png`;

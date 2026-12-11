@@ -130,6 +130,7 @@ import {
   type Plan,
   type SitePolicy,
 } from "@enidjs/react";
+import { bundledFontFile } from "@enidjs/react/fonts";
 import {
   actionRouter,
   ChangeSetError,
@@ -1187,6 +1188,22 @@ export function createEnidSite(config: EnidSiteConfig) {
           "X-Content-Type-Options": "nosniff",
           "Cache-Control":
             preview || stale ? "private, no-store" : immutable ? "public, max-age=31536000, immutable" : "public, max-age=60",
+        },
+      });
+    }
+
+    if (route.startsWith("fonts/")) {
+      // The fonts that ship inside Enid (core BUNDLED_FONTS), from this origin only: the theme's
+      // stylesheet names them by relative url(), so the CSP's font-src 'self' covers them.
+      const font = bundledFontFile(route.slice("fonts/".length));
+      if (!font) return json(404, { error: `No font at /_enid/${route}. The site serves only the fonts that ship inside Enid.` });
+      return new Response(font.bytes as Uint8Array<ArrayBuffer>, {
+        headers: {
+          "Content-Type": "font/woff2",
+          "X-Content-Type-Options": "nosniff",
+          "Cross-Origin-Resource-Policy": "same-origin",
+          // The file only changes with Enid; ?v= is its hash, so a matching URL is cached for good.
+          "Cache-Control": url.searchParams.get("v") === font.version ? "public, max-age=31536000, immutable" : "public, max-age=3600",
         },
       });
     }

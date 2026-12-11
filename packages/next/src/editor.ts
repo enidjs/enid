@@ -15,7 +15,7 @@
  * shown as visitors' text (rule 9); the page runs no script and styles by nonce.
  */
 import {
-  FONT_STACKS,
+  FONT_NAMES,
   isComposite,
   jsonEqual,
   MAX_BLOB_BYTES,
@@ -749,7 +749,7 @@ ${val("description", p.description)}</textarea>
     const theme = resolveTheme(found?.[1] ?? {});
     const posted = extra.posted;
     const err = (k: string) => extra.errors?.find((e) => e.field === k)?.text;
-    const fonts = Object.keys(FONT_STACKS);
+    const fonts: readonly string[] = FONT_NAMES;
     const body = html`<form method="post" action="/_enid/edit/theme-save" class="card">
       ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}
       <fieldset>
@@ -1435,8 +1435,8 @@ ${val("description", p.description)}</textarea>
         const font: Record<string, string> = {};
         for (const k of ["body", "heading"] as const) {
           const v = f.get(`font.${k}`) ?? "";
-          if (!(v in FONT_STACKS))
-            errors.push({ field: `font-${k}`, label: k, text: `Choose one of ${Object.keys(FONT_STACKS).join(", ")}.` });
+          if (!(FONT_NAMES as readonly string[]).includes(v))
+            errors.push({ field: `font-${k}`, label: k, text: `Choose one of ${FONT_NAMES.join(", ")}.` });
           else if (v !== theme.font[k]) font[k] = v;
         }
         if (errors.length) return again({ status: 400, errors });

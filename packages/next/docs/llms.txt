@@ -14,7 +14,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Host it yourself](host-it-yourself.md): an Enid app as a Next.js app on any host or on Vercel: PostgreSQL and its setup, the tick, every value in the environment, and who holds each
 - [Concepts](concepts.md): the graph, versions and environments, change sets, authorization and roles, freeze, drift
 - [Pages and operations](pages-and-operations.md): page and route data, every operation with examples, and the size limits
-- [Components](components.md): the thirteen primitives and their props, icons, URL and rich-text rules, the theme tokens, composite components as data, and writing components in components/
+- [Components](components.md): the sixteen primitives and their props (display text, eyebrows, pills, grid spans, and disclosure for FAQs and menus), icons, URL and rich-text rules, the theme tokens and bundled fonts, composite components as data, and writing components in components/
 - [Forms](forms.md): collections and their field types, multi-step forms with branching, consent, save and resume, the grace window, spam protection, and records
 - [Calculators](calculators.md): tool nodes with typed inputs, formulas in the expression language and its functions, output formats, test vectors, and how visitors use them
 - [Facts](facts.md): sourced, reviewed fact nodes shown with fact@1, the content policy's regulated terms, and the guardrails for programmatic combination pages

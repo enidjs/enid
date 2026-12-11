@@ -3,7 +3,17 @@
  * Run: tsx src/theme.test.ts
  */
 import assert from "node:assert/strict";
-import { contrastRatio, DEFAULT_THEME, resolveTheme, THEME_NODE_ID, validateTheme } from "./theme";
+import {
+  BUNDLED_FONTS,
+  contrastRatio,
+  DEFAULT_THEME,
+  FONT_NAMES,
+  FONT_STACKS,
+  fontFamily,
+  resolveTheme,
+  THEME_NODE_ID,
+  validateTheme,
+} from "./theme";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -17,6 +27,34 @@ test("the default theme, an empty theme, and a partial theme are valid", () => {
   assert.deepEqual(codes({ tokens: {} }), []);
   assert.deepEqual(codes({ tokens: DEFAULT_THEME }), []);
   assert.deepEqual(codes({ tokens: { color: { accent: "#0f766e" }, radius: "lg", font: { heading: "serif" } } }), []);
+});
+
+test("fonts: the system stacks and the bundled fonts, by name only", () => {
+  assert.deepEqual(FONT_NAMES, ["sans", "serif", "mono", "rounded", "humanist", "open-runde", "noto-serif-display"]);
+  assert.deepEqual(codes({ tokens: { font: { body: "open-runde", heading: "noto-serif-display" } } }), []);
+  assert.equal(fontFamily("serif"), FONT_STACKS.serif);
+  assert.equal(fontFamily("open-runde"), `"Open Runde", ${FONT_STACKS.rounded}`);
+  assert.equal(fontFamily("noto-serif-display"), `"Noto Serif Display", ${FONT_STACKS.serif}`);
+  for (const bad of ["toString", "constructor", "Open Runde", "open-runde.woff2", "https://fonts.example/x.woff2"]) {
+    assert.equal(fontFamily(bad), undefined, bad);
+    assert.deepEqual(codes({ tokens: { font: { body: bad } } }), ["theme.invalid"], bad);
+  }
+  for (const font of Object.values(BUNDLED_FONTS)) {
+    assert.match(font.family, /^[A-Za-z ]+$/, "a family name is letters and spaces: it goes into CSS quoted");
+    for (const face of font.faces) assert.match(face.file, /^[a-z0-9][a-z0-9.-]*\.woff2$/);
+  }
+});
+
+test("radius: one token for cards and, optionally, one for buttons; an old theme renders as before", () => {
+  assert.equal(DEFAULT_THEME.radiusButton, DEFAULT_THEME.radius);
+  const old = resolveTheme({ tokens: { radius: "lg" } });
+  assert.equal(old.radius, "lg");
+  assert.equal(old.radiusButton, "lg", "without radiusButton, buttons follow radius as they always did");
+  const split = resolveTheme({ tokens: { radius: "xl", radiusButton: "full" } });
+  assert.deepEqual([split.radius, split.radiusButton], ["xl", "full"]);
+  assert.deepEqual(resolveTheme({ tokens: { radiusButton: "sm" } }).radius, DEFAULT_THEME.radius);
+  assert.deepEqual(codes({ tokens: { radius: "xl", radiusButton: "full" } }), []);
+  for (const bad of ["12px", "pill", "toString"]) assert.deepEqual(codes({ tokens: { radiusButton: bad } }), ["theme.invalid"], bad);
 });
 
 test("partial tokens are laid over the defaults", () => {

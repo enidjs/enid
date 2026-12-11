@@ -140,21 +140,14 @@ export const STARTER_COMPONENTS: Readonly<Record<Id, { type: "component"; data: 
     "faq",
     "Questions and answers: a heading and marketing.faq-item items.",
     { heading: text(80) },
-    [section("faq", [...heading("heading"), n("list", "stack@1", { gap: "md" }, [outlet("items")])], { width: "narrow" })],
+    [section("faq", [...heading("heading"), n("list", "stack@1", { gap: "sm" }, [outlet("items")])], { width: "narrow" })],
     ["items"],
   ),
   "component:marketing.faq-item": composite(
     "faq-item",
-    "One question and its answer.",
+    "One question and its answer: the question opens the answer (an accordion; no script).",
     { question: text(200), answer: { type: "richtext" } },
-    [
-      n("item", "box@1", { padding: "md", border: true }, [
-        n("item-stack", "stack@1", { gap: "xs" }, [
-          n("question", "text@1", { text: bind("question"), as: "h3", size: "lg", weight: "bold" }),
-          n("answer", "richtext@1", { doc: bind("answer") }),
-        ]),
-      ]),
-    ],
+    [n("item", "disclosure@1", { summary: bind("question"), variant: "card" }, [n("answer", "richtext@1", { doc: bind("answer") })])],
   ),
 
   "component:marketing.cta": composite(

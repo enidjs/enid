@@ -1,6 +1,7 @@
 /**
  * The first primitives (BUILD_PLAN M1-4; SPEC §7): box, stack, text, image, link, button, and
- * richtext (M1-5), which renders a sanitized rich-text document (core/richtext.ts).
+ * richtext (M1-5), which renders a sanitized rich-text document (core/richtext.ts), and
+ * disclosure, a section that opens and closes (details and summary, no script).
  *
  * Security (T-05, AGENTS.md rule 12): every prop is an enum, PlainText, SafeUrl/ImageUrl, a
  * boolean, or a bounded number. There is no class, style, HTML, or event-handler prop; styling
@@ -28,6 +29,7 @@ import { ICON_NAMES, ICONS } from "./icons";
 
 const Space = z.enum(["none", "xs", "sm", "md", "lg", "xl"]);
 const Align = z.enum(["start", "center", "end", "stretch"]);
+const Span = z.number().int().min(1).max(12);
 
 /** Fixed class names only: "enid-box enid-padding-md". Values are enum members, never free text. */
 const cls = (base: string, mods: Record<string, string | boolean | undefined>) =>
@@ -51,6 +53,16 @@ export const box = defineComponent({
     width: z.enum(["full", "content", "narrow"]).optional(),
     /** A border in the theme's border colour and radius. */
     border: z.boolean().optional(),
+    /** Corners in the theme's radius, without a border: a card on a background. */
+    rounded: z.boolean().optional(),
+    /** In a grid: how many of its columns this box spans, at most the grid's columns at that width. */
+    span: Span.optional(),
+    /** The span from 768px wide. */
+    spanMd: Span.optional(),
+    /** The span from 1024px wide. */
+    spanLg: Span.optional(),
+    /** "mobile" shows it only under 768px wide, "desktop" only from 768px: a menu for each. */
+    showOn: z.enum(["all", "mobile", "desktop"]).optional(),
   }),
   slots: ["children"],
   render: (p, slots) =>
@@ -62,6 +74,11 @@ export const box = defineComponent({
           background: p.background,
           width: p.width === "full" ? undefined : p.width,
           border: p.border,
+          rounded: p.rounded,
+          span: p.span?.toString(),
+          "span-md": p.spanMd?.toString(),
+          "span-lg": p.spanLg?.toString(),
+          "show-on": p.showOn === "all" ? undefined : p.showOn,
         }),
       },
       children(slots),
@@ -93,17 +110,59 @@ export const text = defineComponent({
   props: z.object({
     text: PlainText(10_000),
     as: z.enum(["p", "span", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "em", "small"]).default("p"),
-    size: z.enum(["sm", "md", "lg", "xl", "2xl"]).optional(),
+    /** "display" is a large fluid headline (about 44 to 88px) in the heading font. */
+    size: z.enum(["sm", "md", "lg", "xl", "2xl", "display"]).optional(),
     weight: z.enum(["regular", "medium", "bold"]).optional(),
     align: z.enum(["start", "center", "end"]).optional(),
     /** "muted" uses the theme's secondary text colour. */
     tone: z.enum(["default", "muted"]).optional(),
+    /**
+     * "eyebrow": a small, uppercase, spaced-out label over a section, in the secondary colour.
+     * "pill": a short label in a rounded outline; put several in a horizontal stack with wrap.
+     */
+    variant: z.enum(["plain", "eyebrow", "pill"]).optional(),
   }),
   render: (p) =>
     createElement(
       p.as,
-      { className: cls("text", { size: p.size, weight: p.weight, align: p.align, tone: p.tone === "default" ? undefined : p.tone }) },
+      {
+        className: cls("text", {
+          variant: p.variant === "plain" ? undefined : p.variant,
+          size: p.size,
+          weight: p.weight,
+          align: p.align,
+          tone: p.tone === "default" ? undefined : p.tone,
+        }),
+      },
       p.text,
+    ),
+});
+
+export const disclosure = defineComponent({
+  id: "disclosure",
+  version: 1,
+  props: z.object({
+    /** The line that is always shown and opens the rest: a question, or "Menu". */
+    summary: PlainText(500),
+    /** Open when the page loads. */
+    open: z.boolean().optional(),
+    /** "line": a rule under it, for a list such as FAQs. "card": a box with the theme's radius. "plain": neither, for a menu. */
+    variant: z.enum(["line", "card", "plain"]).default("line"),
+  }),
+  slots: ["children"],
+  // <details> and <summary>: the browser opens and closes it and tells assistive technology
+  // whether it is open. The marker is drawn by CSS and hidden from screen readers.
+  render: (p, slots) =>
+    createElement(
+      "details",
+      { className: cls("disclosure", { variant: p.variant }), ...(p.open ? { open: true } : {}) },
+      createElement(
+        "summary",
+        { className: "enid-disclosure-summary" },
+        createElement("span", { className: "enid-disclosure-label" }, p.summary),
+        createElement("span", { className: "enid-disclosure-marker", "aria-hidden": "true" }),
+      ),
+      createElement("div", { className: "enid-disclosure-body" }, children(slots)),
     ),
 });
 
@@ -349,6 +408,7 @@ export const PRIMITIVES: readonly ComponentDef<any>[] = [
   input,
   icon,
   richtext,
+  disclosure,
   form,
   calculator,
   fact,

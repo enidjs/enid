@@ -116,6 +116,45 @@ try {
   assert.equal(unpublished.headers.get("cache-control"), "public, max-age=60");
   ok("the theme stylesheet: linked per version, served from /_enid/theme.css, immutable per version, never an unpublished one");
 
+  // Bundled fonts: served by this site at /_enid/fonts/, the URLs its stylesheet names, and nothing else.
+  assert.doesNotMatch(css, /@font-face/, "a theme with system fonts declares no font file");
+  assert.match(home.headers.get("content-security-policy") ?? "", /font-src 'self'(;|$)/);
+  const owner = { "x-test-user": "owner" };
+  const opened = await get("/_enid/preview?version=v-marketing&path=/marketing", owner);
+  const previewing = {
+    ...owner,
+    cookie: opened.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; "),
+  };
+  const marketingSheet = await (await get("/_enid/theme.css", previewing)).text();
+  const fontUrls = [...marketingSheet.matchAll(/url\((fonts\/[a-z0-9.-]+\.woff2\?v=[0-9a-f]{16})\)/g)].map((m) => `/_enid/${m[1]}`);
+  assert.equal(fontUrls.length, 5, marketingSheet.slice(0, 600));
+  for (const url of fontUrls) {
+    const font = await get(url);
+    assert.equal(font.status, 200, url);
+    assert.equal(font.headers.get("content-type"), "font/woff2");
+    assert.equal(font.headers.get("cache-control"), "public, max-age=31536000, immutable", "a hashed font URL never changes");
+    assert.equal(font.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(
+      Buffer.from(await font.arrayBuffer())
+        .subarray(0, 4)
+        .toString("latin1"),
+      "wOF2",
+    );
+  }
+  assert.equal((await get("/_enid/fonts/open-runde-400.woff2")).headers.get("cache-control"), "public, max-age=3600");
+  for (const bad of [
+    "/_enid/fonts/nope.woff2",
+    "/_enid/fonts/%2e%2e%2ftheme.css",
+    "/_enid/fonts/..%2ftheme.css",
+    "/_enid/fonts/toString",
+    "/_enid/fonts/__proto__",
+  ])
+    assert.equal((await get(bad)).status, 404, bad);
+  ok("bundled fonts: same origin under font-src 'self', woff2, immutable per hash; any other name is 404");
+
   /* Forms (M3-2): a two-step form, as a browser without JavaScript posts it. */
   const contactPage = await (await get("/contact")).text();
   const formTag = /<form [^>]*class="enid-form-body"[^>]*>/.exec(contactPage)?.[0] ?? "";

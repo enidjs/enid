@@ -2,6 +2,21 @@
 
 Every package in `packages/` is released together, at one version.
 
+## Unreleased
+
+Primitives and theme tokens for marketing layouts. Every addition is optional: existing pages and themes validate and render as before (the visual baselines for the gallery are unchanged).
+
+### Changes
+
+- **Bundled fonts.** `tokens.font.body` and `tokens.font.heading` accept `open-runde` and `noto-serif-display`, two OFL fonts that ship inside Enid as Latin woff2 subsets. The site serves them from its own origin at `/_enid/fonts/<file>?v=<hash>` (immutable), so the Content-Security-Policy stays `font-src 'self'`; the stylesheet declares a font only when the theme uses it. A theme still names a font, never a file or URL.
+- **`text@1`:** `size: "display"` (a fluid 44 to 88px headline in the heading font) and `variant`: `eyebrow` (a small uppercase section label) or `pill` (a short label in a rounded outline).
+- **`disclosure@1`**, a new primitive: a `<details>` with a plain-text `summary`, the body in its slot, `open`, and `variant` line, card, or plain. No script. Used for FAQs and menus; the front door's Markdown shows the summary as a heading over what it opens, as the starter's FAQ questions were before.
+- **`box@1`:** `span`, `spanMd`, `spanLg` (1 to 12, a grid child's columns, capped at the grid's columns at that width), `rounded` (the theme's radius without a border), and `showOn` (all, mobile, desktop).
+- **Radii:** `tokens.radiusButton` for buttons, and `xl` (24px) for both radius tokens. Without `radiusButton`, buttons use `radius` as before.
+- The marketing starter's `faq-item` is a `disclosure@1` card. Sites already created keep their own copy.
+- The site editor's theme screen offers the bundled fonts.
+- **A display heading font only where it is large enough.** `noto-serif-display` is a display cut: below about 26px its hairlines vanish in Chrome on Linux and Android. With it as the heading font, a heading the theme sets under 28px (by its tag, its `size`, in rich text, or a form's or calculator's title) takes the body font instead; the display size and larger headings keep the serif. Other heading fonts are used at every size, as before.
+
 ## 0.1.5
 
 Fixes from the fifth audit (of 0.1.4).

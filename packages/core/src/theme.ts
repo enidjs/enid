@@ -7,6 +7,11 @@
  * values from a fixed list: no free text reaches a stylesheet, and no token can name a URL, a
  * font file, or a selector.
  *
+ * Fonts are installed system stacks (FONT_STACKS) or fonts that ship inside Enid (BUNDLED_FONTS):
+ * open-licensed woff2 files the site serves from its own origin, so a theme never makes a page
+ * fetch anything from another host and the Content-Security-Policy stays font-src 'self'. A
+ * theme names a font by its key; the files and their @font-face rules are fixed by Enid.
+ *
  * validateTheme is the theme's part of change-set validation: the schema (structural) and text
  * contrast (quality, WCAG 2 AA: 4.5:1 for body text). A theme that makes text unreadable is
  * refused, with the ratio and what to change.
@@ -19,7 +24,7 @@ export const THEME_NODE_ID = "theme";
 
 const Hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, "Use a six-digit hex colour like #1a73e8.");
 
-/** Font stacks of installed system fonts. No web fonts: nothing is fetched for a theme. */
+/** Font stacks of installed system fonts: nothing is fetched for them. */
 export const FONT_STACKS = {
   sans: 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
   serif: 'Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif',
@@ -27,7 +32,75 @@ export const FONT_STACKS = {
   rounded: 'ui-rounded, "SF Pro Rounded", "Hiragino Maru Gothic ProN", Quicksand, Comfortaa, Manjari, system-ui, sans-serif',
   humanist: 'Seravek, "Gill Sans Nova", Ubuntu, Calibri, "DejaVu Sans", source-sans-pro, sans-serif',
 } as const;
-const FontStack = z.enum(Object.keys(FONT_STACKS) as [keyof typeof FONT_STACKS, ...(keyof typeof FONT_STACKS)[]]);
+/** One woff2 file of a bundled font: its file name under /_enid/fonts/ and the @font-face ranges it covers. */
+export interface BundledFontFace {
+  /** Lowercase letters, digits, dashes, and dots, ending in .woff2. */
+  readonly file: string;
+  /** A weight ("400") or, for a variable font, a range ("100 900"). */
+  readonly weight: string;
+  /** For a variable font with a width axis, a range ("62.5% 100%"). */
+  readonly stretch?: string;
+}
+
+/** A font that ships inside Enid: its CSS family name, the system stack behind it, and its files. */
+export interface BundledFont {
+  readonly family: string;
+  /** The system stack used while the font loads and for characters its files do not cover. */
+  readonly fallback: keyof typeof FONT_STACKS;
+  readonly faces: readonly BundledFontFace[];
+  /**
+   * For a display face, the smallest size in px it is set at: its hairlines vanish below it on
+   * screens that do not darken thin strokes (Chrome on Linux and Android). A heading the theme sets
+   * smaller takes the body font instead (@enidjs/react themeCss).
+   */
+  readonly minSize?: number;
+  /** Where the files come from and their licence, for the docs. */
+  readonly source: string;
+}
+
+/**
+ * Fonts that ship inside Enid (SIL Open Font License 1.1), subset to Latin. The files and their
+ * licences are in @enidjs/react (fonts/); the site serves them at /_enid/fonts/<file>.
+ */
+export const BUNDLED_FONTS = {
+  "open-runde": {
+    family: "Open Runde",
+    fallback: "rounded",
+    faces: [
+      { file: "open-runde-400.woff2", weight: "400" },
+      { file: "open-runde-500.woff2", weight: "500" },
+      { file: "open-runde-600.woff2", weight: "600" },
+      { file: "open-runde-700.woff2", weight: "700" },
+    ],
+    source: "Open Runde 1.0.1 by Laurids Kern, a rounded Inter (github.com/lauridskern/open-runde), SIL OFL 1.1",
+  },
+  "noto-serif-display": {
+    family: "Noto Serif Display",
+    fallback: "serif",
+    faces: [{ file: "noto-serif-display.woff2", weight: "100 900", stretch: "62.5% 100%" }],
+    // At 24px and below, Chrome on Linux loses the hairlines of E, F, A and w at every weight.
+    minSize: 28,
+    source: "Noto Serif Display, variable in weight and width, by the Noto Project Authors (github.com/google/fonts), SIL OFL 1.1",
+  },
+} as const satisfies Record<string, BundledFont>;
+
+/** Every value tokens.font.body and tokens.font.heading accept. */
+export type FontName = keyof typeof FONT_STACKS | keyof typeof BUNDLED_FONTS;
+export const FONT_NAMES = [...Object.keys(FONT_STACKS), ...Object.keys(BUNDLED_FONTS)] as [FontName, ...FontName[]];
+const FontStack = z.enum(FONT_NAMES);
+
+/** The CSS font-family value for a font name, or undefined for a name that is not one. */
+export function fontFamily(name: string): string | undefined {
+  if (Object.hasOwn(FONT_STACKS, name)) return FONT_STACKS[name as keyof typeof FONT_STACKS];
+  if (!Object.hasOwn(BUNDLED_FONTS, name)) return undefined;
+  const font = BUNDLED_FONTS[name as keyof typeof BUNDLED_FONTS];
+  return `"${font.family}", ${FONT_STACKS[font.fallback]}`;
+}
+
+/** Corner radii. A theme sets one for cards and boxes (radius) and, if it differs, one for buttons. */
+export const RADII = ["none", "sm", "md", "lg", "xl", "full"] as const;
+export type Radius = (typeof RADII)[number];
+const RadiusToken = z.enum(RADII);
 
 const ColorTokens = z
   .object({
@@ -68,7 +141,10 @@ const TokenSchema = z
       .object({ unit: z.number().int().min(2).max(8) })
       .strict()
       .partial(),
-    radius: z.enum(["none", "sm", "md", "lg", "full"]),
+    /** Corners of boxes with a border or rounded, images, fields, and (unless radiusButton is set) buttons. */
+    radius: RadiusToken,
+    /** Corners of buttons. Without it, buttons use radius. */
+    radiusButton: RadiusToken,
     /** The widest a page's content grows, in pixels. */
     contentWidth: z.number().int().min(640).max(1600),
   })
@@ -82,10 +158,11 @@ export type ThemeData = z.infer<typeof ThemeData>;
 /** Every token, resolved. */
 export interface Theme {
   color: z.infer<typeof ColorTokens>;
-  font: { body: keyof typeof FONT_STACKS; heading: keyof typeof FONT_STACKS };
+  font: { body: FontName; heading: FontName };
   type: { base: number; scale: "1.125" | "1.2" | "1.25" | "1.333" };
   space: { unit: number };
-  radius: "none" | "sm" | "md" | "lg" | "full";
+  radius: Radius;
+  radiusButton: Radius;
   contentWidth: number;
 }
 
@@ -106,6 +183,7 @@ export const DEFAULT_THEME: Readonly<Theme> = Object.freeze<Theme>({
   type: { base: 16, scale: "1.25" },
   space: { unit: 4 },
   radius: "md",
+  radiusButton: "md",
   contentWidth: 1120,
 });
 
@@ -119,6 +197,8 @@ export function resolveTheme(data: unknown): Theme {
     type: { ...DEFAULT_THEME.type, ...t.type },
     space: { ...DEFAULT_THEME.space, ...t.space },
     radius: t.radius ?? DEFAULT_THEME.radius,
+    // A theme from before radiusButton keeps its buttons as they were: on the one radius.
+    radiusButton: t.radiusButton ?? t.radius ?? DEFAULT_THEME.radiusButton,
     contentWidth: t.contentWidth ?? DEFAULT_THEME.contentWidth,
   };
 }
@@ -167,7 +247,7 @@ export function validateTheme(nodeId: string, data: unknown): Finding[] {
       const at = issue.path.length ? issue.path.join(".") : "(theme)";
       const detail =
         issue.code === "unrecognized_keys"
-          ? `has ${issue.keys.map((k) => `"${k}"`).join(", ")}, which is not a token. Tokens: tokens.color.*, tokens.font.body|heading, tokens.type.base|scale, tokens.space.unit, tokens.radius, tokens.contentWidth.`
+          ? `has ${issue.keys.map((k) => `"${k}"`).join(", ")}, which is not a token. Tokens: tokens.color.*, tokens.font.body|heading, tokens.type.base|scale, tokens.space.unit, tokens.radius, tokens.radiusButton, tokens.contentWidth.`
           : issue.message;
       error("structural", "theme.invalid", `Theme ${at} ${detail}`);
     }
