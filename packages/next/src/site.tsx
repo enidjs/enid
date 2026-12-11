@@ -405,6 +405,11 @@ export function createEnidSite(config: EnidSiteConfig) {
     const v = (await cookies()).get(CSRF_COOKIE)?.value ?? "";
     return /^[A-Za-z0-9_-]{43}$/.test(v) ? v : "";
   };
+  /** A record link filled with its id, as a normalized same-site path, or null. */
+  const recordHref = (pattern: string | undefined, id: string): string | null => {
+    const filled = pattern ? fillLink(pattern, { id }) : null;
+    return filled ? normalizePath(filled) : null;
+  };
   /** A refusal or a bad binding as a notice: never the error's details. */
   const blockedBy = (e: unknown, kind: "list" | "record" | "form" | "button") => {
     if (e instanceof PolicyDeniedError) return renderRecordsBlocked(kind, { kind: "unavailable", text: "You may not see these records." });
@@ -428,7 +433,7 @@ export function createEnidSite(config: EnidSiteConfig) {
         empty: p.empty ?? "Nothing here yet.",
         items: out.records.map((r) => ({
           id: r.id,
-          href: p.link ? fillLink(p.link, { id: r.id }) : null,
+          href: recordHref(p.link, r.id),
           primary: recordValueText(r.fields[p.primary.$field]) || "(untitled)",
           secondary: (p.secondary ?? []).map((b) => recordValueText(r.fields[b.$field])),
         })),
@@ -492,7 +497,9 @@ export function createEnidSite(config: EnidSiteConfig) {
     const set = await formsFor(req.version);
     const form = set.forms.get(p.form);
     const collection = form ? set.collections.get(form.collection) : undefined;
-    if (!form || !collection) return formPrimitive.render({ form: p.form }, {}) as ReactNode;
+    // A record form whose form or collection is not published: a notice, never another form in its place.
+    if (!form || !collection)
+      return renderRecordsBlocked("form", { kind: "unavailable", text: "This form is not available." }) as ReactNode;
     let values: Record<string, unknown> = {};
     let recordId: string | undefined;
     if (p.record) {
@@ -541,14 +548,18 @@ export function createEnidSite(config: EnidSiteConfig) {
     const visitor = await req.visitor();
     if (!config.appRecords || !p.collection || !id || !visitor) return null;
     // Offered only on the visitor's own record (the archive route decides again).
-    const mine = await config.appRecords.get(config.projectId, visitor, { collection: p.collection, id }).catch(() => null);
+    // A refusal or a bad binding hides the button; a store failure surfaces, as on any other page.
+    const mine = await config.appRecords.get(config.projectId, visitor, { collection: p.collection, id }).catch((e: unknown) => {
+      if (e instanceof PolicyDeniedError || e instanceof AppRecordsError) return null;
+      throw e;
+    });
     if (!mine) return null;
     return renderArchiveButton({
       action: RECORDS_ACTION("archive"),
       csrf: await csrfInRender(),
       collection: p.collection,
       recordId: id,
-      returnPath: (p.then ? fillLink(p.then, { id }) : null) ?? "/",
+      returnPath: recordHref(p.then, id) ?? "/",
       label: p.label,
       variant: p.variant,
       size: p.size,
@@ -2033,6 +2044,8 @@ export function createEnidSite(config: EnidSiteConfig) {
         values[e.field] = v;
       }
       if (op === "create") {
+        // The key is the visitor's own: the records service stores it hashed with their account, so
+        // another visitor's _key neither finds nor blocks their record (as for records.create).
         await svc.create(config.projectId, who.ref, { collection: collection.name, values, idempotencyKey: fields._key ?? "" });
         return back(returnPath);
       }

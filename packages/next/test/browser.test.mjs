@@ -319,11 +319,24 @@ try {
     await p.click('.enid-record-form button[type="submit"]');
     await p.waitForURL(`${base}/todos`);
   };
+  const benIds = async () => {
+    await ben.p.goto(`${base}/todos`);
+    return ben.p.$$eval(".enid-list-primary", (els) => els.map((e) => e.getAttribute("href")?.split("/").pop() ?? ""));
+  };
   const titles = async (p) => {
     await p.goto(`${base}/todos`);
     return p.$$eval(".enid-list-primary", (els) => els.map((e) => e.textContent));
   };
-  await addTodo(ann.p, "Ann buys milk <b>now</b>");
+  // Ann's form key, as her page rendered it: Ben will try it below.
+  await ann.p.goto(`${base}/todos`);
+  const annKey = await ann.p.getAttribute('.enid-record-form input[name="_key"]', "value");
+  // A visitor's pages carry their records and session token: never stored by a cache.
+  const pageCache = await ann.p.evaluate(async () => (await fetch("/todos")).headers.get("cache-control") ?? "");
+  assert.match(pageCache, /private/, `visitor pages are private: ${pageCache}`);
+  assert.match(pageCache, /no-store/, `visitor pages are not stored: ${pageCache}`);
+  await ann.p.fill('.enid-record-form input[name="title"]', "Ann buys milk <b>now</b>");
+  await ann.p.click('.enid-record-form button[type="submit"]');
+  await ann.p.waitForURL(`${base}/todos`);
   await addTodo(ben.p, "Ben walks the dog");
   assert.deepEqual(await titles(ann.p), ["Ann buys milk <b>now</b>"], "Ann sees only hers, as text");
   assert.deepEqual(await titles(ben.p), ["Ben walks the dog"], "Ben sees only his");
@@ -367,6 +380,49 @@ try {
   }, annId);
   assert.deepEqual(forged, [404, 404, 403], "another visitor's record is not found; a wrong token is refused");
   assert.deepEqual(await titles(ann.p), ["Ann buys oat milk"], "Ann's record is unchanged");
+
+  // Posts from a script with a visitor's cookies, this site's origin and their token.
+  const jar = async (ctx) => (await ctx.cookies()).map((c) => `${c.name}=${c.value}`).join("; ");
+  const tokenOf = async (ctx) => (await ctx.cookies()).find((c) => c.name === "__Host-enid-csrf")?.value ?? "";
+  const recordPost = async (ctx, op, fields) =>
+    fetch(`${base}/_enid/records/${op}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        origin: base,
+        "sec-fetch-site": "same-origin",
+        ...(ctx ? { cookie: await jar(ctx) } : {}),
+      },
+      body: new URLSearchParams({ csrf: ctx ? await tokenOf(ctx) : "y".repeat(43), ...fields }),
+    });
+  // Ben reuses Ann's form key: he gets a record of his own; hers neither changes nor is found.
+  assert.ok(annKey && annKey.length >= 16, "the form carries a key");
+  const reused = await recordPost(ben.ctx, "create", { _form: "form:todo", _key: annKey, title: "Ben reuses a key", _return: "/todos" });
+  assert.equal(reused.status, 303);
+  assert.deepEqual(await titles(ben.p), ["Ben reuses a key", "Ben walks the dog"], "Ben's own new record");
+  assert.deepEqual(await titles(ann.p), ["Ann buys oat milk"], "Ann's records are as they were");
+  const reusedId = (await benIds())[0];
+  // A return path off this site is not followed: it goes home instead.
+  for (const evil of ["//evil.example/x", "https://evil.example/", "/\\evil.example"]) {
+    const off = await recordPost(ben.ctx, "update", { _form: "form:todo", id: reusedId, title: "Ben reuses a key", _return: evil });
+    assert.equal(off.status, 303, evil);
+    assert.equal(off.headers.get("location"), "/", `not off-site: ${evil}`);
+  }
+  assert.equal((await recordPost(ben.ctx, "archive", { collection: "todos", id: reusedId, _return: "/todos" })).status, 303);
+  assert.deepEqual(await titles(ben.p), ["Ben walks the dog"]);
+  // Signed out: refused, whatever the token.
+  const nobodyCtx = await browser.newContext();
+  const nobodyPage = await nobodyCtx.newPage();
+  await nobodyPage.goto(`${base}/todos`);
+  const anonPost = await recordPost(nobodyCtx, "create", {
+    _form: "form:todo",
+    _key: "anonymous-key-00000",
+    title: "x",
+    _return: "/todos",
+  });
+  assert.equal(anonPost.status, 401, "a signed-out visitor stores nothing");
+  await nobodyCtx.close();
 
   // From another site, with Ben's session (SameSite=None): refused before anything is read.
   const evilRecords = createServer((_req, res) =>
