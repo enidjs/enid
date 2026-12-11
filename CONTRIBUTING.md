@@ -102,6 +102,14 @@ request. Never weaken or delete a security test to make a change pass.
 number. Never edit one that has been merged: the runner refuses an applied migration whose
 checksum changed.
 
+From 0024, a migration only adds: no dropped, renamed or retyped table, column or function, no new
+NOT NULL without a default, no dropped default, and no revoked grant. Redefining a view, function,
+index, policy or constraint (dropped and made again in the same migration) is fine, and
+`packages/postgres/test/additive.test.ts` checks the rest. A host migrates a site's database before
+it moves the site to the new image, and can roll the image back, so the image before runs on the
+new schema. To remove something, stop using it in one release and remove it in a later one, with
+`-- contract: <what>, unused since <version>` on the line before the statement.
+
 **Dependencies.** Do not add one to `core`. Elsewhere, prefer the standard library, and explain
 any new dependency in the pull request.
 
