@@ -23,9 +23,21 @@ export interface MemoryIdentityStore extends IdentityStore {
   readonly accounts: Map<string, Account>;
   readonly sessions: Map<string, SessionRecord & { hash: string }>;
   readonly emailTokens: Map<string, EmailToken & { hash: string }>;
+  /** Everything the store holds, as plain JSON (a development store saves it to a file). */
+  state(): MemoryIdentityState;
 }
 
-export function memoryIdentityStore(options: { now?: () => number } = {}): MemoryIdentityStore {
+/** A memory store's records, as plain JSON: what state() gives and the state option takes back. */
+export interface MemoryIdentityState {
+  accounts: Account[];
+  passkeys: Passkey[];
+  sessions: (SessionRecord & { hash: string })[];
+  emailTokens: (EmailToken & { hash: string })[];
+  recoveryCodes: (RecoveryCode & { hash: string })[];
+  challenges: Challenge[];
+}
+
+export function memoryIdentityStore(options: { now?: () => number; state?: MemoryIdentityState } = {}): MemoryIdentityStore {
   let offset = 0;
   const clock = () => (options.now ? options.now() : Date.now()) + offset;
   const iso = (ms = clock()) => new Date(ms).toISOString();
@@ -35,6 +47,16 @@ export function memoryIdentityStore(options: { now?: () => number } = {}): Memor
   const tokens = new Map<string, EmailToken & { hash: string }>();
   const codes = new Map<string, RecoveryCode & { hash: string }>();
   const challenges = new Map<string, Challenge>();
+  const fill = <T extends { id: string }>(map: Map<string, T>, rows: readonly T[] | undefined) => {
+    for (const r of rows ?? []) map.set(r.id, structuredClone(r));
+  };
+  const given = options.state;
+  fill(accounts, given?.accounts);
+  fill(passkeys, given?.passkeys);
+  fill(sessions, given?.sessions);
+  fill(tokens, given?.emailTokens);
+  fill(codes, given?.recoveryCodes);
+  fill(challenges, given?.challenges);
   const copy = <T>(v: T | undefined | null): T | null => (v ? (structuredClone(v) as T) : null);
   const strip = <T extends { hash: string }>(v: T): Omit<T, "hash"> => {
     const rest: Partial<T> = structuredClone(v);
@@ -50,6 +72,15 @@ export function memoryIdentityStore(options: { now?: () => number } = {}): Memor
     accounts,
     sessions,
     emailTokens: tokens,
+    state: () =>
+      structuredClone({
+        accounts: [...accounts.values()],
+        passkeys: [...passkeys.values()],
+        sessions: [...sessions.values()],
+        emailTokens: [...tokens.values()],
+        recoveryCodes: [...codes.values()],
+        challenges: [...challenges.values()],
+      }),
     advance(ms) {
       offset += ms;
     },

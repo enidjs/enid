@@ -121,7 +121,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   );
 }
 `,
-    ".gitignore": `node_modules\n.next\nnext-env.d.ts\n*.tsbuildinfo\n${production ? ".env\n" : ""}`,
+    // Development's visitor accounts (email addresses, session hashes) stay out of git.
+    ".gitignore": `node_modules\n.next\nnext-env.d.ts\n*.tsbuildinfo\n.enid/*.identity.*.json\n${production ? ".env\n" : ""}`,
     "README.md": `# ${name}
 
 An Enid site. The pages are data, changed through typed, permissioned change sets.

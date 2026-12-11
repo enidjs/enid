@@ -40,7 +40,7 @@ http://localhost:3000/_enid/sign-in/email#t=...
 Open the link: you are signed in as a visitor. On **Your account** (`/_enid/account`) add a passkey, and sign in with it next time.
 
 - A visitor is the app's own customer, never staff: every operator route and every change to the app refuses them. See [Sign-in](auth.md#staff-and-visitors).
-- In development, visitors' accounts live in the server's memory, so restarting `npm run dev` signs everyone out. You, running the app, still use development sign-in and `enid token --dev-user owner`.
+- In development, visitors' accounts and sessions are kept in `.enid/` (beside the dev store's file, with only hashes of their secrets), so every process of `npm run dev` knows them and a restart keeps them. The todos themselves are kept in memory by the process that made them, as all records are in development: a restart empties every list. Delete `.enid/` to start over. You, running the app, still use development sign-in and `enid token --dev-user owner`.
 - The template turns this on with `visitors: { signUp: true }` in `enid/site.ts`. In production, sign-up needs a mailer: fill in `enid/mailer.ts`.
 
 ## 3. Use it

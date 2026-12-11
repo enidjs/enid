@@ -6,7 +6,8 @@
  *     a passkey, signs out, and signs in again with the passkey.
  *   - She adds a todo through the page's form, sees it on /todos, opens it, edits it, and archives it.
  *   - Ben signs up too. He sees none of Ann's todos, gets the missing notice on her todo's URL (no
- *     edit form, no archive button), and his posts for her todo change nothing.
+ *     edit form, no archive button), and his form posts and records actions (api/actions/records.*)
+ *     for her todo change nothing.
  *   - An agent (an operator token over MCP) proposes a new field as a change set; once published,
  *     the edit form asks for it, with no build.
  *
@@ -75,6 +76,24 @@ class Visitor {
       }),
     );
     return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+  }
+  /** A call to one of the app's actions over the API (POST /_enid/api/actions/<id>), with this visitor's session. */
+  async action(id: string, input: unknown) {
+    const r = this.remember(
+      await fetch(`${base}/_enid/api/actions/${id}`, {
+        method: "POST",
+        headers: {
+          origin: base,
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/json",
+          "x-enid-csrf": this.csrf,
+          "idempotency-key": `${this.name}-${id}-${crypto.randomUUID()}`,
+          cookie: this.cookie(),
+        },
+        body: JSON.stringify({ input }),
+      }),
+    );
+    return { status: r.status, text: await r.text() };
   }
   /** A plain HTML form post, as a browser sends one from this site's page. */
   async submit(form: PageForm, values: Record<string, string | boolean> = {}) {
@@ -318,8 +337,25 @@ try {
     { collection: "todos", id: id as string, _return: "/todos" },
   );
   assert.equal(forgedArchive.status, 404, forgedArchive.text);
-  assert.match((await ann.get(`/todos/${id}`)).html, /Buy oat milk \(2 cartons\)/, "Ann's todo is as she left it");
-  ok("a second visitor sees none of her todos, gets the missing notice on her URL, and cannot change or archive it");
+  // The same through the records actions, the API an agent or a script would call with Ben's session.
+  const apiUpdate = await ben.action("records.update", { collection: "todos", id, values: { title: "Ben was here", done: false } });
+  assert.equal(apiUpdate.status, 404, `records.update on another visitor's todo: ${apiUpdate.text}`);
+  assert.doesNotMatch(apiUpdate.text, /oat milk/, "the refusal says nothing of her todo");
+  const apiArchive = await ben.action("records.archive", { collection: "todos", id });
+  assert.equal(apiArchive.status, 200, apiArchive.text);
+  assert.match(apiArchive.text, /"archived":false/, "records.archive on another visitor's todo archives nothing");
+  // His own records stay his: a create through the API lands on his list, not hers.
+  const apiCreate = await ben.action("records.create", { collection: "todos", values: { title: "Fix the bike" } });
+  assert.equal(apiCreate.status, 200, apiCreate.text);
+  assert.match((await ben.get("/todos")).html, /Fix the bike/);
+  const annAfter = await ann.get(`/todos/${id}`);
+  assert.match(annAfter.html, /Buy oat milk \(2 cartons\)/, "Ann's todo is as she left it");
+  assert.doesNotMatch(annAfter.html, /Ben was here/);
+  assert.equal(formTo(annAfter.html, "update", "form:todo")?.fields.done?.checked, true, "still done");
+  assert.doesNotMatch((await ann.get("/todos")).html, /Fix the bike/, "his todo is not on her list");
+  ok(
+    "a second visitor sees none of her todos, gets the missing notice on her URL, and cannot change or archive it, by form or by the records actions",
+  );
 
   /* ---------- archive ---------- */
   const archive = formTo(one.html, "archive");

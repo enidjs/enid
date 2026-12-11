@@ -180,7 +180,8 @@ export const mailer: Mailer | undefined = undefined;
  *
  * In development (npm run dev) it uses the dev store; you run the app with development sign-in
  * (enid token --dev-user owner), and visitors sign up with Enid Auth: an emailed link (printed in
- * the terminal) and then a passkey. Their accounts last until the server restarts.
+ * the terminal) and then a passkey. Their accounts are kept in .enid/ and last across restarts;
+ * their todos, like every record in development, stay in the memory of the process that made them.
  *
  * In production (docker compose up) it uses PostgreSQL, set up first by enid-postgres setup, and
  * Enid Auth for everyone. docker/entrypoint.sh checks the values before it starts:

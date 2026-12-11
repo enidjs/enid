@@ -139,6 +139,7 @@ try {
 
   await test("secrets stay out of git and out of the image", () => {
     assert.match(read(site, ".gitignore"), /^\.env$/m);
+    assert.match(read(site, ".gitignore"), /^\.enid\/\*\.identity\.\*\.json$/m, "dev visitor accounts stay out of git");
     const ignore = read(site, ".dockerignore");
     for (const line of ["node_modules", ".next", ".env", ".env.*", "!.env.example", ".npmrc", ".enid", ".git"])
       assert.ok(ignore.split("\n").includes(line), `.dockerignore has ${line}`);

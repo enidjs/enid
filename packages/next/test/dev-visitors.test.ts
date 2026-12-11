@@ -7,22 +7,28 @@
  *   - devAuth's people keep their sign-in (the enid_dev_user cookie), decided by devAuth;
  *   - Enid Auth signs in visitors only: a staff session in its store is not accepted, and the
  *     owner secret mints no invite in development (no owner enrollment);
+ *   - its accounts and sessions are kept in a file beside the dev store's snapshot, so another
+ *     process of next dev (or the app after a restart) knows the same visitor; the file holds only
+ *     hashes of the secrets;
+ *   - the terminal mailer prints sign-in links only in development;
  *   - without `visitors`, Enid Auth stays off in development, as before; and production never
- *     takes this path (devAuth and the dev store refuse it).
+ *     takes this path (devAuth and the dev store refuse it), even with ENID_DEV=1 set: there the
+ *     storage's identity and the owner invite are used, and devAuth's cookie means nothing.
  *
  * Also: the app template's graph (create-enid-app --template app) is valid, compiles, and has no
  * quality finding. Run: ENID_DEV=1 tsx test/dev-visitors.test.ts
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkAgainstHost, createRegistry, graphFrom, pageQualityFindings, type Instance } from "@enidjs/core";
 import { compileTree, PRIMITIVES } from "@enidjs/react";
-import { hashSecret } from "@enidjs/auth";
-import type { IdentityStore } from "@enidjs/identity";
+import { hashSecret, memoryIdentityStore } from "@enidjs/auth";
+import { devStore } from "@enidjs/server";
 import { appGraph } from "../../create-enid-app/src/app";
 import { createEnidApp } from "../src/app";
+import { devIdentityFile } from "../src/dev-file";
 
 let passed = 0;
 const test = async (name: string, fn: () => void | Promise<void>) => {
@@ -46,15 +52,20 @@ console.log = (...a: unknown[]) => {
 
 type App = ReturnType<typeof createEnidApp>;
 const STORE = join(dir, "store.json");
-const app: App = createEnidApp({
-  projectId: "todo",
-  devStoreFile: STORE,
-  resource: ORIGIN,
-  inline: false,
-  initialGraph: () => appGraph() as never,
-  visitors: { signUp: true },
-});
+/** Where development keeps Enid Auth's records for project "todo": beside the dev store's snapshot. */
+const IDENTITY = join(dir, "store.identity.todo.json");
+const makeApp = (): App =>
+  createEnidApp({
+    projectId: "todo",
+    devStoreFile: STORE,
+    resource: ORIGIN,
+    inline: false,
+    initialGraph: () => appGraph() as never,
+    visitors: { signUp: true },
+  });
+const app: App = makeApp();
 await app.ready;
+let ann: InstanceType<typeof Jar> | undefined;
 
 class Jar {
   readonly cookies = new Map<string, string>([["__Host-enid-csrf", CSRF]]);
@@ -130,7 +141,7 @@ try {
     const page = await get(app, new Jar(), "sign-in");
     assert.equal(page.status, 200);
     assert.match(await page.text(), /Email me a link/, "the terminal is a mailer, so email sign-up is offered");
-    const ann = await signUp("ann@example.com");
+    ann = await signUp("ann@example.com");
     const line = printed.find((l) => l.includes("ann@example.com")) ?? "";
     assert.match(line, /development: not sent/);
     assert.match(line, new RegExp(`${ORIGIN}/_enid/sign-in/email#t=`), "the link is built from the site's address");
@@ -172,9 +183,63 @@ try {
     assert.equal(r.status, 401, "a made-up session is nobody");
   });
 
+  await test("a visitor's account and session live in a file beside the dev store: another process, or the app after a restart, knows them", async () => {
+    assert.ok(ann, "Ann signed up above");
+    assert.ok(existsSync(IDENTITY), `the identity file is ${IDENTITY}`);
+    const text = readFileSync(IDENTITY, "utf8");
+    assert.match(text, /ann@example\.com/);
+    const session = ann.cookies.get("__Host-enid-session") as string;
+    assert.ok(!text.includes(session), "the session token is not in the file, only its hash");
+    for (const line of printed) {
+      const t = /#t=([A-Za-z0-9_-]+)/.exec(line)?.[1];
+      if (t) assert.ok(!text.includes(t), "no sign-in link's token is in the file");
+    }
+    // A second app on the same files: a fresh process of next dev, or the app started again.
+    const again = makeApp();
+    await again.ready;
+    const r = await post(
+      again,
+      ann,
+      "api/actions/records.create",
+      { input: { collection: "todos", values: { title: "Still me" } } },
+      { "idempotency-key": "key-ann-0000000002" },
+    );
+    assert.equal(r.status, 200, `Ann's session from the first process works in the second: ${await r.clone().text()}`);
+    // A sign-out in one is a sign-out in the other.
+    const out = await post(again, ann, "auth/sign-out");
+    assert.ok(out.status < 400, `sign-out: ${out.status}`);
+    ann.cookies.set("__Host-enid-session", session);
+    const after = await post(
+      app,
+      ann,
+      "api/actions/records.create",
+      { input: { collection: "todos", values: { title: "Gone" } } },
+      { "idempotency-key": "key-ann-0000000003" },
+    );
+    assert.equal(after.status, 401, "the session ended in the other process is ended here too");
+    // A file someone broke is refused with what to do, never read as a partial store.
+    const broken = devIdentityFile(join(dir, "broken.identity.json"));
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(join(dir, "broken.identity.json"), JSON.stringify({ accounts: [], extra: true }));
+    await assert.rejects(() => broken.getAccount("x"), /not valid \(unknown key extra\).*delete the file/);
+  });
+
+  await test("the terminal mailer prints sign-in links in development only: outside it, it prints nothing", async () => {
+    const savedDev = process.env.ENID_DEV;
+    delete process.env.ENID_DEV;
+    try {
+      await post(app, new Jar(), "auth/email/start", { email: "eve@example.com" });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.ok(!printed.some((l) => l.includes("eve@example.com")), "no link printed once development mode is off");
+    } finally {
+      if (savedDev === undefined) delete process.env.ENID_DEV;
+      else process.env.ENID_DEV = savedDev;
+    }
+  });
+
   await test("Enid Auth signs in visitors only here: a staff session in its store is refused, and the owner secret mints no invite", async () => {
-    const identity = (globalThis as { __enidDevIdentity?: Map<string, IdentityStore> }).__enidDevIdentity?.get(`${STORE} todo`);
-    assert.ok(identity, "the dev identity store is kept per dev store file and project");
+    // Another handle on the file, as another process of next dev has.
+    const identity = devIdentityFile(IDENTITY);
     const staff = await identity.createAccount({ kind: "staff", role: "owner", email: "owner@example.com", displayName: "" });
     const token = `enid_s_${"B".repeat(43)}`;
     await identity.createSession({
@@ -224,6 +289,60 @@ try {
         () => createEnidApp({ projectId: "prod", inline: false, visitors: { signUp: true } }),
         /needs storage and auth in production/,
       );
+    } finally {
+      process.env = saved;
+    }
+  });
+
+  await test("production with storage that keeps identities, ENID_OWNER_SECRET, visitors, and ENID_DEV=1 still has no dev visitors: the owner invite works", async () => {
+    const SECRET = "p".repeat(40);
+    const PROD = "https://shop.example";
+    const identity = memoryIdentityStore();
+    const storage = Object.assign(await devStore(), { identity: () => identity });
+    const prodFile = join(dir, "prod.json");
+    const saved = { ...process.env };
+    Object.assign(process.env, {
+      NODE_ENV: "production",
+      ENID_DEV: "1",
+      ENID_OWNER_SECRET: SECRET,
+      ENID_RESOURCE: PROD,
+      ENID_TRUSTED_PROXIES: "1",
+    });
+    try {
+      const prod = createEnidApp({ projectId: "prod", storage, devStoreFile: prodFile, inline: false, visitors: { signUp: true } });
+      await prod.ready;
+      const call = (path: string, init: { cookie?: string; body?: unknown; headers?: Record<string, string> } = {}) =>
+        prod.POST(
+          new Request(`${PROD}/_enid/${path}`, {
+            method: "POST",
+            headers: {
+              origin: PROD,
+              "sec-fetch-site": "same-origin",
+              "content-type": "application/json",
+              "x-enid-csrf": CSRF,
+              cookie: `__Host-enid-csrf=${CSRF}${init.cookie ? `; ${init.cookie}` : ""}`,
+              ...init.headers,
+            },
+            body: JSON.stringify(init.body ?? {}),
+          }),
+          params(path),
+        );
+      // The owner invite: Enid Auth with the storage's identity store.
+      const invite = await call("auth/owner/invite", { headers: { "x-enid-owner-secret": SECRET } });
+      assert.equal(invite.status, 201, await invite.clone().text());
+      assert.match(((await invite.json()) as { url: string }).url, /^https:\/\/shop\.example\/_enid\/.*#t=/);
+      assert.equal(identity.emailTokens.size, 1, "the invite is in the storage's identity store");
+      // devAuth's cookie is nobody here.
+      const dev = await prod.GET(
+        new Request(`${PROD}/_enid/api/graph/nodes`, { headers: { cookie: "enid_dev_user=owner" } }),
+        params("api/graph/nodes"),
+      );
+      assert.ok(dev.status >= 400, `the dev owner cookie means nothing in production (${dev.status})`);
+      // No terminal mailer: a visitor's email sign-up prints nothing, and no dev identity file appears.
+      await call("auth/email/start", { body: { email: "zed@example.com" } });
+      await new Promise((r) => setTimeout(r, 200));
+      assert.ok(!printed.some((l) => l.includes("zed@example.com")), "no link printed in production");
+      assert.ok(!existsSync(join(dir, "prod.identity.prod.json")), "no dev identity file in production");
     } finally {
       process.env = saved;
     }
