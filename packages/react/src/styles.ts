@@ -264,7 +264,7 @@ rule(".enid-testimonial-name", `margin-top:${space(2)};color:var(--enid-color-te
 /* A visitor's own records (Track A2): list@1, record@1, and their forms and notices. */
 rule(".enid-list,.enid-record,.enid-records-blocked,.enid-records-signin", `margin:${space(4)} 0`);
 rule(".enid-list-unavailable,.enid-record-unavailable,.enid-record-missing", "color:var(--enid-color-text-muted)");
-rule(".enid-list-title,.enid-record-title", `margin:0 0 ${space(3)};font-family:var(--enid-font-heading);font-size:${size(SIZES.lg)}`);
+rule(".enid-list-title,.enid-record-title", `margin:0 0 ${space(3)};font-family:var(--enid-font-heading-lg);font-size:${size(SIZES.lg)}`);
 rule(".enid-list-empty", "color:var(--enid-color-text-muted)");
 rule(".enid-list-items", "list-style:none;margin:0;padding:0;border-top:1px solid var(--enid-color-border)");
 rule(
