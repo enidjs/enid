@@ -222,11 +222,11 @@ export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)
 }
 
 /**
- * The production setup the marketing and blank templates share: docker compose up runs the site
+ * The production setup the marketing, blank, and app templates share: docker compose up runs the site
  * on PostgreSQL 17, with the database setup and the tick. The template's own enid/site.ts uses the
  * database in production only, as the files here expect.
  */
-export function productionFiles(name: string, template: "marketing" | "blank"): Record<string, string> {
+export function productionFiles(name: string, template: "marketing" | "blank" | "app"): Record<string, string> {
   return {
     ".env.example": `# Copy this file to .env and fill in every value: docker compose up refuses to start until you do.
 # .env holds secrets. It is in .gitignore and .dockerignore, so it stays out of git and the image.

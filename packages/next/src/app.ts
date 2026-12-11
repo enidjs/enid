@@ -14,7 +14,8 @@
  * In development it needs nothing else: storage defaults to the dev store, saved to
  * .enid/dev-store.json, and auth to devAuth (owner, editor, viewer; sign in by setting the
  * enid_dev_user cookie, or mint a token with `enid token --dev-user owner`). Both refuse to run
- * in production: pass storage (postgresAdapter) and your AuthAdapter there.
+ * in production: pass storage (postgresAdapter) and your AuthAdapter there. With `visitors` set,
+ * the app's own customers also sign in during development, with Enid Auth (devWithVisitors).
  */
 import { resolve } from "node:path";
 import {
@@ -160,7 +161,7 @@ import { snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
 import { buildingWithNext, clientAddressReader, trustedProxiesFromEnv } from "./client-address";
 import { createEnidSite } from "./site";
-import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
+import { enidAuth as makeEnidAuth, memoryIdentityStore, type EnidAuth, type Mailer } from "@enidjs/auth";
 import { afterResponse } from "./after-response";
 import type { IdentityStore } from "@enidjs/identity";
 import type { PageTemplate } from "./editor";
@@ -187,7 +188,12 @@ export interface EnidAppOptions {
    * Without one, people sign in with passkeys and recovery codes only.
    */
   mailer?: Mailer;
-  /** Enid Auth for the app's own customers: whether they may sign up by email (off by default). */
+  /**
+   * Enid Auth for the app's own customers: whether they may sign up by email (off by default).
+   * In development (enid dev) setting it also turns on their sign-in beside devAuth: visitors sign
+   * up with an emailed link (printed in the terminal when there is no mailer) and add a passkey,
+   * while the people who run the site keep devAuth. Their accounts live in the process's memory.
+   */
   visitors?: { signUp?: boolean };
   /** This deployment's address, the audience of its operator tokens. Default ENID_RESOURCE, else http://localhost:$PORT. */
   resource?: string;
@@ -397,6 +403,45 @@ function within<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
 /** How long /_enid/health waits for a storage attempt in progress. */
 const HEALTH_WAIT_MS = 2000;
 
+/**
+ * Development with visitors (Track A3): devAuth for the people who run the site (its cookie and
+ * dev tokens), and Enid Auth for visitors only. A staff session from Enid Auth is not accepted
+ * here (development has no owner enrollment), and each actor is decided by the half that made it.
+ */
+function devWithVisitors(
+  people: AuthAdapter & PolicyContextProvider,
+  enid: () => AuthAdapter & PolicyContextProvider,
+): AuthAdapter & PolicyContextProvider {
+  return {
+    authenticate: async (request) => {
+      const person = await people.authenticate(request);
+      if (person) return person;
+      const visitor = await enid().authenticate(request);
+      return visitor?.actor.type === "visitor" ? visitor : null;
+    },
+    policyContext: (project, actor, classification) =>
+      actor.type === "visitor"
+        ? enid().policyContext(project, actor, classification)
+        : people.policyContext(project, actor, classification),
+  };
+}
+
+/** Enid Auth's records in development: one in-memory store per dev store file and project, per process. */
+function devIdentity(key: string): IdentityStore {
+  const g = globalThis as { __enidDevIdentity?: Map<string, IdentityStore> };
+  const all = (g.__enidDevIdentity ??= new Map());
+  let store = all.get(key);
+  if (!store) all.set(key, (store = memoryIdentityStore()));
+  return store;
+}
+
+/** Enid Auth's mail in development with no mailer: printed in the terminal, the only place it goes. */
+const terminalMailer: Mailer = {
+  send: async ({ to, subject, text }) => {
+    console.log(`\n[enid] Mail to ${to} (development: not sent): ${subject}\n${text}\n`);
+  },
+};
+
 /** A storage object whose methods wait for the real storage; the services can be built at once. */
 function lazy(ready: () => Promise<AppStorage>): AppStorage {
   return new Proxy({} as AppStorage, {
@@ -523,6 +568,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   // for the CLI and the control plane (M3-14).
   const ownerSecret = env().ENID_OWNER_SECRET?.trim() || undefined;
   const ownerOnly = production && !options.auth && ownerSecret !== undefined;
+  // Development with visitors (Track A3): the app's own customers sign up and sign in with Enid
+  // Auth (an emailed link, then a passkey), and the people who run the site keep devAuth. Opt-in
+  // with the visitors option, and never in production (devAuth and the dev store refuse it).
+  const devVisitors = !production && !options.auth && options.visitors !== undefined && devModeOn(env());
   if (production && (!options.storage || (!options.auth && !ownerOnly))) {
     throw new Error(
       "createEnidApp needs storage and auth in production: pass storage (postgresAdapter), and either set ENID_OWNER_SECRET to sign in with Enid Auth (passkeys) or pass an AuthAdapter backed by your own sign-in. The dev store and devAuth run only in development.",
@@ -550,6 +599,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   // Enid Auth needs storage that keeps its records (postgresAdapter's identity()). Other storage keeps
   // the owner-token sign-in alone, as before Enid Auth: no browser session signs in, and the paths are off.
   const enidStorage = (): Promise<boolean> => raw().then((s) => typeof (s as Partial<{ identity: unknown }>).identity === "function");
+  // In development with visitors, Enid Auth is always on: its records fall back to this process's memory.
+  const enidOn = (): Promise<boolean> => (devVisitors ? Promise.resolve(true) : enidStorage());
   const enidDefault: (AuthAdapter & PolicyContextProvider) | undefined = ownerOnly
     ? {
         authenticate: async (request) => ((await enidStorage()) ? enidOf().adapter.authenticate(request) : null),
@@ -561,9 +612,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
             : enidStorage().then((on) => (on ? enidOf().adapter.policyContext(project, actor, classification) : null)),
       }
     : undefined;
-  const auth =
-    options.auth ??
-    enidDefault ??
+  // devAuth refuses production, so it is made only when it is the sign-in (or half of it).
+  const devPeople = () =>
     devAuth({
       users: [
         { id: "owner", role: "owner", stepUp: true },
@@ -571,6 +621,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         { id: "viewer", role: "viewer" },
       ],
     });
+  const auth = options.auth ?? enidDefault ?? (devVisitors ? devWithVisitors(devPeople(), () => enidOf().adapter) : devPeople());
   // This deployment's public address: tokens are bound to it, and links and sitemaps use it. In
   // production it must be given (refused at start, not guessed); next build loads the app without it.
   const givenResource = options.resource ?? (env().ENID_RESOURCE?.trim() || undefined);
@@ -700,13 +751,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     review: (input: { added: string[]; facts: string[]; published: string[] }) => review.review(input),
   };
   const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
-  if (ownerOnly) {
+  if (ownerOnly || devVisitors) {
     // Enid Auth's records live in the app's own PostgreSQL (migration 0022), opened with the storage.
+    // In development with visitors, on storage that keeps none (the dev store), in this process's memory.
     let identity: Promise<IdentityStore> | undefined;
     const identityStore = (): Promise<IdentityStore> => {
       if (identity) return identity;
       const attempt = raw().then((s) => {
         const of = (s as Partial<{ identity(projectId: string): IdentityStore }>).identity;
+        if (typeof of !== "function" && devVisitors) return devIdentity(`${options.devStoreFile ?? ".enid/dev-store.json"} ${projectId}`);
         if (typeof of !== "function")
           throw new PermanentFailure("Enid Auth needs the PostgreSQL storage (postgresAdapter from @enidjs/postgres).");
         return of.call(s, projectId);
@@ -738,9 +791,11 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         siteUrl: host.origin,
         audit,
         roleCapabilities: ROLE_CAPABILITIES,
-        ...(options.mailer ? { mailer: options.mailer } : {}),
+        // In development with no mailer, the links are printed in the terminal (there is no mail server).
+        ...(options.mailer ? { mailer: options.mailer } : devVisitors ? { mailer: terminalMailer } : {}),
         ...(options.visitors ? { visitors: { signUp: options.visitors.signUp === true } } : {}),
-        ...(ownerSecret ? { ownerSecret } : {}),
+        // No owner enrollment in development: the people who run the site use devAuth there.
+        ...(ownerSecret && !devVisitors ? { ownerSecret } : {}),
         // The email request's lookup and mail run after the response, kept alive on serverless hosts.
         defer: afterResponse,
       });
@@ -1419,8 +1474,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     ...(makeEnid
       ? {
           enidAuth: {
-            handle: async (request: Request, context: { address: string }) =>
-              (await enidStorage()) ? enidOf().handle(request, context) : null,
+            handle: async (request: Request, context: { address: string }) => ((await enidOn()) ? enidOf().handle(request, context) : null),
           },
         }
       : {}),

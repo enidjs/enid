@@ -52,6 +52,7 @@ the secret can make another owner, so keep it like a password, in the server's e
 
 - **Staff** have a role (owner, admin, editor, viewer). An owner or admin, with a recent passkey sign-in, invites staff by email (`POST /_enid/auth/invite {"email", "role"}`), never above their own role.
 - **Visitors** are the app's own customers. With `visitors: { signUp: true }` and a `mailer`, they sign up and sign in by email link, and may add a passkey. A visitor is never staff: it is refused every operator route and every change to the app.
+- **In development** (`enid dev`), setting `visitors` turns Enid Auth on for visitors beside development sign-in, which the people who run the site keep: with no `mailer`, each link is printed in the terminal instead of sent. Visitors' accounts and sessions live in the server's memory, so a restart signs them out. Only visitors sign in this way: there is no owner enrollment in development, and Enid Auth's staff routes refuse. See [Build an app](build-an-app.md).
 
 ## Email
 

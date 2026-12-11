@@ -53,6 +53,9 @@ jobs:
           if-no-files-found: ignore
       # create-enid-app to an agent-authored change, live, on next dev (M2-2; A2.1 rehearsal).
       - run: pnpm --filter @enidjs/next test:fresh
+      # create-enid-app --template app on next dev: visitors sign up, keep their own todos, and see
+      # none of each other's; an agent adds a page and the owner a field (Track A3).
+      - run: pnpm --filter @enidjs/next test:app
       # The docs site builds from the bundled docs (M2-8).
       - run: pnpm --filter docs-site build
       # The docs eval's harness and grading, with a scripted stand-in for the model: no API cost.
