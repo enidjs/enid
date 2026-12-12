@@ -201,7 +201,7 @@ export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)
   if (!agents.upToDate) (agents.existed ? report.changed : report.created).push("AGENTS.md");
 
   /* ---------- package.json ---------- */
-  const version = options.enidVersion ?? "^0.1.0";
+  const version = options.enidVersion ?? "^0.2.0";
   const indent = /^\{\n(\s+)"/.exec(pkgText)?.[1] ?? "  ";
   const next = JSON.parse(pkgText) as Record<string, unknown>;
   const deps = (next.dependencies ??= {}) as Record<string, string>;

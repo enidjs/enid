@@ -2,7 +2,9 @@
 
 Every package in `packages/` is released together, at one version.
 
-## Unreleased
+## 0.2.0
+
+Apps as graph data, and agents with memory. A signed-in visitor can create, list, open, edit and archive their own records on pages that are graph data, with no application code; `create-enid-app --template app` starts one. Agents can keep memory and start on events, both off by default. 0.1.6 was prepared but never published, so 0.2.0 is the first release on npm and includes its changes too. Run migrations 0024 and 0025 (both only add); the Upgrading sections below say what a custom store needs.
 
 ### Records an app can use (Track A1)
 
@@ -32,7 +34,7 @@ Every package in `packages/` is released together, at one version.
 - `@enidjs/next` exports the `Mailer` type.
 - Docs: [Build an app](packages/next/docs/build-an-app.md). `packages/next/test/app-starter.test.ts` (`test:app`, in CI) runs the whole quickstart on `next dev`.
 
-### Upgrading
+### Upgrading (Tracks A1–A3)
 
 - Run migrations: `0024_app_records.sql` adds `owner_account_id`, `updated_at` and `archived_at` to `records`, plus an index. It only adds.
 - A `RecordStore` of your own needs `updateRecord` and `archiveRecord`, and its `listRecords` must honour the new query fields: `owner`, `where`, `cursor` and `includeArchived`.

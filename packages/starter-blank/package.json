@@ -1,6 +1,6 @@
 {
   "name": "@enidjs/starter-blank",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "The blank starter: one page with a heading and a short text, and the theme, as the seed content of a new site.",
   "files": [

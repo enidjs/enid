@@ -25,8 +25,8 @@ Only the latest 0.x minor release gets security fixes. Upgrade to it to get them
 
 | Version | Supported |
 |---|---|
-| 0.1.x | Yes |
-| Anything older, and unreleased commits | No |
+| 0.2.x | Yes |
+| 0.1.x (never published to npm), anything older, and unreleased commits | No |
 
 ## Scope
 

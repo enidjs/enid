@@ -1,6 +1,6 @@
 {
   "name": "@enidjs/testing",
-  "version": "0.1.6",
+  "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "Agent evals (golden tasks in fake, live, or record mode) and the injection corpus that proves an agent run cannot do what injected text asks.",
   "files": [
