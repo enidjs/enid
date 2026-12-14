@@ -129,3 +129,9 @@ built and published, and its npm job failed for want of a token. So did v0.1.4's
 
 If a publish fails part-way, fix the cause and re-run the workflow: versions already on the
 registry are skipped. A published version is never changed; release a new one.
+
+Before uploading anything, `tools/publish.mjs` asks npm whether this workflow may publish each
+package through trusted publishing. If npm refuses any, nothing is published and the log lists
+each refused package with npm's reason (for example "No matching trusted publisher found") and
+the exact settings to enter on npmjs.com. Fix those packages' trusted publishers, then re-run the
+failed job.
