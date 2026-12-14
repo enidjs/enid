@@ -2,6 +2,15 @@
 
 Every package in `packages/` is released together, at one version.
 
+## Unreleased
+
+### Errors in the site's own design, and for coding agents
+
+- **No more false "eval() is not supported" error, and Next's dev tools are styled, in development.** React uses `eval` in development to show server errors, and Next's dev tools add `<style>` elements without a nonce; Enid's Content-Security-Policy refused both, so every page in `enid dev` opened Next's error overlay, drawn unstyled. `contentSecurityPolicy` takes `development`, and `enidProxy` sets it when `NODE_ENV` is `development`: only then does `script-src` add `'unsafe-eval'` and `style-src` allow `'unsafe-inline'` (without the nonce, which would cancel it), as in Next's own guide. Production, tests and an unset `NODE_ENV` are unchanged.
+- **Error and not-found screens in the site's theme.** `@enidjs/next/errors` exports `EnidError` and `EnidGlobalError`, and the site has `enid.NotFound`. Visitors see an apology, a reference code (the error digest), Try again and Go home, never the message or stack. In development, the error screen is a developer panel with the error, the route, the stack, and **Copy prompt for Claude Code**; the not-found page lists the published pages.
+- **`enid init` and `create-enid-app`** add `app/error.tsx`, `app/global-error.tsx` and `app/not-found.tsx` (unless the app has its own), and `.mcp.json`, which connects coding agents to the dev server's MCP (`/_next/mcp`) through `next-devtools-mcp`, pinned to 0.4.2. The managed `AGENTS.md` section says how to fix an error with it.
+- **Upgrading an existing app:** run `npx enid init` again; it adds only the missing files.
+
 ## 0.2.0
 
 Apps as graph data, and agents with memory. A signed-in visitor can create, list, open, edit and archive their own records on pages that are graph data, with no application code; `create-enid-app --template app` starts one. Agents can keep memory and start on events, both off by default. 0.1.6 was prepared but never published, so 0.2.0 is the first release on npm and includes its changes too. Run migrations 0024 and 0025 (both only add); the Upgrading sections below say what a custom store needs.

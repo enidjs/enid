@@ -154,6 +154,27 @@ test("the policy allows scripts only by nonce, and images only from the site and
   assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval|\*/);
 });
 
+test("development only: 'unsafe-eval' in script-src and inline styles in style-src; otherwise neither", () => {
+  const nonce = createNonce();
+  const directives = (csp: string) => Object.fromEntries(csp.split("; ").map((d) => [d.split(" ")[0], d]));
+  const strict = contentSecurityPolicy({ nonce });
+  for (const csp of [strict, contentSecurityPolicy({ nonce, development: false })]) {
+    assert.doesNotMatch(csp, /unsafe-eval|unsafe-inline/);
+    assert.equal(directives(csp)["style-src"], `style-src 'self' 'nonce-${nonce}'`);
+  }
+  const dev = contentSecurityPolicy({ nonce, development: true });
+  const d = directives(dev);
+  assert.equal(d["script-src"], `script-src 'nonce-${nonce}' 'strict-dynamic' 'unsafe-eval'`, "scripts still need the nonce");
+  assert.equal(d["style-src"], "style-src 'self' 'unsafe-inline'", "no nonce, which would cancel 'unsafe-inline'");
+  assert.equal(dev.match(/unsafe-eval/g)?.length, 1, "only script-src");
+  assert.equal(dev.match(/unsafe-inline/g)?.length, 1, "only style-src");
+  // Everything else is the same as the strict policy.
+  for (const [name, value] of Object.entries(directives(strict)))
+    if (name !== "script-src" && name !== "style-src") assert.equal(d[name], value, name);
+  // Only the boolean true turns it on (a value from an untyped caller is not enough).
+  assert.doesNotMatch(contentSecurityPolicy({ nonce, development: "true" as unknown as boolean }), /unsafe-eval|unsafe-inline/);
+});
+
 test("frames: none by default; with embeds, only the allowed players' hosts", () => {
   const nonce = createNonce();
   const frame = (embeds?: readonly ("youtube" | "vimeo")[]) =>

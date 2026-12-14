@@ -47,6 +47,7 @@ This app uses Enid${version ? ` ${version}` : ""} (\`@enidjs/next\`). Its pages 
 - New actions stay \`expose: "private"\` unless they are meant for anonymous callers.
 - Before finishing, run \`npx enid generate --check\` and \`npx enid check --json\`, and fix every finding.
 - Errors say what to change; follow them. Never weaken a check or a test to make something pass.
+- When the app errors in development: read it with the Next.js dev server's MCP (\`.mcp.json\`, \`get_errors\`), do what Enid's message says, confirm with \`compile_route\`, then run \`npx enid check --json\`. The error page's "Copy prompt" button gives the same context.
 - Read the operator token from \`ENID_TOKEN\`. Never write a token to a file, a URL, or a log.
 ${END}
 `;

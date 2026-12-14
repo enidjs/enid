@@ -38,4 +38,5 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 
 ## Optional
 
+- [Errors and not-found pages](errors.md): the error and not-found screens in the site's design, the developer panel and its prompt for coding agents, the dev server's MCP (/_next/mcp) through next-devtools-mcp, and what development relaxes in the Content-Security-Policy
 - [Troubleshooting](troubleshooting.md): common error messages and what to do about each
