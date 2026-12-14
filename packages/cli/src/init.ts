@@ -14,6 +14,9 @@
  *   app/.well-known/oauth-protected-resource/...    MCP authorization metadata
  *   app/[[...slug]]/page.tsx                        Enid's pages (app/[...slug] when app/page.* exists)
  *   app/sitemap.ts, app/robots.ts                   the sitemap and robots.txt (unless the app has its own)
+ *   app/error.tsx, app/global-error.tsx,            error and not-found screens in the site's design
+ *   app/not-found.tsx                               (unless the app has its own)
+ *   .mcp.json                                       next-devtools-mcp for coding agents (unless present)
  *   components/ actions/ agents/  and enid.gen.ts   the file conventions (enid generate)
  *   AGENTS.md                                       Enid's managed section for coding agents (only
  *                                                   between its markers; created if missing)
@@ -25,6 +28,9 @@ import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { updateAgentsMd } from "./agents-md";
 import { generate } from "./generate";
+
+/** The version of Vercel's next-devtools-mcp that .mcp.json pins: exact, never @latest. */
+export const NEXT_DEVTOOLS_MCP = "0.4.2";
 
 export class InitError extends Error {
   override name = "InitError";
@@ -139,6 +145,27 @@ export const GET = enid.protectedResource;
     const file = join(appDir, `${name}.ts`);
     await create(file, `import { enid } from "${importFrom(file, siteModule)}";\n\nexport default enid.${handler};\n`);
   }
+  // Error and not-found screens in the site's own design (@enidjs/next/errors, enid.NotFound), unless
+  // the app has its own. Error boundaries must be client components, hence "use client".
+  for (const [name, body] of [
+    ["error", `"use client";\nexport { EnidError as default } from "@enidjs/next/errors";\n`],
+    ["global-error", `"use client";\nexport { EnidGlobalError as default } from "@enidjs/next/errors";\n`],
+    ["not-found", null],
+  ] as const) {
+    const own = entries.find((e) => e.startsWith(`${name}.`));
+    if (own) {
+      report.skipped.push({ file: rel(join(appDir, own)), why: `the app has its own ${name} page; Enid's was not added` });
+      continue;
+    }
+    const file = join(appDir, `${name}.tsx`);
+    await create(file, body ?? `import { enid } from "${importFrom(file, siteModule)}";\n\nexport default enid.NotFound;\n`);
+  }
+  // Coding agents (Claude Code and others that read .mcp.json) get the dev server's own MCP: live
+  // errors, routes, and compile checks (Next's /_next/mcp, through next-devtools-mcp, pinned).
+  await create(
+    join(root, ".mcp.json"),
+    `${JSON.stringify({ mcpServers: { "next-devtools": { command: "npx", args: ["-y", `next-devtools-mcp@${NEXT_DEVTOOLS_MCP}`] } } }, null, 2)}\n`,
+  );
   const catchAll = entries.find((e) => /^\[\[?\.\.\./.test(e));
   if (catchAll) {
     report.skipped.push({

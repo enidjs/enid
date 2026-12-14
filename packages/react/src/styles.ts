@@ -391,6 +391,33 @@ rule(".enid-calc-result .enid-input-help", "flex-basis:100%");
 /* facts (M3-5): styled as the text around them */
 rule(".enid-fact", "font-variant-numeric:tabular-nums");
 
+/*
+ * Error and not-found screens (@enidjs/next/errors and enid.NotFound): the site's own look, from
+ * the same theme properties, for visitors (production) and for the developer's panel (development).
+ */
+rule(".enid-error", `min-height:70vh;display:grid;place-items:center;padding:${space(6)} ${space(4)}`);
+rule(
+  ".enid-error-card",
+  `width:100%;max-width:34rem;background:var(--enid-color-surface);border:1px solid var(--enid-color-border);border-radius:var(--enid-radius);padding:${space(8)} ${space(6)}`,
+);
+rule(".enid-error-card.enid-error-dev", "max-width:52rem;border-top:4px solid var(--enid-color-accent)");
+rule(
+  ".enid-error-eyebrow",
+  `margin:0 0 ${space(2)};font-size:${size(-1)};font-weight:600;letter-spacing:0.06em;text-transform:uppercase;color:var(--enid-color-text-muted)`,
+);
+rule(".enid-error-title", `margin:0 0 ${space(3)};font-family:var(--enid-font-heading-xl);font-size:${size(2)};line-height:1.15`);
+rule(".enid-error-text", `margin:0 0 ${space(5)};color:var(--enid-color-text-muted)`);
+rule(".enid-error-actions", `display:flex;flex-wrap:wrap;gap:${space(2)};margin-top:${space(5)}`);
+rule(".enid-error-ref", `margin:${space(5)} 0 0;font-size:${size(-1)};color:var(--enid-color-text-muted)`);
+rule(
+  ".enid-error-code",
+  `margin:0 0 ${space(4)};padding:${space(3)};background:var(--enid-color-muted);border-radius:var(--enid-radius);font-family:ui-monospace,monospace;font-size:${size(-1)};line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;max-height:16rem;overflow:auto`,
+);
+rule(".enid-error-label", `margin:${space(4)} 0 ${space(1)};font-size:${size(-1)};font-weight:600`);
+rule(".enid-error-list", `margin:0;padding-left:${space(5)}`);
+rule(".enid-error-list a", "color:var(--enid-color-accent)");
+rule(".enid-error-hint", `margin:${space(5)} 0 0;font-size:${size(-1)};color:var(--enid-color-text-muted)`);
+
 /** The stylesheet for every primitive. It reads only the theme's custom properties. */
 export const BASE_CSS = `${rules.join("\n")}\n`;
 

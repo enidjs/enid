@@ -979,6 +979,62 @@ export function createEnidSite(config: EnidSiteConfig) {
     return { rules: [{ userAgent: "*", allow: "/", disallow: ["/_enid/"] }], sitemap: `${origin}/sitemap.xml` };
   }
 
+  /**
+   * The site's not-found page, in its own design. Mount it as app/not-found.tsx:
+   * export default enid.NotFound. Next renders it for notFound() and for any address no route
+   * matches. In development only, it also lists the published pages, so a mistyped address is easy
+   * to spot; visitors never see the list.
+   */
+  async function NotFound() {
+    const development = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.NODE_ENV === "development";
+    let paths: string[] = [];
+    if (development) {
+      try {
+        const storage = await getStorage();
+        const version = await storage.getPublishedVersion(config.projectId, env);
+        if (version)
+          paths = (await storage.listNodes(config.projectId, version, ["route"]))
+            .filter((r) => r.type === "route" && r.id.startsWith("route:") && !isParamRoute(r.id.slice("route:".length)))
+            .map((r) => r.id.slice("route:".length))
+            .sort()
+            .slice(0, 50);
+      } catch {
+        paths = []; // A 404 must still render when storage is down; the list is only a hint.
+      }
+    }
+    return (
+      <main className="enid-error">
+        <title>Page not found</title>
+        {/* The theme, from this site (style-src 'self'); React hoists it into <head>. */}
+        <link rel="stylesheet" href={route("theme.css")} precedence="enid" />
+        <section className="enid-error-card" aria-labelledby="enid-not-found-title">
+          <p className="enid-error-eyebrow">404</p>
+          <h1 id="enid-not-found-title" className="enid-error-title">
+            This page isn't here
+          </h1>
+          <p className="enid-error-text">The address may be mistyped, or the page may have moved.</p>
+          <div className="enid-error-actions">
+            <a className="enid-button enid-variant-primary" href="/">
+              Go home
+            </a>
+          </div>
+          {development && paths.length ? (
+            <>
+              <p className="enid-error-label">Published pages (development only)</p>
+              <ul className="enid-error-list">
+                {paths.map((p) => (
+                  <li key={p}>
+                    <a href={p}>{p}</a>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : null}
+        </section>
+      </main>
+    );
+  }
+
   const json = (status: number, body: unknown) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
   /** A policy refusal; one that needs a recent sign-in says where to get it. */
   const denied = (e: PolicyDeniedError, request: Request) => {
@@ -2466,5 +2522,5 @@ export function createEnidSite(config: EnidSiteConfig) {
     );
   }
 
-  return { Page, generateMetadata, sitemap, robots, GET, POST, purge, protectedResource, previewFor };
+  return { Page, NotFound, generateMetadata, sitemap, robots, GET, POST, purge, protectedResource, previewFor };
 }

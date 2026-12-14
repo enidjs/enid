@@ -2,7 +2,14 @@
  * Content-Security-Policy with per-request nonces (BUILD_PLAN M1-5; threat T-05).
  *
  * Scripts run only with this response's nonce ('strict-dynamic' lets them load what they need);
- * there is no 'unsafe-inline' or 'unsafe-eval'. Images load from this site and the site's image
+ * there is no 'unsafe-inline' and no 'unsafe-eval' outside development. In development only (the
+ * policy Next.js's own guide gives for development), two things relax: script-src adds
+ * 'unsafe-eval', which React uses there to rebuild server error stacks in the browser (without
+ * it every page shows a false "eval() is not supported" error); and style-src allows
+ * 'unsafe-inline' in place of the nonce, because Next's dev tools (the badge and error overlay)
+ * inject <style> elements without one and otherwise render unstyled. A nonce would cancel
+ * 'unsafe-inline', so the development style-src has none. Neither applies in production, tests,
+ * or when NODE_ENV is unset. Images load from this site and the site's image
  * hosts, the same list the renderer enforces. No plugins, no frames, no <base> rewriting, and no
  * framing of the site by others. Every value going into the header is validated, so a host name
  * cannot inject a directive.
@@ -45,6 +52,12 @@ export interface CspOptions {
   embeds?: readonly EmbedProvider[];
   /** Same-site path that receives violation reports, e.g. "/_enid/csp-report". */
   reportPath?: string;
+  /**
+   * Development only (NODE_ENV === "development"): adds 'unsafe-eval' to script-src (React's
+   * error stacks) and lets style-src allow inline styles (Next's dev tools). Never set it in
+   * production.
+   */
+  development?: boolean;
 }
 
 export class CspError extends Error {
@@ -52,7 +65,7 @@ export class CspError extends Error {
 }
 
 /** The Content-Security-Policy header value for one response. */
-export function contentSecurityPolicy({ nonce, imageHosts = [], embeds = [], reportPath }: CspOptions): string {
+export function contentSecurityPolicy({ nonce, imageHosts = [], embeds = [], reportPath, development = false }: CspOptions): string {
   if (!NONCE.test(nonce)) throw new CspError("The nonce must be base64 from createNonce(); create a new one for every response.");
   for (const host of imageHosts) {
     if (!HOST.test(host))
@@ -68,8 +81,8 @@ export function contentSecurityPolicy({ nonce, imageHosts = [], embeds = [], rep
   }
   const directives = [
     "default-src 'self'",
-    `script-src 'nonce-${nonce}' 'strict-dynamic'`,
-    `style-src 'self' 'nonce-${nonce}'`,
+    `script-src 'nonce-${nonce}' 'strict-dynamic'${development === true ? " 'unsafe-eval'" : ""}`,
+    development === true ? "style-src 'self' 'unsafe-inline'" : `style-src 'self' 'nonce-${nonce}'`,
     ["img-src 'self'", ...imageHosts.map((h) => `https://${h}`)].join(" "),
     "font-src 'self'",
     "connect-src 'self'",

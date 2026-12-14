@@ -36,6 +36,7 @@ These docs ship inside the `@enidjs/next` package, so they always match the vers
 - [MCP](mcp.md): connecting agents to the operator and public endpoints.
 - [Front door](front-door.md): llms.txt, pages as Markdown, ask, and agent visits.
 - [Security](security.md): tokens, roles, step-up, freeze, cross-site protection.
+- [Errors and not-found pages](errors.md): the site's own error screens, and errors for coding agents.
 - [Troubleshooting](troubleshooting.md): common errors and what to do.
 
 ## Rules that always hold

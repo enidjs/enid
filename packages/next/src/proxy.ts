@@ -95,6 +95,8 @@ export function enidProxy(options: EnidProxyOptions = {}) {
       imageHosts: options.imageHosts ?? [],
       embeds: options.embeds ?? [],
       ...(options.reportPath ? { reportPath: options.reportPath } : {}),
+      // React needs eval in development only (error stacks); production stays strict.
+      development: env.NODE_ENV === "development",
     });
     // Request headers reach server components only; NextResponse.next({ headers }) would expose them.
     const requestHeaders = new Headers(request.headers);

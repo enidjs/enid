@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { init, InitError } from "../src/init";
+import { init, InitError, NEXT_DEVTOOLS_MCP } from "../src/init";
 import { main } from "../src/main";
 
 let passed = 0;
@@ -96,12 +96,16 @@ try {
     assert.deepEqual(edited, [".gitignore", "next.config.mjs", "package.json"]);
     assert.deepEqual(report.changed.sort(), [".gitignore", "next.config.mjs", "package.json"]);
     assert.deepEqual(report.created.sort(), [
+      ".mcp.json",
       "AGENTS.md",
       "actions/",
       "agents/",
       "app/%5Fenid/[...path]/route.ts",
       "app/.well-known/oauth-protected-resource/[...path]/route.ts",
       "app/[...slug]/page.tsx",
+      "app/error.tsx",
+      "app/global-error.tsx",
+      "app/not-found.tsx",
       "app/robots.ts",
       "app/sitemap.ts",
       "components/",
@@ -166,6 +170,30 @@ try {
     assert.ok(report.created.includes("app/robots.ts"));
     assert.match(report.skipped.find((s) => s.file === "app/sitemap.xml")?.why ?? "", /its own sitemap/);
     assert.equal(await readFile(join(root, "app/sitemap.xml"), "utf8"), "<urlset/>\n");
+  });
+
+  await test("error and not-found screens in the site's design, and next-devtools-mcp pinned for coding agents", async () => {
+    const root = await existingApp();
+    await init(root);
+    assert.equal(await readFile(join(root, "app/error.tsx"), "utf8"), '"use client";\nexport { EnidError as default } from "@enidjs/next/errors";\n');
+    assert.equal(
+      await readFile(join(root, "app/global-error.tsx"), "utf8"),
+      '"use client";\nexport { EnidGlobalError as default } from "@enidjs/next/errors";\n',
+    );
+    assert.equal(await readFile(join(root, "app/not-found.tsx"), "utf8"), 'import { enid } from "../enid/site";\n\nexport default enid.NotFound;\n');
+    const mcp = JSON.parse(await readFile(join(root, ".mcp.json"), "utf8"));
+    assert.deepEqual(mcp, { mcpServers: { "next-devtools": { command: "npx", args: ["-y", `next-devtools-mcp@${NEXT_DEVTOOLS_MCP}`] } } });
+    assert.match(NEXT_DEVTOOLS_MCP, /^\d+\.\d+\.\d+$/, "an exact version, never a range or @latest");
+  });
+
+  await test("an app with its own error, global-error, not-found, or .mcp.json keeps it", async () => {
+    const root = await existingApp({ "app/error.jsx": "// theirs\n", "app/not-found.tsx": "// theirs\n", ".mcp.json": "{}\n" });
+    const report = await init(root);
+    assert.ok(!report.created.includes("app/error.tsx") && !report.created.includes(".mcp.json"));
+    assert.ok(report.created.includes("app/global-error.tsx"));
+    assert.match(report.skipped.find((s) => s.file === "app/error.jsx")?.why ?? "", /its own error page/);
+    assert.equal(await readFile(join(root, "app/not-found.tsx"), "utf8"), "// theirs\n");
+    assert.equal(await readFile(join(root, ".mcp.json"), "utf8"), "{}\n");
   });
 
   await test("running init again changes nothing; existing files are never overwritten", async () => {
