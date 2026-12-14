@@ -4,7 +4,9 @@
  *     them by hand and left out @enidjs/starter-marketing, which the marketing template needs);
  *   - tools/release-check.mjs --publish checks the range create-enid-app writes, not only enid
  *     init's, and refuses a tag push from a private repository (npm refuses its provenance);
- *   - release.yml rehearses by hand without the npm environment, and publishes only from a tag.
+ *   - release.yml rehearses by hand without the npm environment, and publishes only from a tag;
+ *   - tools/publish.mjs asks npm before uploading and prints npm's reason when it refuses trusted
+ *     publishing (0.2.1 failed with a bare "ENEEDAUTH need auth").
  * release-check.mjs is run against small fixture repositories, each with one planted mistake.
  * Run: node tools/release.test.mjs (in pnpm test, as part of test:release).
  */
@@ -14,7 +16,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { publishOrder } from "./publish.mjs";
+import { publishOrder, trustedPublishingProblem } from "./publish.mjs";
 import { parseYaml } from "./yaml.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -178,6 +180,63 @@ try {
   assert.equal(step?.env?.DRY_RUN, "1", "the rehearsal runs tools/publish.mjs with DRY_RUN=1");
   assert.equal(rehearse.needs, "verify");
   ok("release.yml: a hand run rehearses without the npm environment; only a v* tag publishes");
+  /* ---------- trusted publishing: npm's reason, not "need auth" ---------- */
+  {
+    const env = {
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://actions.example/token?api-version=2.0",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
+      GITHUB_REPOSITORY: "enidjs/enid",
+    };
+    const fakeFetch = (exchange) => {
+      const calls = [];
+      const fetch = async (url, init = {}) => {
+        calls.push({ url: String(url), init });
+        if (String(url).startsWith("https://actions.example/")) {
+          return { ok: true, status: 200, json: async () => ({ value: "github-id-token" }) };
+        }
+        return exchange;
+      };
+      return { calls, fetch };
+    };
+
+    const accepted = fakeFetch({ ok: true, status: 201, json: async () => ({ token: "npm-publish-token" }) });
+    assert.equal(await trustedPublishingProblem("@enidjs/core", { env, fetch: accepted.fetch }), null);
+    const [idCall, exchangeCall] = accepted.calls;
+    assert.equal(new URL(idCall.url).searchParams.get("audience"), "npm:registry.npmjs.org", "the OIDC token is asked for npm's audience");
+    assert.equal(idCall.init.headers.authorization, "Bearer request-token");
+    assert.equal(
+      exchangeCall.url,
+      "https://registry.npmjs.org/-/npm/v1/oidc/token/exchange/package/@enidjs%2fcore",
+      "a scoped name is escaped as npm escapes it",
+    );
+    assert.equal(exchangeCall.init.method, "POST");
+    assert.equal(exchangeCall.init.headers.authorization, "Bearer github-id-token");
+
+    const refused = fakeFetch({ ok: false, status: 404, json: async () => ({ message: "No matching trusted publisher found" }) });
+    const problem = await trustedPublishingProblem("@enidjs/core", { env, fetch: refused.fetch });
+    assert.match(problem, /@enidjs\/core: npm refused trusted publishing \(HTTP 404: No matching trusted publisher found\)/);
+    assert.match(problem, /repository enidjs\/enid, workflow release\.yml, environment npm/, "the message says what to set on npmjs.com");
+    assert.ok(!problem.includes("github-id-token") && !problem.includes("request-token"), "no token reaches the message");
+
+    const noBody = fakeFetch({
+      ok: false,
+      status: 401,
+      json: async () => {
+        throw new SyntaxError("not JSON");
+      },
+    });
+    assert.match(
+      await trustedPublishingProblem("create-enid-app", { env, fetch: noBody.fetch }),
+      /create-enid-app: npm refused trusted publishing \(HTTP 401\)/,
+    );
+
+    const noIdentity = await trustedPublishingProblem("@enidjs/core", {
+      env: {},
+      fetch: async () => assert.fail("nothing is fetched without an OIDC identity"),
+    });
+    assert.match(noIdentity, /id-token: write/);
+    ok("publish.mjs: asks npm before uploading, and a refusal says what to set on npmjs.com, without a token");
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
