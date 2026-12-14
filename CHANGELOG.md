@@ -2,7 +2,9 @@
 
 Every package in `packages/` is released together, at one version.
 
-## Unreleased
+## 0.2.1
+
+Errors in the site's own design, and a development Content-Security-Policy that lets Next.js's dev tools work: no more false "eval() is not supported" overlay in `enid dev`. No migrations. To get the new error and not-found pages and `.mcp.json` in an existing app, run `npx enid init` again.
 
 ### Errors in the site's own design, and for coding agents
 
