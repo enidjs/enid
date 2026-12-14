@@ -1,10 +1,10 @@
 # Enid — Build Plan
 
-**Version 2.2 · November 23, 2026**
+**Version 2.3 · December 14, 2026**
 
 How to build what `SPEC.md` describes, in order, with a test for every claim. Threat ids (T-xx) refer to `SECURITY-MODEL.md`.
 
-Version 2.2 merges the self-operation addendum (SPEC §19, decisions D17–D20) into the milestones that already cover each part: new work is in M3-9 to M3-12, M4-6, M4-12 to M4-15, M5-9, and the M6–M9 rows. The order is unchanged: M3 is finished first.
+Version 2.3 (2026-12-14) adds Track B1, connectors, during the paid beta (§7). Version 2.2 merges the self-operation addendum (SPEC §19, decisions D17–D20) into the milestones that already cover each part: new work is in M3-9 to M3-12, M4-6, M4-12 to M4-15, M5-9, and the M6–M9 rows. The order is unchanged: M3 is finished first.
 
 ---
 
@@ -242,6 +242,25 @@ Five checks, written down now:
 
 All five: continue to M6. Developer signal strong and owner signal weak: continue the framework and rethink the hosted packaging. Owner signal strong and developer signal weak: the business is a hosted site service and the framework is an internal tool. Neither: narrow or stop.
 
+### Track B1 — Connectors (during the paid beta, before its second cohort)
+
+An existing backend described by its OpenAPI document becomes typed, deny-by-default Enid actions that agents call through the site's MCP endpoint and people see in pages. Design and the owner's decisions: `docs/proposals/2026-12-14-connectors.md`. It runs beside M5 and ships before the beta's second cohort (decision D1). Writes to an outside system are not change sets: they are pending operations, approved by default (D4).
+
+| Task | Work |
+|---|---|
+| B1-1 | `backend.read` and `backend.write` in `CAPABILITIES`, granted to nothing; `backend.write` in `TAINT_REVOKED`; contracts tests (security-critical: human review) |
+| B1-2 | `defineConnector` in core (`name`, `description`, `url`, `signIn`, operations with `call`, `description`, `says`, strict `input` and `output`); the kind computed from the method, raise-only; `extraKeys: "drop"` (D3) |
+| B1-3 | The OpenAPI importer as a parser of untrusted input: cleaned and capped descriptions, `$ref` and `servers` confined, size and depth limits |
+| B1-4 | `callConnector`: path filled from validated input only, the egress guard, `SecretHeader` from the secret broker, `Idempotency-Key`, the tainted-run read limit |
+| B1-5 | `backend_operations` (migration, `org_id`, RLS, append-only); pending writes on the approvals page and in the digest in each operation's `says` sentence; per-agent allowances capped daily and revoked on failure; `uncertain` after a timeout, never retried |
+| B1-6 | The commands, each a sentence with a strict grammar and no model: `enid connect <name> to <url>`, `enid secret set`, `enid allow … to use … [without asking, up to <n> a day]`, `enid disallow`, `enid explain`, `enid invite claude`; the names added to `NAMES` |
+| B1-7 | Connector operations on the operator MCP; the OAuth flow MCP clients use, confirmed or built |
+| B1-8 | Docs (`connectors.md`) and `create-enid-app --template connect` with a demo backend |
+
+**Acceptance:** B1.1 to B1.6 in the proposal's §8: from an OpenAPI document to Claude's first approved write in under 15 minutes with no integration code; nothing callable without a grant; no write and no exfiltration from the injection corpus; the credential in no log, error, audit row or model input; a timed-out non-idempotent write `uncertain`; every command refuses an unknown word with the sentence it expected, and `enid explain` matches the stored grants.
+
+**Security gate:** T-47 to T-54 (added to `SECURITY-MODEL.md` in the pull request that builds them), and T-02, T-07, T-09, T-11, T-16, T-19, T-22, T-23 with connector actions in the matrix.
+
 ---
 
 ## 8. After Week 12
@@ -252,6 +271,8 @@ All five: continue to M6. Developer signal strong and owner signal weak: continu
 | **M7 Cloud** | Control plane, queue executor (O7), billing with plan-derived budgets, Network services (directory, identity verification, metering, reputation), fleet learning. Managed platform (SPEC §19.13): automatic setup from a description, one-click agent teams, the edition time machine, scheduled operations, bring-your-own model keys, included usage with hard overage limits; query telemetry and index suggestions (§19.10) | Service levels met for 60 days; cost ledger reconciles to invoices within 5%; multi-tenant penetration test (T-28) |
 | **M8 Live code** | Rung 6: sandboxed build, isolate runtime behind `ModuleRuntime` (open item O5), capability-limited modules; signed extension packages with permission manifests (SPEC §19.11) | External review of the isolate runtime (T-29) |
 | **M9 Marketplace** | Package registry, signed releases, publisher portal, payments; the business goal engine for bounded, evidence-based experiments (SPEC §19.13) | Start only with at least 100 paying sites and 10 unsolicited developer requests |
+| **B2 Connector pages** | `list@1` and `record@1` bound to a connector's read operation with the `$visitor` binding; visitor-owned writes through `form@1`; API Monitor probes and API Maintenance schema updates for connectors | A customer portal over the demo backend shows each visitor only their own rows (T-52); an outage shows the empty state and opens the circuit |
+| **B3 More sources and the Bridge** | GraphQL from persisted queries; a read-only Postgres view; Enid Bridge for private networks (outbound only, mutually authenticated); connector operations as link scopes. Per-person backend sign-in stays out (D5) | The Bridge's own security review; a private-network app connected with no inbound port |
 
 ---
 
