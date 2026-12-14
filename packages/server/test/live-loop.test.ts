@@ -66,36 +66,56 @@ await test("A1.1: proposal to live, p95 well under 10 seconds (in-process, exclu
   assert.ok(p95 < 10_000);
 });
 
-await test("A1.7: 1,000 reads during 40 concurrent publishes never mix two versions", async () => {
+await test("A1.7: at least 1,000 reads during 40 concurrent publishes never mix two versions", async () => {
   const w = await world();
-  // Each version routes "/" to a different page whose title names that version.
-  const version = (n: number): Operation[] => [
-    { op: "createNode", nodeId: `home-${n}`, type: "page", data: { title: `v${n}` } },
+  // Each version routes "/" to a different page whose title names that version, and retitles the page
+  // it replaces. So a mix shows either way round: a newer route names a page the older version lacks,
+  // and an older route's page, read from a newer version, has its retired title.
+  const version = (n: number): Operation[] =>
     n === 0
-      ? { op: "createNode", nodeId: "route:/", type: "route", data: { page: "home-0" } }
-      : { op: "setField", nodeId: "route:/", path: ["page"], value: `home-${n}` },
-  ];
+      ? [
+          { op: "createNode", nodeId: "home-0", type: "page", data: { title: "v0" } },
+          { op: "createNode", nodeId: "route:/", type: "route", data: { page: "home-0" } },
+        ]
+      : [
+          { op: "createNode", nodeId: `home-${n}`, type: "page", data: { title: `v${n}` } },
+          { op: "setField", nodeId: "route:/", path: ["page"], value: `home-${n}` },
+          { op: "setField", nodeId: `home-${n - 1}`, path: ["title"], value: `retired in v${n}` },
+        ];
   await w.ship(version(0));
+  // Readers and the publisher interleave on the microtask queue, with no timers, so how they overlap
+  // does not depend on the runner's speed. Readers keep reading until the publisher has finished
+  // (and at least 1,000 reads are in), so reads span every publish. The cap only stops a runaway loop.
+  const MIN_READS = 1000;
+  const MAX_READS = 100_000;
+  let done = false;
   const publishing = (async () => {
-    for (let n = 1; n <= 40; n++) {
-      await w.ship(version(n));
-      await new Promise((r) => setTimeout(r, 0));
+    try {
+      for (let n = 1; n <= 40; n++) await w.ship(version(n));
+    } finally {
+      done = true;
     }
   })();
-  const reads = await Promise.all(
-    Array.from({ length: 1000 }, async (_, i) => {
-      await new Promise((r) => setTimeout(r, i % 7));
-      return resolvePublished(w.store, P, "production", "/");
-    }),
-  );
-  await publishing;
+  const reads: NonNullable<Awaited<ReturnType<typeof resolvePublished>>>[] = [];
+  let straddled = 0;
+  const reader = async () => {
+    while ((!done || reads.length < MIN_READS) && reads.length < MAX_READS) {
+      const page = await resolvePublished(w.store, P, "production", "/");
+      assert.ok(page, "every read resolves /");
+      // The read pinned page.version; if production has moved since, a publish landed mid-read.
+      if ((await w.store.getPublishedVersion(P, "production")) !== page.version) straddled++;
+      reads.push(page);
+    }
+  };
+  await Promise.all([publishing, ...Array.from({ length: 8 }, reader)]);
+  assert.ok(reads.length >= MIN_READS && reads.length < MAX_READS, `read count ${reads.length} is within bounds`);
   for (const page of reads) {
-    assert.ok(page);
     assert.equal(page.page.title, `v${page.pageId.slice("home-".length)}`, "the route and the page came from the same version");
   }
-  const seen = new Set(reads.map((r) => r?.pageId));
-  console.log(`    ${reads.length} reads saw ${seen.size} different versions, none mixed`);
+  const seen = new Set(reads.map((r) => r.pageId));
+  console.log(`    ${reads.length} reads saw ${seen.size} different versions, ${straddled} straddled a publish, none mixed`);
   assert.ok(seen.size > 1, "reads overlapped publishes");
+  assert.ok(straddled > 0, "some reads were in flight while a publish landed");
 });
 
 console.log(`\n${passed} tests passed`);
