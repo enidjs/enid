@@ -52,6 +52,7 @@ export {
   type WebhookOptions,
 } from "./egress";
 export * from "./connectors";
+export * from "./backend-store";
 export * from "./meter";
 export * from "./budgets";
 export * from "./monitor";

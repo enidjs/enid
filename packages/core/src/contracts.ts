@@ -863,6 +863,13 @@ export interface PolicyInput {
    * query (T-48).
    */
   connectorFreeText?: boolean;
+  /**
+   * For backend.write by an agent: the owner has let this agent run this exact operation without
+   * asking, and the allowance has not ended and has a use left today (Track B1, proposal §4.4).
+   * Computed by the connector service from the stored allowance and operations each time it
+   * decides, never accepted from a caller, and never set for a delete.
+   */
+  connectorAllowance?: boolean;
   stepUp?: boolean; // user re-authenticated recently
   projectFrozen?: boolean;
 }
@@ -964,8 +971,11 @@ export function decide(i: PolicyInput): PolicyDecision {
   // Agents.
   if (!isWrite) return allow("agent_read");
   if (i.budgetRemainingUsd !== undefined && i.budgetRemainingUsd <= 0) return deny("budget_exhausted");
-  // A connector write is a pending operation for a person to approve (Track B1, D4).
-  if (i.capability === "backend.write") return approval("backend_write_pending");
+  // A connector write is a pending operation for a person to approve (Track B1, D4), unless the
+  // owner let this agent run this operation without asking. Never a delete: deletes always wait.
+  // A tainted run was refused above (TAINT_REVOKED).
+  if (i.capability === "backend.write")
+    return i.connectorAllowance === true && c?.destructive !== true ? allow("backend_allowance") : approval("backend_write_pending");
   if (i.capability !== "publish") {
     // Proposing is cheap and reviewable; publishing is the gate.
     if (

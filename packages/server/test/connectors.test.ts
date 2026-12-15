@@ -230,7 +230,12 @@ await test("decide() every call: no grant, no call; a write waits for a person; 
   });
   assert.equal(w.sent[1]?.headers["idempotency-key"], "reminder:inv_abcdefgh:1");
   // An operation without idempotent sends none; a 204 reads as {}.
-  const voided = await w.call("voidInvoice", { id: "inv_abcdefgh" }, owner(["backend.write"]));
+  // A delete needs step-up (B1-5): refused without it, and nothing is sent.
+  const unsure = failure(await w.call("voidInvoice", { id: "inv_abcdefgh" }, owner(["backend.write"])));
+  assert.deepEqual([unsure.code, unsure.reason], ["denied", "step_up_required"]);
+  assert.match(unsure.message, /billing.voidInvoice is a delete: sign in again \(step-up\)/);
+  assert.equal(w.sent.length, 2, "a refused delete sends nothing");
+  const voided = await w.call("voidInvoice", { id: "inv_abcdefgh" }, owner(["backend.write"]), { stepUp: true });
   assert.deepEqual(voided, { ok: true, value: {}, status: 204, dropped: [], taints: false });
   assert.equal(w.sent[2]?.headers["idempotency-key"], undefined);
 });
@@ -326,7 +331,7 @@ await test("a write that times out or fails on the network is uncertain, and say
   const keyed = failure(await w.call("sendReminder", { id: "inv_abcdefgh", template: "final" }, owner(["backend.write"])));
   assert.deepEqual([keyed.code, keyed.egress], ["uncertain", "network"]);
   assert.match(keyed.message, /may or may not have reached billing.*same idempotency key is safe/);
-  const bare = failure(await w.call("voidInvoice", { id: "inv_abcdefgh" }, owner(["backend.write"])));
+  const bare = failure(await w.call("voidInvoice", { id: "inv_abcdefgh" }, owner(["backend.write"]), { stepUp: true }));
   assert.match(bare.message, /Check in the backend before repeating it/);
   const read = failure(await w.call("getInvoice", { id: "inv_abcdefgh" }, reader));
   assert.deepEqual([read.code, read.egress], ["egress", "network"]);

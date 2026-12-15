@@ -25,17 +25,32 @@
  * status, and what to change.
  */
 import {
+  actorKey,
+  BackendAllowance,
+  backendClassification,
   ConnectorInputError,
   connectorRequest,
   decide,
+  fillSays,
   isConnector,
   parseConnectorOutput,
+  utcDayStart,
+  type ActorRef,
   type AuditEvent,
+  type BackendOperation,
+  type BackendOperationStore,
+  type BackendStatus,
+  type Classification,
   type Connector,
   type ConnectorOperation,
   type Id,
+  type NewBackendOperation,
+  type PolicyContext,
+  type PolicyContextProvider,
+  type PolicyDecision,
 } from "@enidjs/core";
 import { EgressError, secretHeader, type EgressCaller, type EgressFetch, type SecretHeader } from "./egress";
+import { KeyError, open, seal, type KeyProvider } from "./keys";
 
 /** The part of the egress guard callConnector needs: a fetch for one caller. */
 export interface ConnectorEgress {
@@ -51,6 +66,8 @@ export interface CallConnectorContext {
   audit?: (event: AuditEvent) => Promise<void>;
   /** For an operation with idempotent: "header": the key to send. One is made when left out. */
   idempotencyKey?: string;
+  /** The person re-authenticated recently, as their session says: a delete needs it. Never from a request body. */
+  stepUp?: boolean;
   /** For the whole call. Default 10 000; 100 to 60 000. */
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -66,7 +83,11 @@ export type ConnectorCallCode =
   | "egress"
   | "uncertain"
   | "http_error"
-  | "bad_response";
+  | "bad_response"
+  // connectorOperations (B1-5):
+  | "pending"
+  | "already_decided"
+  | "not_configured";
 
 export type ConnectorCallResult<O = unknown> =
   | {
@@ -79,6 +100,8 @@ export type ConnectorCallResult<O = unknown> =
       taints: boolean;
       /** The Idempotency-Key sent, to repeat the call safely. */
       idempotencyKey?: string;
+      /** The backend operation this write was recorded as (connectorOperations). */
+      operationId?: Id;
     }
   | {
       ok: false;
@@ -90,6 +113,10 @@ export type ConnectorCallResult<O = unknown> =
       egress?: string;
       /** decide()'s reason, for denied and approval_required. */
       reason?: string;
+      /** The backend operation this write was recorded as (connectorOperations). */
+      operationId?: Id;
+      /** For pending: the sentence a person approves. */
+      says?: string;
     };
 
 /** The connector runtime, as the egress guard sees it: it calls only what decide() allowed in step 1. */
@@ -112,6 +139,16 @@ function credential(connector: Connector): Record<string, SecretHeader> | null {
 }
 
 type Failure = Extract<ConnectorCallResult, { ok: false }>;
+
+/** Why a caller may not make this call, and what to change. */
+function refusal(op: ConnectorOperation, reason: string): string {
+  if (reason === "tainted_free_text_read")
+    return `This run has read untrusted content, so it may not call ${op.id}, whose input can carry free text. Call it in a step that has not read that content, or give the input's text fields an enum or a pattern.`;
+  if (reason === "step_up_required") return `${op.id} is a delete: sign in again (step-up) within the last few minutes, then repeat it.`;
+  if (reason === "tainted_run") return `This run has read untrusted content, so it may not call ${op.id}. Do the call in a step that has not read it.`;
+  if (reason === "project_frozen") return `The site is frozen, so ${op.id} is not called. Unfreeze it first.`;
+  return `${op.capability} for ${op.id} is not allowed for this caller (${reason}). Grant it if this caller should make the call.`;
+}
 const fail = (code: ConnectorCallCode, message: string, extra: Partial<Failure> = {}): Failure => ({
   ok: false,
   code,
@@ -160,22 +197,31 @@ export async function callConnector<O = unknown>(
     capability: op.capability,
     tainted: ctx.caller.tainted === true,
     connectorFreeText: op.freeTextInput,
+    ...(ctx.stepUp === true ? { stepUp: true } : {}),
+    // A write's classification, from its kind alone: a delete needs step-up (B1-5).
+    ...(op.kind === "read" ? {} : { classification: backendClassification(op.kind) }),
   });
   await audit(d.decision, d.reason);
   if (d.decision === "require_approval")
     return fail("approval_required", `${op.id} changes data in ${connector.name}: a person approves it first (${d.reason}).`, {
       reason: d.reason,
     });
-  if (d.decision !== "allow") {
-    const why =
-      d.reason === "tainted_free_text_read"
-        ? `This run has read untrusted content, so it may not call ${op.id}, whose input can carry free text. Call it in a step that has not read that content, or give the input's text fields an enum or a pattern.`
-        : d.reason === "tainted_run"
-          ? `This run has read untrusted content, so it may not call ${op.id}. Do the call in a step that has not read it.`
-          : `${op.capability} for ${op.id} is not allowed for this caller (${d.reason}). Grant it if this caller should make the call.`;
-    return fail("denied", why, { reason: d.reason });
-  }
+  if (d.decision !== "allow") return fail("denied", refusal(op, d.reason), { reason: d.reason });
 
+  return send<O>(connector, op, input, ctx);
+}
+
+/** What sending needs once a call has been decided: never exported, so nothing sends without deciding first. */
+interface SendOptions {
+  caller: EgressCaller;
+  guard: ConnectorEgress;
+  idempotencyKey?: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}
+
+/** Steps 2 to 5: build the request from validated input, send it through the guard, and parse the answer. */
+async function send<O>(connector: Connector, op: ConnectorOperation<unknown, O>, input: unknown, ctx: SendOptions): Promise<ConnectorCallResult<O>> {
   // 2. Build the request from validated input only.
   let req;
   try {
@@ -262,3 +308,437 @@ export async function callConnector<O = unknown>(
     ...(req.idempotencyKey ? { idempotencyKey: req.idempotencyKey } : {}),
   };
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* Backend operations: writes recorded, approved, and sent at most once (BUILD_PLAN B1-5)      */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface ConnectorOperationsDeps {
+  /** The app's connectors, each made by defineConnector, each with its own name. */
+  connectors: readonly Connector[];
+  store: BackendOperationStore;
+  guard: ConnectorEgress;
+  /** The caller's current grants, taint, step-up and freeze: looked up fresh for every decision. */
+  policy: PolicyContextProvider;
+  audit: (event: AuditEvent) => Promise<void>;
+  /**
+   * The owner's allowances (B1-6 keeps them in the published graph), read for every call. Each is
+   * checked against BackendAllowance; one that does not pass is ignored.
+   */
+  allowances?: (projectId: Id) => Promise<readonly unknown[]>;
+  /** Seals what is recorded of an operation that sends personal data. Without it, such writes are refused. */
+  keys?: KeyProvider;
+  /** For each call. Default 10 000; 100 to 60 000. */
+  timeoutMs?: number;
+  now?: () => Date;
+  newId?: () => Id;
+}
+
+/** A backend operation as people and callers see it: its input and sentence opened, nothing sealed. */
+export interface BackendOperationView {
+  id: Id;
+  /** "billing.sendReminder". */
+  operation: string;
+  kind: "write" | "delete";
+  /** The sentence a person approves; null when its sealed record cannot be opened (its key is gone). */
+  says: string | null;
+  input: Record<string, unknown> | null;
+  actor: { type: string; id: Id };
+  runId: Id | null;
+  tainted: boolean;
+  viaAllowance: boolean;
+  createdAt: string;
+  status: BackendStatus;
+  steps: BackendOperation["steps"];
+}
+
+export type BackendDecisionResult = { ok: true; status: BackendStatus } | Failure;
+
+const READ_CLASSIFICATION: Classification = { rung: 0, riskClass: "data", destructive: false, routing: false, touched: [] };
+const RUNTIME_KEY = "system:connector";
+const sealContext = (projectId: Id, id: Id) => `enid.backend-op\n${projectId}\n${id}`;
+const principalKey = (a: ActorRef): string => `${actorKey(a)}${a.token ? `#${a.token}` : ""}`;
+/** Control, bidirectional and zero-width characters, which could hide or reorder a reason's text. */
+const hidden = (code: number) =>
+  code < 0x20 ||
+  (code >= 0x7f && code <= 0x9f) ||
+  (code >= 0x200b && code <= 0x200f) ||
+  (code >= 0x2028 && code <= 0x202e) ||
+  (code >= 0x2066 && code <= 0x2069) ||
+  code === 0xfeff;
+const oneLine = (text: string) =>
+  Array.from(text, (ch) => (hidden(ch.codePointAt(0) ?? 0) ? " " : ch))
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
+const MAX_RECORDED_INPUT = 16_000;
+
+/** Why a person may not approve or reject an operation, and what to change. */
+function approverRefusal(kind: "write" | "delete", reason: string): string {
+  if (reason === "step_up_required") return "Approving a delete needs step-up: sign in again, then approve it within a few minutes.";
+  if (reason === "capability_not_granted" || reason === "role_viewer" || reason === "role_editor")
+    return "Only the site's owner or an admin decides a backend write (policy.manage).";
+  if (reason === "project_frozen") return "The site is frozen: unfreeze it before deciding backend writes.";
+  if (reason === "unknown_actor") return "Sign in as the site's owner or an admin to decide backend writes.";
+  return `You may not decide this backend ${kind === "delete" ? "delete" : "write"} (${reason}). Ask the site's owner.`;
+}
+
+/**
+ * The connector service (B1-5): calls through decide() every time, and a write becomes a recorded
+ * backend operation that a person approves, unless the caller may write itself or the owner's
+ * allowance covers it. Every decision is audited. A write is sent at most once (the store's start
+ * step), and one that may or may not have arrived ends "uncertain" and is never retried.
+ *
+ *   const ops = connectorOperations({ connectors: [billing], store, guard, policy, audit });
+ *   await ops.call(projectId, agentRef, "billing", "sendReminder", { id: "inv_42", template: "gentle" });
+ *   // -> { ok: false, code: "pending", says: "Send a gentle reminder for invoice inv_42", operationId }
+ *   await ops.approve(projectId, ownerRef, operationId); // -> the call's result
+ */
+export function connectorOperations(deps: ConnectorOperationsDeps) {
+  const byName = new Map<string, Connector>();
+  for (const c of deps.connectors) {
+    if (!isConnector(c)) throw new TypeError("connectorOperations takes connectors made by defineConnector.");
+    if (byName.has(c.name)) throw new TypeError(`Two connectors are named "${c.name}". Give each its own name.`);
+    byName.set(c.name, c);
+  }
+  const now = deps.now ?? (() => new Date());
+  const newId = deps.newId ?? (() => globalThis.crypto.randomUUID());
+
+  function find(connectorName: string, operationName: string): { connector: Connector; op: ConnectorOperation } | Failure {
+    const connector = byName.get(connectorName);
+    if (!connector)
+      return fail("not_found", `There is no connector "${String(connectorName).slice(0, 64)}". The app's connectors: ${[...byName.keys()].join(", ") || "none"}.`);
+    const op = Object.hasOwn(connector.operations, operationName) ? connector.operations[operationName] : undefined;
+    if (!op)
+      return fail(
+        "not_found",
+        `Connector "${connector.name}" has no operation "${String(operationName).slice(0, 64)}". Its operations: ${Object.keys(connector.operations).join(", ")}.`,
+      );
+    return { connector, op };
+  }
+
+  async function audit(projectId: Id, ctx: PolicyContext | null, by: ActorRef, action: string, target: string, d: PolicyDecision) {
+    const actor = ctx?.actor ?? ({ type: by.type, id: by.id } as AuditEvent["actor"]);
+    const runId = actor.runId ?? by.runId;
+    await deps.audit({
+      at: now().toISOString(),
+      projectId,
+      actor,
+      action,
+      target,
+      decision: d.decision,
+      reason: d.reason,
+      ...(runId ? { runId } : {}),
+    });
+  }
+
+  async function allowanceFor(projectId: Id, ctx: PolicyContext, op: ConnectorOperation): Promise<BackendAllowance | null> {
+    if (!deps.allowances || ctx.actor.type !== "agent" || op.kind !== "write" || ctx.tainted === true) return null;
+    for (const raw of await deps.allowances(projectId)) {
+      const a = BackendAllowance.safeParse(raw);
+      // An allowance dated in the future is not live yet.
+      if (a.success && a.data.agent === ctx.actor.id && a.data.operation === op.id && Date.parse(a.data.since) <= now().getTime()) return a.data;
+    }
+    return null;
+  }
+
+  async function opened(projectId: Id, rec: BackendOperation): Promise<{ input: Record<string, unknown>; says: string } | null> {
+    if (!rec.sealed) return rec.input && rec.says ? { input: rec.input, says: rec.says } : null;
+    if (!deps.keys) return null;
+    try {
+      const v = JSON.parse(await open(deps.keys, rec.sealed, sealContext(projectId, rec.id))) as { input?: unknown; says?: unknown };
+      return isPlainObject(v.input) && typeof v.says === "string" ? { input: v.input, says: v.says } : null;
+    } catch (e) {
+      if (e instanceof KeyError || e instanceof SyntaxError) return null;
+      throw e;
+    }
+  }
+
+  async function view(projectId: Id, rec: BackendOperation): Promise<BackendOperationView> {
+    const o = await opened(projectId, rec);
+    return {
+      id: rec.id,
+      operation: `${rec.connector}.${rec.operation}`,
+      kind: rec.kind,
+      says: o?.says ?? null,
+      input: o?.input ?? null,
+      actor: rec.actor,
+      runId: rec.runId,
+      tainted: rec.tainted,
+      viaAllowance: rec.viaAllowance,
+      createdAt: rec.createdAt,
+      status: rec.status,
+      steps: rec.steps,
+    };
+  }
+
+  /** Sends an approved operation once: whoever records "started" first sends it, and nobody else does. */
+  async function run(
+    projectId: Id,
+    rec: NewBackendOperation,
+    connector: Connector,
+    op: ConnectorOperation,
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<ConnectorCallResult> {
+    const step = (s: "started" | "succeeded" | "failed" | "uncertain", reason: string | null = null, status: number | null = null) =>
+      deps.store.appendBackendStep(projectId, { operationId: rec.id, step: s, by: RUNTIME_KEY, reason, status, at: now().toISOString() });
+    if (!(await step("started")))
+      return fail("already_decided", `${op.id} (operation ${rec.id}) was already started. A backend write is never sent twice.`, {
+        operationId: rec.id,
+      });
+    const caller: EgressCaller = {
+      actor: { type: rec.actor.type, id: rec.actor.id, ...(rec.runId ? { runId: rec.runId } : {}) } as EgressCaller["actor"],
+      granted: [],
+    };
+    let r = await send(connector, op, input, {
+      caller,
+      guard: deps.guard,
+      ...(rec.idempotencyKey ? { idempotencyKey: rec.idempotencyKey } : {}),
+      ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    // A redirect is an answer: the backend may have acted on the write before sending it.
+    if (!r.ok && r.code === "egress" && r.egress === "too_many_redirects")
+      r = fail("uncertain", `${connector.name} answered ${op.id} with a redirect, so it may or may not have acted on it. Check in the backend; Enid does not repeat it.`, {
+        egress: r.egress,
+      });
+    const end = r.ok ? "succeeded" : r.code === "uncertain" ? "uncertain" : "failed";
+    await step(end, r.ok ? null : r.egress ? `${r.code}:${r.egress}` : r.code, r.status ?? null);
+    await deps.audit({
+      at: now().toISOString(),
+      projectId,
+      actor: { type: "system", id: RUNTIME_KEY, ...(rec.runId ? { runId: rec.runId } : {}) } as AuditEvent["actor"],
+      action: "backend.run",
+      target: op.id,
+      decision: "allow",
+      reason: end,
+      ...(rec.runId ? { runId: rec.runId } : {}),
+    });
+    if (end === "uncertain" && !r.ok)
+      return { ...r, message: `${r.message} It is marked uncertain on the approvals page and is not retried.`, operationId: rec.id };
+    return { ...r, operationId: rec.id };
+  }
+
+  return {
+    /**
+     * Calls one operation for an actor. A read runs at once if decide() allows it. A write is
+     * recorded first: it runs at once if the caller may write itself (an owner holding the grant)
+     * or the owner's allowance covers it, and otherwise waits for a person ("pending").
+     */
+    async call(
+      projectId: Id,
+      by: ActorRef,
+      connectorName: string,
+      operationName: string,
+      input: unknown,
+      opts: { signal?: AbortSignal } = {},
+    ): Promise<ConnectorCallResult> {
+      const found = find(connectorName, operationName);
+      if ("ok" in found) return found;
+      const { connector, op } = found;
+      const c = op.kind === "read" ? READ_CLASSIFICATION : backendClassification(op.kind);
+      const ctx = await deps.policy.policyContext(projectId, by, c);
+      if (!ctx) {
+        await audit(projectId, null, by, op.capability, op.id, { decision: "deny", reason: "unknown_actor" });
+        return fail("denied", `${op.id} is not called for an unknown caller. Sign in, or use a token that is still valid.`, {
+          reason: "unknown_actor",
+        });
+      }
+
+      if (op.kind === "read") {
+        const d = decide({ ...ctx, capability: op.capability, classification: c, connectorFreeText: op.freeTextInput });
+        await audit(projectId, ctx, by, op.capability, op.id, d);
+        if (d.decision !== "allow") return fail("denied", refusal(op, d.reason), { reason: d.reason });
+        return send(connector, op, input, {
+          caller: { actor: ctx.actor, granted: ctx.granted },
+          guard: deps.guard,
+          ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+          ...(opts.signal ? { signal: opts.signal } : {}),
+        });
+      }
+
+      // A write or a delete. An allowance counts only while it has not ended and has a use left.
+      const allowance = await allowanceFor(projectId, ctx, op);
+      const dayStart = utcDayStart(now());
+      let live = false;
+      if (allowance) {
+        const use = await deps.store.allowanceUse(projectId, ctx.actor.id, connector.name, op.operation, allowance.since, dayStart);
+        live = !use.ended && use.usedToday < allowance.perDay;
+      }
+      const d = decide({ ...ctx, capability: op.capability, classification: c, connectorAllowance: live });
+      await audit(projectId, ctx, by, op.capability, op.id, d);
+      if (d.decision === "deny") return fail("denied", refusal(op, d.reason), { reason: d.reason });
+
+      // Only the validated input is recorded, and the sentence is filled from it by the template.
+      const id = newId();
+      const idempotencyKey = op.idempotent === "header" ? `enid-${id}` : null;
+      let clean: Record<string, unknown>;
+      let says: string;
+      try {
+        const parsed = op.input.safeParse(input);
+        if (!parsed.success || !isPlainObject(parsed.data)) {
+          connectorRequest(connector, op, input); // throws the error that names the field
+          throw new ConnectorInputError(`The input for ${op.id} is not an object of its fields.`);
+        }
+        clean = parsed.data;
+        connectorRequest(connector, op, clean, idempotencyKey ? { idempotencyKey } : {}); // the path and query build
+        says = fillSays(op, clean);
+      } catch (e) {
+        if (e instanceof ConnectorInputError) return fail("invalid_input", e.message);
+        throw e;
+      }
+      if (JSON.stringify(clean).length > MAX_RECORDED_INPUT)
+        return fail("invalid_input", `The input for ${op.id} is over ${MAX_RECORDED_INPUT} characters; send less in one call.`);
+      const personal = op.dataClasses.includes("personal");
+      if (personal && !deps.keys)
+        return fail(
+          "not_configured",
+          `${op.id} sends personal data, so what Enid records of it is sealed: give the connector service its keys (ENID_RECORDS_KEY).`,
+        );
+      const sealed = personal ? await seal(deps.keys as KeyProvider, JSON.stringify({ input: clean, says }), sealContext(projectId, id)) : null;
+
+      let viaAllowance = d.decision === "allow" && d.reason === "backend_allowance";
+      const rec: NewBackendOperation = {
+        id,
+        projectId,
+        connector: connector.name,
+        operation: op.operation,
+        kind: op.kind === "delete" ? "delete" : "write",
+        input: sealed ? null : clean,
+        says: sealed ? null : says,
+        sealed,
+        actor: { type: ctx.actor.type, id: ctx.actor.id },
+        runId: ctx.actor.runId ?? by.runId ?? null,
+        tainted: ctx.tainted === true,
+        idempotencyKey,
+        viaAllowance,
+        createdAt: now().toISOString(),
+      };
+      if (viaAllowance && allowance) {
+        const took = await deps.store.insertBackendOperation(rec, { perDay: allowance.perDay, since: allowance.since, dayStart });
+        if (!took) {
+          // Another call took the last use a moment ago: this one waits for a person instead.
+          viaAllowance = false;
+          rec.viaAllowance = false;
+          await deps.store.insertBackendOperation(rec);
+          await audit(projectId, ctx, by, op.capability, op.id, { decision: "require_approval", reason: "allowance_used_up" });
+        }
+      } else await deps.store.insertBackendOperation(rec);
+
+      if (d.decision === "require_approval" || !rec.viaAllowance && d.reason === "backend_allowance")
+        return fail("pending", `Waiting for a person to approve: "${says}". It is operation ${id} on the approvals page.`, {
+          reason: d.decision === "require_approval" ? d.reason : "allowance_used_up",
+          operationId: id,
+          says,
+        });
+      await deps.store.appendBackendStep(projectId, {
+        operationId: id,
+        step: "approved",
+        by: viaAllowance ? "allowance" : principalKey(by),
+        reason: d.reason,
+        status: null,
+        at: now().toISOString(),
+      });
+      return run(projectId, rec, connector, op, clean, opts.signal);
+    },
+
+    /**
+     * A person approves a pending operation, and it is sent, once. Decided as policy.manage (the
+     * owner's and admins' say over what callers may do) with the write's classification, so an
+     * editor cannot, and a delete needs step-up.
+     */
+    async approve(projectId: Id, by: ActorRef, id: Id, opts: { signal?: AbortSignal } = {}): Promise<ConnectorCallResult> {
+      const rec = await deps.store.getBackendOperation(projectId, id);
+      if (!rec) return fail("not_found", `There is no backend operation ${String(id).slice(0, 64)} in this site.`);
+      const c = backendClassification(rec.kind);
+      const ctx = await deps.policy.policyContext(projectId, by, c);
+      const d: PolicyDecision = ctx ? decide({ ...ctx, capability: "policy.manage", classification: c }) : { decision: "deny", reason: "unknown_actor" };
+      await audit(projectId, ctx, by, "backend.approve", `${rec.connector}.${rec.operation}`, d);
+      if (d.decision !== "allow") return fail("denied", approverRefusal(rec.kind, d.reason), { reason: d.reason, operationId: id });
+      if (rec.status !== "pending")
+        return fail("already_decided", `Operation ${id} is ${rec.status}; only a pending one can be approved.`, { operationId: id });
+      const found = find(rec.connector, rec.operation);
+      if ("ok" in found)
+        return fail("not_found", `${found.message} The app no longer has what operation ${id} calls: reject it instead.`, { operationId: id });
+      const o = await opened(projectId, rec);
+      if (!o)
+        return fail("not_configured", `Operation ${id}'s sealed input does not open: the key that sealed it is gone. Reject it, and ask again.`, {
+          operationId: id,
+        });
+      const decided = await deps.store.appendBackendStep(projectId, {
+        operationId: id,
+        step: "approved",
+        by: principalKey(by),
+        reason: null,
+        status: null,
+        at: now().toISOString(),
+      });
+      if (!decided)
+        return fail("already_decided", `Operation ${id} was decided by someone else a moment ago. Reload the page.`, { operationId: id });
+      return run(projectId, rec, found.connector, found.op, o.input, opts.signal);
+    },
+
+    /** A person rejects a pending operation: it is never sent, and it ends the caller's allowance for it. */
+    async reject(projectId: Id, by: ActorRef, id: Id, reason?: string): Promise<BackendDecisionResult> {
+      const rec = await deps.store.getBackendOperation(projectId, id);
+      if (!rec) return fail("not_found", `There is no backend operation ${String(id).slice(0, 64)} in this site.`);
+      const c = backendClassification(rec.kind);
+      const ctx = await deps.policy.policyContext(projectId, by, c);
+      // Rejecting sends nothing, so it needs no step-up; it is still the owner's or an admin's call.
+      const d: PolicyDecision = ctx
+        ? decide({ ...ctx, capability: "policy.manage", classification: backendClassification("write") })
+        : { decision: "deny", reason: "unknown_actor" };
+      await audit(projectId, ctx, by, "backend.reject", `${rec.connector}.${rec.operation}`, d);
+      if (d.decision !== "allow") return fail("denied", approverRefusal(rec.kind, d.reason), { reason: d.reason, operationId: id });
+      if (rec.status !== "pending")
+        return fail("already_decided", `Operation ${id} is ${rec.status}; only a pending one can be rejected.`, { operationId: id });
+      const why = reason === undefined ? "" : oneLine(reason);
+      const decided = await deps.store.appendBackendStep(projectId, {
+        operationId: id,
+        step: "rejected",
+        by: principalKey(by),
+        reason: why || null,
+        status: null,
+        at: now().toISOString(),
+      });
+      if (!decided)
+        return fail("already_decided", `Operation ${id} was decided by someone else a moment ago. Reload the page.`, { operationId: id });
+      return { ok: true, status: "rejected" };
+    },
+
+    /** The site's backend operations, newest first, a page at a time, for anyone who may read the graph. */
+    async list(
+      projectId: Id,
+      by: ActorRef,
+      query: { status?: BackendStatus; limit?: number; cursor?: string | null } = {},
+    ): Promise<{ ok: true; items: BackendOperationView[]; next: string | null } | Failure> {
+      const ctx = await deps.policy.policyContext(projectId, by, READ_CLASSIFICATION);
+      const d: PolicyDecision = ctx ? decide({ ...ctx, capability: "graph.read" }) : { decision: "deny", reason: "unknown_actor" };
+      if (d.decision !== "allow") {
+        await audit(projectId, ctx, by, "backend.list", "backend_operations", d);
+        return fail("denied", "Sign in as someone who may read this site to see its backend operations.", { reason: d.reason });
+      }
+      const page = await deps.store.listBackendOperations(projectId, query);
+      return { ok: true, items: await Promise.all(page.items.map((o) => view(projectId, o))), next: page.next };
+    },
+
+    /** One operation, for anyone who may read the graph. */
+    async get(projectId: Id, by: ActorRef, id: Id): Promise<{ ok: true; operation: BackendOperationView } | Failure> {
+      const ctx = await deps.policy.policyContext(projectId, by, READ_CLASSIFICATION);
+      const d: PolicyDecision = ctx ? decide({ ...ctx, capability: "graph.read" }) : { decision: "deny", reason: "unknown_actor" };
+      if (d.decision !== "allow") {
+        await audit(projectId, ctx, by, "backend.get", String(id).slice(0, 64), d);
+        return fail("denied", "Sign in as someone who may read this site to see its backend operations.", { reason: d.reason });
+      }
+      const rec = await deps.store.getBackendOperation(projectId, id);
+      if (!rec) return fail("not_found", `There is no backend operation ${String(id).slice(0, 64)} in this site.`);
+      return { ok: true, operation: await view(projectId, rec) };
+    },
+  };
+}
+
+export type ConnectorOperations = ReturnType<typeof connectorOperations>;

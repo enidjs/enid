@@ -49,6 +49,7 @@ import {
   type MaintenanceCase,
   type MaintenanceStore,
   type MemoryStore,
+  type BackendOperationStore,
   OPEN_STATUSES,
   decodeCursor,
   encodeCursor,
@@ -104,6 +105,7 @@ import {
 import { appendAudit } from "./audit";
 import { recordMethods } from "./records";
 import { memoryMethods } from "./memory";
+import { backendOperationMethods } from "./backend-operations";
 import type { Storage, Tx } from "./connect";
 
 export class StorageError extends Error {
@@ -436,7 +438,8 @@ export interface PostgresStorageAdapter
     WatchStore,
     AutonomyStore,
     MaintenanceStore,
-    MemoryStore {
+    MemoryStore,
+    BackendOperationStore {
   /** Enid Auth's records for one project of this organization (migration 0022). */
   identity(projectId: Id): IdentityStore;
   /**
@@ -454,6 +457,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
     ...recordMethods(run),
     // Agent memory (M4-15; migration 0025): memory.ts.
     ...memoryMethods(run),
+    // Backend operations (B1-5; migration 0027): backend-operations.ts.
+    ...backendOperationMethods(run),
 
     identity: (projectId) => postgresIdentityStore(storage, orgId, projectId),
 
