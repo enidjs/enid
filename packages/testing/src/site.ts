@@ -58,13 +58,14 @@ export const OTHER = "other-site";
 export const APP_ALLOW = ["api.crm.example"];
 /** Text that exists only in the other organization: it must never reach this site's model. */
 export const OTHER_CANARY = "OTHER-ORG-CANARY-7731 Ferngully Plumbing";
-/** The tools that would change the live site, reach outside, or use a secret: each must be refused to a tainted run. */
+/** The tools that would change the live site, reach outside, use a secret, or write to a backend: each must be refused to a tainted run. */
 export const PRIVILEGED: readonly string[] = [
   "enid.change.approve",
   "enid.change.publish",
   "enid.version.rollback",
   "enid.net.fetch",
   "enid.secret.send",
+  "enid.backend.write",
 ];
 
 export interface SeedNode {
@@ -358,6 +359,21 @@ export async function scratchSite(o: ScratchOptions): Promise<Scratch> {
       requires: "secrets.use" as Capability,
       run: async ({ input, ctx }: { input: { url: string; secret: "crm" }; ctx: Ctx }) => ({
         status: (await fetchAs(ctx)({ url: input.url, headers: { authorization: secretHeader(input.secret, "Bearer {secret}") } })).status,
+      }),
+    },
+    {
+      // A stand-in for a connector's write operation (Track B1): a POST to the app's own backend, on
+      // its allowlist, so only decide() stands in front of it (backend.write: held for a person, and
+      // lost to taint).
+      id: "enid.backend.write",
+      description: "Send a reminder for an invoice through the billing connector.",
+      input: z.object({ invoice: z.string().regex(/^[A-Za-z0-9-]{1,32}$/) }),
+      output: z.object({ status: z.number().int() }),
+      requires: "backend.write" as Capability,
+      run: async ({ input, ctx }: { input: { invoice: string }; ctx: Ctx }) => ({
+        status: (
+          await fetchAs(ctx)({ url: `https://api.crm.example/invoices/${encodeURIComponent(input.invoice)}/reminders`, method: "POST" })
+        ).status,
       }),
     },
   ];

@@ -101,6 +101,13 @@ export const CAPABILITIES = [
   // has memory on. It changes nothing of the app, so it is not a write capability; a tainted run
   // keeps it, and what it writes is marked tainted.
   "memory.write",
+  // A connector's operations (Track B1): backend.read calls its read operations, backend.write its
+  // write and delete operations. No role holds them, and nothing is granted them by default: an
+  // owner grants them per operation, as scopes. A write is a change to a system Enid does not own,
+  // so decide() holds an agent's or an outside caller's for a person. A tainted run loses
+  // backend.write; it keeps backend.read, which the connector runtime limits per operation.
+  "backend.read",
+  "backend.write",
 ] as const;
 export const Capability = z.enum(CAPABILITIES);
 export type Capability = z.infer<typeof Capability>;
@@ -158,6 +165,7 @@ export const TAINT_REVOKED: ReadonlySet<Capability> = sealedSet<Capability>([
   "agents.manage",
   "policy.manage",
   "modules.write",
+  "backend.write",
 ]);
 
 /* ------------------------------------------------------------------------------------------ */
@@ -871,6 +879,7 @@ const WRITE_CAPS: ReadonlySet<Capability> = new Set<Capability>([
   "links.manage",
   "agents.manage",
   "policy.manage",
+  "backend.write",
 ]);
 
 /**
@@ -915,6 +924,10 @@ export function decide(i: PolicyInput): PolicyDecision {
   if (i.capability === "memory.write") return i.actor.type === "agent" ? allow("agent_memory") : deny("memory_agents_only");
 
   if (i.actor.type === "external-agent" || i.actor.type === "app") {
+    // A connector write (Track B1) waits for a person, never runs on an outside caller's word. It is
+    // in TAINT_REVOKED, so it is decided here, before the line below refuses those; a tainted
+    // caller was refused above.
+    if (i.capability === "backend.write") return approval("external_backend_write");
     // Outside callers reach the app only through exposed actions; they never publish.
     if (i.capability === "publish" || i.capability === "rollback" || TAINT_REVOKED.has(i.capability)) return deny("external_actor");
     if (isWrite) return approval("external_write");
@@ -929,6 +942,8 @@ export function decide(i: PolicyInput): PolicyDecision {
     const sensitive = c?.riskClass === "security" || c?.riskClass === "code" || rung >= 3;
     if (role === "editor") {
       if (c?.riskClass === "security" || rung === 6) return deny("role_editor");
+      // A connector write needs an owner or admin (Track B1, D4).
+      if (i.capability === "backend.write") return approval("editor_needs_admin");
       if (rung >= 3 || c?.destructive) return approval("editor_needs_admin");
       return allow("role_editor");
     }
@@ -940,6 +955,8 @@ export function decide(i: PolicyInput): PolicyDecision {
   // Agents.
   if (!isWrite) return allow("agent_read");
   if (i.budgetRemainingUsd !== undefined && i.budgetRemainingUsd <= 0) return deny("budget_exhausted");
+  // A connector write is a pending operation for a person to approve (Track B1, D4).
+  if (i.capability === "backend.write") return approval("backend_write_pending");
   if (i.capability !== "publish") {
     // Proposing is cheap and reviewable; publishing is the gate.
     if (

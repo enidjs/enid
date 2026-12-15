@@ -42,7 +42,11 @@ const processEnv = () => (globalThis as { process?: { env?: Record<string, strin
 const VISITOR_ONLY: ReadonlySet<Capability> = new Set<Capability>(["records.own.read", "records.own.write"]);
 /** What only an agent's run acts with: memory.write (M4-15). People edit memory as agents.manage. */
 const AGENT_ONLY: ReadonlySet<Capability> = new Set<Capability>(["memory.write"]);
-const STAFF_CAPABILITIES: readonly Capability[] = Object.freeze(CAPABILITIES.filter((c) => !VISITOR_ONLY.has(c) && !AGENT_ONLY.has(c)));
+/** A connector's operations (Track B1): no role holds them; an owner grants them per operation. */
+const GRANTED_PER_OPERATION: ReadonlySet<Capability> = new Set<Capability>(["backend.read", "backend.write"]);
+const STAFF_CAPABILITIES: readonly Capability[] = Object.freeze(
+  CAPABILITIES.filter((c) => !VISITOR_ONLY.has(c) && !AGENT_ONLY.has(c) && !GRANTED_PER_OPERATION.has(c)),
+);
 
 /** Default capabilities per role. decide() still applies role rules, approvals, and step-up. */
 export const ROLE_CAPABILITIES: Readonly<Record<Role, readonly Capability[]>> = {

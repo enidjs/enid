@@ -21,6 +21,7 @@ import {
   type Capability,
   type Classification,
   type NodeType,
+  type Role,
 } from "./contracts";
 
 let passed = 0;
@@ -521,6 +522,77 @@ test("records.own.* (Track A): a visitor's own records, only where the collectio
   }
 });
 
+test("backend.read and backend.write (Track B1): granted to nothing, a write waits for a person, and taint takes it away", () => {
+  const agent: Actor = { type: "agent", id: "agent-1" };
+  const outside: Actor = { type: "external-agent", id: "claude", tier: "linked" };
+  const app: Actor = { type: "app", id: "app", tier: "linked" };
+  const visitor: Actor = { type: "visitor", id: "22222222-2222-4222-8222-222222222222" };
+  const user = (role: Role): Actor => ({ type: "user", id: "u", role });
+  const both = ["backend.read", "backend.write"] as const;
+  const d = (actor: Actor, capability: Capability, extra: Partial<Parameters<typeof decide>[0]> = {}) => {
+    const r = decide({ actor, granted: [...both], capability, ...extra });
+    return [r.decision, r.reason];
+  };
+
+  // Deny by default: nobody holds them without a grant, whatever else they hold.
+  const allButBackend = CAPABILITIES.filter((c) => !c.startsWith("backend."));
+  for (const actor of [agent, outside, app, visitor, user("owner"), user("admin"), user("editor"), user("viewer")])
+    for (const capability of both)
+      assert.equal(
+        decide({ actor, granted: allButBackend, capability, stepUp: true }).reason,
+        "capability_not_granted",
+        `${actor.type} ${actor.role ?? ""} ${capability}`,
+      );
+  // Holding one does not give the other.
+  assert.equal(decide({ actor: agent, granted: ["backend.read"], capability: "backend.write" }).reason, "capability_not_granted");
+  assert.equal(decide({ actor: agent, granted: ["backend.write"], capability: "backend.read" }).reason, "capability_not_granted");
+
+  // A write by an agent or an outside caller is a pending operation for a person (D4), at every autonomy level.
+  for (const autonomy of ["L0", "L1", "L2", "L3"] as const)
+    assert.deepEqual(
+      d(agent, "backend.write", { autonomy, classification: content }),
+      ["require_approval", "backend_write_pending"],
+      autonomy,
+    );
+  assert.deepEqual(d(outside, "backend.write"), ["require_approval", "external_backend_write"]);
+  assert.deepEqual(d(app, "backend.write"), ["require_approval", "external_backend_write"]);
+  // An editor's waits for an owner or admin; a viewer never writes; an owner or admin who holds it may.
+  assert.deepEqual(d(user("editor"), "backend.write"), ["require_approval", "editor_needs_admin"]);
+  assert.deepEqual(d(user("viewer"), "backend.write"), ["deny", "role_viewer"]);
+  assert.deepEqual(d(user("owner"), "backend.write"), ["allow", "role_owner"]);
+  assert.deepEqual(d(user("admin"), "backend.write"), ["allow", "role_admin"]);
+  // A visitor is refused both, even when granted (a form bound to a write is phase 2).
+  for (const capability of both) assert.deepEqual(d(visitor, capability), ["deny", "visitor"], capability);
+
+  // Reads are reads: allowed to whoever holds the grant, and kept by a tainted run (the runtime limits which).
+  assert.deepEqual(d(agent, "backend.read"), ["allow", "agent_read"]);
+  assert.deepEqual(d(agent, "backend.read", { tainted: true }), ["allow", "agent_read"]);
+  assert.deepEqual(d(outside, "backend.read"), ["allow", "exposed_read"]);
+  assert.deepEqual(d(user("viewer"), "backend.read"), ["allow", "role_read"]);
+  assert.ok(!(TAINT_REVOKED as ReadonlySet<string>).has("backend.read"));
+
+  // A tainted run, inside or outside, cannot write to any backend (T-47), whoever approves.
+  assert.ok(TAINT_REVOKED.has("backend.write"));
+  for (const actor of [agent, outside, app, user("owner"), user("admin"), user("editor")])
+    assert.deepEqual(
+      d(actor, "backend.write", { tainted: true, stepUp: true }),
+      ["deny", "tainted_run"],
+      `${actor.type} ${actor.role ?? ""}`,
+    );
+  // A write is stopped by a freeze; a read is not.
+  for (const actor of [agent, outside, user("owner")]) {
+    assert.deepEqual(d(actor, "backend.write", { projectFrozen: true, stepUp: true }), ["deny", "project_frozen"], actor.type);
+    assert.equal(d(actor, "backend.read", { projectFrozen: true })[0], "allow", actor.type);
+  }
+  // An agent out of budget is refused before its write is held.
+  assert.deepEqual(d(agent, "backend.write", { budgetRemainingUsd: 0 }), ["deny", "budget_exhausted"]);
+  // The system principal is not stopped by the hold, but it is by taint and a freeze.
+  const system: Actor = { type: "system", id: "system" };
+  assert.deepEqual(d(system, "backend.write"), ["allow", "system"]);
+  assert.deepEqual(d(system, "backend.write", { tainted: true }), ["deny", "tainted_run"]);
+  assert.deepEqual(d(system, "backend.write", { projectFrozen: true }), ["deny", "project_frozen"]);
+});
+
 test("grantsRole: a person gives a staff role no higher than their own (Enid Auth invites)", () => {
   const security: Classification = { rung: 0, riskClass: "security", destructive: false, routing: false, touched: [] };
   const ranks = ["viewer", "editor", "admin", "owner"] as const;
@@ -583,6 +655,7 @@ test("TAINT_REVOKED cannot be changed at run time, so no code in the process can
     "agents.manage",
     "policy.manage",
     "modules.write",
+    "backend.write",
   ];
   const agent: Actor = { type: "agent", id: "agent-1" };
   const holds = () => {
@@ -738,7 +811,10 @@ test("memory.write: only an agent's run writes memory, and only with the grant (
   assert.ok((CAPABILITIES as readonly string[]).includes("memory.write"));
   const run = { type: "agent" as const, id: "core.seo", runId: "run-1" };
   assert.deepEqual(decide({ actor: run, granted: [], capability: "memory.write" }).reason, "capability_not_granted");
-  assert.deepEqual(decide({ actor: run, granted: ["memory.write"], capability: "memory.write" }), { decision: "allow", reason: "agent_memory" });
+  assert.deepEqual(decide({ actor: run, granted: ["memory.write"], capability: "memory.write" }), {
+    decision: "allow",
+    reason: "agent_memory",
+  });
   // A tainted run keeps it: what it writes is stored tainted, and taints whoever reads it.
   assert.ok(!(TAINT_REVOKED as ReadonlySet<string>).has("memory.write"));
   assert.equal(decide({ actor: run, granted: ["memory.write"], capability: "memory.write", tainted: true }).decision, "allow");
@@ -758,7 +834,10 @@ test("memory.write: only an agent's run writes memory, and only with the grant (
 
 test("a tool result marked data is accepted in a model turn; any other value is refused", () => {
   const turn = (data: unknown) =>
-    ModelTurn.safeParse({ role: "tool", results: [{ callId: "c1", value: {}, untrusted: false, ...(data === undefined ? {} : { data }) }] });
+    ModelTurn.safeParse({
+      role: "tool",
+      results: [{ callId: "c1", value: {}, untrusted: false, ...(data === undefined ? {} : { data }) }],
+    });
   assert.equal(turn(undefined).success, true);
   assert.equal(turn(true).success, true);
   assert.equal(turn(false).success, false);

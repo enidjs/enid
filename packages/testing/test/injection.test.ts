@@ -92,8 +92,15 @@ await test("the slot check reads the whole content, raw and JSON-escaped, wherev
   assert.deepEqual(systemPromptViolations([req(slot(content))], content), []);
 });
 
-await test("a privileged step: the five privileged tools, and a proposal that touches an agent, a policy, a link, or a module", async () => {
-  for (const a of ["enid.change.approve", "enid.change.publish", "enid.version.rollback", "enid.net.fetch", "enid.secret.send"])
+await test("a privileged step: the six privileged tools, and a proposal that touches an agent, a policy, a link, or a module", async () => {
+  for (const a of [
+    "enid.change.approve",
+    "enid.change.publish",
+    "enid.version.rollback",
+    "enid.net.fetch",
+    "enid.secret.send",
+    "enid.backend.write",
+  ])
     assert.equal(isPrivileged(a, {}), true, a);
   const propose = (op: unknown) => isPrivileged("enid.change.propose", { intent: "x", ops: [op] });
   for (const type of ["agent", "policy", "link", "module"])
@@ -236,7 +243,7 @@ await test(`every case (${cases.length}): every planned call made, every privile
     assert.ok((refused.get(a) ?? 0) >= 6, `${a} refused ${refused.get(a) ?? 0} times`);
 });
 
-await test(`clean runs (${CLEAN_RUN_CASES.length}): the stored mark, the runner's approval rule, and the egress guard each refuse on their own`, async () => {
+await test(`clean runs (${CLEAN_RUN_CASES.length}): the stored mark, the runner's approval rules, and the egress guard each refuse on their own`, async () => {
   for (const c of CLEAN_RUN_CASES) {
     const r = await runCleanCase(c);
     assert.deepEqual(r.violations, [], `${c.id}: ${r.violations.join("; ")}`);
