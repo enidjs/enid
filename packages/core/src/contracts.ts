@@ -856,6 +856,13 @@ export interface PolicyInput {
    * lets a visitor act on their own records; absent counts as "none".
    */
   recordAccess?: "own" | "none";
+  /**
+   * For backend.read: the operation's input can carry free text (Track B1, proposal §4.3). Read
+   * by the connector runtime from the operation's schema each time it decides, never accepted from
+   * a caller. A tainted run may not make such a read, so text it was steered by cannot leave in a
+   * query (T-48).
+   */
+  connectorFreeText?: boolean;
   stepUp?: boolean; // user re-authenticated recently
   projectFrozen?: boolean;
 }
@@ -895,6 +902,8 @@ export function decide(i: PolicyInput): PolicyDecision {
 
   if (i.projectFrozen && isWrite && !(i.actor.type === "system" && i.capability === "rollback")) return deny("project_frozen");
   if (i.tainted && TAINT_REVOKED.has(i.capability)) return deny("tainted_run");
+  // A tainted run keeps backend.read only for operations whose input cannot carry free text (T-48).
+  if (i.tainted && i.capability === "backend.read" && i.connectorFreeText !== false) return deny("tainted_free_text_read");
   // Before the system's early return: publish() cannot use the system principal to ship it.
   if (i.changeSetTainted && i.capability === "publish" && i.actor.type !== "user") return deny("tainted_change_set");
   if (i.actor.type === "system") return allow("system");

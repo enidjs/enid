@@ -827,6 +827,10 @@ await test("configuration is checked with what to change", async () => {
     allow,
   );
   assert.equal(problems.length, 8, problems.join("\n"));
+  // A connector's secret names have dotted parts ("billing.token"); anything looser is still refused.
+  assert.deepEqual(secretProblems({ "crm.token": { env: "CRM_TOKEN", hosts: ["api.crm.example"] } }, allow), []);
+  for (const id of ["crm.", ".crm", "crm..token", "crm.Token", "crm.to ken", "a.b.c.d.e.f", "crm/token"])
+    assert.match(secretProblems({ [id]: { env: "CRM_TOKEN", hosts: ["api.crm.example"] } }, allow).join(" "), /lowercase letters/, id);
   assert.match(
     problems.join(" "),
     /lowercase letters.*would be sent to browsers.*ENID_ variables are the framework's own.*name of an environment variable.*list the hosts.*not on the egress allowlist.*IP address.*declare it as/,

@@ -202,7 +202,8 @@ export interface EnvSecretBroker extends SecretBroker {
   redact(text: string): string;
 }
 
-const SECRET_ID = /^[a-z][a-z0-9_-]{0,63}$/;
+// "crm", or a connector's "billing.token": the same shape as a connector's secret names (core).
+const SECRET_ID = /^[a-z][a-z0-9_-]{0,63}(\.[a-z0-9_-]{1,64}){0,4}$/;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,127}$/;
 
 /** Problems with the egress allowlist, each a sentence that says what to change. */
@@ -228,7 +229,10 @@ export function secretProblems(
   const own = `${NAMES.cli.toUpperCase()}_`;
   for (const [id, d] of Object.entries(declared)) {
     const at = `Secret "${id}"`;
-    if (!SECRET_ID.test(id)) out.push(`${at}: an id is lowercase letters, digits, "_" and "-", starting with a letter.`);
+    if (!SECRET_ID.test(id))
+      out.push(
+        `${at}: an id is lowercase letters, digits, "_" and "-", starting with a letter, with dots between parts ("billing.token").`,
+      );
     if (!d || typeof d !== "object" || Object.keys(d).some((k) => k !== "env" && k !== "hosts")) {
       out.push(`${at}: declare it as { env: "NAME_OF_VARIABLE", hosts: ["api.example.com"] }.`);
       continue;

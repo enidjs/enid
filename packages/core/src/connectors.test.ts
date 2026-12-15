@@ -9,6 +9,7 @@ import { z } from "zod";
 import {
   connectorProblems,
   ConnectorInputError,
+  connectorRequest,
   defineConnector,
   fillSays,
   isConnector,
@@ -374,6 +375,120 @@ test("problems quote what they were given safely: control characters replaced, l
     assert.ok(!/[\u0000\n]/.test(p), p);
     assert.ok(p.length < 400, p);
   }
+});
+
+test("free text is computed from the schemas, never accepted: what a tainted run may send, and what taints a run (B1-4)", () => {
+  const flags = (input: z.ZodType, output: z.ZodType = z.object({}).strict(), extra: Partial<ConnectorOperationDef> = {}) => {
+    const op = defineConnector(billing({}, { probe: { ...listInvoices, input, output, ...extra } })).operations.probe;
+    return [op?.freeTextInput, op?.freeTextOutput];
+  };
+  const shut = (shape: z.ZodRawShape) => z.object(shape).strict();
+  // Input: enums, patterns, uuid/date/email formats, numbers and booleans are not free text; a plain string is.
+  assert.equal(flags(shut({ status: z.enum(["open", "paid"]).optional() }))[0], false);
+  assert.equal(flags(shut({ id: z.string().regex(/^inv_[a-z0-9]{8}$/), n: z.number().int(), b: z.boolean() }))[0], false);
+  assert.equal(flags(shut({ on: z.iso.date(), at: z.iso.datetime(), who: z.uuid() }))[0], false);
+  // An email address can carry a short message, so for this rule it is free text.
+  assert.equal(flags(shut({ mail: z.email() }))[0], true);
+  assert.equal(flags(shut({ ids: z.array(z.string().regex(/^[a-z]{3}$/)).max(5) }))[0], false);
+  assert.equal(flags(shut({}))[0], false);
+  for (const loose of [
+    shut({ q: z.string().max(50) }),
+    shut({ status: z.enum(["open"]), note: z.string().max(10).optional() }),
+    shut({ tags: z.array(z.string().max(10)).max(5) }),
+    shut({ pick: z.union([z.enum(["a"]), z.string().max(5)]) }),
+    shut({ deep: shut({ deeper: shut({ text: z.string().max(5) }) }) }),
+  ])
+    assert.equal(flags(loose)[0], true);
+  // A response is held to the same rule: every value is parsed against its pattern before anything reads it.
+  assert.equal(flags(shut({}), shut({ id: z.string().regex(/^inv_[a-z0-9]{8}$/) }))[1], false);
+  assert.equal(flags(shut({}), shut({ site: z.url() }))[1], true);
+  assert.equal(flags(shut({}), shut({ state: z.enum(["open"]), at: z.iso.datetime(), n: z.number(), id: z.uuid() }))[1], false);
+  assert.equal(flags(shut({}), shut({ items: z.array(shut({ customer: z.string().max(200) })) }))[1], true);
+  assert.equal(flags(shut({}), z.object({ n: z.number() }), { extraKeys: "drop" })[1], false);
+  assert.equal(defineConnector(billing()).operations.listInvoices?.freeTextInput, true);
+});
+
+test("connectorRequest: the path is filled from validated input only, each value one percent-encoded segment", () => {
+  const getOne: ConnectorOperationDef = {
+    call: "GET /invoices/{id}/lines/{line}",
+    description: "One line of an invoice.",
+    input: z
+      .object({
+        id: z.string().regex(/^[^/]{1,100}$|^.{1,100}$/),
+        line: z.number().int(),
+        expand: z
+          .array(z.enum(["tax", "notes"]))
+          .max(2)
+          .optional(),
+        off: z.null().optional(),
+      })
+      .strict(),
+    output: z.object({}).strict(),
+    dataClasses: ["business"],
+  };
+  const c = defineConnector(billing({}, { getOne }));
+  const op = c.operations.getOne as NonNullable<typeof c.operations.getOne>;
+  assert.deepEqual(connectorRequest(c, op, { id: "inv 1", line: 3, expand: ["tax", "notes"], off: null }), {
+    method: "GET",
+    url: "https://billing.example.com/api/v2/invoices/inv%201/lines/3?expand=tax&expand=notes",
+    body: null,
+  });
+  // Separators and dot segments never leave their segment.
+  assert.equal(
+    connectorRequest(c, op, { id: "../../admin?x=1#y", line: 1 }).url,
+    "https://billing.example.com/api/v2/invoices/..%2F..%2Fadmin%3Fx%3D1%23y/lines/1",
+  );
+  for (const id of [".", ".."])
+    assert.throws(
+      () => connectorRequest(c, op, { id, line: 1 }),
+      (e: unknown) => e instanceof ConnectorInputError && /empty, "\." or "\.\."/.test(e.message),
+    );
+  // Input that does not pass names the field, never the value.
+  assert.throws(
+    () => connectorRequest(c, op, { id: "x", line: 1, secretish: "do-not-echo-0123" }),
+    (e: unknown) =>
+      e instanceof ConnectorInputError && /at \(top\) \(unrecognized_keys\)/.test(e.message) && !e.message.includes("do-not-echo"),
+  );
+  assert.throws(
+    () => connectorRequest(c, op, { id: "x", line: "do-not-echo-4567" }),
+    (e: unknown) => e instanceof ConnectorInputError && /at line \(invalid_type\)/.test(e.message) && !e.message.includes("do-not-echo"),
+  );
+  // Only one of the connector's own operations.
+  const other = defineConnector(billing({ name: "other" }, { getOne }));
+  assert.throws(
+    () => connectorRequest(c, other.operations.getOne as typeof op, { id: "x", line: 1 }),
+    /not one of connector "billing"'s operations/,
+  );
+});
+
+test("connectorRequest: a write's fields go in a JSON body, with an Idempotency-Key when the operation declares one", () => {
+  const c = defineConnector(billing());
+  const op = c.operations.sendReminder as NonNullable<typeof c.operations.sendReminder>;
+  const r = connectorRequest(c, op, { id: "inv_abcdefgh", template: "final" });
+  assert.equal(r.method, "POST");
+  assert.equal(r.url, "https://billing.example.com/api/v2/invoices/inv_abcdefgh/reminders");
+  assert.equal(r.body, JSON.stringify({ template: "final" }));
+  assert.match(r.idempotencyKey ?? "", /^[0-9a-f-]{36}$/);
+  assert.notEqual(connectorRequest(c, op, { id: "inv_abcdefgh", template: "final" }).idempotencyKey, r.idempotencyKey);
+  assert.equal(
+    connectorRequest(c, op, { id: "inv_abcdefgh", template: "final" }, { idempotencyKey: "retry:inv_abcdefgh:1" }).idempotencyKey,
+    "retry:inv_abcdefgh:1",
+  );
+  for (const bad of ["short", "has space-0123", "x".repeat(129), "line\nbreak-0123"])
+    assert.throws(
+      () => connectorRequest(c, op, { id: "inv_abcdefgh", template: "final" }, { idempotencyKey: bad }),
+      /idempotency key is 8 to 128/,
+    );
+  // A read sends none, and a GET cannot carry an object in its query.
+  const list = c.operations.listInvoices as NonNullable<typeof c.operations.listInvoices>;
+  assert.equal(connectorRequest(c, list, { status: "open" }).idempotencyKey, undefined);
+  const nested = defineConnector(
+    billing({}, { find: { ...listInvoices, input: z.object({ where: z.object({ a: z.enum(["x"]) }).strict() }).strict() } }),
+  );
+  assert.throws(
+    () => connectorRequest(nested, nested.operations.find as typeof list, { where: { a: "x" } }),
+    /"where" in "billing.find" is not a single value/,
+  );
 });
 
 console.log(`\n${passed} tests passed`);

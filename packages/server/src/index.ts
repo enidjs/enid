@@ -51,6 +51,7 @@ export {
   type TransportResponse,
   type WebhookOptions,
 } from "./egress";
+export * from "./connectors";
 export * from "./meter";
 export * from "./budgets";
 export * from "./monitor";
