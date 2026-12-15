@@ -32,3 +32,4 @@ export * from "./watch";
 export * from "./maintenance";
 export * from "./app-pages";
 export * from "./connectors";
+export * from "./openapi";
