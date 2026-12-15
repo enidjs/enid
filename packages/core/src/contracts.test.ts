@@ -23,6 +23,7 @@ import {
   type NodeType,
   type Role,
 } from "./contracts";
+import { backendClassification } from "./backend-operations";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -598,6 +599,50 @@ test("backend.read and backend.write (Track B1): granted to nothing, a write wai
   assert.deepEqual(d(system, "backend.write"), ["allow", "system"]);
   assert.deepEqual(d(system, "backend.write", { tainted: true }), ["deny", "tainted_run"]);
   assert.deepEqual(d(system, "backend.write", { projectFrozen: true }), ["deny", "project_frozen"]);
+});
+
+test("connector allowances (Track B1-5): one agent, one write, never a delete, never tainted, never for anyone else", () => {
+  const agent: Actor = { type: "agent", id: "agent:site-manager" };
+  const write = backendClassification("write");
+  const del = backendClassification("delete");
+  const d = (actor: Actor, extra: Partial<Parameters<typeof decide>[0]> = {}) => {
+    const r = decide({ actor, granted: ["backend.write"], capability: "backend.write", classification: write, ...extra });
+    return [r.decision, r.reason];
+  };
+  // With a live allowance, the agent's write runs without asking; without one, it waits.
+  assert.deepEqual(d(agent, { connectorAllowance: true }), ["allow", "backend_allowance"]);
+  assert.deepEqual(d(agent, { connectorAllowance: false }), ["require_approval", "backend_write_pending"]);
+  assert.deepEqual(d(agent), ["require_approval", "backend_write_pending"]);
+  // A delete always waits, allowance or not, and a missing classification is not a way around it.
+  assert.deepEqual(d(agent, { connectorAllowance: true, classification: del }), ["require_approval", "backend_write_pending"]);
+  // Taint, a freeze, the budget, and the grant all come first.
+  assert.deepEqual(d(agent, { connectorAllowance: true, tainted: true }), ["deny", "tainted_run"]);
+  assert.deepEqual(d(agent, { connectorAllowance: true, projectFrozen: true }), ["deny", "project_frozen"]);
+  assert.deepEqual(d(agent, { connectorAllowance: true, budgetRemainingUsd: 0 }), ["deny", "budget_exhausted"]);
+  assert.equal(
+    decide({ actor: agent, granted: [], capability: "backend.write", connectorAllowance: true, classification: write }).reason,
+    "capability_not_granted",
+  );
+  // An allowance is an agent's: an outside caller or an app still waits for a person, and an
+  // editor still needs an owner or admin.
+  assert.deepEqual(d({ type: "external-agent", id: "claude", tier: "linked" }, { connectorAllowance: true }), [
+    "require_approval",
+    "external_backend_write",
+  ]);
+  assert.deepEqual(d({ type: "app", id: "app", tier: "linked" }, { connectorAllowance: true }), ["require_approval", "external_backend_write"]);
+  assert.deepEqual(d({ type: "user", id: "u", role: "editor" }, { connectorAllowance: true }), ["require_approval", "editor_needs_admin"]);
+  // It gives no other capability.
+  for (const capability of ["backend.read", "publish", "data.write", "policy.manage"] as const)
+    assert.notEqual(
+      decide({ actor: agent, granted: [capability], capability, connectorAllowance: true, classification: write }).reason,
+      "backend_allowance",
+      capability,
+    );
+  // A delete is rung 3 and destructive: an owner who runs or approves one needs step-up.
+  const owner: Actor = { type: "user", id: "u", role: "owner" };
+  assert.deepEqual(d(owner, { classification: del }), ["deny", "step_up_required"]);
+  assert.deepEqual(d(owner, { classification: del, stepUp: true }), ["allow", "role_owner"]);
+  assert.deepEqual(d(owner), ["allow", "role_owner"]);
 });
 
 test("grantsRole: a person gives a staff role no higher than their own (Enid Auth invites)", () => {
