@@ -564,9 +564,16 @@ test("backend.read and backend.write (Track B1): granted to nothing, a write wai
   // A visitor is refused both, even when granted (a form bound to a write is phase 2).
   for (const capability of both) assert.deepEqual(d(visitor, capability), ["deny", "visitor"], capability);
 
-  // Reads are reads: allowed to whoever holds the grant, and kept by a tainted run (the runtime limits which).
+  // Reads are reads: allowed to whoever holds the grant. A tainted run keeps only the reads whose
+  // input cannot carry free text (proposal §4.3, T-48); unknown counts as free text.
   assert.deepEqual(d(agent, "backend.read"), ["allow", "agent_read"]);
-  assert.deepEqual(d(agent, "backend.read", { tainted: true }), ["allow", "agent_read"]);
+  assert.deepEqual(d(agent, "backend.read", { tainted: true, connectorFreeText: false }), ["allow", "agent_read"]);
+  for (const actor of [agent, outside, app, user("owner"), { type: "system", id: "system:app" } as Actor]) {
+    assert.deepEqual(d(actor, "backend.read", { tainted: true, connectorFreeText: true }), ["deny", "tainted_free_text_read"]);
+    assert.deepEqual(d(actor, "backend.read", { tainted: true }), ["deny", "tainted_free_text_read"]);
+  }
+  // An untainted run is not limited by it.
+  assert.deepEqual(d(agent, "backend.read", { connectorFreeText: true }), ["allow", "agent_read"]);
   assert.deepEqual(d(outside, "backend.read"), ["allow", "exposed_read"]);
   assert.deepEqual(d(user("viewer"), "backend.read"), ["allow", "role_read"]);
   assert.ok(!(TAINT_REVOKED as ReadonlySet<string>).has("backend.read"));

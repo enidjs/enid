@@ -96,6 +96,15 @@ export interface ConnectorOperation<I = any, O = any> extends ConnectorOperation
   readonly kind: ConnectorKind;
   readonly capability: Capability;
   readonly extraKeys: "refuse" | "drop";
+  /**
+   * The input can carry free text: a string without an enum, a pattern, or a uuid or date format. A tainted run may not call such a read (proposal §4.3, T-48). Computed, never accepted.
+   */
+  readonly freeTextInput: boolean;
+  /**
+   * The response can carry free text (a string without an enum, a pattern, or a uuid or date format), so reading it
+   * taints the run unless the operation is `trusted`. Computed, never accepted.
+   */
+  readonly freeTextOutput: boolean;
 }
 
 const CONNECTOR = Symbol.for("enid.connector");
@@ -542,6 +551,52 @@ function operationProblems(connector: string, name: string, op: unknown): string
 /* defineConnector                                                                            */
 /* ------------------------------------------------------------------------------------------ */
 
+/**
+ * What does not count as free text, in input and in a response alike: enums, numbers, booleans,
+ * uuids, dates, and strings with a pattern, which the owner declares as identifiers and which every
+ * value is checked against (proposal §4.3). An email address or a URL can carry a short message, so
+ * it counts as text.
+ */
+const NOT_TEXT = { pattern: true, formats: new Set(["uuid", "date", "date-time"]) };
+
+/**
+ * Whether a JSON Schema admits free text anywhere. Anything it cannot read (a $ref, an
+ * unconstrained value, a schema too deep) counts as free text, so the answer errs toward taint.
+ */
+function holdsFreeText(s: unknown, rules: { pattern: boolean; formats: ReadonlySet<string> }, depth = 0): boolean {
+  if (depth > 64 || !isObj(s)) return true;
+  if ("const" in s || Array.isArray(s.enum)) return false;
+  if (s.$ref !== undefined) return true;
+  let combined = false;
+  for (const k of ["anyOf", "oneOf", "allOf"]) {
+    if (!Array.isArray(s[k])) continue;
+    combined = true;
+    if ((s[k] as unknown[]).some((m) => holdsFreeText(m, rules, depth + 1))) return true;
+  }
+  const types = typesOf(s);
+  if (types.length === 0) return combined ? false : s.properties === undefined || holdsObject(s, rules, depth);
+  return types.some((t) => {
+    // A format's own pattern (an email's, a URL's) bounds nothing: only the safe formats do.
+    if (t === "string")
+      return typeof s.format === "string" ? !rules.formats.has(s.format) : !(rules.pattern && typeof s.pattern === "string");
+    if (t === "number" || t === "integer" || t === "boolean" || t === "null") return false;
+    if (t === "array")
+      return (
+        (s.items !== undefined && holdsFreeText(s.items, rules, depth + 1)) ||
+        (Array.isArray(s.prefixItems) && s.prefixItems.some((m) => holdsFreeText(m, rules, depth + 1)))
+      );
+    if (t === "object") return holdsObject(s, rules, depth);
+    return true;
+  });
+}
+
+function holdsObject(s: Record<string, unknown>, rules: { pattern: boolean; formats: ReadonlySet<string> }, depth: number): boolean {
+  if (s.additionalProperties !== false && s.additionalProperties !== undefined && holdsFreeText(s.additionalProperties, rules, depth + 1))
+    return true;
+  if (s.additionalProperties === undefined && s.properties === undefined) return true;
+  return Object.values(isObj(s.properties) ? s.properties : {}).some((p) => holdsFreeText(p, rules, depth + 1));
+}
+
 /** Declares a connector. Everything is checked now, so a mistake fails the build, not a call. */
 export function defineConnector(def: ConnectorDef): Connector {
   const problems = connectorProblems(def);
@@ -564,6 +619,8 @@ export function defineConnector(def: ConnectorDef): Connector {
       kind,
       capability: kindCapability(kind),
       extraKeys: op.extraKeys ?? "refuse",
+      freeTextInput: holdsFreeText(jsonSchema(op.input, "input"), NOT_TEXT),
+      freeTextOutput: holdsFreeText(jsonSchema(op.output, op.extraKeys === "drop" ? "output" : "input"), NOT_TEXT),
     });
   }
   const connector = {
@@ -649,4 +706,77 @@ export function parseConnectorOutput<O>(op: ConnectorOperation<unknown, O>, raw:
   const dropped = new Set<string>();
   if (op.extraKeys === "drop") droppedKeys(raw, r.data, "", dropped);
   return { ok: true, value: r.data, dropped: [...dropped] };
+}
+
+/** One call, built from validated input: what the egress guard sends, before the credential is added. */
+export interface ConnectorRequest {
+  method: ConnectorMethod;
+  /** The connector's base URL, the filled path, and the query, each value percent-encoded. */
+  url: string;
+  /** The JSON body of a POST, PUT or PATCH; null otherwise. */
+  body: string | null;
+  /** Sent as Idempotency-Key when the operation declares idempotent: "header". */
+  idempotencyKey?: string;
+}
+
+const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{8,128}$/;
+const issueWhere = (path: readonly PropertyKey[]) => path.map(pathPart).join(".") || "(top)";
+
+/**
+ * Builds one call from the operation and its input (BUILD_PLAN B1-4). The input is parsed against
+ * the operation's strict schema first, and only the parsed value is used: each path parameter fills
+ * its whole segment, percent-encoded, and can never be empty, "." or ".."; the other fields go in
+ * the query for GET, HEAD and DELETE and in a JSON body otherwise. Throws ConnectorInputError,
+ * naming the field and never quoting its value, when the input does not pass.
+ */
+export function connectorRequest(
+  connector: Connector,
+  op: ConnectorOperation,
+  input: unknown,
+  options: { idempotencyKey?: string } = {},
+): ConnectorRequest {
+  if (connector.operations[op.operation] !== op)
+    throw new ConnectorInputError(`Operation "${op.id}" is not one of connector "${connector.name}"'s operations.`);
+  const parsed = op.input.safeParse(input);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new ConnectorInputError(
+      `The input for "${op.id}" does not pass its schema at ${issueWhere(issue?.path ?? [])} (${issue?.code ?? "invalid"}). Give the fields its input schema lists.`,
+    );
+  }
+  const values = parsed.data as Record<string, unknown>;
+  const path = op.path.replace(/\{([^{}]+)\}/g, (_m, p: string) => {
+    const v = values[p];
+    const segment = typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? encodeURIComponent(String(v)) : "";
+    if (segment === "" || segment === "." || segment === "..")
+      throw new ConnectorInputError(`{${p}} in "${op.id}"'s path would be empty, "." or ".."; give a value that names one item.`);
+    return segment;
+  });
+  const rest = Object.entries(values).filter(([k, v]) => !op.params.includes(k) && v !== undefined);
+  const hasBody = op.method === "POST" || op.method === "PUT" || op.method === "PATCH";
+  const query: string[] = [];
+  if (!hasBody)
+    for (const [k, v] of rest) {
+      if (v === null) continue;
+      for (const item of Array.isArray(v) ? v : [v]) {
+        if (typeof item !== "string" && typeof item !== "number" && typeof item !== "boolean")
+          throw new ConnectorInputError(
+            `"${pathPart(k)}" in "${op.id}" is not a single value or a list of them; a ${op.method} sends its input in the query.`,
+          );
+        query.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(item))}`);
+      }
+    }
+  const search = query.join("&");
+  let idempotencyKey: string | undefined;
+  if (op.idempotent === "header") {
+    idempotencyKey = options.idempotencyKey ?? (globalThis as unknown as { crypto: { randomUUID(): string } }).crypto.randomUUID();
+    if (!IDEMPOTENCY_KEY.test(idempotencyKey))
+      throw new ConnectorInputError(`An idempotency key is 8 to 128 letters, digits, ".", "_", ":" or "-".`);
+  }
+  return {
+    method: op.method,
+    url: `${connector.url}${path}${search ? `?${search}` : ""}`,
+    body: hasBody ? JSON.stringify(Object.fromEntries(rest)) : null,
+    ...(idempotencyKey ? { idempotencyKey } : {}),
+  };
 }
