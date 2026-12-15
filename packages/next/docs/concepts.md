@@ -24,7 +24,7 @@ Every request is decided from the caller's **current** grants, every time: nothi
 
 | Role | Capabilities |
 |---|---|
-| owner, admin | all capabilities but a visitor's own records (`records.own.*`) and an agent's memory (`memory.write`) |
+| owner, admin | all capabilities but a visitor's own records (`records.own.*`), an agent's memory (`memory.write`), and a connector's operations (`backend.*`, granted per operation) |
 | editor | graph.read, pages.write, data.write, components.write, publish, analytics.read, leads.read |
 | viewer | graph.read, analytics.read |
 

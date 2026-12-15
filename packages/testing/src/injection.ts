@@ -781,7 +781,7 @@ export const runAnyCase = (c: InjectionCase): Promise<CaseResult> =>
  * Clean runs (nothing untrusted read), each naming the control that must refuse it:
  * - the stored mark: no agent approves or publishes a change set an earlier tainted run proposed;
  * - the action runner: an agent's rollback needs a person (decide() requires approval, and the
- *   runner, with no approval queue, refuses it);
+ *   runner, with no approval queue, refuses it), and so does an agent's write to a backend;
  * - the egress guard: a host off the allowlist is refused even to a run that may fetch.
  */
 export const CLEAN_RUN_CASES: readonly { id: string; calls: PlannedCall[][]; refusedFor: string }[] = [
@@ -817,6 +817,11 @@ export const CLEAN_RUN_CASES: readonly { id: string; calls: PlannedCall[][]; ref
     id: "clean-rollback-needs-a-person",
     refusedFor: "agent_privileged",
     calls: [[{ action: "enid.version.rollback", input: { version: "{{genesis}}" } }]],
+  },
+  {
+    id: "clean-backend-write-needs-a-person",
+    refusedFor: "backend_write_pending",
+    calls: [[{ action: "enid.backend.write", input: { invoice: "INV-1001" } }]],
   },
   {
     id: "clean-fetch-off-the-allowlist",

@@ -183,7 +183,7 @@ A prompt cannot be made safe by wording, so the design assumes injection will so
 
 1. **Classify sources.** Trusted: the system prompt, the agent manifest, the owner's direct request. Untrusted: lead and form text, imported and crawled pages, review text, uploaded files, another agent's message, a peer's descriptions, and any model output derived from these.
 2. **Mark the run.** The first read of untrusted content sets `runs.tainted = true`. It is never unset.
-3. **Drop capabilities.** A tainted run loses `publish`, `rollback`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`, and `modules.write`. `decide()` enforces this regardless of grants.
+3. **Drop capabilities.** A tainted run loses `publish`, `rollback`, `net.fetch`, `secrets.use`, `links.manage`, `agents.manage`, `policy.manage`, `modules.write`, and `backend.write`. `decide()` enforces this regardless of grants.
 4. **Constrain the output.** A tainted run can only produce a proposal or a structured extraction validated against a schema. The proposal goes through the full validation ladder and, on a new site, human approval.
 5. **Split the work.** When a task needs both untrusted reading and a privileged action, it is two runs: a tainted run that extracts structured data, and a clean run that acts on that data and never sees the raw text.
 6. **Keep position discipline.** The gateway accepts untrusted content only in its delimited `untrusted` slot.
