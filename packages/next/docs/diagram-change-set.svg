@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 770 360" width="770" height="360" role="img"><title>The life of a change set</title><style>
+.box{fill:#FBF8F2;stroke:#1C1712;stroke-width:1.5}
+.key{fill:#1C1712;stroke:#1C1712;stroke-width:1.5}
+.soft{fill:#EFE7D7;stroke:#CDBFA8;stroke-width:1}
+.t{font:15px Charter,&quot;Charis SIL&quot;,&quot;Iowan Old Style&quot;,Georgia,serif;fill:#1C1712}
+.tb{font:700 15px Charter,&quot;Charis SIL&quot;,&quot;Iowan Old Style&quot;,Georgia,serif;fill:#1C1712}
+.tk{font:700 15px Charter,&quot;Charis SIL&quot;,&quot;Iowan Old Style&quot;,Georgia,serif;fill:#F6F1E7}
+.sm{font:13px Charter,&quot;Charis SIL&quot;,&quot;Iowan Old Style&quot;,Georgia,serif;fill:#5E5347}
+.m{font:13px ui-monospace,Menlo,Consolas,monospace;fill:#1C1712}
+.mk{font:13px ui-monospace,Menlo,Consolas,monospace;fill:#F6F1E7}
+.cap{font:600 11.5px Charter,&quot;Charis SIL&quot;,&quot;Iowan Old Style&quot;,Georgia,serif;letter-spacing:.12em;fill:#5E5347}
+.ln{stroke:#1C1712;stroke-width:2;fill:none}
+.dash{stroke-dasharray:5 4}
+.ah{fill:#1C1712}
+.dot{fill:#B8351A}
+@media (prefers-color-scheme:dark){
+.box{fill:#2A231C;stroke:#F1EADC}.key{fill:#F1EADC;stroke:#F1EADC}.soft{fill:#231D17;stroke:#4A3F35}
+.t,.tb,.m{fill:#F1EADC}.tk,.mk{fill:#1C1712}.sm,.cap{fill:#B9AC98}.ln{stroke:#F1EADC}.ah{fill:#F1EADC}.dot{fill:#E0603F}}
+</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="ah" d="M0,0L10,5L0,10z"/></marker></defs><rect class="box" x="20" y="140" width="110" height="56" rx="10"/><text class="tb" x="75.0" y="173.0" text-anchor="middle">proposed</text><path class="ln" d="M130,168 L162,168" marker-end="url(#a)"/><rect class="box" x="165" y="140" width="110" height="56" rx="10"/><text class="tb" x="220.0" y="173.0" text-anchor="middle">validate</text><path class="ln" d="M220,196 L220,252" marker-end="url(#a)"/><text class="sm" x="228" y="228" text-anchor="start">not valid</text><rect class="box" x="165" y="254" width="110" height="56" rx="10"/><text class="tb" x="220.0" y="277.0" text-anchor="middle">invalid</text><text class="sm" x="220.0" y="297.0" text-anchor="middle">findings say why</text><path class="ln" d="M275,168 L307,168" marker-end="url(#a)"/><rect class="key" x="310" y="130" width="150" height="76" rx="10"/><text class="tk" x="385.0" y="163.0" text-anchor="middle">classify()</text><text class="mk" x="385.0" y="183.0" text-anchor="middle">decide()</text><circle class="dot" cx="448" cy="142" r="4"/><path class="ln" d="M460,150 L497,96" marker-end="url(#a)"/><path class="ln" d="M460,186 L497,232" marker-end="url(#a)"/><rect class="box" x="500" y="60" width="120" height="56" rx="10"/><text class="tb" x="560.0" y="93.0" text-anchor="middle">approved</text><rect class="box" x="500" y="206" width="150" height="56" rx="10"/><text class="tb" x="575.0" y="239.0" text-anchor="middle">awaiting_approval</text><path class="ln" d="M560,206 L560,118" marker-end="url(#a)"/><text class="sm" x="568" y="170" text-anchor="start">a person approves</text><path class="ln" d="M560,262 L560,296" marker-end="url(#a)"/><text class="sm" x="572" y="284" text-anchor="start">or rejects</text><rect class="box" x="500" y="298" width="120" height="44" rx="10"/><text class="tb" x="560.0" y="325.0" text-anchor="middle">rejected</text><path class="ln" d="M620,88 L668,88" marker-end="url(#a)"/><text class="sm" x="644" y="40" text-anchor="middle">preview, then publish</text><rect class="key" x="670" y="60" width="90" height="56" rx="10"/><text class="tk" x="715.0" y="93.0" text-anchor="middle">published</text><path class="ln dash" d="M715,116 L715,204" marker-end="url(#a)"/><rect class="box" x="670" y="206" width="90" height="44" rx="10"/><text class="tb" x="715.0" y="233.0" text-anchor="middle">conflict</text><text class="sm" x="715" y="270" text-anchor="middle">someone changed</text><text class="sm" x="715" y="286" text-anchor="middle">it first</text></svg>

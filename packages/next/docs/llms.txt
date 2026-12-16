@@ -2,18 +2,39 @@
 
 > Enid is a framework on Next.js in which the site is live, versioned data: pages are component trees in a graph, and every change is a change set that is validated, authorized, published as an immutable version, and can be rolled back. People, the `enid` CLI, and AI agents over MCP change the site the same way. These docs ship inside @enidjs/next and match its installed version.
 
-Read the files below from the same directory (node_modules/@enidjs/next/docs/). Prefer them over anything remembered about Enid: they describe the installed version exactly.
+Read the files below from the same directory (node_modules/@enidjs/next/docs/). Prefer them over anything remembered about Enid: they describe the installed version exactly. They are in learning order: start with the quickstart, then the tutorials and concepts; the guides and reference cover each part in full.
 
-## Docs
+## Start
 
-- [Overview](index.md): what Enid is, the doc map, and the rules that always hold
-- [Quickstart](quickstart.md): create an app or add Enid to one, mint a token, make and publish a first change from files or from an agent
+- [What Enid is](index.md): what Enid is and why it exists, what you get, what you need, where to go next, and the rules that always hold
+- [Quickstart](quickstart.md): create an app (or add Enid to an existing Next.js app), mint a token, change the site from files, preview, publish, roll back, sign in to the browser in development, and let an agent change it over MCP (Claude Code with .mcp.json, or curl)
+
+## Tutorials
+
+- [Add a page](add-a-page.md): a page and its route with createNode, a section with addInstance, text and title with setProp and setField, moveInstance and removeInstance, and the same from files with enid pull and push
+- [Write a component](write-a-component.md): defineComponent in components/, PlainText and SafeUrl props, slots, using it on a page with addInstance, styling it with the theme's CSS variables, enid check, and versions
+- [Give agents an action](add-an-action.md): defineAction in actions/ that proposes with ctx.propose, calling it over HTTP with an Idempotency-Key and as the action.<id> MCP tool, and what an action does and does not limit
+- [Review changes from others](review-changes.md): tokens for an editor, a viewer, and an agent without publish; what each may do; enid approvals, approve, reject, and publish
 - [Build an app](build-an-app.md): create-enid-app --template app, a todo app as graph data: a collection visitors keep their own records in, list and record pages with param routes, record forms and the archive button, visitors' sign-up with Enid Auth (in development the link is printed in the terminal), a second visitor who sees none of it, an agent adding a page, and the owner adding a field
 - [Marketing starter](starter.md): create-enid-app --template marketing, its pages, components, forms, and calculator, the seed content and its draft facts, docker compose up with PostgreSQL, the values in .env, and the owner sign-in
-- [Publish your first site](publish-your-first-site.md): the owner's journey on Nidlo, the hosting service, with no code: signing up, the live address, editing pages, previewing and publishing, a custom domain, leads, rolling back, and billing, with what is not released yet
+
+## Concepts
+
+- [How Enid works](concepts.md): code and data, the one path every change takes, who can make changes, and a map of the concept pages
+- [The graph and versions](graph-and-versions.md): nodes, ids, and types; instances; immutable versions; production and staging; previews; the graph as files; where versions are kept
+- [Change sets](change-sets.md): intent and operations, validation and findings, classification, approval, preview, publish, every status, rebase and conflict, and tainted change sets
+- [Permissions](permissions.md): capabilities, roles, step-up, classify() with every node type's rung and risk class, what decide() answers and its reasons, and tokens
+- [Agents and trust](agents-and-trust.md): agents from outside over MCP and agents you install, grants, autonomy levels L0 to L3 and how they are earned, taint and what it revokes, and stopping agents
+- [Publish and roll back](publish-and-rollback.md): preview, publish (re-checked, rebased, compare-and-swap), staging, rollback, the automatic rollback of an agent's change, freeze, and drift
+
+## Deploy
+
 - [Deploy with the CLI](deploy-with-the-cli.md): create-enid-app and its templates, building locally, enid login and enid deploy to Nidlo (not released yet), pushing to a site you can reach, preview links, and your own domain
 - [Host it yourself](host-it-yourself.md): an Enid app as a Next.js app on any host or on Vercel: PostgreSQL and its setup, the tick, every value in the environment, and who holds each
-- [Concepts](concepts.md): the graph, versions and environments, change sets, authorization and roles, freeze, drift
+- [Publish your first site](publish-your-first-site.md): the owner's journey on Nidlo, the hosting service, with no code: signing up, the live address, editing pages, previewing and publishing, a custom domain, leads, rolling back, and billing, with what is not released yet
+
+## Guides
+
 - [Pages and operations](pages-and-operations.md): page and route data, every operation with examples, and the size limits
 - [Components](components.md): the sixteen primitives and their props (display text, eyebrows, pills, grid spans, and disclosure for FAQs and menus), icons, URL and rich-text rules, the theme tokens and bundled fonts, composite components as data, and writing components in components/
 - [Forms](forms.md): collections and their field types, multi-step forms with branching, consent, save and resume, the grace window, spam protection, and records
@@ -22,21 +43,22 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Site editor](site-editor.md): /_enid/edit, the form editor for people: pages, sections from the components' prop schemas, the theme, drafts, preview, publish, roll back, leads, page templates, and who may do what
 - [Uploads](uploads.md): uploading images, what the server does to them, asset nodes, and how files are served
 - [SEO](seo.md): site settings in code, each page's seo fields, canonical URLs, the closed set of structured data types, the sitemap, and robots.txt
+- [Actions](actions.md): defineAction, exposure, idempotency keys, and calling actions over HTTP and MCP
+- [Agents](agents.md): defineAgent manifests, installing an agent as a security change set, running (tools, limits, leases, ticks, stop agents, egress), taint and what it revokes, tainted change sets, and handing off to a clean run, and evals: golden tasks and enid eval
+- [Models](models.md): the ModelGateway, ENID_ANTHROPIC_API_KEY, tiers and their models and prices, choosing a model in enid/models.ts (Anthropic, OpenAI-compatible servers), bringing your own key, self-hosting a model at the one local endpoint, enid eval --model, reserving a call's worst case and refunding the rest, what never reaches a model (instructions from outside, personal data), the gateway's own egress, errors, and outages
+- [Budgets](budgets.md): the cost ledger, budget limits by scope and period, the run meter and budget_stopped, estimates that wait for approval, and prices
 - [Front door](front-door.md): what outside agents read (llms.txt, pages as Markdown, the agent card and AI catalog), ask with quoted sources and no model, rate limits, and visits
 - [Weekly report](report.md): what the weekly report says (checks, changes and what followed them, leads, spend, actions against objectives), when it is built, and reading it
 - [Monitoring](monitor.md): the API Monitor (pages, calculators, form dry runs, actions), the SEO scanner, action contracts with objectives and generated contract tests, and per-action telemetry
-- [Models](models.md): the ModelGateway, ENID_ANTHROPIC_API_KEY, tiers and their models and prices, choosing a model in enid/models.ts (Anthropic, OpenAI-compatible servers), bringing your own key, self-hosting a model at the one local endpoint, enid eval --model, reserving a call's worst case and refunding the rest, what never reaches a model (instructions from outside, personal data), the gateway's own egress, errors, and outages
-- [Budgets](budgets.md): the cost ledger, budget limits by scope and period, the run meter and budget_stopped, estimates that wait for approval, and prices
-- [Actions](actions.md): defineAction, exposure, idempotency keys, and calling actions over HTTP and MCP
-- [Agents](agents.md): defineAgent manifests, installing an agent as a security change set, running (tools, limits, leases, ticks, stop agents, egress), taint and what it revokes, tainted change sets, and handing off to a clean run, and evals: golden tasks and enid eval
+- [Errors and not-found pages](errors.md): the error and not-found screens in the site's design, the developer panel and its prompt for coding agents, the dev server's MCP (/_next/mcp) through next-devtools-mcp, and what development relaxes in the Content-Security-Policy
+
+## Reference
+
 - [CLI](cli.md): every enid command, its options, environment variables, and exit codes
+- [JavaScript API](api.md): the exports apps use from @enidjs/core, @enidjs/next, @enidjs/next/config, @enidjs/next/errors, @enidjs/postgres, and @enidjs/server, each checked against the packages
 - [Operator API](operator-api.md): the HTTP routes under /_enid/api, their bodies, responses, and status codes
 - [MCP](mcp.md): the operator and public MCP endpoints, connecting a client, the tools, and a typical agent flow
-- [Sign-in](auth.md): Enid Auth, built in: passkeys, the owner's first passkey from enid owner invite, email links, recovery codes, sessions and step-up, staff invites, and visitors' accounts
-- [Security](security.md): operator tokens, capabilities, step-up, freeze, cross-site protection, the Content-Security-Policy proxy, and outbound requests
 - [Configuration](configuration.md): enid/site.ts, createEnidApp options, development defaults, production with PostgreSQL and your own sign-in, scheduled work, and outbound requests with secrets
-
-## Optional
-
-- [Errors and not-found pages](errors.md): the error and not-found screens in the site's design, the developer panel and its prompt for coding agents, the dev server's MCP (/_next/mcp) through next-devtools-mcp, and what development relaxes in the Content-Security-Policy
+- [Security](security.md): operator tokens, capabilities, step-up, freeze, cross-site protection, the Content-Security-Policy proxy, and outbound requests
+- [Sign-in](auth.md): Enid Auth, built in: passkeys, the owner's first passkey from enid owner invite, email links, recovery codes, sessions and step-up, staff invites, and visitors' accounts
 - [Troubleshooting](troubleshooting.md): common error messages and what to do about each
