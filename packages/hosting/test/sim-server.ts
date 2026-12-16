@@ -22,6 +22,7 @@ export function simServer() {
   const certificates = new Set<string>();
   const commands: Command[] = [];
   let failCaddy: string | undefined;
+  let caddyVersion = "v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=";
   const okr = (stdout = ""): Result => ({ code: 0, stdout, stderr: "" });
   const fail = (code: number, stderr: string): Result => ({ code, stdout: "", stderr });
 
@@ -86,6 +87,8 @@ export function simServer() {
         return okr((dns.get(a0) ?? []).join("\n"));
       case "certificate":
         return okr(certificates.has(a1) ? `${a0}/acme/${a1}\n` : "");
+      case "caddyVersion":
+        return okr(`${caddyVersion}\n`);
       case "removeFile":
         files.delete(a0);
         return okr();
@@ -129,6 +132,7 @@ export function simServer() {
     certificates,
     commands,
     failCaddyWith: (stderr: string | undefined) => void (failCaddy = stderr),
+    setCaddyVersion: (line: string) => void (caddyVersion = line),
     caddyfile: () => files.get("/etc/caddy/Caddyfile")?.content ?? "",
   };
 }

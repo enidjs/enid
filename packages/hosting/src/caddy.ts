@@ -19,6 +19,15 @@
  * HTTPS, but includeSubDomains there would bind the owner's other names, which this host does not
  * serve. Browsers ignore HSTS on plain HTTP, so a name whose certificate is not issued yet is not
  * affected.
+ *
+ * Usage (perHostMetrics, off by default): Caddy's metrics then count requests and response bytes
+ * per site hostname, read from the admin endpoint (localhost:2019/metrics), which only the server
+ * itself reaches. Caddy 2.11 and later give a hostname its own series only when a site block names
+ * it (on HTTPS, when it has a certificate, which only the ask endpoint approves); every other Host
+ * header a client sends is counted as "_other". Before 2.11 any Host header became its own series,
+ * without bound, so the server driver writes them only on a Caddy that reports PER_HOST_METRICS_CADDY
+ * or later.
+ * observe_catchall_hosts, which brings that back, is never written.
  */
 import { NAMES } from "@enidjs/core";
 import { HostingError, Hostname, SiteId } from "./schemas";
@@ -40,7 +49,15 @@ export interface CaddyOptions {
   internalCa?: boolean;
   /** Site hostnames are <id>.<platformDomain>; those answer with HSTS and includeSubDomains, every other name without. */
   platformDomain?: string;
+  /**
+   * Count requests and response bytes per site hostname in Caddy's metrics. Needs Caddy 2.11 or
+   * later: the server driver leaves it out of the file on an older Caddy. Default off.
+   */
+  perHostMetrics?: boolean;
 }
+
+/** The oldest Caddy whose per-host metrics give an unknown Host header no series of its own. */
+export const PER_HOST_METRICS_CADDY = [2, 11, 0] as const;
 
 /** What a site's own hostname answers with: a year, every name under it included. */
 export const SITE_HSTS = "max-age=31536000; includeSubDomains";
@@ -98,6 +115,7 @@ export function caddyfile(sites: readonly CaddySite[], options: CaddyOptions = {
 
   const global = [
     "\tadmin localhost:2019",
+    ...(options.perHostMetrics ? ["\tmetrics {", "\t\tper_host", "\t}"] : []),
     ...(options.email ? [`\temail ${options.email}`] : []),
     ...(options.internalCa ? ["\tlocal_certs"] : []),
     "\ton_demand_tls {",

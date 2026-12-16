@@ -50,6 +50,13 @@ assert.match(
   file,
   /\t@custom host site-a\.sites\.test www\.riverside\.example\n\theader @custom \{\n\t\tStrict-Transport-Security "max-age=31536000"\n/,
 );
+assert.doesNotMatch(file, /metrics/, "no metrics unless asked for");
+const metered = caddyfile(sites, { email: "ops@example.com", perHostMetrics: true });
+assert.match(metered, /^\{\n\tadmin localhost:2019\n\tmetrics \{\n\t\tper_host\n\t\}\n/m);
+assert.doesNotMatch(metered, /observe_catchall_hosts/, "unknown Host headers stay counted as _other");
+assert.equal(metered.replace("\tmetrics {\n\t\tper_host\n\t}\n", ""), file, "and nothing else changes");
+ok("per-host metrics, when asked for, are one global option on the loopback admin endpoint, with no catch-all hosts");
+
 const custom = caddyfile([{ id: "site-c", port: 20002, hostnames: ["shop.example.com"], suspended: false }], {
   platformDomain: "sites.test",
 });
