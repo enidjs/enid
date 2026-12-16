@@ -146,6 +146,24 @@ await test("createEnidApp refuses connectors whose hosts are not on egress.allow
   assert.doesNotThrow(
     make({ egress: { allow: ["*.crm.example"] }, secrets: { "crm.token": { env: "CRM_TOKEN", hosts: ["api.crm.example"] } } }),
   );
+  // The guard's own matching: a port, and case.
+  const ported = defineConnector({
+    name: "crm",
+    description: "Contacts.",
+    url: "https://api.crm.example:8443/v1",
+    operations: {
+      ping: {
+        call: "GET /ping",
+        description: "Ping.",
+        input: z.object({}).strict(),
+        output: z.object({}).strict(),
+        dataClasses: ["business"],
+      },
+    },
+  });
+  assert.doesNotThrow(() =>
+    createEnidApp({ projectId: "z", storage: store, inline: false, connectors: [ported], egress: { allow: ["API.crm.example:8443"] } }),
+  );
   assert.equal(createEnidApp({ projectId: "y", storage: store, inline: false }).connectors, null, "no connectors, no service");
   assert.ok(app.connectors, "the service is app.connectors");
 });
@@ -289,6 +307,38 @@ await test("writes whose outcome is unknown are shown; a sealed one that does no
   const r = await post(sealed, "approve", { csrf: TOKEN });
   assert.equal(r.status, 503, "a sealed input that does not open is never sent");
   assert.equal(await status(sealed), "pending");
+});
+
+await test("review: backend writes that cannot be read leave the change sets on the page; a place the store refuses is a 400", async () => {
+  const broken = Object.assign(await devStore(), memoryBackendOperations(), {
+    listBackendOperations: async () => {
+      throw new Error("That cursor is not one this list returned.");
+    },
+  });
+  const other = createEnidApp({
+    projectId: "broken",
+    storage: broken,
+    auth: devAuth({ users: [{ id: "owner", role: "owner" }] }),
+    inline: false,
+    initialGraph: () => starterGraph({ demo: true }),
+    embeds: STARTER_EMBEDS,
+    connectors: [billing],
+    egress: { allow: [HOST] },
+  });
+  await other.ready;
+  const open = (query: string) =>
+    other.GET(
+      new Request(`${ORIGIN}/_enid/approvals${query}`, { headers: { cookie: `enid_dev_user=owner; __Host-enid-approvals=${TOKEN}` } }),
+      params(["approvals"]),
+    );
+  const r = await open("");
+  assert.equal(r.status, 200);
+  const body = await r.text();
+  assert.match(body, /Backend writes could not be read just now/);
+  assert.match(body, /Nothing is waiting for a person\./, "the change sets are still listed");
+  // Shaped like a cursor, but not one the store accepts.
+  const shaped = Buffer.from("2026-12-16T08:00:00.000Z|not-a-uuid").toString("hex");
+  assert.equal((await open(`?backend=${shaped}`)).status, 400);
 });
 
 console.log(`\n${passed} tests passed`);

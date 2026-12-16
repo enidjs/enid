@@ -64,8 +64,8 @@ export interface ApprovalsModel {
   ask?: boolean;
   /** What agents with memory on remember (M4-15), when this person may read it. */
   memory?: readonly MemoryEntry[];
-  /** Backend writes (B1-5b), when the app has connectors and this person may read them. */
-  backend?: BackendModel;
+  /** Backend writes (B1-5b), when the app has connectors and this person may read them; unavailable when they could not be read. */
+  backend?: BackendModel | { unavailable: true };
 }
 
 export interface BackendModel {
@@ -245,7 +245,16 @@ export function renderApprovals(model: ApprovalsModel): string {
           }
           ${model.items.length ? model.items.map((cs) => row(cs, model)) : html`<p>Nothing is waiting for a person.</p>`}
           ${model.next ? html`<p><a href="/_enid/approvals?cursor=${encodeURIComponent(model.next)}">Older</a></p>` : html``}
-          ${model.backend ? backendSection(model.backend, model) : html``}
+          ${
+            model.backend
+              ? "unavailable" in model.backend
+                ? html`<div class="backend">
+                    <h2>Backend writes</h2>
+                    <p class="meta">Backend writes could not be read just now. Reload the page in a moment.</p>
+                  </div>`
+                : backendSection(model.backend, model)
+              : html``
+          }
           ${
             model.memory
               ? html`<div class="memory">

@@ -66,6 +66,7 @@ import {
   type Rejection,
   type BackendOperationStore,
   type Connector,
+  entryCovered,
 } from "@enidjs/core";
 import { PRIMITIVES, type EmbedProvider, type SitePolicy } from "@enidjs/react";
 import {
@@ -337,10 +338,6 @@ export interface EnidAppOptions {
   connectors?: readonly Connector[];
 }
 
-/** Whether an egress allowlist entry covers a host (exactly, or a "*." entry its subdomains). */
-const allowCovers = (entry: string, host: string) =>
-  entry === host || (entry.startsWith("*.") && host.endsWith(entry.slice(1)) && host.length > entry.length - 1);
-
 /** What is missing for the app's connectors to call out: hosts not on egress.allow, secrets not declared. */
 export function connectorProblems(
   connectors: readonly Connector[],
@@ -349,7 +346,8 @@ export function connectorProblems(
 ): string[] {
   const out: string[] = [];
   for (const c of connectors) {
-    const missing = c.hosts.filter((h) => !allow.some((e) => allowCovers(e, h)));
+    // The guard's own matching (case, trailing dot, ports, wildcards).
+    const missing = c.hosts.filter((h) => !entryCovered(h, allow));
     if (missing.length)
       out.push(
         `Connector "${c.name}" calls ${missing.join(", ")}, which egress.allow does not list. Add ${missing.map((h) => `"${h}"`).join(", ")} to egress: { allow: [...] }.`,
@@ -929,6 +927,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const ready = ensureReady();
   ready.catch(() => undefined);
   async function setup(s: AppStorage): Promise<void> {
+    // Connectors in production keep their writes in the database: refuse to start without it.
+    if (production && options.connectors?.length && typeof (s as Partial<BackendOperationStore>).insertBackendOperation !== "function")
+      throw new Error("createEnidApp connectors: this storage keeps no backend operations. Use the Postgres adapter (postgresAdapter).");
     const live = await s.getPublishedVersion(projectId, "production");
     if (live) {
       // With an initialGraph, a site whose live version is still the empty first one (a seed that was

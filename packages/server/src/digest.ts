@@ -141,19 +141,26 @@ export function digestService(deps: DigestDeps) {
     let backend: BackendDigestItem[] | undefined;
     let backendMore = 0;
     if (deps.backend) {
-      const pending = await deps.backend.listBackendOperations(P, { status: "pending", limit: 100 });
-      const uncertain = await deps.backend.listBackendOperations(P, { status: "uncertain", limit: 100 });
-      const ended = uncertain.items
-        .map((o) => ({ o, at: o.steps.find((s) => s.step === "uncertain")?.at ?? o.createdAt }))
-        // The step's time is the store's clock, not this one: overlap by a few minutes, so a skew
-        // between them lists a write twice rather than never.
-        .filter((x) => !since || Date.parse(x.at) > Date.parse(since) - SKEW_MS);
-      const all = [
-        ...pending.items.map((o) => backendItem(o, "pending", o.createdAt)),
-        ...ended.map((x) => backendItem(x.o, "uncertain", x.at)),
-      ];
-      backend = all.slice(0, BACKEND_LISTED);
-      backendMore = all.length - backend.length + (pending.next ? 1 : 0);
+      try {
+        const pending = await deps.backend.listBackendOperations(P, { status: "pending", limit: 100 });
+        const uncertain = await deps.backend.listBackendOperations(P, { status: "uncertain", limit: 100 });
+        const ended = uncertain.items
+          .map((o) => ({ o, at: o.steps.find((s) => s.step === "uncertain")?.at ?? o.createdAt }))
+          // The step's time is the store's clock, not this one: overlap by a few minutes, so a skew
+          // between them lists a write twice rather than never.
+          .filter((x) => !since || Date.parse(x.at) > Date.parse(since) - SKEW_MS);
+        // Uncertain ones first: each is listed in one digest only, so they are the last to be cut.
+        const all = [
+          ...ended.map((x) => backendItem(x.o, "uncertain", x.at)),
+          ...pending.items.map((o) => backendItem(o, "pending", o.createdAt)),
+        ];
+        backend = all.slice(0, BACKEND_LISTED);
+        backendMore = all.length - backend.length + (pending.next ? 1 : 0) + (uncertain.next ? 1 : 0);
+      } catch (e) {
+        // The digest still goes out with the change sets; the approvals page lists the backend writes.
+        console.error("enid: the digest could not read backend writes", e);
+        backend = undefined;
+      }
     }
     // Cut to fit one outbox job, so a busy day's digest is still sent.
     return fitDigest({

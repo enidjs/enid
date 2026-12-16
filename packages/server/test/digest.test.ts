@@ -348,4 +348,53 @@ await test("B1-5b: a digest with many backend writes is cut to fit one job, and 
   assert.ok(!digestText(old).includes("Backend writes"));
 });
 
+await test("review: uncertain writes are listed before waiting ones, so the cap never cuts them; a store that fails leaves the digest", async () => {
+  const store = new MemoryStore();
+  store.bootstrap(P);
+  store.bootstrap("other");
+  let now = Date.parse("2026-12-15T12:00:00Z");
+  const backend = memoryBackendOperations(() => new Date(now));
+  const digest = digestService({ projectId: P, changeSets: store, digests: store, outbox: store, backend, now: () => new Date(now) });
+  const base = (id: string): NewBackendOperation => ({
+    id,
+    projectId: P,
+    connector: "billing",
+    operation: "noteInvoice",
+    kind: "write",
+    input: { id: "inv_abcdefgh" },
+    says: "Flag invoice inv_abcdefgh as late",
+    sealed: null,
+    actor: { type: "agent", id: "agent:site-manager" },
+    runId: null,
+    tainted: false,
+    idempotencyKey: null,
+    viaAllowance: false,
+    createdAt: new Date(now).toISOString(),
+  });
+  for (let i = 0; i < 60; i++) await backend.insertBackendOperation(base(`p-${i}`));
+  await backend.insertBackendOperation(base("unsure"));
+  for (const step of ["approved", "started", "uncertain"] as const)
+    await backend.appendBackendStep(P, { operationId: "unsure", step, by: "user:owner", reason: null, status: null, at: "" });
+  now = Date.parse("2026-12-16T08:00:00Z");
+  await digest.tick();
+  const d = (await store.getDigest(P, "2026-12-16")) as Digest;
+  assert.equal(d.backend?.[0]?.id, "unsure");
+  assert.equal(d.backend?.length, 50);
+  assert.equal(d.backendMore, 11, "the rest counted");
+
+  const failing = digestService({
+    projectId: "other",
+    changeSets: store,
+    digests: store,
+    outbox: store,
+    backend: {
+      listBackendOperations: async () => {
+        throw new Error("down");
+      },
+    },
+    now: () => new Date(now),
+  });
+  assert.deepEqual(await failing.tick(), { day: "2026-12-16", sent: true }, "sent without the backend writes");
+});
+
 console.log(`\n${passed} tests passed`);

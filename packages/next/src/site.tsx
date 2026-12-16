@@ -1183,9 +1183,9 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (!ops) return undefined;
     const pending = await ops.list(config.projectId, by, { status: "pending", limit: 50, cursor });
     if (!pending.ok) return undefined;
-    const uncertain = await ops.list(config.projectId, by, { status: "uncertain", limit: 20 });
-    const started = await ops.list(config.projectId, by, { status: "started", limit: 20 });
-    const stalledBefore = Date.now() - STALLED_MS;
+    const uncertain = await ops.list(config.projectId, by, { status: "uncertain", limit: 50 });
+    const started = await ops.list(config.projectId, by, { status: "started", limit: 100 });
+    const stalledBefore = (config.now ?? Date.now)() - STALLED_MS;
     const stalled = started.ok
       ? started.items.filter((o) => Date.parse(o.steps.find((s) => s.step === "started")?.at ?? o.createdAt) < stalledBefore)
       : [];
@@ -1227,7 +1227,17 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch {
         memory = undefined;
       }
-    const backend = await backendModel(person.by, backendCursor);
+    let backend: Awaited<ReturnType<typeof backendModel>> | { unavailable: true };
+    try {
+      backend = await backendModel(person.by, backendCursor);
+    } catch (e) {
+      // A place in the list the store does not accept is the link's fault; anything else must not
+      // take the change sets above down with it.
+      if (backendCursor !== null)
+        return textPage(400, "That link's place in the backend writes is not one this page gave. Open /_enid/approvals again.");
+      console.error("enid: the approvals page could not read backend writes", e);
+      backend = { unavailable: true };
+    }
     const body = renderApprovals({
       who: person.who,
       mayAct,
@@ -1360,8 +1370,10 @@ export function createEnidSite(config: EnidSiteConfig) {
             ? 409
             : r.code === "not_configured"
               ? 503
-              : // Approved and sent, but the backend did not answer as hoped: the operation shows how it ended.
-                502;
+              : r.code === "invalid_input"
+                ? 400
+                : // Approved, and the call did not end as hoped (failed, uncertain, refused by the guard): the operation shows how it ended.
+                  502;
     return approvalsPage(request, null, { kind: "error", text }, status);
   }
 
