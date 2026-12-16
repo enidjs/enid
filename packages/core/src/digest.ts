@@ -60,6 +60,27 @@ export interface LevelChange {
   at: string;
 }
 
+/**
+ * A backend write that waits for a person, or whose outcome is unknown (BUILD_PLAN B1-5b). Only
+ * what it is and who asked: the sentence of a write that sends personal data is sealed, so the
+ * digest leaves it out and points to the approvals page.
+ */
+export interface BackendDigestItem {
+  id: Id;
+  /** "billing.sendReminder". */
+  operation: string;
+  kind: "write" | "delete";
+  /** "pending": waits for a person. "uncertain": it may or may not have reached the backend, and is not repeated. */
+  status: "pending" | "uncertain";
+  /** The operation's sentence, contacts removed, a tainted one marked; null when it sends personal data. */
+  says: string | null;
+  tainted: boolean;
+  actor: string;
+  /** When it was asked for, or when it ended uncertain. */
+  at: string;
+  link: string;
+}
+
 export interface Digest {
   /** The site's day, YYYY-MM-DD, in its time zone. */
   day: string;
@@ -72,6 +93,10 @@ export interface Digest {
   /** Urgent notices since the last digest beyond the ones listed (the payload's size cap). */
   urgentMore: number;
   levels: LevelChange[];
+  /** Backend writes waiting for a person, then those that ended uncertain since the last digest (B1-5b). Absent in older digests. */
+  backend?: BackendDigestItem[];
+  /** Backend writes beyond the ones listed. */
+  backendMore?: number;
 }
 
 const EMAIL = /[^\s@<>()[\]]+@[^\s@<>()[\]]+\.[^\s@<>()[\]]{2,}/g;
@@ -109,6 +134,20 @@ export function digestText(d: Digest): string {
       `- ${i.intent} [${i.actor}${i.warnings ? `, ${i.warnings} warning(s)` : ""}] ${i.link}${i.changes.length ? `\n    ${i.changes.slice(0, 3).join("; ")}` : ""}`,
     );
   if (d.openMore) lines.push(`- and ${d.openMore} more at /_enid/approvals`);
+  const backend = d.backend ?? [];
+  const pending = backend.filter((b) => b.status === "pending");
+  const uncertain = backend.filter((b) => b.status === "uncertain");
+  const line = (b: BackendDigestItem) =>
+    `- ${b.says ?? `${b.operation} (it sends personal data: read it on the approvals page)`} [${b.operation}${b.kind === "delete" ? ", a delete" : ""}, ${b.actor}] ${b.link}`;
+  if (pending.length) {
+    lines.push("", "Backend writes waiting for a person (Enid cannot undo one once it is sent):");
+    for (const b of pending) lines.push(line(b));
+  }
+  if (uncertain.length) {
+    lines.push("", "Backend writes that may or may not have arrived (check in the backend; Enid does not repeat them):");
+    for (const b of uncertain) lines.push(line(b));
+  }
+  if (d.backendMore) lines.push(`- and ${d.backendMore} more backend writes at /_enid/approvals`);
   return lines.join("\n");
 }
 
@@ -119,14 +158,24 @@ export const digestPayload = (d: Digest): Record<string, string> => ({ day: d.da
 export const DIGEST_PAYLOAD_MAX = 60_000;
 
 /**
- * The digest cut to fit one outbox job: the oldest waiting change sets, then the oldest urgent
- * notices, are left out (and counted in openMore and urgentMore) until its payload fits.
+ * The digest cut to fit one outbox job: from the longest of its lists, the oldest waiting change
+ * sets, the oldest urgent notices, or the last backend writes are left out (and counted in
+ * openMore, urgentMore and backendMore) until its payload fits.
  */
 export function fitDigest(d: Digest, max = DIGEST_PAYLOAD_MAX): Digest {
   const out: Digest = { ...d, open: [...d.open], urgent: [...d.urgent] };
-  while (utf8Length(JSON.stringify(digestPayload(out))) > max && (out.open.length || out.urgent.length)) {
+  if (d.backend) {
+    out.backend = [...d.backend];
+    out.backendMore = d.backendMore ?? 0;
+  }
+  while (utf8Length(JSON.stringify(digestPayload(out))) > max && (out.open.length || out.urgent.length || out.backend?.length)) {
     // Drop a tenth at a time, so a full digest fits in a few passes.
-    if (out.open.length >= out.urgent.length) {
+    const backend = out.backend ?? [];
+    if (backend.length > out.open.length && backend.length > out.urgent.length) {
+      const n = Math.max(1, Math.ceil(backend.length / 10));
+      backend.splice(backend.length - n, n);
+      out.backendMore = (out.backendMore ?? 0) + n;
+    } else if (out.open.length >= out.urgent.length) {
       const n = Math.max(1, Math.ceil(out.open.length / 10));
       out.open.splice(out.open.length - n, n);
       out.openMore += n;

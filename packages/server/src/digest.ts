@@ -7,6 +7,9 @@
  * - urgent() enqueues an enid.urgent job at once: an automatic rollback, a security-class change
  *   waiting, a run stopped by its budget. The next digest lists them too.
  * - Payloads hold ids, intents with contacts removed (a tainted one marked), summaries, and links.
+ * - Backend writes (B1-5b) waiting for a person are listed, and those that ended uncertain since
+ *   the last digest, each by its operation's sentence; a sealed one (personal data) by its
+ *   operation's id alone.
  * - Reading digests needs graph.read, decided by decide().
  * Zero tokens: nothing here calls a model.
  */
@@ -20,6 +23,9 @@ import {
   URGENT_JOB,
   urgentPayload,
   type ActorRef,
+  type BackendDigestItem,
+  type BackendOperation,
+  type BackendOperationStore,
   type ChangeSetStore,
   type Classification,
   type Digest,
@@ -49,6 +55,8 @@ export interface DigestDeps {
   deliver?: boolean;
   /** Autonomy moves since a time (M4-6), for the digest's "Autonomy changes". */
   levels?: (since: string | null) => Promise<LevelChange[]>;
+  /** Backend operations (B1-5b), when the app has connectors: the writes waiting for a person, and those that ended uncertain. */
+  backend?: Pick<BackendOperationStore, "listBackendOperations">;
   now?: () => Date;
 }
 
@@ -73,6 +81,23 @@ export function localTime(at: Date, timeZone: string): { day: string; hour: numb
 }
 
 const OPEN_LISTED = 50;
+const BACKEND_LISTED = 50;
+const SKEW_MS = 5 * 60_000;
+
+/** A backend operation as the digest lists it: its sentence only when it is not sealed. */
+function backendItem(o: BackendOperation, status: "pending" | "uncertain", at: string): BackendDigestItem {
+  return {
+    id: o.id,
+    operation: `${o.connector}.${o.operation}`,
+    kind: o.kind,
+    status,
+    says: o.sealed || o.says === null ? null : payloadIntent(o.says, o.tainted),
+    tainted: o.tainted,
+    actor: `${o.actor.type}:${o.actor.id}`,
+    at,
+    link: "/_enid/approvals",
+  };
+}
 
 export function digestService(deps: DigestDeps) {
   const timeZone = deps.timeZone ?? "UTC";
@@ -112,6 +137,24 @@ export function digestService(deps: DigestDeps) {
       link: "/_enid/approvals",
     }));
     const last = (await deps.digests.listDigests(P, 1))[0];
+    const since = last?.generatedAt ?? null;
+    let backend: BackendDigestItem[] | undefined;
+    let backendMore = 0;
+    if (deps.backend) {
+      const pending = await deps.backend.listBackendOperations(P, { status: "pending", limit: 100 });
+      const uncertain = await deps.backend.listBackendOperations(P, { status: "uncertain", limit: 100 });
+      const ended = uncertain.items
+        .map((o) => ({ o, at: o.steps.find((s) => s.step === "uncertain")?.at ?? o.createdAt }))
+        // The step's time is the store's clock, not this one: overlap by a few minutes, so a skew
+        // between them lists a write twice rather than never.
+        .filter((x) => !since || Date.parse(x.at) > Date.parse(since) - SKEW_MS);
+      const all = [
+        ...pending.items.map((o) => backendItem(o, "pending", o.createdAt)),
+        ...ended.map((x) => backendItem(x.o, "uncertain", x.at)),
+      ];
+      backend = all.slice(0, BACKEND_LISTED);
+      backendMore = all.length - backend.length + (pending.next ? 1 : 0);
+    }
     // Cut to fit one outbox job, so a busy day's digest is still sent.
     return fitDigest({
       day,
@@ -119,9 +162,10 @@ export function digestService(deps: DigestDeps) {
       generatedAt: now().toISOString(),
       open,
       openMore: page.items.length - open.length + (page.next ? 1 : 0),
-      urgent: await urgentSince(last?.generatedAt ?? null),
+      urgent: await urgentSince(since),
       urgentMore: 0,
-      levels: deps.levels ? (await deps.levels(last?.generatedAt ?? null)).slice(0, 50) : [],
+      levels: deps.levels ? (await deps.levels(since)).slice(0, 50) : [],
+      ...(backend ? { backend, backendMore } : {}),
     });
   }
 

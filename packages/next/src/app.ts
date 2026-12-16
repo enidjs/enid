@@ -64,6 +64,8 @@ import {
   type WatchStore,
   type MemoryStore,
   type Rejection,
+  type BackendOperationStore,
+  type Connector,
 } from "@enidjs/core";
 import { PRIMITIVES, type EmbedProvider, type SitePolicy } from "@enidjs/react";
 import {
@@ -131,6 +133,9 @@ import {
   type Environment,
   digestReader,
   digestService,
+  connectorOperations,
+  memoryBackendOperations,
+  type ConnectorOperations,
 } from "@enidjs/server";
 import {
   API_MAINTENANCE,
@@ -322,6 +327,42 @@ export interface EnidAppOptions {
    * serves only what the published pages already say. Default on; false turns it off.
    */
   frontDoor?: boolean;
+  /**
+   * The app's connectors (Track B1), each made by defineConnector. Each host must be on
+   * egress.allow, and each secret its signIn names must be in secrets. Nothing may call one until
+   * the owner grants it; an agent's write waits on the approvals page for the owner or an admin,
+   * and is sent once. The service is app.connectors. In development, backend operations live in
+   * this process; in production, in the database (the Postgres adapter).
+   */
+  connectors?: readonly Connector[];
+}
+
+/** Whether an egress allowlist entry covers a host (exactly, or a "*." entry its subdomains). */
+const allowCovers = (entry: string, host: string) =>
+  entry === host || (entry.startsWith("*.") && host.endsWith(entry.slice(1)) && host.length > entry.length - 1);
+
+/** What is missing for the app's connectors to call out: hosts not on egress.allow, secrets not declared. */
+export function connectorProblems(
+  connectors: readonly Connector[],
+  allow: readonly string[],
+  secrets: Readonly<Record<string, unknown>>,
+): string[] {
+  const out: string[] = [];
+  for (const c of connectors) {
+    const missing = c.hosts.filter((h) => !allow.some((e) => allowCovers(e, h)));
+    if (missing.length)
+      out.push(
+        `Connector "${c.name}" calls ${missing.join(", ")}, which egress.allow does not list. Add ${missing.map((h) => `"${h}"`).join(", ")} to egress: { allow: [...] }.`,
+      );
+    const s = c.signIn;
+    const ids = !s ? [] : "bearer" in s ? [s.bearer] : "header" in s ? [s.header.secret] : [];
+    for (const id of ids)
+      if (!Object.hasOwn(secrets, id))
+        out.push(
+          `Connector "${c.name}" signs in with the secret "${id}", which secrets does not declare. Add secrets: { "${id}": { env: "...", hosts: [${c.hosts.map((h) => `"${h}"`).join(", ")}] } }.`,
+        );
+  }
+  return out;
 }
 
 const JOB_KIND = /^[a-z][a-z0-9._-]{0,63}$/;
@@ -551,6 +592,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     }),
   ];
   if (egressIssues.length) throw new Error(`createEnidApp egress: ${egressIssues.join(" ")}`);
+  const connectorIssues = options.connectors?.length ? connectorProblems(options.connectors, allow, secretDeclarations) : [];
+  if (connectorIssues.length) throw new Error(`createEnidApp connectors: ${connectorIssues.join(" ")}`);
   const priceIssues = options.prices === undefined ? [] : pricesProblems(options.prices);
   if (priceIssues.length) throw new Error(`createEnidApp ${priceIssues.join(" ")}`);
   const prices: Prices = { ...(options.prices ?? {}) };
@@ -1238,6 +1281,37 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     getDigest: async (p, day) => (await digestsOf()).getDigest(p, day),
     listDigests: async (p, limit) => (await digestsOf()).listDigests(p, limit),
   };
+  // Connectors (Track B1): calls through decide() and the guard; writes wait on the approvals page.
+  const backendOf = async (): Promise<BackendOperationStore> => {
+    const s = (await raw()) as Partial<BackendOperationStore>;
+    if (typeof s.insertBackendOperation === "function") return s as BackendOperationStore;
+    if (production) throw new Error("This storage keeps no backend operations, which connectors need. Use the Postgres adapter.");
+    // Development: one store per storage in this process, shared by every route bundle's app.
+    const shared = ((globalThis as { __enidBackendOps?: WeakMap<object, BackendOperationStore> }).__enidBackendOps ??= new WeakMap());
+    let mem = shared.get(s);
+    if (!mem) shared.set(s, (mem = memoryBackendOperations()));
+    return mem;
+  };
+  const backendStore: BackendOperationStore = {
+    insertBackendOperation: async (op, allowance) => (await backendOf()).insertBackendOperation(op, allowance),
+    appendBackendStep: async (p, step) => (await backendOf()).appendBackendStep(p, step),
+    getBackendOperation: async (p, id) => (await backendOf()).getBackendOperation(p, id),
+    listBackendOperations: async (p, query) => (await backendOf()).listBackendOperations(p, query),
+    allowanceUse: async (p, agent, connector, operation, since, dayStart) =>
+      (await backendOf()).allowanceUse(p, agent, connector, operation, since, dayStart),
+  };
+  const connectors: ConnectorOperations | null =
+    options.connectors?.length && guard
+      ? connectorOperations({
+          connectors: options.connectors,
+          store: backendStore,
+          guard,
+          policy,
+          audit,
+          keys,
+          ...(options.clock ? { now: options.clock } : {}),
+        })
+      : null;
   const digest = digestService({
     projectId,
     changeSets: readyStorage,
@@ -1246,6 +1320,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     // With no enid.digest handler the digest is only stored, to read on the page and the API.
     deliver: Boolean(deliveries[DIGEST_JOB]),
     levels: (since) => autonomy.changesSince(projectId, since),
+    ...(connectors ? { backend: backendStore } : {}),
     ...(options.timeZone ? { timeZone: options.timeZone } : {}),
     ...(options.clock ? { now: options.clock } : {}),
   });
@@ -1510,6 +1585,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     reports: reportService({ reporter, store: reportStore, policy }),
     digests: digestReader({ digests: digestStore, policy }),
     digestDelivered: Boolean(deliveries[DIGEST_JOB]),
+    ...(connectors ? { connectors } : {}),
     ...(options.frontDoor === false ? {} : { frontDoor: door }),
     actions: {
       // Actions propose through the API's change-set service, as their caller (ctx.propose).
@@ -1572,7 +1648,17 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       ...(options.clock ? { now: () => (options.clock as () => Date)().getTime() } : {}),
     });
   }
-  const app = { ...site, ready, resource, projectId, outbox: worker, tick, circuits: () => guard?.circuits() ?? [] };
+  const app = {
+    ...site,
+    ready,
+    resource,
+    projectId,
+    outbox: worker,
+    tick,
+    circuits: () => guard?.circuits() ?? [],
+    /** The connector service (Track B1), when the app has connectors: call, approve, reject, list. */
+    connectors,
+  };
   registerModelGateway(app, gateway);
   registerAgentRunner(app, agentRuns);
   return app;
