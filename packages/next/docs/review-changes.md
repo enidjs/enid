@@ -134,7 +134,7 @@ npx enid reject c4d4c714-8731-4cf8-a46f-17432ed2904e --not-now --reason "Keep th
 
 `--not-now` means the change is fine but not wanted now. `--wrong` means it was a mistake; for an agent's change, that also lowers what the agent may publish on its own.
 
-You can do the same in the browser at `/_enid/approvals`, signed in as the owner (in development, with the `enid_dev_user` cookie: see [the quickstart](quickstart.md#3-change-the-site-from-files)).
+You can do the same in the browser at `/_enid/approvals`, signed in as the owner (in development, choose `owner` at `/_enid/dev-sign-in`: see [the quickstart](quickstart.md#3-change-the-site-from-files)).
 
 ## What you learned
 

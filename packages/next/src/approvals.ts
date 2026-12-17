@@ -181,8 +181,8 @@ export function renderApprovals(model: ApprovalsModel): string {
   return body.value;
 }
 
-/** A page holding one message, as text: a refusal or a sign-in prompt. */
-export function renderApprovalsMessage(text: string): string {
+/** A page holding one message, as text: a refusal or a sign-in prompt, with a link to act on it. */
+export function renderApprovalsMessage(text: string, link?: { href: string; label: string }): string {
   return html`<!doctype html>
     <html lang="en">
       <head>
@@ -197,6 +197,7 @@ export function renderApprovalsMessage(text: string): string {
         <main>
           <h1>Approvals</h1>
           <p>${text}</p>
+          ${link ? html`<p><a href="${link.href}">${link.label}</a></p>` : new Html("")}
         </main>
       </body>
     </html>`.value;

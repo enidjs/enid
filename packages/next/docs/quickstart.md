@@ -84,13 +84,9 @@ npx enid preview 769b1b5e-8269-48b9-b51e-53f789994675
 npx enid publish 769b1b5e-8269-48b9-b51e-53f789994675
 ```
 
-`preview` prints a link to an unpublished version, which only someone signed in may open. Development sign-in has no form: it reads a cookie named `enid_dev_user`. To sign in as the owner, open http://localhost:3000, open the browser's developer console, and run:
+`preview` prints a link to an unpublished version, which only someone signed in may open. Open it: in development you land on the development sign-in page, which lists three users, `owner`, `editor`, and `viewer`. Choose `owner`, and you are sent back to the preview. You can open that page yourself at http://localhost:3000/_enid/dev-sign-in to switch users or sign out.
 
-```js
-document.cookie = "enid_dev_user=owner; path=/";
-```
-
-Then open the preview link. The same cookie lets you into the site editor at `/_enid/edit` and the approvals page at `/_enid/approvals`; set it to `editor` or `viewer` to see the site as them.
+Signing in there also lets you into the site editor at `/_enid/edit` and the approvals page at `/_enid/approvals`. Choose `editor` or `viewer` to see the site as them. The page exists only in development (`npm run dev`, which sets `ENID_DEV=1`); a deployed site answers 404 there.
 
 `publish` prints `Published: version fed106a2-… is live.` Reload http://localhost:3000: the headline has changed.
 
