@@ -7,8 +7,10 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CAPABILITIES } from "@enidjs/core";
+import * as core from "@enidjs/core";
+import { CAPABILITIES, classify, decide, type NodeType, type Operation } from "@enidjs/core";
 import { PRIMITIVES } from "@enidjs/react";
+import * as server from "@enidjs/server";
 import { operatorTools, ROLE_CAPABILITIES } from "@enidjs/server";
 import { main as cli } from "../../cli/src/main";
 
@@ -89,7 +91,7 @@ await test("the operator API reference covers every route the site handles", () 
 await test("the capability list and the role table match the code", () => {
   const listed = [...(/^`graph\.read`.*$/m.exec(doc("security.md"))?.[0] ?? "").matchAll(/`([a-z.]+)`/g)].map((m) => m[1]);
   assert.deepEqual([...listed].sort(), [...CAPABILITIES].sort());
-  const concepts = doc("concepts.md");
+  const concepts = doc("permissions.md");
   for (const role of ["editor", "viewer"] as const) {
     const cells = row(concepts, role).split("|")[2] ?? "";
     assert.deepEqual(
@@ -98,7 +100,7 @@ await test("the capability list and the role table match the code", () => {
         .map((s) => s.trim())
         .sort(),
       [...ROLE_CAPABILITIES[role]].sort(),
-      `concepts.md: the ${role} row`,
+      `permissions.md: the ${role} row`,
     );
   }
   assert.match(
@@ -111,6 +113,101 @@ await test("the capability list and the role table match the code", () => {
       [...ROLE_CAPABILITIES[role]],
       CAPABILITIES.filter((c) => !c.startsWith("records.own.") && c !== "memory.write" && !c.startsWith("backend.")),
     );
+});
+
+await test("every figure a doc shows is an SVG in the docs folder, with a title for screen readers", () => {
+  let figures = 0;
+  for (const f of mdFiles) {
+    for (const m of doc(f).matchAll(/^!\[([^\]]+)\]\(([^)]+)\)$/gm)) {
+      figures++;
+      const svg = m[2] as string;
+      assert.match(svg, /^[a-z0-9-]+\.svg$/, `${f}: figure ${svg} is a plain .svg name`);
+      assert.ok(existsSync(join(docsDir, svg)), `${f}: ${svg} exists in docs/`);
+      const text = doc(svg);
+      assert.match(text, /^<svg [^>]*role="img"[^>]*><title>[^<]{10,}<\/title>/, `${svg} has role="img" and a <title>`);
+      assert.doesNotMatch(text, /<script|on[a-z]+=|href=|<foreignObject|<image/i, `${svg} is drawing only`);
+    }
+  }
+  assert.ok(figures >= 7);
+});
+
+await test("the node-type table in permissions.md is what classify() computes", () => {
+  const text = doc("permissions.md");
+  const rows = [...text.matchAll(/^\| `([a-z]+)` \| (\d) \| ([a-z]+) \|$/gm)];
+  assert.ok(rows.length >= 15, "found the node-type table");
+  for (const [, type, rung, risk] of rows) {
+    // A field edit on an existing node of this type: the type's own rung and risk.
+    const c = classify([{ op: "setField", nodeId: "n", path: ["x"], value: "y" } as Operation], () => type as NodeType);
+    assert.equal(String(c.rung), rung, `${type}: rung`);
+    assert.equal(c.riskClass, risk, `${type}: risk class`);
+  }
+});
+
+await test("the decide() examples in permissions.md are what classify() and decide() answer", () => {
+  const text = doc("permissions.md");
+  const typeOf = (id: string): NodeType | undefined => ({ home: "page", "route:/": "route" })[id] as NodeType | undefined;
+  const changes: Record<string, Operation[]> = {
+    "Set a headline's text": [{ op: "setProp", nodeId: "home", instanceId: "headline", prop: "text", value: "Hi" } as Operation],
+    "Add a route": [{ op: "createNode", nodeId: "route:/about", type: "route", data: {} } as Operation],
+    "Delete a page": [{ op: "deleteNode", nodeId: "home" } as Operation],
+  };
+  for (const [label, ops] of Object.entries(changes)) {
+    const cells = row(text, label)
+      .split("|")
+      .map((s) => s.trim());
+    assert.ok(cells.length >= 6, `permissions.md has a row for ${label}`);
+    const c = classify(ops, typeOf);
+    const said = [`rung ${c.rung}`, c.riskClass, ...(c.routing ? ["routing"] : []), ...(c.destructive ? ["destructive"] : [])];
+    assert.equal(cells[2], said.join(", "), `${label}: classified as`);
+    (["owner", "editor", "viewer"] as const).forEach((role, i) => {
+      const d = decide({
+        actor: { type: "user", id: `u-${role}`, role },
+        granted: ROLE_CAPABILITIES[role],
+        capability: "publish",
+        classification: c,
+      });
+      assert.equal(cells[3 + i], `${d.decision} (\`${d.reason}\`)`, `${label}: ${role}`);
+    });
+  }
+});
+
+await test("the JavaScript API page names real exports, and lists every Enid import the docs use", async () => {
+  const api = doc("api.md");
+  const packages: Record<string, () => Promise<Record<string, unknown>>> = {
+    "@enidjs/core": async () => core,
+    "@enidjs/server": async () => server,
+    "@enidjs/next": () => import("../src/index"),
+    "@enidjs/next/config": () => import("../src/config.js"),
+    "@enidjs/next/errors": () => import("../src/errors"),
+    "@enidjs/postgres": () => import("../../postgres/src/index"),
+  };
+  // Types are not there at run time: these are checked against the source instead.
+  const types: Record<string, RegExp> = { PageTemplate: /export type \{ PageTemplate \} from/ };
+  const nextIndex = readFileSync(fileURLToPath(new URL("../src/index.ts", import.meta.url)), "utf8");
+  const listed = new Map<string, string>();
+  for (const section of api.split(/^## /m).slice(1)) {
+    const pkg = /^`(@enidjs\/[a-z/]+)`/.exec(section)?.[1];
+    assert.ok(pkg && packages[pkg], `api.md: "${section.split("\n")[0]}" is a package this test knows`);
+    const mod = await packages[pkg]();
+    for (const [, name] of section.matchAll(/^\| `([A-Za-z_]+)` \|/gm)) {
+      listed.set(name as string, pkg);
+      if (types[name as string]) assert.match(nextIndex, types[name as string] as RegExp, `${pkg} exports type ${name}`);
+      else assert.ok((name as string) in mod, `${pkg} exports ${name} (listed in api.md)`);
+    }
+  }
+  assert.ok(listed.size >= 20);
+  for (const f of mdFiles) {
+    for (const m of doc(f).matchAll(/(?:import|export)\s+(?:type\s+)?\{([^}]*)\}\s+from\s+"(@enidjs\/[a-z/-]+)"/g)) {
+      for (const part of (m[1] as string).split(",")) {
+        const name = part
+          .trim()
+          .replace(/^type\s+/, "")
+          .split(/\s+as\s+/)[0] as string;
+        if (!name) continue;
+        assert.equal(listed.get(name), m[2], `${f} imports ${name} from ${m[2]}: api.md lists it under that package`);
+      }
+    }
+  }
 });
 
 console.log(`\n${passed} tests passed`);

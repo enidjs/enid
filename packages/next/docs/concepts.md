@@ -1,43 +1,40 @@
-# Concepts
+# How Enid works
 
-## The graph
+An Enid app is a Next.js app with two halves. Code, in git, says what the app can do. Data, in a versioned graph, says what the site is. Everything that changes the data goes through one path, and that path is the same for a person, the CLI, and an agent.
 
-The site is a set of typed **nodes**, each with a stable id and JSON data. Node types include `page`, `route`, `fact`, `theme`, `component` (a composite component), `agent`, and others. A **page** holds a tree of component instances; a **route** maps a path to a page. See [Pages and operations](pages-and-operations.md).
-
-## Versions and environments
-
-A **version** is an immutable snapshot of the whole graph. Versions never change; a change makes a new one. An **environment** (`production` or `staging`) points at one version. Publishing moves that pointer, atomically, with a compare-and-swap; rolling back moves it to an earlier version. Every response is rendered from exactly one version.
-
-## Change sets
-
-A **change set** is an intent (one sentence: why) and a list of **operations**. Its life:
-
-1. **Propose.** The operations are applied to a copy of the base version and checked: every component exists, every prop and slot validates, sizes are within limits. An invalid change set is recorded as `invalid`, with findings that say what to fix.
-2. **Classify.** The platform computes the change's **rung** (0 to 6: how far it reaches, from content to code) and **risk class** (content, structure, data, logic, code, security) from what the operations touch. Callers never supply these.
-3. **Authorize.** The caller needs the write capability for each node type it touches. If the caller may also publish this change, it becomes `approved`; otherwise `awaiting_approval`, and someone who may publish approves it.
-4. **Preview** (optional). An unpublished version you can open in the browser.
-5. **Publish.** Authorization is checked again with current grants. If something else was published meanwhile, the change rebases onto it; if both touched the same thing, it becomes `conflict` and must be proposed again.
-
-## Authorization
-
-Every request is decided from the caller's **current** grants, every time: nothing is cached between propose, approve, and publish.
-
-| Role | Capabilities |
-|---|---|
-| owner, admin | all capabilities but a visitor's own records (`records.own.*`), an agent's memory (`memory.write`), and a connector's operations (`backend.*`, granted per operation) |
-| editor | graph.read, pages.write, data.write, components.write, publish, analytics.read, leads.read |
-| viewer | graph.read, analytics.read |
-
-A change to a [fact](facts.md) is data: an agent never publishes one without a person's approval. Editors cannot make security-class changes or rung-6 (code module) changes; their changes at rung 3 or higher, and destructive ones, wait for an owner or admin to approve. Owners and admins need **step-up** (a recent sign-in) for rung 3 and up and for security changes. An operator token can only narrow its user's grants, and never counts as step-up. See [Security](security.md).
-
-## Freeze
-
-Freezing a project is the kill switch: every write is refused, on every surface, until it is unfrozen. The site keeps serving. Unfreezing needs step-up.
-
-## Drift
-
-Code and data meet at component and agent references. A version that uses a component (or names an agent) this deployment does not provide fails validation: preview and rollback refuse it, and `enid check` reports it, instead of a page failing to render.
+![Code in git (components, actions, agents) is built into the deployment. The graph's versions are kept in storage. The site editor, the enid CLI and operator API, and agents over MCP all send change sets to the change-set service, which validates, classifies, and asks decide() before anything is published. The renderer serves visitors one published version.](diagram-architecture.svg)
 
 ## Code and data
 
-Code lives in git: components, actions, agents, and your app. Content, structure, and declarative logic live in the graph. `enid pull` writes the graph to files and `enid push` turns your edits back into a change set, so you can work on the graph with ordinary tools without bypassing review.
+| | In code (git, deployed) | In the graph (data, published) |
+|---|---|---|
+| What | Components, actions, agents, and your own Next.js routes | Pages, routes, redirects, the theme, forms, calculators, facts, and installed agents |
+| Changed by | A pull request and a deploy | A change set, published in seconds |
+| Checked by | Your tests and CI | Validation, `classify()`, and `decide()` on every change |
+| Undone by | Reverting and deploying again | `enid rollback`, in milliseconds |
+
+The two meet at names. A page names a component as `text@1` or `site.callout@1`; an installed agent names the agent it runs. The deployment says which names it provides, and a version that names something it does not provide is refused, so code and data cannot drift apart without anyone noticing.
+
+## One path for every change
+
+1. A caller proposes a **change set**: an intent and a list of operations. See [Change sets](change-sets.md).
+2. Enid applies the operations to a copy of the current version and **validates** the result: every component exists, every prop fits its schema, every limit holds.
+3. `classify()` works out what the change touches: how far it reaches (its rung, from 0 for content to 6 for code) and its risk class. The caller never says.
+4. `decide()` decides, from the caller's current grants and that classification, whether the change is approved, waits for a person, or is refused. See [Permissions](permissions.md).
+5. Publishing makes a new immutable **version** and points the environment at it. Rolling back points it at an earlier one. See [The graph and versions](graph-and-versions.md) and [Publish and roll back](publish-and-rollback.md).
+
+## Who can make changes
+
+- **People**, in the site editor at `/_enid/edit` (see [Site editor](site-editor.md)) or with the CLI.
+- **The CLI and scripts**, with an operator token, through the operator API under `/_enid/api` (see [CLI](cli.md) and [Operator API](operator-api.md)).
+- **Agents**, over MCP at `/_enid/mcp` with a token, or as agents you write and an owner installs. See [Agents and trust](agents-and-trust.md).
+
+They all reach the same change-set service, so they all get the same checks. No surface has a shortcut.
+
+## The concepts, one page each
+
+- [The graph and versions](graph-and-versions.md): nodes, ids, immutable versions, and environments.
+- [Change sets](change-sets.md): operations, statuses, and what happens when two changes meet.
+- [Permissions](permissions.md): capabilities, roles, `classify()`, `decide()`, and tokens.
+- [Agents and trust](agents-and-trust.md): agents from outside and agents you install, autonomy, and taint.
+- [Publish and roll back](publish-and-rollback.md): preview, publish, rollback, freeze, and drift.

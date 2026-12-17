@@ -190,6 +190,6 @@ export const hero = defineComponent({
 - `id`: lowercase letters, digits, dots, and dashes. `version`: a whole number from 1.
 - `props` must be `z.object({...})`. Use `PlainText(max)` for text, `SafeUrl` for links, and `ImageUrl` for images. There is no HTML prop type; never use `dangerouslySetInnerHTML` with prop values.
 - `slots` lists the named slots it accepts; `render` receives each slot's rendered children (typed `unknown`, so cast to `ReactNode` where you place them).
-- To change a component's props incompatibly, keep the old version and add the next (`version: 2`): pages that use `@1` keep working, and nothing renders a version the code no longer provides (see drift in [Concepts](concepts.md)).
+- To change a component's props incompatibly, keep the old version and add the next (`version: 2`): pages that use `@1` keep working, and nothing renders a version the code no longer provides (see [drift](publish-and-rollback.md#drift)).
 
 `npm run dev` and `npm run build` run `enid generate`, which writes `enid.gen.ts` from your folders; a mistake (no component exported, a duplicate id and version) fails with the file and a fix.
