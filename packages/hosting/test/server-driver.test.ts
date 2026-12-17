@@ -292,8 +292,9 @@ const noSecretInArgs = (sim: ReturnType<typeof simServer>) => {
 
 /* ---------- per-host metrics: only on a Caddy that bounds them ---------- */
 {
-  for (const line of ["v2.11.0 h1:x", "v2.11.9 h1:bhZt=", "v2.12.0", "v3.0.1 h1:y"]) assert.ok(caddySupportsPerHostMetrics(line), line);
-  for (const line of ["v2.10.2 h1:x", "v2.9.1", "v1.0.4", "v2.11.0-beta.1 h1:x", "2.11.9", "", "caddy: command not found"])
+  // Caddy's own builds, then Debian's package (trixie-backports prints "2.11.2", without the "v").
+  for (const line of ["v2.11.0 h1:x", "v2.11.9 h1:bhZt=", "v2.12.0", "v3.0.1 h1:y", "2.11.2", "2.11.2\n", "2.12.0"]) assert.ok(caddySupportsPerHostMetrics(line), line);
+  for (const line of ["v2.10.2 h1:x", "v2.9.1", "v1.0.4", "v2.11.0-beta.1 h1:x", "2.6.2", "2.11.0-beta.1", "vv2.11.0", "", "caddy: command not found"])
     assert.ok(!caddySupportsPerHostMetrics(line), `refused: "${line}"`);
 
   const off = make();
