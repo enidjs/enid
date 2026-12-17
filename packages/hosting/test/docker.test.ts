@@ -182,7 +182,7 @@ try {
       secrets,
       platformDomain: "sites.test",
       allowImageTags: true,
-      caddy: { internalCa: true },
+      caddy: { internalCa: true, perHostMetrics: true },
       caddyDataPath: "/root/.local/share/caddy",
       writablePaths: ["/tmp"],
     });
@@ -301,6 +301,16 @@ try {
     ok(
       "the ask endpoint approves exactly the sites' hostnames; an approved one gets a certificate and reaches its site; any other fails the handshake",
     );
+
+    // Usage: Caddy counts each site's hostnames apart; a Host header no site holds is "_other".
+    for (const forged of ["forged-1.example", "forged-2.example", ha.hostname.toUpperCase() + ".evil"])
+      onServer(`curl -sk --max-time 10 -o /dev/null -H "Host: $1" --resolve "$2:443:127.0.0.1" "https://$2/"`, forged, custom);
+    const metrics = onServer("curl -s --max-time 5 http://localhost:2019/metrics").stdout;
+    const hosts = new Set([...metrics.matchAll(/^caddy_http_requests_total\{[^}]*host="([^"]+)"/gm)].map((m) => m[1]));
+    assert.ok(hosts.has(custom) && hosts.has(hb.hostname), `each site's hostnames are counted: ${[...hosts].join(", ")}`);
+    for (const h of hosts) assert.ok(h === "_other" || h === custom || h === ha.hostname || h === hb.hostname, `no series for "${h}"`);
+    assert.match(metrics, new RegExp(`^caddy_http_response_size_bytes_sum\\{[^}]*host="${custom.replace(/\./g, "\\.")}"[^}]*\\} [1-9]`, "m"));
+    ok("per-host metrics count each site's hostnames, and give a forged Host header no series of its own");
 
     /* ---------- the platform's freeze, on a site that ignores its own kill switch ---------- */
     const writeInA = () =>

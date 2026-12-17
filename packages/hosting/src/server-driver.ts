@@ -19,7 +19,7 @@
  * redact logs. One driver serializes its operations; one control plane per server.
  */
 import type { SecretBroker } from "@enidjs/core";
-import { caddyfile, type CaddyOptions } from "./caddy";
+import { caddyfile, PER_HOST_METRICS_CADDY, type CaddyOptions } from "./caddy";
 import type { ComputeDriver } from "./drivers";
 import { envFile, redact, resolveSecrets } from "./env";
 import { check, type Remote } from "./remote";
@@ -113,6 +113,8 @@ export const SCRIPTS = {
   /** $1: the Caddyfile. Standard input: the new file. Validates, swaps, reloads; restores the old file if the reload fails. */
   caddy:
     'f="$1"; umask 022; cat > "$f.new" || exit 2; if ! caddy validate --config "$f.new" --adapter caddyfile >/dev/null 2>"$f.err"; then cat "$f.err" >&2; rm -f "$f.new" "$f.err"; exit 3; fi; if [ -f "$f" ]; then cp -p "$f" "$f.prev"; fi; mv -f "$f.new" "$f"; if ! caddy reload --config "$f" --adapter caddyfile --force >/dev/null 2>"$f.err"; then cat "$f.err" >&2; if [ -f "$f.prev" ]; then mv -f "$f.prev" "$f"; caddy reload --config "$f" --adapter caddyfile --force >/dev/null 2>&1; fi; rm -f "$f.err"; exit 4; fi; rm -f "$f.err" "$f.prev"',
+  /** Caddy's version line, e.g. "v2.11.9 h1:…". */
+  caddyVersion: "caddy version",
   /** $1: a file. Removes it if it is there. */
   removeFile: 'rm -f -- "$1"',
   /** $1: hostname. The addresses it resolves to, one per line; nothing when it does not resolve. */
@@ -120,6 +122,15 @@ export const SCRIPTS = {
   /** $1: Caddy's certificates directory, $2: hostname. Prints the hostname if Caddy holds a certificate for it. */
   certificate: 'if [ -d "$1" ]; then find "$1" -mindepth 2 -maxdepth 2 -type d -name "$2" -print -quit; fi',
 } as const;
+
+/** Whether `caddy version`'s line names a release (not a pre-release) of a Caddy whose per-host metrics are bounded (PER_HOST_METRICS_CADDY). */
+export function caddySupportsPerHostMetrics(versionLine: string): boolean {
+  const m = /^v(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(versionLine.trim());
+  if (!m) return false;
+  const have = [Number(m[1]), Number(m[2]), Number(m[3])];
+  for (let i = 0; i < 3; i++) if (have[i] !== PER_HOST_METRICS_CADDY[i]) return (have[i] ?? 0) > (PER_HOST_METRICS_CADDY[i] ?? 0);
+  return true;
+}
 
 const PATH = /^\/[A-Za-z0-9._/-]{0,255}$/;
 const checkPath = (p: string, what: string): string => {
@@ -277,9 +288,18 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
   }
 
   async function writeCaddy(records: readonly SiteRecord[]): Promise<void> {
+    // Per-host metrics on a Caddy older than PER_HOST_METRICS_CADDY would give every Host header a
+    // client sends its own series. On such a Caddy, or one whose version cannot be read, the file is
+    // written without them, as when the option is off: a suspend or a delete is never held up by
+    // metrics, and the reader sees no per-host series (bandwidth not measured).
+    let perHostMetrics = false;
+    if (options.caddy?.perHostMetrics) {
+      const version = await sh(SCRIPTS.caddyVersion, []);
+      perHostMetrics = version.code === 0 && caddySupportsPerHostMetrics(version.stdout);
+    }
     const text = caddyfile(
       records.map((r) => ({ id: r.id, port: portOf(r), hostnames: r.hostnames, suspended: r.suspended })),
-      { ...options.caddy, platformDomain },
+      { ...options.caddy, perHostMetrics, platformDomain },
     );
     await run("Updating Caddy's configuration", SCRIPTS.caddy, [caddyfilePath], text);
   }
