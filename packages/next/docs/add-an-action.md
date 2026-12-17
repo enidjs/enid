@@ -54,7 +54,7 @@ The `Idempotency-Key` is required. Sending the same request again with the same 
 
 ## Call it as an agent
 
-On the operator MCP endpoint, every action is a tool named `action.<id>`. An agent connected as in [step 5 of the quickstart](quickstart.md#5-let-an-agent-change-it) sees `action.site.set-hours` in its tool list and can call it with `{"hours": "..."}`. The same call with curl:
+On the operator MCP endpoint, every action is a tool named `action.<id>`. An agent connected as in [step 6 of the quickstart](quickstart.md#6-let-an-agent-change-it) sees `action.site.set-hours` in its tool list and can call it with `{"hours": "..."}`. The same call with curl:
 
 ```bash
 curl -s http://localhost:3000/_enid/mcp \

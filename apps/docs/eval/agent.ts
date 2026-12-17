@@ -65,7 +65,7 @@ export async function runClaude(
     }),
     betaTool({
       name: "http_get",
-      description: "Fetch a path from the running site, e.g. /about. Returns the status and the HTML.",
+      description: "Fetch a path from the running site, e.g. /team. Returns the status and the HTML.",
       inputSchema: { type: "object", properties: { path: str }, required: ["path"], additionalProperties: false },
       strict: true,
       run: ({ path }) => t.httpGet(path),

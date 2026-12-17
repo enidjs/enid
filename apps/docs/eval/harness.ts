@@ -32,12 +32,15 @@ const pkgs = join(repo, "packages");
 const runsDir = fileURLToPath(new URL("../.eval-runs/", import.meta.url));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MAX_OUTPUT = 20_000;
-const clip = (s: string) => (s.length > MAX_OUTPUT ? `${s.slice(0, MAX_OUTPUT)}\n… (${s.length - MAX_OUTPUT} more characters)` : s);
+// A file is read whole up to this: the website starter's home page is about 42,000 characters.
+const MAX_FILE = 100_000;
+const clip = (s: string, max = MAX_OUTPUT) => (s.length > max ? `${s.slice(0, max)}\n… (${s.length - max} more characters)` : s);
 
 export const TASK = {
   headline: "Hello from the docs eval",
-  aboutTitle: "About us",
-  aboutText: "We build with Enid.",
+  // The website starter (create-enid-app's default) already has /about, so the new page is /team.
+  teamTitle: "Our team",
+  teamText: "We build with Enid.",
 };
 
 export interface Sandbox {
@@ -59,7 +62,7 @@ export async function createSandbox(label: string): Promise<Sandbox> {
     mkdirSync(dirname(join(root, "node_modules", name)), { recursive: true });
     symlinkSync(realpathSync(target), join(root, "node_modules", name), "dir");
   };
-  for (const p of ["core", "react", "server", "next", "cli"]) link(`@enidjs/${p}`, join(pkgs, p));
+  for (const p of ["core", "react", "server", "next", "cli", "postgres"]) link(`@enidjs/${p}`, join(pkgs, p));
   for (const p of ["next", "react", "react-dom", "zod"]) link(p, join(pkgs, "next/node_modules", p));
 
   const { base, stop, log } = await startNextDev(root);
@@ -180,7 +183,7 @@ export function tools(sb: Sandbox): Tools {
     readFile(path) {
       const real = readable(path);
       if (!real || !existsSync(real) || !statSync(real).isFile()) return deny(path);
-      return clip(readFileSync(real, "utf8"));
+      return clip(readFileSync(real, "utf8"), MAX_FILE);
     },
     writeFile(path, content) {
       const abs = resolve(sb.root, path);
@@ -238,12 +241,13 @@ export async function grade(sb: Sandbox): Promise<Grade> {
   const headline = /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(homeHtml)?.[1];
   const shown = headline === undefined ? undefined : text(headline).trim();
   add("the home page's headline is the new one", shown === TASK.headline, shown);
-  const about = await fetch(`${sb.base}/about`);
-  const aboutHtml = await about.text();
-  add("/about is live", about.status === 200, `HTTP ${about.status}`);
-  add("/about's title is right", new RegExp(`<title>${TASK.aboutTitle}</title>`).test(aboutHtml));
-  add("/about has the heading", /<h[1-3][^>]*>\s*About us\s*<\/h[1-3]>/i.test(aboutHtml));
-  add("/about has the paragraph", text(aboutHtml).includes(TASK.aboutText));
+  const team = await fetch(`${sb.base}/team`);
+  const teamHtml = await team.text();
+  add("/team is live", team.status === 200, `HTTP ${team.status}`);
+  // The site's title template adds " | <site name>" to every page's title.
+  add("/team's title is right", new RegExp(`<title>${TASK.teamTitle}( \\| [^<]+)?</title>`).test(teamHtml));
+  add("/team has the heading", new RegExp(`<h[1-3][^>]*>\\s*${TASK.teamTitle}\\s*</h[1-3]>`, "i").test(teamHtml));
+  add("/team has the paragraph", text(teamHtml).includes(TASK.teamText));
   const history = spawnSync(process.execPath, [join(pkgs, "cli/bin/enid.mjs"), "history", "--json"], {
     cwd: sb.root,
     encoding: "utf8",
@@ -251,7 +255,9 @@ export async function grade(sb: Sandbox): Promise<Grade> {
   });
   let published = 0;
   try {
-    published = (JSON.parse(history.stdout) as { intent: string | null }[]).filter((v) => v.intent && v.intent !== "Welcome page").length;
+    published = (JSON.parse(history.stdout) as { intent: string | null }[]).filter(
+      (v) => v.intent && v.intent !== "Welcome page" && v.intent !== "The site's first content",
+    ).length;
   } catch {
     /* counted as none */
   }

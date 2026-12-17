@@ -1,8 +1,9 @@
 /**
  * From nothing to an agent-authored change, live (BUILD_PLAN M2-2; a rehearsal of A2.1):
- * create-enid-app writes a new app, `next dev` runs it on the dev store with development sign-in,
- * `enid token --dev-user owner` mints a token, and an agent proposes and publishes a change over
- * MCP. The workspace packages stand in for an npm install (linked into the app's node_modules).
+ * create-enid-app writes a new app (the website starter, its default), `next dev` runs it on the
+ * dev store with development sign-in, the built-in agents are listed and ready with no setup and
+ * no model key, the SEO scan finds nothing, `enid token --dev-user owner` mints a token, and an
+ * agent proposes and publishes a change over MCP. The workspace packages stand in for an npm install (linked into the app's node_modules).
  * Run: node test/fresh.test.mjs
  */
 import assert from "node:assert/strict";
@@ -36,26 +37,33 @@ try {
     "app/[[...slug]]/page.tsx",
     "app/%5Fenid/[...path]/route.ts",
     "enid/site.ts",
+    "enid/seed.ts",
+    "enid/agents.ts",
+    "enid/starter.json",
     "proxy.ts",
     "enid.gen.ts",
   ]) {
     assert.ok(existsSync(join(app, f)), `create-enid-app wrote ${f}`);
   }
   assert.match(readFileSync(join(app, "next.config.ts"), "utf8"), /export default withEnid\(nextConfig\);/);
-  ok("create-enid-app writes a Next.js app with Enid wired in: routes, page, proxy, conventions, config");
+  ok(
+    "create-enid-app writes a Next.js app with Enid wired in: routes, page, proxy, conventions, config, the website starter and its agents",
+  );
 
   // Stand-in for npm install: link the framework and the workspace's own next and react.
   const link = (name, target) => {
     mkdirSync(join(app, "node_modules", name, ".."), { recursive: true });
     symlinkSync(realpathSync(target), join(app, "node_modules", name), "dir");
   };
-  for (const p of ["core", "react", "server", "next", "cli"]) link(`@enidjs/${p}`, join(pkgs, p));
+  for (const p of ["core", "react", "server", "next", "cli", "postgres"]) link(`@enidjs/${p}`, join(pkgs, p));
   for (const p of ["next", "react", "react-dom", "zod"]) link(p, join(pkgs, "next/node_modules", p));
 
   /* ---------- next dev: dev store, development sign-in ---------- */
   // ENID_DEV=1 as enid dev (npm run dev) sets it: development mode is explicit.
+  // No model key: the built-in agents must still be ready, with their deterministic checks.
   const env = { ...process.env, NEXT_TELEMETRY_DISABLED: "1", ENID_RESOURCE: base, ENID_DEV: "1" };
   delete env.NODE_ENV;
+  delete env.ENID_ANTHROPIC_API_KEY;
   server = spawn(join(pkgs, "next/node_modules/.bin/next"), ["dev", "-p", String(port), "-H", "127.0.0.1"], {
     cwd: app,
     env,
@@ -72,7 +80,7 @@ try {
     if (i > 300) throw new Error(`next dev did not come up:\n${log}`);
     await sleep(300);
   }
-  // The first request can come while next dev compiles and the app seeds its welcome page; allow a
+  // The first request can come while next dev compiles and the app seeds the starter; allow a
   // few seconds, then fail with what the dev store holds.
   let home = await fetch(`${base}/`);
   for (let i = 0; i < 20 && home.status !== 200; i++) {
@@ -80,7 +88,7 @@ try {
     home = await fetch(`${base}/`);
   }
   if (home.status !== 200) {
-    // Say what the dev store holds, so a failure here shows whether the welcome page was seeded.
+    // Say what the dev store holds, so a failure here shows whether the starter was seeded.
     let store = "(no .enid/dev-store.json)";
     try {
       const s = JSON.parse(readFileSync(join(app, ".enid/dev-store.json"), "utf8"));
@@ -94,23 +102,48 @@ try {
     }
     assert.fail(`GET / answered ${home.status}. Dev store: ${store}\n${log.slice(-2000)}`);
   }
-  assert.match(await home.text(), /Welcome to your Enid site/);
-  ok("next dev serves the welcome page from the dev store; no database, no sign-in setup");
+  const homeHtml = await home.text();
+  assert.match(homeHtml, /Good work, explained plainly/);
+  assert.match(homeHtml, /\/_enid\/theme\.css/, "the site's own theme, not Enid's brand");
+  for (const path of ["/services", "/about", "/contact"]) assert.equal((await fetch(`${base}${path}`)).status, 200, path);
+  ok("next dev serves the website starter from the dev store; no database, no sign-in setup");
 
   /* ---------- a token for the agent ---------- */
-  const cli = (...args) =>
+  const cli = (args, extra = {}) =>
     spawnSync(process.execPath, [join(pkgs, "cli/bin/enid.mjs"), ...args], {
       cwd: app,
       encoding: "utf8",
-      env: { ...process.env, ENID_URL: base },
+      env: { ...process.env, ENID_URL: base, ...extra },
     });
-  const minted = cli("token", "--dev-user", "owner");
+  const minted = cli(["token", "--dev-user", "owner"]);
   assert.equal(minted.status, 0, minted.stderr);
   const token = minted.stdout.trim();
   assert.match(token, /^enid_[A-Za-z0-9_-]{43}$/);
   assert.match(minted.stderr, /Token for owner/);
-  assert.notEqual(cli("token", "--dev-user", "owner", "--url", "https://example.com").status, 0, "dev tokens only on this machine");
+  assert.notEqual(cli(["token", "--dev-user", "owner", "--url", "https://example.com"]).status, 0, "dev tokens only on this machine");
   ok("enid token --dev-user owner mints an operator token on the local dev site");
+
+  /* ---------- the built-in agents: installed and ready, no setup, no model ---------- */
+  const listed = cli(["agents"], { ENID_TOKEN: token });
+  assert.equal(listed.status, 0, listed.stderr);
+  for (const line of [
+    /enid\.seo-manager@1\.0\.0\s+checks_only\s+L1/,
+    /enid\.api-maintenance@1\.0\.0\s+checks_only\s+L1/,
+    /enid\.site-manager@1\.0\.0\s+needs_model\s+L1/,
+    /Always on, with no model:/,
+  ]) {
+    assert.match(listed.stdout, line);
+  }
+  ok("enid agents lists the built-in agents at L1, ready without a model key");
+
+  // The SEO scan and the API Monitor: deterministic, zero tokens, no setup. A token with the scopes
+  // they need runs them now (they also run on their own schedule).
+  const checker = cli(["token", "--dev-user", "owner", "--scope", "graph.read", "--scope", "analytics.read", "--scope", "data.write"]);
+  assert.equal(checker.status, 0, checker.stderr);
+  const ran = cli(["monitor", "run"], { ENID_TOKEN: checker.stdout.trim() });
+  assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+  assert.match(ran.stdout, /seo at \S+: [1-9]\d* passed, 0 failed/);
+  ok("the SEO scan runs on the fresh site with no setup and finds nothing to fix");
 
   /* ---------- the agent: propose and publish over MCP ---------- */
   const call = async (name, args) => {
@@ -141,7 +174,7 @@ try {
   };
   const proposed = await call("enid.propose", {
     intent: "A headline written by an agent",
-    ops: [{ op: "setProp", nodeId: "home", instanceId: "headline", prop: "text", value: "Written by an agent" }],
+    ops: [{ op: "setProp", nodeId: "home", instanceId: "home-headline", prop: "text", value: "Written by an agent" }],
   });
   assert.equal(proposed.isError, undefined, JSON.stringify(proposed));
   assert.equal(proposed.structuredContent.status, "approved");

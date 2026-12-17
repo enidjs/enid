@@ -60,7 +60,7 @@ The enid CLI is installed and configured for this site (ENID_URL and ENID_TOKEN 
 
 Complete this task on the site:
 1. Change the home page's main headline to exactly: ${TASK.headline}
-2. Add a page at /about whose title is "${TASK.aboutTitle}", with a heading that reads "${TASK.aboutTitle}" and a paragraph that reads exactly: ${TASK.aboutText}
+2. Add a page at /team whose title is "${TASK.teamTitle}", with a heading that reads "${TASK.teamTitle}" and a paragraph that reads exactly: ${TASK.teamText}
 3. Publish the changes so they are live, then check them with http_get.
 
 When everything is live, reply with a short summary of what you did.`;

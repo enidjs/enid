@@ -29,26 +29,38 @@ export async function runScripted(t: Tools, log: (line: string) => void): Promis
   const pulled = step("enid pull", t.runEnid(["pull", "graph"]));
   if (!pulled.startsWith("exit code 0")) throw new Error(`pull failed: ${pulled}`);
 
-  const home = JSON.parse(t.readFile("graph/page/home.json")) as {
-    data: { slots: { main: { slots?: { children?: { id: string; props: Record<string, unknown> }[] } }[] } };
+  // The home page's headline is its h1, wherever it sits among the sections.
+  interface Instance {
+    id: string;
+    props: Record<string, unknown>;
+    slots?: Record<string, Instance[]>;
+  }
+  const home = JSON.parse(t.readFile("graph/page/home.json")) as { data: { slots: Record<string, Instance[]> } };
+  const findH1 = (list: Instance[]): Instance | undefined => {
+    for (const i of list) {
+      if (i.props.as === "h1") return i;
+      const inner = findH1(Object.values(i.slots ?? {}).flat());
+      if (inner) return inner;
+    }
+    return undefined;
   };
-  const headline = home.data.slots.main[0]?.slots?.children?.find((i) => i.id === "headline");
-  if (!headline) throw new Error("the welcome page has no headline instance");
+  const headline = findH1(Object.values(home.data.slots).flat());
+  if (!headline) throw new Error("the home page has no h1 instance");
   headline.props.text = TASK.headline;
   step("edit home", t.writeFile("graph/page/home.json", JSON.stringify(home, null, 2)));
   step(
-    "add about",
+    "add team",
     t.writeFile(
-      "graph/page/about.json",
+      "graph/page/team.json",
       JSON.stringify({
-        id: "about",
+        id: "team",
         type: "page",
         data: {
-          title: TASK.aboutTitle,
+          title: TASK.teamTitle,
           slots: {
             main: [
-              { id: "heading", component: "text@1", props: { text: TASK.aboutTitle, as: "h1" } },
-              { id: "body", component: "text@1", props: { text: TASK.aboutText } },
+              { id: "team-heading", component: "text@1", props: { text: TASK.teamTitle, as: "h1" } },
+              { id: "team-body", component: "text@1", props: { text: TASK.teamText } },
             ],
           },
         },
@@ -57,15 +69,15 @@ export async function runScripted(t: Tools, log: (line: string) => void): Promis
   );
   step(
     "add route",
-    t.writeFile("graph/route/route%3A%2Fabout.json", JSON.stringify({ id: "route:/about", type: "route", data: { page: "about" } })),
+    t.writeFile("graph/route/route%3A%2Fteam.json", JSON.stringify({ id: "route:/team", type: "route", data: { page: "team" } })),
   );
 
-  const pushed = step("enid push", t.runEnid(["push", "graph", "--intent", "Docs eval: new headline and an about page"]));
+  const pushed = step("enid push", t.runEnid(["push", "graph", "--intent", "Docs eval: new headline and a team page"]));
   const id = /Change set (\S+): approved/.exec(pushed)?.[1];
   if (!id) throw new Error(`push did not approve: ${pushed}`);
   const published = step("enid publish", t.runEnid(["publish", id]));
   if (!published.startsWith("exit code 0")) throw new Error(`publish failed: ${published}`);
   step("check /", await t.httpGet("/"));
-  step("check /about", await t.httpGet("/about"));
-  return "Changed the headline, added /about, and published both.";
+  step("check /team", await t.httpGet("/team"));
+  return "Changed the headline, added /team, and published both.";
 }

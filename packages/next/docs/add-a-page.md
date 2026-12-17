@@ -1,34 +1,34 @@
 # Add a page
 
-In this tutorial you add a contact page to the site from the [Quickstart](quickstart.md), give it a second section, change its text, and take a section away. Each step is one change set: you write the operations in a JSON file, propose them, and publish.
+In this tutorial you add a "Visit us" page to the site from the [Quickstart](quickstart.md) (which already has a contact page), give it a second section, change its text, and take a section away. Each step is one change set: you write the operations in a JSON file, propose them, and publish.
 
 Before you start, have `npm run dev` running and, in a second terminal, `ENID_URL` and `ENID_TOKEN` set as in [step 2 of the quickstart](quickstart.md#2-get-a-token).
 
 ## A page and its route
 
-A page is a `page` node: a title, a description, and a tree of component instances in named slots. A `route` node puts it at a path. Save this as `contact.json`:
+A page is a `page` node: a title, a description, and a tree of component instances in named slots. A `route` node puts it at a path. Save this as `visit.json`:
 
 ```json
 {
-  "intent": "Add a contact page",
+  "intent": "Add a visit page",
   "ops": [
     {
       "op": "createNode",
-      "nodeId": "contact",
+      "nodeId": "visit",
       "type": "page",
       "data": {
-        "title": "Contact the team",
-        "description": "How to reach us: email, phone, and the hours we answer.",
+        "title": "Visit the workshop",
+        "description": "Where to find us, when the door is open, and how to tell us you are coming.",
         "slots": {
           "main": [
             {
-              "id": "intro",
+              "id": "visit-intro",
               "component": "box@1",
               "props": { "as": "section", "padding": "lg" },
               "slots": {
                 "children": [
-                  { "id": "contact-title", "component": "text@1", "props": { "text": "Contact us", "as": "h1" } },
-                  { "id": "contact-text", "component": "text@1", "props": { "text": "Write to hello@example.com and we answer within a day." } }
+                  { "id": "visit-title", "component": "text@1", "props": { "text": "Visit us", "as": "h1" } },
+                  { "id": "visit-text", "component": "text@1", "props": { "text": "Write to hello@example.com before you come, and we will put the kettle on." } }
                 ]
               }
             }
@@ -36,7 +36,7 @@ A page is a `page` node: a title, a description, and a tree of component instanc
         }
       }
     },
-    { "op": "createNode", "nodeId": "route:/contact", "type": "route", "data": { "page": "contact" } }
+    { "op": "createNode", "nodeId": "route:/visit", "type": "route", "data": { "page": "visit" } }
   ]
 }
 ```
@@ -44,7 +44,7 @@ A page is a `page` node: a title, a description, and a tree of component instanc
 Every instance has an `id` that is unique in the page. Later changes name instances by id, never by their position, so they keep working when the page around them changes. Propose it:
 
 ```bash
-npx enid propose contact.json
+npx enid propose visit.json
 ```
 
 ```text
@@ -60,19 +60,19 @@ Publish it, with your change set's id:
 npx enid publish <change set id>
 ```
 
-Open http://localhost:3000/contact.
+Open http://localhost:3000/visit.
 
 ## Add a section
 
-`addInstance` inserts an instance, with its children, into a slot. `parentId` is the instance whose slot it goes in, or `null` for the page's own slots; `index` is its place among that slot's children, from 0. Save this as `contact-hours.json`:
+`addInstance` inserts an instance, with its children, into a slot. `parentId` is the instance whose slot it goes in, or `null` for the page's own slots; `index` is its place among that slot's children, from 0. Save this as `visit-hours.json`:
 
 ```json
 {
-  "intent": "Show when we answer",
+  "intent": "Show when the door is open",
   "ops": [
     {
       "op": "addInstance",
-      "nodeId": "contact",
+      "nodeId": "visit",
       "parentId": null,
       "slot": "main",
       "index": 1,
@@ -82,7 +82,7 @@ Open http://localhost:3000/contact.
         "props": { "as": "section", "padding": "lg", "background": "muted" },
         "slots": {
           "children": [
-            { "id": "hours-title", "component": "text@1", "props": { "text": "When we answer", "as": "h2" } },
+            { "id": "hours-title", "component": "text@1", "props": { "text": "When we are open", "as": "h2" } },
             { "id": "hours-text", "component": "text@1", "props": { "text": "Monday to Friday, 9 to 5." } }
           ]
         }
@@ -93,7 +93,7 @@ Open http://localhost:3000/contact.
 ```
 
 ```bash
-npx enid propose contact-hours.json
+npx enid propose visit-hours.json
 npx enid publish <change set id>
 ```
 
@@ -101,20 +101,20 @@ npx enid publish <change set id>
 
 ## Change text and the title
 
-`setProp` sets one prop of one instance, and `setField` sets a field of the node's data, such as its title. One change set can hold several operations; they are applied in order, and published together or not at all. Save this as `contact-edit.json`:
+`setProp` sets one prop of one instance, and `setField` sets a field of the node's data, such as its title. One change set can hold several operations; they are applied in order, and published together or not at all. Save this as `visit-edit.json`:
 
 ```json
 {
-  "intent": "Friendlier contact text",
+  "intent": "Friendlier visit text",
   "ops": [
-    { "op": "setProp", "nodeId": "contact", "instanceId": "contact-text", "prop": "text", "value": "Write to hello@example.com. A person answers within a day." },
-    { "op": "setField", "nodeId": "contact", "path": ["title"], "value": "Contact the Enid team" }
+    { "op": "setProp", "nodeId": "visit", "instanceId": "visit-text", "prop": "text", "value": "Write to hello@example.com before you come. A person answers within a day." },
+    { "op": "setField", "nodeId": "visit", "path": ["title"], "value": "Visit the Enid workshop" }
   ]
 }
 ```
 
 ```bash
-npx enid propose contact-edit.json
+npx enid propose visit-edit.json
 npx enid publish <change set id>
 ```
 
@@ -126,8 +126,8 @@ npx enid publish <change set id>
 {
   "intent": "Hours first, then drop them",
   "ops": [
-    { "op": "moveInstance", "nodeId": "contact", "instanceId": "hours-section", "parentId": null, "slot": "main", "index": 0 },
-    { "op": "removeInstance", "nodeId": "contact", "instanceId": "hours-section" }
+    { "op": "moveInstance", "nodeId": "visit", "instanceId": "hours-section", "parentId": null, "slot": "main", "index": 0 },
+    { "op": "removeInstance", "nodeId": "visit", "instanceId": "hours-section" }
   ]
 }
 ```
@@ -142,10 +142,10 @@ Instead of writing operations, you can edit the graph as files and let Enid work
 npx enid pull graph
 ```
 
-Pulling into the `graph/` folder from the quickstart replaces its files with the site as it is now (`enid pull` writes only into an empty folder or an earlier snapshot, never over other files). Edit `graph/page/contact.json` in your editor, then:
+Pulling into the `graph/` folder from the quickstart replaces its files with the site as it is now (`enid pull` writes only into an empty folder or an earlier snapshot, never over other files). Edit `graph/page/visit.json` in your editor, then:
 
 ```bash
-npx enid push graph --intent "Edit the contact page"
+npx enid push graph --intent "Edit the visit page"
 ```
 
 `push` makes one change set from everything you changed since the pull, against the version you pulled. If someone publishes another change before you publish yours, yours is rebased onto it when you publish, or becomes a `conflict` if you both changed the same thing: see [Change sets](change-sets.md).

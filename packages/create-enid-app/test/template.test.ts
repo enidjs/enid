@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp, main } from "../src/main";
 import { APP_HOME, appGraph } from "../src/app";
+import { BUILTIN_INSTALLS, siteNameOf, websiteGraph } from "../src/website";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void> | void) => {
@@ -56,7 +57,7 @@ const FULL = {
 try {
   const plain = join(root, "plain-site");
   const site = join(root, "my-site");
-  const plainFiles = await createApp(plain);
+  const plainFiles = await createApp(plain, { template: "minimal" });
   const files = await createApp(site, { template: "marketing", enidVersion: "^0.2.0" });
   const blank = join(root, "blank-site");
   const blankFiles = await createApp(blank, { template: "blank", enidVersion: "^0.2.0" });
@@ -227,11 +228,89 @@ try {
     assert.equal(await main(["cli-site", "--template", "marketing"], io), 0, err.join("\n"));
     assert.match(out.join("\n"), /docker compose up/);
     assert.equal(await main(["other-site", "--template=shop"], io), 2);
-    assert.match(err.join("\n"), /Unknown template "shop"\. The templates are: marketing, blank, app\./);
+    assert.match(err.join("\n"), /Unknown template "shop"\. The templates are: website, marketing, blank, app, minimal\./);
     assert.equal(await main(["third-site", "--template"], io), 2);
-    assert.match(err.join("\n"), /--template needs a value: marketing, blank, app\./);
+    assert.match(err.join("\n"), /--template needs a value: website, marketing, blank, app, minimal\./);
     assert.equal(await main(["fourth-site", "--enid-version="], io), 2);
     assert.match(err.join("\n"), /--enid-version needs a range, e\.g\. --enid-version=\^0\.1\.0\./);
+  });
+
+  /* ---------- the website template, the default ---------- */
+
+  await test("with no --template, the website: its graph, the built-in agents, a seed, and the Docker files", async () => {
+    const dir = join(root, "corner-studio");
+    const made = await createApp(dir, { enidVersion: "^0.2.0" });
+    const extra = made.filter((f) => !plainFiles.includes(f));
+    assert.deepEqual(extra.sort(), [
+      ".dockerignore",
+      ".env.example",
+      ".gitattributes",
+      "Dockerfile",
+      "compose.yaml",
+      "docker/entrypoint.sh",
+      "enid/agents.ts",
+      "enid/seed.ts",
+      "enid/starter.json",
+    ]);
+    // The starter is the project's own data: the graph websiteGraph() builds, named for the folder.
+    assert.equal(siteNameOf("corner-studio"), "Corner Studio");
+    assert.deepEqual(JSON.parse(read(dir, "enid/starter.json")), JSON.parse(JSON.stringify(websiteGraph("Corner Studio"))));
+    const seed = read(dir, "enid/seed.ts");
+    assert.match(seed, /import starter from "\.\/starter\.json"/);
+    assert.match(seed, /import \{ builtinAgents \} from "\.\/agents"/);
+    assert.match(seed, /\.\.\.builtinAgents/);
+    const config = read(dir, "enid/site.ts");
+    assert.match(config, /initialGraph,/);
+    assert.match(config, /titleTemplate: "%s \| Corner Studio"/);
+    assert.match(config, /process\.env\.NODE_ENV === "production"/);
+    const pkg = JSON.parse(read(dir, "package.json"));
+    assert.ok(pkg.dependencies["@enidjs/postgres"], "production runs on PostgreSQL");
+    assert.match(read(dir, "README.md"), /## What you start with/);
+  });
+
+  await test("the built-in agents are installed at L1 with only the grants each needs, and never publish or manage agents", () => {
+    const agents = read(join(root, "corner-studio"), "enid/agents.ts");
+    assert.equal(BUILTIN_INSTALLS.length, 3);
+    for (const install of BUILTIN_INSTALLS) {
+      assert.match(agents, new RegExp(`"${install.node}"`), install.node);
+      assert.match(agents, new RegExp(`agent: "${install.agent.replaceAll(".", "\\.")}"`), install.agent);
+      assert.ok(agents.includes(`grants: ${JSON.stringify(install.grants)}`), `${install.node} grants`);
+      for (const never of ["publish", "agents.manage", "modules.write", "components.write", "secrets.manage"]) {
+        assert.ok(!(install.grants as readonly string[]).includes(never), `${install.node} has no ${never}`);
+      }
+    }
+    assert.equal(agents.match(/autonomy: "L1"/g)?.length, 3, "every install proposes; a person publishes");
+    assert.doesNotMatch(agents, /autonomy: "L[23]"/);
+  });
+
+  await test("the website's pages have a unique title and description the SEO scan accepts, and no colour outside the theme", () => {
+    const graph = websiteGraph("Corner Studio");
+    const pages = Object.values(graph).filter((n) => n.type === "page");
+    assert.ok(pages.length >= 4);
+    const titles = new Set<string>();
+    const descriptions = new Set<string>();
+    for (const page of pages) {
+      const seo = (page.data as { seo: { title: string; description: string } }).seo;
+      assert.ok(seo.title.length >= 10 && seo.title.length <= 60, seo.title);
+      assert.ok(seo.description.length >= 50 && seo.description.length <= 160, seo.description);
+      titles.add(seo.title);
+      descriptions.add(seo.description);
+    }
+    assert.equal(titles.size, pages.length);
+    assert.equal(descriptions.size, pages.length);
+    const { theme, ...rest } = graph;
+    assert.ok(theme);
+    assert.doesNotMatch(JSON.stringify(rest), /#[0-9a-fA-F]{3,8}\b|rgb\(|style/, "colours come from the theme");
+  });
+
+  await test("main makes the website by default and points at the agents", async () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const io = { cwd: root, out: (l: string) => out.push(l), err: (l: string) => err.push(l) };
+    assert.equal(await main(["cli-website"], io), 0, err.join("\n"));
+    assert.match(out.join("\n"), /npx enid agents/);
+    assert.match(out.join("\n"), /docker compose up/);
+    assert.match(read(join(root, "cli-website"), "enid/seed.ts"), /builtinAgents/);
   });
 
   /* ---------- the blank template ---------- */
@@ -300,7 +379,7 @@ try {
     assert.match(out.join("\n"), /docker compose up/);
     assert.match(read(join(root, "cli-blank"), "enid/seed.ts"), /blankGraph/);
     const plainOut: string[] = [];
-    assert.equal(await main(["cli-plain"], { ...io, out: (l: string) => plainOut.push(l) }), 0);
+    assert.equal(await main(["cli-plain", "--template", "minimal"], { ...io, out: (l: string) => plainOut.push(l) }), 0);
     assert.doesNotMatch(plainOut.join("\n"), /docker compose up/, "a plain app has no production setup to run");
   });
 
