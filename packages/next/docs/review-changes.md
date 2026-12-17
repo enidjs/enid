@@ -124,7 +124,7 @@ npx enid approve 01bd726e-eef1-4020-a4d5-da9a809abd3a
 npx enid publish 01bd726e-eef1-4020-a4d5-da9a809abd3a
 ```
 
-In Enid 0.2, `enid approve` prints `Change set : approved` without the id, and its "Next" line says `undefined`. The approval still happened: publish with the id you passed.
+`enid approve` prints `Change set 01bd726e-…: approved` and what to do next. Releases up to 0.2.1 print `Change set : approved` without the id, and a "Next" line that says `undefined`; the approval still happened there, so publish with the id you passed.
 
 Reject the deletion, and say why:
 
