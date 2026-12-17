@@ -840,8 +840,11 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         return report(await api.call("POST", "change-sets", { intent: o.intent, ops, base: local.base }));
       }
 
-      case "approve":
-        return report(await api.call("POST", `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/approve`, {}));
+      case "approve": {
+        // The approve and reject endpoints answer {status} only; the id is the one asked about.
+        const id = need(args[0], "the change set id");
+        return report(await api.call("POST", `change-sets/${encodeURIComponent(id)}/approve`, {}), id);
+      }
 
       case "reject": {
         // E12: say whether the change was wrong (it demotes the agent) or is only not wanted now.
@@ -849,11 +852,13 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           throw usage(
             "Say why with exactly one of --wrong (the change was wrong; it demotes the agent) or --not-now (not wanted now; nothing else changes).",
           );
+        const id = need(args[0], "the change set id");
         return report(
-          await api.call("POST", `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/reject`, {
+          await api.call("POST", `change-sets/${encodeURIComponent(id)}/reject`, {
             reason: need(o.reason, '--reason "..."'),
             kind: o.wrong ? "wrong" : "not_now",
           }),
+          id,
         );
       }
 
@@ -1119,15 +1124,21 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     return 1;
   }
 
-  /** A change set's outcome; non-zero unless it is approved or done. */
-  function report(r: Json): number {
+  /**
+   * A change set's outcome; non-zero unless it is approved or done. `asked` is the id the command
+   * acted on, for answers that carry none (approve and reject answer {status} only).
+   */
+  function report(answer: Json, asked?: string): number {
+    const id = typeof answer.id === "string" && answer.id ? answer.id : asked;
+    const r: Json = id === undefined ? answer : { ...answer, id };
     const findings = (r.findings as { message: string }[] | undefined) ?? [];
     const lines = [
-      `Change set ${String(r.id ?? "")}: ${String(r.status)}${r.status !== "approved" && r.reason && r.reason !== r.status ? ` (${String(r.reason)})` : ""}`,
+      `Change set${id ? ` ${id}` : ""}: ${String(r.status)}${r.status !== "approved" && r.reason && r.reason !== r.status ? ` (${String(r.reason)})` : ""}`,
     ];
     for (const f of findings) lines.push(`  ${f.message}`);
-    if (r.status === "approved") lines.push(`Next: enid preview ${String(r.id)}, then enid publish ${String(r.id)}.`);
-    if (r.status === "awaiting_approval") lines.push("Someone who may publish it must approve it: enid approve <id>.");
+    if (r.status === "approved")
+      lines.push(id ? `Next: enid preview ${id}, then enid publish ${id}.` : "Next: enid preview <id>, then enid publish <id>.");
+    if (r.status === "awaiting_approval") lines.push(`Someone who may publish it must approve it: enid approve ${id ?? "<id>"}.`);
     print(lines.join("\n"), r);
     return r.status === "invalid" || r.status === "conflict" ? 1 : 0;
   }
