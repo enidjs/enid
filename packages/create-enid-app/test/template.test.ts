@@ -271,6 +271,9 @@ try {
     assert.equal(pkg.scripts.setup, "enid-postgres setup");
     assert.match(read(blank, ".gitignore"), /^\.env$/m);
     assert.match(read(blank, "README.md"), /docker compose up/);
+    // Every starter says how to put it online: sign in, deploy, see versions, roll back.
+    for (const step of [/npx enid login/, /npx enid deploy graph --site <name> --prod/, /npx enid history --site <name>/, /npx enid rollback <version> --site <name>/])
+      assert.match(read(blank, "README.md"), step);
     assert.doesNotMatch(read(blank, "README.md"), /placeholder copy|state pages/, "nothing of the marketing starter's README");
   });
 

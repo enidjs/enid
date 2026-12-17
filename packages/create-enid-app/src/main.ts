@@ -139,6 +139,19 @@ npx enid publish <change set id>
 
 Agents connect over MCP at http://localhost:3000/_enid/mcp with \`Authorization: Bearer $ENID_TOKEN\`.
 Add components in components/, actions in actions/, and agents in agents/<name>/agent.ts.
+
+## Put it online on Nidlo
+
+\`\`\`bash
+npx enid login                                    # approve the code it prints in your Nidlo dashboard
+npx enid deploy graph --site <name> --prod        # sends graph/ (from enid pull) and publishes it
+npx enid history --site <name>                    # every published version
+npx enid rollback <version> --site <name>         # put an earlier version back live
+\`\`\`
+
+The first deploy to a new name starts the site, after checkout. Nidlo runs sites built from pages and data with
+the built-in components: a project with code in components/, actions/, or agents/ is refused there; host that one yourself
+(it is a Next.js app).
 ${marketing ? MARKETING_README : blank ? BLANK_README : app ? APP_README : ""}`,
     // The template's own enid/site.ts and proxy.ts are written first, so enid init leaves them as they are.
     ...(marketing ? marketingFiles(name) : {}),
