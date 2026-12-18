@@ -125,7 +125,8 @@ export const SCRIPTS = {
 
 /** Whether `caddy version`'s line names a release (not a pre-release) of a Caddy whose per-host metrics are bounded (PER_HOST_METRICS_CADDY). */
 export function caddySupportsPerHostMetrics(versionLine: string): boolean {
-  const m = /^v(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(versionLine.trim());
+  // Caddy's own builds print "v2.11.2 h1:…"; Debian's package prints "2.11.2". A pre-release is refused.
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:\s|$)/.exec(versionLine.trim());
   if (!m) return false;
   const have = [Number(m[1]), Number(m[2]), Number(m[3])];
   for (let i = 0; i < 3; i++) if (have[i] !== PER_HOST_METRICS_CADDY[i]) return (have[i] ?? 0) > (PER_HOST_METRICS_CADDY[i] ?? 0);

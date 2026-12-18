@@ -76,6 +76,8 @@ an argument, and are never logged or returned (`logs` redacts them).
   the driver asks Caddy's version before each write and, on an older Caddy (or one that does not
   answer), writes the file without per-host metrics. It asks the `caddy` command, not the running
   server: after upgrading Caddy, restart it (`systemctl restart caddy`) before turning this on.
+  On Debian 13, Caddy 2.11 is in `trixie-backports` (`apt-get install -t trixie-backports caddy`);
+  the stable package is 2.6. Metrics show up at the next change to a site, which rewrites the file.
   `observe_catchall_hosts` is never written. A forced reload (every Caddyfile change) sets the counters back to zero, so a
   reader treats a smaller value as a restart.
 - **SSH:** the system's `ssh`, with the user's configuration and any agent ignored, the server's
