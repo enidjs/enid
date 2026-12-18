@@ -3,14 +3,14 @@
  *
  *   npx create-enid-app my-site
  *
- * Writes a minimal App Router app (no page of its own, so Enid serves every path), then runs
- * enid init on it with the proxy (a new app has no inline scripts for the CSP to break). The
- * development setup needs nothing else: the dev store and development sign-in.
+ * The website starter, the default (website.ts): a designed home, services, about, and contact
+ * page styled by the theme tokens, a contact form, and Enid's built-in agents installed at L1,
+ * as the first content; a production setup for docker compose up with PostgreSQL.
  *
  *   npx create-enid-app my-site --template marketing
  *
  * The marketing starter instead (marketing.ts): its pages, components, and forms as the first
- * content, and a production setup for docker compose up with PostgreSQL (M3-14).
+ * content, and the same production setup (M3-14).
  *
  *   npx create-enid-app my-site --template blank
  *
@@ -21,6 +21,14 @@
  *
  * The app starter (app.ts): a todo app as graph data, a collection visitors keep their own records
  * in, with pages to list, open, add, edit, and archive them, and visitor sign-up with Enid Auth.
+ *
+ *   npx create-enid-app my-site --template minimal
+ *
+ * Only the framework: a minimal App Router app (no page of its own, so Enid serves every path)
+ * with the welcome page, for development; no production setup and no agents installed.
+ *
+ * Every template runs enid init on the app with the proxy (a new app has no inline scripts for the
+ * CSP to break). The development setup needs nothing else: the dev store and development sign-in.
  */
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -28,6 +36,7 @@ import { init, InitError } from "@enidjs/cli/init";
 import { APP_README, appFiles } from "./app";
 import { BLANK_README, blankFiles } from "./blank";
 import { MARKETING_README, marketingFiles } from "./marketing";
+import { WEBSITE_README, websiteFiles } from "./website";
 
 export interface Io {
   cwd: string;
@@ -38,11 +47,13 @@ export interface Io {
 export interface CreateOptions {
   /** Version range for the @enidjs packages. */
   enidVersion?: string;
-  /** A starter to begin from instead of the welcome page. */
+  /** The starter to begin from. Default: website. */
   template?: Template;
 }
 
-export const TEMPLATES = ["marketing", "blank", "app"] as const;
+export const TEMPLATES = ["website", "marketing", "blank", "app", "minimal"] as const;
+/** What create-enid-app writes when no template is named. */
+export const DEFAULT_TEMPLATE: Template = "website";
 export type Template = (typeof TEMPLATES)[number];
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,213}$/;
@@ -54,11 +65,13 @@ export async function createApp(dir: string, options: CreateOptions = {}): Promi
     throw new InitError(`"${basename(dir)}" is not a valid package name. Use lowercase letters, digits, dots, dashes, and underscores.`);
   const entries = await readdir(dir).catch(() => null);
   if (entries && entries.length) throw new InitError(`${dir} is not empty. Pick a new directory name.`);
-  const marketing = options.template === "marketing";
-  const blank = options.template === "blank";
-  const app = options.template === "app";
-  /** Every template runs in production with docker compose up and PostgreSQL. */
-  const production = marketing || blank || app;
+  const template = options.template ?? DEFAULT_TEMPLATE;
+  const website = template === "website";
+  const marketing = template === "marketing";
+  const blank = template === "blank";
+  const app = template === "app";
+  /** Every template but minimal runs in production with docker compose up and PostgreSQL. */
+  const production = template !== "minimal";
   const version = options.enidVersion ?? "^0.2.0";
   const files: Record<string, string> = {
     "package.json": `${JSON.stringify(
@@ -152,8 +165,9 @@ npx enid rollback <version> --site <name>         # put an earlier version back 
 The first deploy to a new name starts the site, after checkout. Nidlo runs sites built from pages and data with
 the built-in components: a project with code in components/, actions/, or agents/ is refused there; host that one yourself
 (it is a Next.js app).
-${marketing ? MARKETING_README : blank ? BLANK_README : app ? APP_README : ""}`,
+${website ? WEBSITE_README : marketing ? MARKETING_README : blank ? BLANK_README : app ? APP_README : ""}`,
     // The template's own enid/site.ts and proxy.ts are written first, so enid init leaves them as they are.
+    ...(website ? websiteFiles(name) : {}),
     ...(marketing ? marketingFiles(name) : {}),
     ...(blank ? blankFiles(name) : {}),
     ...(app ? appFiles(name) : {}),
@@ -167,7 +181,8 @@ ${marketing ? MARKETING_README : blank ? BLANK_README : app ? APP_README : ""}`,
   return [...new Set([...Object.keys(files), ...report.created])].sort();
 }
 
-const USAGE = `Usage: create-enid-app <directory> [--template ${TEMPLATES.join("|")}] [--enid-version=<range>]`;
+const USAGE = `Usage: create-enid-app <directory> [--template ${TEMPLATES.join("|")}] [--enid-version=<range>]
+Default template: ${DEFAULT_TEMPLATE}, a designed site with Enid's built-in agents installed.`;
 
 export async function main(argv: readonly string[], io: Io): Promise<number> {
   const args: string[] = [];
@@ -210,7 +225,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     });
     io.out(`Created ${dir} (${written.length} files).\n`);
     io.out(`Next:\n  cd ${args[0]}\n  npm install\n  npm run dev\n  export ENID_TOKEN=$(npx enid token --dev-user owner)`);
-    if (template !== undefined) io.out(`\nIn production:\n  cp .env.example .env   # fill in every value\n  docker compose up`);
+    if ((template ?? DEFAULT_TEMPLATE) === "website") io.out(`  npx enid agents        # the built-in agents, installed and ready`);
+    if (template !== "minimal") io.out(`\nIn production:\n  cp .env.example .env   # fill in every value\n  docker compose up`);
     return 0;
   } catch (e) {
     if (e instanceof InitError) {

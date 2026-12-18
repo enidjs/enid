@@ -73,6 +73,8 @@ Change it
   rollback <version> [--env production|staging]
   freeze  |  unfreeze                          the kill switch
   stop-agents  |  resume-agents                stop every agent run of the project, or let agents run again
+  agents                                       the installed agents, their grants and autonomy, whether
+                                               each can work now, and the checks that always run
 
 Deploy to ${DEFAULT_HOSTING.name}, or another hosting service with the owner API
   login [--cloud <url>]                        sign in: approve a code in your dashboard
@@ -872,6 +874,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       case "ask-site-manager": {
         const task = need(args[0], 'the request, in quotes: enid ask-site-manager "add a page for gutter repairs"');
         const r = await api.call("POST", "site-manager/ask", { task, ...(o["dry-run"] ? { dryRun: true } : {}) });
+        // 409: no model configured, agents stopped, or no Site Manager installed. Say what to set.
+        if (typeof r.error === "string") throw new Exit(1, r.error);
         print(
           `${r.dryRun ? "Dry run" : "Run"} ${String(r.runId)} started for ${String(r.agentNode)}. It runs on the site's next ticks; read it with: enid run ${String(r.runId)}`,
           r,
@@ -1094,6 +1098,30 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           lines.push(
             `${a.action.padEnd(28)} ${String(a.calls).padStart(7)} calls  ${(a.errorRate * 100).toFixed(1).padStart(5)}% errors  p95 ${a.p95Ms === null ? "-" : a.p95Ms === Infinity || a.p95Ms === null ? ">30000" : a.p95Ms} ms  $${a.costUsd}`,
           );
+        print(lines.join("\n"), r);
+        return 0;
+      }
+
+      case "agents": {
+        if (args[0] !== undefined) throw usage(`Unknown agents command "${args[0]}". Use enid agents.`);
+        const r = await api.call("GET", "agents");
+        type Listing = { node: string; agent: string; autonomy: string; grants: string[]; runs: string[]; status: string; note: string };
+        const agents = (r.agents as Listing[] | undefined) ?? [];
+        const checks = (r.checks as { name: string; schedule: string }[] | undefined) ?? [];
+        const lines: string[] = agents.length
+          ? []
+          : ["No agent is installed. Installing one is a change set an owner approves (see Agents in the docs)."];
+        for (const a of agents) {
+          lines.push(`${a.agent}  ${a.status}  ${a.autonomy}  (${a.node})`);
+          lines.push(`  granted: ${a.grants.length ? a.grants.join(", ") : "nothing"}`);
+          if (a.runs.length) lines.push(`  runs: ${a.runs.join("; ")}`);
+          lines.push(`  ${a.note}`);
+        }
+        lines.push(
+          "",
+          r.model ? "A model is configured." : "No model key is set: what needs no model still runs, and nothing spends tokens.",
+        );
+        lines.push(`Always on, with no model: ${checks.map((c) => `${c.name} (${c.schedule})`).join(", ")}.`);
         print(lines.join("\n"), r);
         return 0;
       }

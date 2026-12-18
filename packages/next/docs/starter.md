@@ -1,4 +1,67 @@
-# Marketing starter
+# Starters
+
+`create-enid-app` starts a new app from a template. With no `--template` it makes the website starter, a designed site with Enid's agents installed and ready. The others:
+
+| Template | Starts with |
+|---|---|
+| `website` (the default) | A small business website: four pages, a contact form, and the built-in agents. See [below](#website-starter). |
+| `marketing` | A lead-generation site for a local service business: pages, forms, a calculator, and state pages. See [Marketing starter](#marketing-starter). |
+| `blank` | One page with a heading and a short text, and the theme. |
+| `app` | A todo app: visitors sign up and keep their own records. See [Build an app](build-an-app.md). |
+| `minimal` | One welcome page on the dev store, and no production setup. |
+
+Every template but `minimal` runs in production with `docker compose up`: see [In production](#in-production-docker-compose-up). In each, the starter's content is published once, on the first start, as the site's first change set; after that the site changes only through change sets, and editing the files it came from changes nothing on a site that has content.
+
+## Website starter
+
+```bash
+npx create-enid-app my-site
+cd my-site
+npm install
+npm run dev                  # http://localhost:3000, on the dev store
+```
+
+### What you get
+
+| Part | What |
+|---|---|
+| Pages | Home (a hero, the services, how it works, questions, and a call to action), Services, About, and Contact, each at its route. A header with the site's name and a menu that folds into a "Menu" button on a phone, and a footer. |
+| Design | Built from the [components](components.md) (`box`, `stack`, `grid`, `text`, `icon`, `disclosure`, `link`, `button`) and nothing else. Every colour, font, and radius is in the `theme` node, served at `/_enid/theme.css`, so the site looks like its own brand, not Enid's. Change the theme and every page follows. |
+| Form | `form:contact`, a name, an email, and a message, with consent to a reply, stored in `collection:messages`. See [Forms](forms.md). |
+| SEO | Each page has its own title and description of the right length, and the site's title template, `%s \| My Site`, in `enid/site.ts`. The SEO scan finds nothing to fix on a fresh site. See [SEO](seo.md). |
+| Agents | The Site Manager, the SEO Manager, and API Maintenance, installed at L1. See [below](#the-built-in-agents). |
+| Production | `Dockerfile`, `compose.yaml`, `.env.example`, and `docker/entrypoint.sh`, as in the [marketing starter](#in-production-docker-compose-up). |
+
+The site's name comes from the folder: `my-site` makes "My Site". The words are placeholders: replace them, with change sets, before going live.
+
+The files:
+
+| File | What it is |
+|---|---|
+| `enid/starter.json` | The pages, routes, theme, form, and collection, as graph nodes. |
+| `enid/agents.ts` | The built-in agents' installs, with a note on each. |
+| `enid/seed.ts` | Both together, passed to `createEnidApp({ initialGraph })`. |
+| `enid/site.ts` | `createEnidApp`: the dev store in development, PostgreSQL and the owner sign-in in production, and the SEO settings. |
+
+### The built-in agents
+
+The starter installs three agents, published with the starter's pages on the first start. Each is an `agent` node at autonomy `L1`: it proposes change sets, and a person publishes them. Each is granted only what its work needs; none is granted `publish`, `agents.manage`, `components.write`, or `modules.write`.
+
+| Install | Agent | Granted | Does |
+|---|---|---|---|
+| `agent:site-manager` | `enid.site-manager@1.0.0` | `graph.read`, `pages.write` | Turns a request in plain words into proposed page changes. Needs a model. |
+| `agent:seo-manager` | `enid.seo-manager@1.0.0` | `graph.read`, `pages.write` | After the daily SEO scan, proposes fixes for what it found. A broken internal link needs no model; titles, descriptions, and alt text do. |
+| `agent:api-maintenance` | `enid.api-maintenance@1.0.0` | `graph.read`, `analytics.read`, `pages.write`, `data.write` | After the API Monitor finds a regression, diagnoses it and proposes a restore with no model. Code fixes stay with you. |
+
+The framework's own checks run with no install and no model: the API Monitor every 15 minutes, the SEO scanner every day at 06:00 UTC, and the weekly report on Mondays at 07:00 UTC. In development the first of each runs about 30 seconds after `npm run dev` starts. They spend no tokens.
+
+**With no model key**, nothing errors and nothing spends tokens: the checks run, the SEO Manager fixes broken links, and API Maintenance proposes restores. What needs a model waits: the Site Manager says what to set when asked, and the other findings stay in the scan and the cases. Set a model key and a budget to turn the rest on: see [Models](models.md) and [Budgets](budgets.md).
+
+See them, their grants, and whether each can work now, with `npx enid agents`, `GET /_enid/api/agents`, or on `/_enid/approvals`. See [Agents](agents.md#the-built-in-agents).
+
+**To change one**, edit its node with a change set (an owner with step-up): give it fewer grants, raise its autonomy once you trust it, or delete the node to uninstall it. Editing `enid/agents.ts` changes nothing on a site that has content.
+
+## Marketing starter
 
 The marketing starter is a lead-generation site for a local service business: pages, components, a quote form, a testimonial form, a cost calculator, programmatic state pages, and a production setup that runs with one command.
 
@@ -9,7 +72,7 @@ npm install
 npm run dev                  # http://localhost:3000, on the dev store
 ```
 
-## What you get
+### What the marketing starter has
 
 | Part | What |
 |---|---|
@@ -33,7 +96,7 @@ The content is published once, on the first start, in place of the welcome page:
 
 Publishing refuses an indexed state page with fewer than 3 approved, current facts. See [Facts](facts.md).
 
-## In production: docker compose up
+### In production: docker compose up
 
 ```bash
 cp .env.example .env         # fill in every value; each line says how to make it
@@ -76,7 +139,7 @@ The services start in this order:
 
 `.env` holds secrets. It is in `.gitignore` and `.dockerignore`, so it stays out of git and out of the image.
 
-## Signing in as the owner
+### Signing in as the owner
 
 The starter signs people in with Enid Auth. The owner makes a passkey once, from a link the owner secret mints:
 
@@ -96,7 +159,7 @@ npx enid pull graph
 
 The secret is sent only over https, or over plain http to this machine. See [CLI](cli.md) and [Security](security.md).
 
-## Showing a testimonial
+### Showing a testimonial
 
 A testimonial's words stay in its record. To show one, cite the record from a `testimonial` node and place `testimonial@1` on a page, in one change set. The starter's action `marketing.testimonial.cite` (`actions/testimonials.ts`) proposes exactly that, as you:
 
@@ -109,6 +172,6 @@ npx enid publish <change set id>
 
 It answers `{changeSet, status, findings}`: when `status` is `invalid`, `findings` says what to fix. Find the record's id with `GET /_enid/api/records?collection=testimonials`. The template's home page has no testimonials section: add one, or name another page and slot. Publishing checks that the record still exists and that the person who gave it consented to publication. See [Forms](forms.md) and [Actions](actions.md).
 
-## The reference site
+### The reference site
 
 `apps/example-marketing` in the Enid repository is the same starter with its demo content (`starterGraph({ demo: true })`): a fictional plumbing business with approved facts, a video, and testimonials. Its end-to-end test runs it in production on PostgreSQL.

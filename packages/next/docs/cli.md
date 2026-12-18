@@ -55,6 +55,7 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | `enid propose <file.json> [--intent "..."]` | Proposes operations from a file: a JSON array of operations, or `{"intent", "ops"}`. |
 | `enid approve <change set>` | Approves a change set awaiting approval. |
 | `enid approvals [--status awaiting_approval\|approved] [--limit n] [--cursor c]` | Lists the change sets waiting for a person, newest first: what changes, who proposed it, whether it is tainted, and its findings. |
+| `enid agents` | The installed agents: each one's grants, autonomy, and when it runs, whether it can work now (`ready`, `checks_only` with no model key, `needs_model`, `stopped`, `frozen`), and the checks that always run with no model. Needs `graph.read`. See [Agents](agents.md#the-built-in-agents). |
 | `enid ask-site-manager "<request>" [--dry-run]` | Asks the installed Site Manager (`enid.site-manager`). It starts a run that proposes changes for a person to approve; with `--dry-run` it proposes nothing and the run records what it would have proposed. Needs an owner or admin. |
 | `enid run <run id>` | A Site Manager run's status; for a dry run, each change it would have proposed, the status it would get, and its findings. |
 | `enid reject <change set> --wrong\|--not-now --reason "..."` | Rejects it, saying whether it was wrong (it demotes the agent's change class) or is only not wanted now (nothing else changes). |
@@ -74,7 +75,7 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | `enid runs [--status <status>] [--limit <n>]` | Scheduled runs, newest first, with their estimates and costs. |
 | `enid runs approve <run id>` \| `enid runs cancel <run id>` | Decides a run that waits for approval; an approved run starts on the next tick. |
 | `enid monitor [--source monitor\|seo] [--limit <n>]` | The API Monitor's and SEO scanner's recent runs, with each failure and what to fix. See [Monitoring](monitor.md). |
-| `enid monitor run` | Runs both now; exits 1 if anything failed. |
+| `enid monitor run` | Runs both now; exits 1 if anything failed. Needs `data.write` (a development token has it only when asked: `enid token --dev-user owner --scope graph.read --scope analytics.read --scope data.write`). |
 | `enid report [--week <monday>] [--preview] [--json]` | The weekly report: the latest stored week, a given week, or last week built now. See [Weekly report](report.md). |
 | `enid metrics [--hours <n>]` | Per-action calls, error rate, p95 latency, and cost (default: the last 24 hours). |
 | `enid worker [--every <seconds>] [--once]` | Runs the site's due work (form deliveries and scheduled tasks) by calling `POST /_enid/tick` every `--every` seconds (default 30, from 5 to 3600) until stopped. Errors are retried with growing delays, never fatal. `--once` runs one tick and exits 1 if it failed, for cron. Needs `ENID_TICK_SECRET`, sent only over `https:` (or `http:` to this machine). See [Scheduled work](configuration.md#scheduled-work). |
