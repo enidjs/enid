@@ -1,12 +1,23 @@
 /**
  * The daily digest and urgent notices (BUILD_PLAN M4-5; design E7, E8): once a day at 08:00 in the
  * site's time zone, idempotent across ticks; no personal value in any payload; a tainted intent
- * marked; urgent notices sent at once and listed in the next digest; reading needs graph.read.
+ * marked; urgent notices sent at once and listed in the next digest; reading needs graph.read;
+ * backend writes waiting for a person, and those that ended uncertain since the last digest, listed
+ * by their sentence, a sealed one by its operation alone (B1-5b).
  * Run: tsx test/digest.test.ts
  */
 import assert from "node:assert/strict";
-import { DIGEST_JOB, DIGEST_PAYLOAD_MAX, URGENT_JOB, withoutContacts, type Digest } from "@enidjs/core";
-import { digestReader, digestService, localTime, PolicyDeniedError } from "../src/index";
+import {
+  DIGEST_JOB,
+  DIGEST_PAYLOAD_MAX,
+  digestText,
+  fitDigest,
+  URGENT_JOB,
+  withoutContacts,
+  type Digest,
+  type NewBackendOperation,
+} from "@enidjs/core";
+import { digestReader, digestService, localTime, memoryBackendOperations, PolicyDeniedError } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
 let passed = 0;
@@ -228,6 +239,162 @@ await test("one clock decides which urgent notices a digest lists, however far t
       `${year}: the next digest lists only the newer notice, neither repeated nor dropped`,
     );
   }
+});
+
+await test("B1-5b: backend writes waiting, and those uncertain since the last digest, are listed; a sealed one by its id alone", async () => {
+  const store = new MemoryStore();
+  store.bootstrap(P);
+  let now = Date.parse("2026-12-15T07:00:00Z");
+  const backend = memoryBackendOperations(() => new Date(now));
+  const digest = digestService({ projectId: P, changeSets: store, digests: store, outbox: store, backend, now: () => new Date(now) });
+  const op = (id: string, over: Partial<NewBackendOperation> = {}): NewBackendOperation => ({
+    id,
+    projectId: P,
+    connector: "billing",
+    operation: "noteInvoice",
+    kind: "write",
+    input: { id: "inv_abcdefgh", flag: "late" },
+    says: "Flag invoice inv_abcdefgh as late",
+    sealed: null,
+    actor: { type: "agent", id: "agent:site-manager" },
+    runId: null,
+    tainted: false,
+    idempotencyKey: null,
+    viaAllowance: false,
+    createdAt: new Date(now).toISOString(),
+    ...over,
+  });
+  const steps = async (id: string, list: ("approved" | "started" | "uncertain" | "succeeded")[], at: string) => {
+    for (const step of list)
+      await backend.appendBackendStep(P, { operationId: id, step, by: "user:owner", reason: null, status: null, at });
+  };
+  // Ended uncertain before the first digest: listed in it, and never again.
+  await backend.insertBackendOperation(op("old-uncertain"));
+  await steps("old-uncertain", ["approved", "started", "uncertain"], "2026-12-15T07:10:00Z");
+  // Within the overlap before a digest: listed in it and repeated once in the next, never dropped.
+  now = Date.parse("2026-12-15T07:58:00Z");
+  await backend.insertBackendOperation(op("edge-uncertain"));
+  await steps("edge-uncertain", ["approved", "started", "uncertain"], "");
+  now = Date.parse("2026-12-15T08:00:00Z");
+  await digest.tick();
+  assert.deepEqual((await store.getDigest(P, "2026-12-15"))?.backend?.map((b) => b.id).sort(), ["edge-uncertain", "old-uncertain"]);
+
+  now = Date.parse("2026-12-15T12:00:00Z");
+  await backend.insertBackendOperation(op("pending-1", { says: `Send a gentle reminder to ${EMAIL} for invoice inv_abcdefgh` }));
+  await backend.insertBackendOperation(op("tainted-1", { tainted: true }));
+  await backend.insertBackendOperation(
+    op("sealed-1", { operation: "sendReminder", input: null, says: null, sealed: { ciphertext: "AAAA", keyId: "k1" } }),
+  );
+  await backend.insertBackendOperation(op("delete-1", { operation: "voidInvoice", kind: "delete", says: "Void invoice inv_abcdefgh" }));
+  await backend.insertBackendOperation(op("sent-1"));
+  await steps("sent-1", ["approved", "started", "succeeded"], "2026-12-15T12:01:00Z");
+  await backend.insertBackendOperation(op("new-uncertain"));
+  await steps("new-uncertain", ["approved", "started", "uncertain"], "2026-12-15T12:02:00Z");
+
+  now = Date.parse("2026-12-16T08:00:00Z");
+  assert.deepEqual(await digest.tick(), { day: "2026-12-16", sent: true });
+  const d = (await store.getDigest(P, "2026-12-16")) as Digest;
+  const by = new Map((d.backend ?? []).map((b) => [b.id, b]));
+  assert.deepEqual(
+    [...by.keys()].sort(),
+    ["delete-1", "edge-uncertain", "new-uncertain", "pending-1", "sealed-1", "tainted-1"],
+    "waiting and newly uncertain (and the one in the overlap, again); not sent, not the old one",
+  );
+  assert.equal(by.get("new-uncertain")?.status, "uncertain");
+  assert.equal(by.get("pending-1")?.status, "pending");
+  assert.equal(by.get("sealed-1")?.says, null, "a sealed sentence is never in the digest");
+  assert.match(by.get("tainted-1")?.says ?? "", /^\[written by a run that read untrusted content\]/);
+  const payload = jobs(store, DIGEST_JOB).at(-1)?.payload ?? {};
+  for (const v of Object.values(payload)) assert.ok(!v.includes(EMAIL), "no contact in the payload");
+  const text = payload.text ?? "";
+  assert.match(text, /Backend writes waiting for a person \(Enid cannot undo one once it is sent\):/);
+  assert.match(text, /- billing\.sendReminder \(it sends personal data: read it on the approvals page\)/);
+  assert.match(text, /Void invoice inv_abcdefgh \[billing\.voidInvoice, a delete, agent:agent:site-manager\]/);
+  assert.match(text, /Backend writes that may or may not have arrived/);
+});
+
+await test("B1-5b: a digest with many backend writes is cut to fit one job, and counts the rest", async () => {
+  const item = (i: number) => ({
+    id: `op-${i}`,
+    operation: "billing.noteInvoice",
+    kind: "write" as const,
+    status: "pending" as const,
+    says: `Flag invoice inv_${String(i).padStart(8, "0")} as late ${"x".repeat(400)}`,
+    tainted: false,
+    actor: "agent:agent:site-manager",
+    at: "2026-12-16T08:00:00Z",
+    link: "/_enid/approvals",
+  });
+  const big: Digest = {
+    day: "2026-12-16",
+    timeZone: "UTC",
+    generatedAt: "2026-12-16T08:00:00Z",
+    open: [],
+    openMore: 0,
+    urgent: [],
+    urgentMore: 0,
+    levels: [],
+    backend: Array.from({ length: 300 }, (_, i) => item(i)),
+    backendMore: 0,
+  };
+  const fit = fitDigest(big);
+  assert.ok(JSON.stringify(fit).length < DIGEST_PAYLOAD_MAX);
+  assert.equal((fit.backend?.length ?? 0) + (fit.backendMore ?? 0), 300, "every write listed or counted");
+  assert.match(digestText(fit), /and \d+ more backend writes at \/_enid\/approvals/);
+  // An older digest, stored before backend writes existed, still reads.
+  const old: Digest = { ...big };
+  delete old.backend;
+  delete old.backendMore;
+  assert.ok(!digestText(old).includes("Backend writes"));
+});
+
+await test("review: uncertain writes are listed before waiting ones, so the cap never cuts them; a store that fails leaves the digest", async () => {
+  const store = new MemoryStore();
+  store.bootstrap(P);
+  store.bootstrap("other");
+  let now = Date.parse("2026-12-15T12:00:00Z");
+  const backend = memoryBackendOperations(() => new Date(now));
+  const digest = digestService({ projectId: P, changeSets: store, digests: store, outbox: store, backend, now: () => new Date(now) });
+  const base = (id: string): NewBackendOperation => ({
+    id,
+    projectId: P,
+    connector: "billing",
+    operation: "noteInvoice",
+    kind: "write",
+    input: { id: "inv_abcdefgh" },
+    says: "Flag invoice inv_abcdefgh as late",
+    sealed: null,
+    actor: { type: "agent", id: "agent:site-manager" },
+    runId: null,
+    tainted: false,
+    idempotencyKey: null,
+    viaAllowance: false,
+    createdAt: new Date(now).toISOString(),
+  });
+  for (let i = 0; i < 60; i++) await backend.insertBackendOperation(base(`p-${i}`));
+  await backend.insertBackendOperation(base("unsure"));
+  for (const step of ["approved", "started", "uncertain"] as const)
+    await backend.appendBackendStep(P, { operationId: "unsure", step, by: "user:owner", reason: null, status: null, at: "" });
+  now = Date.parse("2026-12-16T08:00:00Z");
+  await digest.tick();
+  const d = (await store.getDigest(P, "2026-12-16")) as Digest;
+  assert.equal(d.backend?.[0]?.id, "unsure");
+  assert.equal(d.backend?.length, 50);
+  assert.equal(d.backendMore, 11, "the rest counted");
+
+  const failing = digestService({
+    projectId: "other",
+    changeSets: store,
+    digests: store,
+    outbox: store,
+    backend: {
+      listBackendOperations: async () => {
+        throw new Error("down");
+      },
+    },
+    now: () => new Date(now),
+  });
+  assert.deepEqual(await failing.tick(), { day: "2026-12-16", sent: true }, "sent without the backend writes");
 });
 
 console.log(`\n${passed} tests passed`);

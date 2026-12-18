@@ -13,9 +13,12 @@
  * - The response forbids framing and caching, and sets a Content-Security-Policy with no script.
  * - What agents remember (M4-15) is text a model or a person wrote: shown escaped like the rest.
  *   Editing or forgetting an entry is a form post decided by the memory service (agents.manage).
+ * - Backend writes (B1-5b) are shown in their operation's sentence, filled from the validated input
+ *   by a template, escaped like the rest. Approving one sends it to the backend once; the connector
+ *   service decides it (policy.manage, step-up for a delete), and the page says Enid cannot undo it.
  */
 import type { MemoryEntry } from "@enidjs/core";
-import type { AgentListing, ChangeSetSummary, FrameworkCheck } from "@enidjs/server";
+import type { AgentListing, BackendOperationView, ChangeSetSummary, FrameworkCheck } from "@enidjs/server";
 
 /** HTML that is already safe: only html`` and esc() make one. */
 export class Html {
@@ -61,8 +64,21 @@ export interface ApprovalsModel {
   ask?: boolean;
   /** What agents with memory on remember (M4-15), when this person may read it. */
   memory?: readonly MemoryEntry[];
+  /** Backend writes (B1-5b), when the app has connectors and this person may read them; unavailable when they could not be read. */
+  backend?: BackendModel | { unavailable: true };
   /** The installed agents and the framework's checks, when this person may read the graph. */
   agents?: { agents: readonly AgentListing[]; checks: readonly FrameworkCheck[]; model: boolean };
+}
+
+export interface BackendModel {
+  /** Writes waiting for a person, newest first. */
+  pending: readonly BackendOperationView[];
+  /** The next page's cursor, if any. */
+  next: string | null;
+  /** What this person may do with each pending write, as the connector service decides it (buttons only). */
+  mayAct: ReadonlyMap<string, "approve" | "step_up" | "reject">;
+  /** Writes whose outcome is unknown: uncertain, or started and never ended. */
+  unsettled: readonly BackendOperationView[];
 }
 
 const STYLE = `body{font:15px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
@@ -73,7 +89,7 @@ main{max-width:960px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 
 .taint{background:#fff4e5;border-left:4px solid #e65100;padding:6px 10px;margin:0 0 8px;font-size:14px}
 ul{margin:0 0 8px;padding-left:20px}li{overflow-wrap:anywhere}.warning{color:#8a5300}.err{color:#b00020}
 form{display:inline-block;margin:4px 8px 0 0}input[type=text]{width:220px;max-width:100%}button{padding:4px 10px}
-.memory h2{font-size:18px;margin:24px 0 8px}.data{font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px}
+.memory h2,.backend h2{font-size:18px;margin:24px 0 8px}.data{font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px}
 .agents h2{font-size:18px;margin:24px 0 8px}.status{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;background:#eee;margin-left:6px}
 .status-ready{background:#e8f5e9}.status-checks_only{background:#e3f2fd}.status-needs_model,.status-stopped,.status-frozen,.status-unknown_agent{background:#fff4e5}
 .digest{color:#555;font-size:13px;margin:16px 0 0}.ask{display:block;margin:0 0 16px}.ask textarea{display:block;width:100%;max-width:640px}`;
@@ -118,6 +134,73 @@ function row(cs: ChangeSetSummary, model: ApprovalsModel): Html {
     }
     ${buttons}
   </section>`;
+}
+
+/** Who asked for a backend write, in words. */
+const asker = (op: BackendOperationView) => `${op.actor.type} ${op.actor.id}${op.runId ? ` (run ${op.runId})` : ""}`;
+
+function backendRow(op: BackendOperationView, model: ApprovalsModel, may: "approve" | "step_up" | "reject" | undefined): Html {
+  const id = encodeURIComponent(op.id);
+  const token = html`<input type="hidden" name="csrf" value="${model.csrf}" />`;
+  const approve =
+    may === "approve" || may === "step_up"
+      ? html`<form method="post" action="/_enid/approvals/backend/${id}/approve">
+          ${token}<button type="submit">${op.kind === "delete" ? "Approve and delete" : "Approve and send"}</button>
+        </form>`
+      : html``;
+  const reject = may
+    ? html`<form method="post" action="/_enid/approvals/backend/${id}/reject">
+        ${token}<input type="text" name="reason" maxlength="500" placeholder="Why (optional)" /><button type="submit">Reject</button>
+      </form>`
+    : html`<p class="meta">You may look; only the site's owner or an admin decides a backend write.</p>`;
+  return html`<section class="row">
+    <p class="intent">${op.says ?? `${op.operation}: its sealed record does not open (its key is gone). Reject it, and ask again.`}</p>
+    <p class="meta">
+      ${op.id} · ${op.operation} · ${op.kind === "delete" ? "a delete" : "a write"} · asked by ${asker(op)} · ${op.createdAt}
+    </p>
+    ${op.tainted ? html`<p class="taint">Asked for by a run that read untrusted content. Check every word before you approve it.</p>` : html``}
+    <p class="warning">
+      ${
+        op.kind === "delete"
+          ? "Approving sends this delete to the backend once. Enid cannot undo it."
+          : "Approving sends this to the backend once. Enid cannot undo it."
+      }
+      ${may === "step_up" ? " Approving a delete needs step-up: sign in again first." : ""}
+    </p>
+    ${op.input ? html`<p class="data">${JSON.stringify(op.input, null, 2)}</p>` : html``} ${approve}${reject}
+  </section>`;
+}
+
+function unsettledRow(op: BackendOperationView): Html {
+  const end = op.steps.find((s) => s.step === "uncertain") ?? op.steps.find((s) => s.step === "started");
+  return html`<section class="row">
+    <p class="intent">${op.says ?? op.operation}</p>
+    <p class="meta">
+      ${op.id} · ${op.operation} · asked by ${asker(op)} ·
+      ${op.status === "uncertain" ? `uncertain since ${end?.at ?? op.createdAt}` : `started ${end?.at ?? op.createdAt} and never ended`}${
+        end?.reason ? ` (${end.reason})` : ""
+      }
+    </p>
+    <p class="warning">It may or may not have reached the backend. Check there; Enid does not repeat it.</p>
+  </section>`;
+}
+
+function backendSection(b: BackendModel, model: ApprovalsModel): Html {
+  return html`<div class="backend">
+    <h2>Backend writes</h2>
+    ${
+      b.pending.length
+        ? b.pending.map((op) => backendRow(op, model, b.mayAct.get(op.id)))
+        : html`<p class="meta">No backend write is waiting for a person.</p>`
+    }
+    ${b.next ? html`<p><a href="/_enid/approvals?backend=${encodeURIComponent(b.next)}">Older backend writes</a></p>` : html``}
+    ${
+      b.unsettled.length
+        ? html`<h2>Backend writes whose outcome is unknown</h2>
+            ${b.unsettled.map((op) => unsettledRow(op))}`
+        : html``
+    }
+  </div>`;
 }
 
 function memoryRow(e: MemoryEntry, csrf: string): Html {
@@ -200,12 +283,24 @@ export function renderApprovals(model: ApprovalsModel): string {
           ${model.items.length ? model.items.map((cs) => row(cs, model)) : html`<p>Nothing is waiting for a person.</p>`}
           ${model.next ? html`<p><a href="/_enid/approvals?cursor=${encodeURIComponent(model.next)}">Older</a></p>` : html``}
           ${
+            model.backend
+              ? "unavailable" in model.backend
+                ? html`<div class="backend">
+                    <h2>Backend writes</h2>
+                    <p class="meta">Backend writes could not be read just now. Reload the page in a moment.</p>
+                  </div>`
+                : backendSection(model.backend, model)
+              : html``
+          }
+          ${
             model.memory
               ? html`<div class="memory">
                   <h2>What agents remember</h2>
-                  ${model.memory.length
-                    ? model.memory.map((e) => memoryRow(e, model.csrf))
-                    : html`<p class="meta">Nothing. An agent remembers only when its install has memory on.</p>`}
+                  ${
+                    model.memory.length
+                      ? model.memory.map((e) => memoryRow(e, model.csrf))
+                      : html`<p class="meta">Nothing. An agent remembers only when its install has memory on.</p>`
+                  }
                 </div>`
               : html``
           }

@@ -4,7 +4,9 @@
  * step-up; it is sent at most once, even when approved twice at once; a write that may or may not
  * have arrived is "uncertain" and never retried; an allowance runs one agent's one write without
  * asking, up to its day's uses, and ends after a failure; personal data is recorded sealed; and the
- * credential is in no result, audit entry, or record.
+ * credential is in no result, audit entry, or record. B1-5b: the approvals page's buttons follow
+ * mayDecide, which decides the same way and keeps nothing; a site with no records key refuses a
+ * personal-data write instead of failing.
  * Security-critical: never weaken a case here to make a change pass.
  * Run: tsx test/backend-operations.test.ts
  */
@@ -19,6 +21,7 @@ import {
 } from "@enidjs/core";
 import { z } from "zod";
 import {
+  KeyError,
   connectorOperations,
   egressGuard,
   ephemeralKeys,
@@ -150,7 +153,8 @@ const pending = (r: ConnectorCallResult) => {
   assert.equal(r.ok ? "" : r.code, "pending", JSON.stringify(r));
   return r as Extract<ConnectorCallResult, { ok: false }> & { operationId: string; says: string };
 };
-const failed = (r: { ok: boolean }) => (r.ok ? { code: "", reason: "", message: "" } : (r as unknown as { code: string; reason?: string; message: string }));
+const failed = (r: { ok: boolean }) =>
+  r.ok ? { code: "", reason: "", message: "" } : (r as unknown as { code: string; reason?: string; message: string });
 const noSecret = (x: unknown) => assert.ok(!JSON.stringify(x).includes(KEY), "the secret's value leaked");
 const ONE = { id: "inv_abcdefgh", flag: "late" };
 
@@ -221,7 +225,10 @@ await test("only an owner or admin decides: not an editor, a viewer, an agent, o
     assert.equal(failed(await w.ops.approve(P, ref(who), operationId)).code, "denied", who);
     assert.equal(failed(await w.ops.reject(P, ref(who), operationId)).code, "denied", who);
   }
-  assert.match(failed(await w.ops.approve(P, ref("editor"), operationId)).message, /Only the site's owner or an admin decides a backend write/);
+  assert.match(
+    failed(await w.ops.approve(P, ref("editor"), operationId)).message,
+    /Only the site's owner or an admin decides a backend write/,
+  );
   assert.equal(w.sent.length, 0);
   assert.equal((await w.store.getBackendOperation(P, operationId))?.status, "pending");
   // A delete: approving needs step-up; rejecting does not, since it sends nothing.
@@ -403,18 +410,55 @@ await test("the list and one operation, for whoever may read the site; the crede
   await w.ops.approve(P, ref("owner"), a.operationId);
   pending(await w.call(AGENT, "voidInvoice", { id: "inv_abcdefgh" }));
   const all = await w.ops.list(P, ref("viewer"));
-  assert.deepEqual(
-    all.ok && all.items.map((o) => [o.operation, o.status, o.says]),
-    [
-      ["billing.voidInvoice", "pending", "Void invoice inv_abcdefgh"],
-      ["billing.noteInvoice", "succeeded", "Flag invoice inv_abcdefgh as late"],
-    ],
-  );
+  assert.deepEqual(all.ok && all.items.map((o) => [o.operation, o.status, o.says]), [
+    ["billing.voidInvoice", "pending", "Void invoice inv_abcdefgh"],
+    ["billing.noteInvoice", "succeeded", "Flag invoice inv_abcdefgh as late"],
+  ]);
   const open = await w.ops.list(P, ref("viewer"), { status: "pending" });
   assert.equal(open.ok && open.items.length, 1);
   assert.equal(failed(await w.ops.list(P, ref("nobody"))).code, "denied");
   assert.equal(failed(await w.ops.get(P, ref("viewer"), "no-such-operation")).code, "not_found");
   noSecret([all, open, w.audit, await w.store.listBackendOperations(P)]);
+});
+
+await test("B1-5b: mayDecide gives the approvals page's buttons as approve() and reject() decide them, and keeps nothing", async () => {
+  const w = await world();
+  const write = pending(await w.call(AGENT, "noteInvoice", ONE));
+  const del = pending(await w.call(AGENT, "voidInvoice", { id: "inv_abcdefgh" }));
+  const items = (await w.ops.list(P, ref("owner"))) as { ok: true; items: { id: string; kind: "write" | "delete"; status: "pending" }[] };
+  const owner = await w.ops.mayDecide(P, ref("owner"), items.items);
+  assert.equal(owner.get(write.operationId), "approve");
+  assert.equal(owner.get(del.operationId), "step_up", "a delete: reject now, approve after step-up");
+  for (const who of ["editor", "viewer", AGENT, "claude", "nobody"])
+    assert.equal((await w.ops.mayDecide(P, ref(who), items.items)).size, 0, `${who} has no buttons`);
+  // Decided again on every call: step-up now, then a frozen site.
+  (w.ctx.get("owner") as PolicyContext).stepUp = true;
+  assert.equal((await w.ops.mayDecide(P, ref("owner"), items.items)).get(del.operationId), "approve");
+  (w.ctx.get("owner") as PolicyContext).projectFrozen = true;
+  assert.equal((await w.ops.mayDecide(P, ref("owner"), items.items)).size, 0);
+  // Only pending operations have buttons.
+  (w.ctx.get("owner") as PolicyContext).projectFrozen = false;
+  await w.ops.reject(P, ref("owner"), write.operationId);
+  const after = (await w.ops.list(P, ref("owner"))) as typeof items;
+  assert.equal((await w.ops.mayDecide(P, ref("owner"), after.items)).has(write.operationId), false);
+  assert.equal(w.sent.length, 0, "deciding the buttons sends nothing");
+});
+
+await test("B1-5b: a key provider with no key refuses a personal-data write, recording nothing", async () => {
+  const noKey: KeyProvider = {
+    current: async () => {
+      throw new KeyError("No records key.");
+    },
+    byId: async () => {
+      throw new KeyError("No records key.");
+    },
+  };
+  const w = await world({ keys: noKey });
+  const r = failed(await w.call(AGENT, "sendReminder", { id: "inv_abcdefgh", template: "gentle", email: "jane@example.org" }));
+  assert.equal(r.code, "not_configured");
+  assert.match(r.message, /Set ENID_RECORDS_KEY/);
+  assert.ok(!r.message.includes("jane@example.org"), "the input is not quoted");
+  assert.equal((await w.store.listBackendOperations(P)).items.length, 0, "nothing recorded");
 });
 
 console.log(`\n${passed} tests passed`);

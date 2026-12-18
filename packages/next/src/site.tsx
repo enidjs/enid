@@ -123,6 +123,7 @@ import {
   type FieldView,
   type FormData as FormDataT,
   type MemoryEntry,
+  decodeCursor,
 } from "@enidjs/core";
 import {
   calculator as calculatorPrimitive,
@@ -186,6 +187,8 @@ import {
   type ActionRunner,
   type Environment,
   type ChangeSetService,
+  type BackendOperationView,
+  type ConnectorOperations,
   type DigestReader,
   type FormService,
   type FreezeService,
@@ -321,6 +324,11 @@ export interface EnidSiteConfig {
   siteManager?: SiteManagerAsk;
   /** Whether the daily digest is delivered (the app has an enid.digest handler); the approvals page says so (M4-5). */
   digestDelivered?: boolean;
+  /**
+   * The app's connectors (B1-5b): backend writes waiting for a person, and those whose outcome is
+   * unknown, on the approvals page, with POST /_enid/approvals/backend/<id>/approve and /reject.
+   */
+  connectors?: ConnectorOperations;
   /** Change sets for the operator API (/_enid/api/change-sets): propose, approve, reject, preview, publish. */
   changeSets?: ChangeSetService;
   /** Reading the graph (/_enid/api/graph): nodes, one node, diff. */
@@ -1178,8 +1186,28 @@ export function createEnidSite(config: EnidSiteConfig) {
     rejected: "Rejected.",
     invalid: "It no longer validates against the site as it is now, so it was marked invalid. Ask for it to be proposed again.",
     memory: "Saved. The agent reads it that way from its next run.",
+    backend_sent: "Sent. The backend's answer is recorded with the operation.",
+    backend_rejected: "Rejected. It was not sent, and any allowance the agent had for it has ended.",
   };
   const doneNotice = (code: string | null) => (code && DONE[code] ? ({ kind: "done", text: DONE[code] } as const) : undefined);
+
+  /** A started write is unsettled once it has run longer than any call may (the longest timeout is 60 s). */
+  const STALLED_MS = 2 * 60_000;
+  /** The backend writes for the approvals page (B1-5b), for a person the connector service lets read them. */
+  async function backendModel(by: ActorRef, cursor: string | null) {
+    const ops = config.connectors;
+    if (!ops) return undefined;
+    const pending = await ops.list(config.projectId, by, { status: "pending", limit: 50, cursor });
+    if (!pending.ok) return undefined;
+    const uncertain = await ops.list(config.projectId, by, { status: "uncertain", limit: 50 });
+    const started = await ops.list(config.projectId, by, { status: "started", limit: 100 });
+    const stalledBefore = (config.now ?? Date.now)() - STALLED_MS;
+    const stalled = started.ok
+      ? started.items.filter((o) => Date.parse(o.steps.find((s) => s.step === "started")?.at ?? o.createdAt) < stalledBefore)
+      : [];
+    const unsettled: BackendOperationView[] = [...(uncertain.ok ? uncertain.items : []), ...stalled];
+    return { pending: pending.items, next: pending.next, mayAct: await ops.mayDecide(config.projectId, by, pending.items), unsettled };
+  }
 
   /** GET /_enid/approvals: what waits, for a signed-in person. */
   async function approvalsPage(
@@ -1187,9 +1215,12 @@ export function createEnidSite(config: EnidSiteConfig) {
     cursor: string | null,
     notice?: { kind: "done" | "error"; text: string },
     status = 200,
+    backendCursor: string | null = null,
   ): Promise<Response> {
     const person = await approvalsPerson(request);
     if ("response" in person) return person.response;
+    if (backendCursor !== null && !decodeCursor(backendCursor))
+      return textPage(400, "That link's place in the backend writes is not one this page gave. Open /_enid/approvals again.");
     const { token, setCookie } = formToken(request);
     let page;
     try {
@@ -1212,6 +1243,17 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch {
         memory = undefined;
       }
+    let backend: Awaited<ReturnType<typeof backendModel>> | { unavailable: true };
+    try {
+      backend = await backendModel(person.by, backendCursor);
+    } catch (e) {
+      // A place in the list the store does not accept is the link's fault; anything else must not
+      // take the change sets above down with it.
+      if (backendCursor !== null)
+        return textPage(400, "That link's place in the backend writes is not one this page gave. Open /_enid/approvals again.");
+      console.error("enid: the approvals page could not read backend writes", e);
+      backend = { unavailable: true };
+    }
     // The installed agents and the checks, for a person who may read the graph; otherwise not shown.
     let agents: Awaited<ReturnType<AgentListService["list"]>> | undefined;
     if (config.agents)
@@ -1230,6 +1272,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       digestDelivered: config.digestDelivered === true,
       ask: config.siteManager !== undefined,
       ...(memory ? { memory } : {}),
+      ...(backend ? { backend } : {}),
       ...(agents ? { agents } : {}),
     });
     return new Response(body, { status, headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
@@ -1238,6 +1281,7 @@ export function createEnidSite(config: EnidSiteConfig) {
   /** POST /_enid/approvals/<id>/approve | reject | preview: a form post through the same service and decide() as the API. */
   async function approvalsPost(request: Request, rest: string[]): Promise<Response> {
     if (rest[0] === "memory") return approvalsMemoryPost(request, rest.slice(1));
+    if (rest[0] === "backend") return approvalsBackendPost(request, rest.slice(1));
     const [id, verb, ...more] = rest;
     const asking = id === "ask" && verb === undefined && config.siteManager !== undefined;
     if (!asking && (!id || !verb || more.length || !["approve", "reject", "preview"].includes(verb)))
@@ -1303,6 +1347,59 @@ export function createEnidSite(config: EnidSiteConfig) {
       throw e;
     }
     return new Response(null, { status: 303, headers: { Location: `/_enid/approvals?done=${done}`, "Cache-Control": "no-store" } });
+  }
+
+  /**
+   * POST /_enid/approvals/backend/<id>/approve | reject (B1-5b): a person decides a backend write,
+   * through the connector service, which decides it again (policy.manage; step-up for a delete).
+   * Approving sends it once, in this request.
+   */
+  async function approvalsBackendPost(request: Request, rest: string[]): Promise<Response> {
+    const [id, verb, ...more] = rest;
+    const ops = config.connectors;
+    if (!ops || !id || !verb || more.length || (verb !== "approve" && verb !== "reject"))
+      return textPage(404, "Use the buttons on /_enid/approvals.");
+    const raw = await readCapped(request, 8192);
+    if (!raw) return textPage(413, "That form is too large. A reason is at most 500 characters.");
+    const form = new URLSearchParams(new TextDecoder().decode(raw));
+    const checked = checkFormToken(request, form.get("csrf"), { allowedOrigins: config.allowedOrigins ?? [] });
+    if (!checked.ok) return textPage(403, checked.message);
+    // Strict: each button sends exactly its fields, once (rule 6).
+    const allowed = verb === "reject" ? ["csrf", "reason"] : ["csrf"];
+    const keys = [...form.keys()];
+    if (keys.some((k) => !allowed.includes(k)) || new Set(keys).size !== keys.length)
+      return textPage(400, `This form sends ${allowed.join(", ")} and nothing else. Use the buttons on /_enid/approvals.`);
+    const person = await approvalsPerson(request);
+    if ("response" in person) return person.response;
+    const r =
+      verb === "approve"
+        ? // Not tied to the request: a closed tab must not cut a write off mid-send and leave it uncertain.
+          await ops.approve(config.projectId, person.by, id)
+        : await ops.reject(config.projectId, person.by, id, form.get("reason") ?? undefined);
+    if (r.ok)
+      return new Response(null, {
+        status: 303,
+        headers: {
+          Location: `/_enid/approvals?done=${verb === "approve" ? "backend_sent" : "backend_rejected"}`,
+          "Cache-Control": "no-store",
+        },
+      });
+    const stepUp = r.code === "denied" && r.reason === "step_up_required" ? config.auth?.stepUpUrl?.(request) : null;
+    const text = `${r.message}${stepUp ? ` Confirm it is you at ${stepUp}, then approve it again.` : ""}`;
+    const status =
+      r.code === "denied"
+        ? 403
+        : r.code === "not_found"
+          ? 404
+          : r.code === "already_decided"
+            ? 409
+            : r.code === "not_configured"
+              ? 503
+              : r.code === "invalid_input"
+                ? 400
+                : // Approved, and the call did not end as hoped (failed, uncertain, refused by the guard): the operation shows how it ended.
+                  502;
+    return approvalsPage(request, null, { kind: "error", text }, status);
   }
 
   /** POST /_enid/approvals/memory/<id>/edit | forget: the owner's edit of what an agent remembers. */
@@ -1549,7 +1646,14 @@ export function createEnidSite(config: EnidSiteConfig) {
     }
 
     if (route === "dev-sign-in") return devSignIn.get(request, url);
-    if (route === "approvals") return approvalsPage(request, url.searchParams.get("cursor"), doneNotice(url.searchParams.get("done")));
+    if (route === "approvals")
+      return approvalsPage(
+        request,
+        url.searchParams.get("cursor"),
+        doneNotice(url.searchParams.get("done")),
+        200,
+        url.searchParams.get("backend"),
+      );
     if (route === "edit" || route.startsWith("edit/")) return editor.get(request, route.split("/").slice(1));
 
     if (route === "theme.css") {
