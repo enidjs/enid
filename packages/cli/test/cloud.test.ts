@@ -378,4 +378,53 @@ await test("deploy: a version the site no longer has falls back, and the service
   await rm(cwd, { recursive: true, force: true });
 });
 
+await test("--site: history and rollback on a hosted site with the enid login sign-in, no ENID_URL or ENID_TOKEN", async () => {
+  const cwd = await project();
+  const config = join(cwd, "config");
+  const site = { url: "https://my-site.host.example", api: "https://my-site.host.example/_enid/api" };
+  const versions = [{ id: "v2", createdAt: "2026-12-17", liveIn: ["production"], intent: "enid deploy" }, { id: "v1", createdAt: "2026-12-16", liveIn: [], intent: "first" }];
+  const { calls, fetchFn } = fake({
+    "POST cloud.example/owner-api/sites/my-site/token": () => [201, { token: SITE_TOKEN, site: { id: "my-site", ...site } }],
+    "GET my-site.host.example/_enid/api/versions": () => [200, { versions }],
+    "POST my-site.host.example/_enid/api/rollback": (body) => [200, { live: (body as { version: string }).version }],
+  });
+
+  // Not signed in: told how, and nothing is sent.
+  const out = await run(["history", "--site", "my-site"], fetchFn, cwd, config);
+  assert.equal(out.code, 2);
+  assert.match(out.err, /enid login/);
+  assert.equal(calls.length, 0);
+
+  await signedIn(config);
+  const h = await run(["history", "--site", "my-site"], fetchFn, cwd, config);
+  assert.equal(h.code, 0, h.err);
+  assert.match(h.out, /^v2\t2026-12-17\tproduction\tenid deploy/);
+  const r = await run(["rollback", "v1", "--site", "my-site"], fetchFn, cwd, config);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(calls.at(-1)?.body, { version: "v1" });
+  // The owner token goes only to the service; the short-lived site token only to the site.
+  for (const c of calls) assert.equal(c.auth, c.key.includes("cloud.example") ? `Bearer ${OWNER}` : `Bearer ${SITE_TOKEN}`, c.key);
+  assert.ok(![h, r].some((x) => `${x.out}${x.err}`.includes(SITE_TOKEN) || `${x.out}${x.err}`.includes(OWNER)), "no token is printed");
+
+  // Not a site name, or both --site and --url: refused before anything is sent.
+  calls.length = 0;
+  assert.equal((await run(["history", "--site", "../etc"], fetchFn, cwd, config)).code, 2);
+  assert.equal((await run(["history", "--site", "my-site", "--url", "https://x.example"], fetchFn, cwd, config)).code, 2);
+  assert.equal(calls.length, 0);
+
+  // A service that puts the site's API somewhere other than <site>/_enid/api: refused, the site token goes nowhere.
+  const odd = fake({
+    "POST cloud.example/owner-api/sites/my-site/token": () => [201, { token: SITE_TOKEN, site: { id: "my-site", url: site.url, api: "https://elsewhere.example/api" } }],
+  });
+  const bad = await run(["history", "--site", "my-site"], odd.fetchFn, cwd, config);
+  assert.equal(bad.code, 1);
+  assert.equal(odd.calls.length, 1, "only the token request");
+  const plain = fake({
+    "POST cloud.example/owner-api/sites/my-site/token": () => [201, { token: SITE_TOKEN, site: { id: "my-site", url: site.url, api: "http://my-site.host.example/_enid/api" } }],
+  });
+  assert.equal((await run(["history", "--site", "my-site"], plain.fetchFn, cwd, config)).code, 1, "https only");
+  assert.equal(plain.calls.length, 1);
+  await rm(cwd, { recursive: true, force: true });
+});
+
 console.log(`${passed} passed`);

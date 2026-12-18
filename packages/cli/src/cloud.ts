@@ -259,6 +259,35 @@ export interface DeployOptions {
   prune: boolean;
 }
 
+/** A short-lived token on one of the owner's sites, and where the site's API is (https only). */
+async function mintSiteToken(io: CloudIo, c: Config, siteId: string): Promise<{ token: string; api: string; url: string }> {
+  const t = await request(io, `${c.cloud}/owner-api/sites/${siteId}/token`, "POST", c.token, { label: label() });
+  if (t.status !== 201 || typeof t.json.token !== "string") throw failed(t);
+  const info = (t.json.site ?? {}) as { url?: unknown; api?: unknown };
+  // The service says where the site is; the site token goes there (https only), and nowhere else.
+  const api = typeof info.api === "string" && info.api.startsWith("https://") ? info.api.replace(/\/+$/, "") : undefined;
+  const url = typeof info.url === "string" ? info.url : undefined;
+  if (!api || !url) throw new CloudExit(1, `${c.cloud} did not say where ${siteId} is.`);
+  return { token: t.json.token, api, url };
+}
+
+/**
+ * `--site <name>` on the site commands (history, rollback, pull, ...): instead of ENID_URL and
+ * ENID_TOKEN, the sign-in from `enid login` gets a short-lived token on that site. The token can do
+ * what the service allows a deploy (Nidlo: read the graph, change pages and data, publish, roll back).
+ */
+export async function siteAccess(io: CloudIo, siteId: string): Promise<{ origin: string; token: string }> {
+  if (!SITE_NAME.test(siteId))
+    throw new CloudExit(2, `"${siteId}" is not a site name: 3 to 24 lowercase letters, digits, and single hyphens, starting with a letter.`);
+  const c = await readConfig(io);
+  if (!c) throw new CloudExit(2, `--site needs a sign-in: run enid login first, or use --url with ENID_TOKEN.`);
+  const { token, api } = await mintSiteToken(io, c, siteId);
+  const origin = new URL(api).origin;
+  // The site commands call <origin>/_enid/api/...: a service that puts the API anywhere else is refused, not guessed at.
+  if (api !== `${origin}/_enid/api`) throw new CloudExit(1, `${c.cloud} put ${siteId}'s API at ${plain(api, 200)}, not ${origin}/_enid/api.`);
+  return { origin, token };
+}
+
 /** enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune] */
 export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
   // 1. Custom code does not run on the service in v1: say so before anything else.
@@ -359,14 +388,7 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
   await writePrivate(linkPath, link);
 
   // 5. A short-lived token on the site, and the change set, as `enid push` makes it.
-  const t = await owner(`sites/${siteId}/token`, "POST", { label: label() });
-  if (t.status !== 201 || typeof t.json.token !== "string") throw failed(t);
-  const token = t.json.token;
-  const info = (t.json.site ?? {}) as { url?: unknown; api?: unknown };
-  // The service says where the site is; the site token goes there (https only), and nowhere else.
-  const api = typeof info.api === "string" && info.api.startsWith("https://") ? info.api.replace(/\/+$/, "") : undefined;
-  const url = typeof info.url === "string" ? info.url : undefined;
-  if (!api || !url) throw new CloudExit(1, `${c.cloud} did not say where ${siteId} is.`);
+  const { token, api, url } = await mintSiteToken(io, c, siteId);
   const origin = new URL(api).origin;
   const site = async (path: string, method: "GET" | "POST" = "GET", body?: unknown): Promise<Json> => {
     const r = await request(io, `${api}/${path}`, method, token, body);

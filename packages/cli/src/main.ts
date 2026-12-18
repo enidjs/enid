@@ -29,7 +29,7 @@ import {
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
-import { CloudExit, DEFAULT_HOSTING, deploy, login, logout } from "./cloud";
+import { CloudExit, DEFAULT_HOSTING, deploy, login, logout, siteAccess } from "./cloud";
 import { DOCS_PATH, installedEnid, updateAgentsMd } from "./agents-md";
 import { visualDiff, VisualError } from "./visual";
 
@@ -118,7 +118,9 @@ Operate
   metrics [--hours <n>]                        per-action calls, errors, p95, and cost
   report [--week <monday>] [--preview]         the weekly report, as Markdown (--json for the data)
 
-Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.`;
+Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.
+A site on ${DEFAULT_HOSTING.name} (or another hosting service you signed in to with enid login): pass
+--site <name> instead of --url and ENID_TOKEN, e.g. enid history --site my-site.`;
 
 /** The site and secret for an owner command: https (or http to this machine) and the secret from the environment only. */
 function ownerSite(io: Io, urlFlag: string | undefined): { site: URL; secret: string } {
@@ -316,8 +318,8 @@ const usage = (message: string) => new Exit(2, `${message}\n\n${USAGE}`);
 
 type Json = Record<string, unknown>;
 
-function client(io: Io, urlFlag: string | undefined) {
-  const raw = urlFlag ?? io.env.ENID_URL;
+function client(io: Io, urlFlag: string | undefined, signedIn?: { origin: string; token: string }) {
+  const raw = signedIn?.origin ?? urlFlag ?? io.env.ENID_URL;
   if (!raw) throw new Exit(2, "Set ENID_URL to your site's address (e.g. https://site.example), or pass --url.");
   let site: URL;
   try {
@@ -328,8 +330,12 @@ function client(io: Io, urlFlag: string | undefined) {
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(site.hostname);
   if (site.protocol !== "https:" && !(site.protocol === "http:" && local))
     throw new Exit(2, `Refusing to send a token to ${site.origin}: use https (plain http only for this machine).`);
-  const token = io.env.ENID_TOKEN;
-  if (!token) throw new Exit(2, `Set ENID_TOKEN to an operator token. Mint one while signed in: POST ${site.origin}/_enid/api/tokens.`);
+  const token = signedIn?.token ?? io.env.ENID_TOKEN;
+  if (!token)
+    throw new Exit(
+      2,
+      `Set ENID_TOKEN to an operator token (mint one while signed in: POST ${site.origin}/_enid/api/tokens), or, for a site on ${DEFAULT_HOSTING.name}, run enid login and pass --site <name>.`,
+    );
   const doFetch = io.fetch ?? fetch;
   const origin = site.origin;
 
@@ -357,7 +363,7 @@ function client(io: Io, urlFlag: string | undefined) {
     }
     if (res.ok || res.status === 409 || res.status === 422) return { ...parsed, httpStatus: res.status };
     const reason = typeof parsed.reason === "string" ? ` (${parsed.reason})` : "";
-    const hint = res.status === 401 ? " Mint a new token and set ENID_TOKEN." : "";
+    const hint = res.status === 401 ? (signedIn ? " Run the command again; if it persists, enid login." : " Mint a new token and set ENID_TOKEN.") : "";
     throw new Exit(1, `${typeof parsed.error === "string" ? parsed.error : `HTTP ${res.status}`}${reason}${hint}`);
   }
   return { call, origin, token };
@@ -740,7 +746,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
 
     if (command === "worker") return await worker(io, o.url, { every: o.every, once: Boolean(o.once) }, print);
 
-    const api = client(io, o.url);
+    if (o.site && o.url) throw usage("Pass --site <name> or --url <site>, not both.");
+    const api = o.site ? client(io, undefined, await siteAccess(io, o.site)) : client(io, o.url);
 
     switch (command) {
       case "graph": {
@@ -840,8 +847,11 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         return report(await api.call("POST", "change-sets", { intent: o.intent, ops, base: local.base }));
       }
 
-      case "approve":
-        return report(await api.call("POST", `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/approve`, {}));
+      case "approve": {
+        // The approve and reject endpoints answer {status} only; the id is the one asked about.
+        const id = need(args[0], "the change set id");
+        return report(await api.call("POST", `change-sets/${encodeURIComponent(id)}/approve`, {}), id);
+      }
 
       case "reject": {
         // E12: say whether the change was wrong (it demotes the agent) or is only not wanted now.
@@ -849,11 +859,13 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           throw usage(
             "Say why with exactly one of --wrong (the change was wrong; it demotes the agent) or --not-now (not wanted now; nothing else changes).",
           );
+        const id = need(args[0], "the change set id");
         return report(
-          await api.call("POST", `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/reject`, {
+          await api.call("POST", `change-sets/${encodeURIComponent(id)}/reject`, {
             reason: need(o.reason, '--reason "..."'),
             kind: o.wrong ? "wrong" : "not_now",
           }),
+          id,
         );
       }
 
@@ -1119,15 +1131,21 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     return 1;
   }
 
-  /** A change set's outcome; non-zero unless it is approved or done. */
-  function report(r: Json): number {
+  /**
+   * A change set's outcome; non-zero unless it is approved or done. `asked` is the id the command
+   * acted on, for answers that carry none (approve and reject answer {status} only).
+   */
+  function report(answer: Json, asked?: string): number {
+    const id = typeof answer.id === "string" && answer.id ? answer.id : asked;
+    const r: Json = id === undefined ? answer : { ...answer, id };
     const findings = (r.findings as { message: string }[] | undefined) ?? [];
     const lines = [
-      `Change set ${String(r.id ?? "")}: ${String(r.status)}${r.status !== "approved" && r.reason && r.reason !== r.status ? ` (${String(r.reason)})` : ""}`,
+      `Change set${id ? ` ${id}` : ""}: ${String(r.status)}${r.status !== "approved" && r.reason && r.reason !== r.status ? ` (${String(r.reason)})` : ""}`,
     ];
     for (const f of findings) lines.push(`  ${f.message}`);
-    if (r.status === "approved") lines.push(`Next: enid preview ${String(r.id)}, then enid publish ${String(r.id)}.`);
-    if (r.status === "awaiting_approval") lines.push("Someone who may publish it must approve it: enid approve <id>.");
+    if (r.status === "approved")
+      lines.push(id ? `Next: enid preview ${id}, then enid publish ${id}.` : "Next: enid preview <id>, then enid publish <id>.");
+    if (r.status === "awaiting_approval") lines.push(`Someone who may publish it must approve it: enid approve ${id ?? "<id>"}.`);
     print(lines.join("\n"), r);
     return r.status === "invalid" || r.status === "conflict" ? 1 : 0;
   }

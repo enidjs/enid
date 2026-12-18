@@ -261,6 +261,26 @@ await test("publish, freeze, rollback, and propose report outcomes and exit code
   }
 });
 
+await test("approve and reject name the change set they acted on, though the site answers {status} only", async () => {
+  const { fetchFn, calls } = site({
+    "POST /_enid/api/change-sets/cs7/approve": () => [200, { status: "approved" }],
+    "POST /_enid/api/change-sets/cs8/reject": () => [200, { status: "rejected" }],
+  });
+  const approved = await run(["approve", "cs7"], fetchFn);
+  assert.equal(approved.code, 0);
+  assert.equal(approved.out, "Change set cs7: approved\nNext: enid preview cs7, then enid publish cs7.");
+
+  const rejected = await run(["reject", "cs8", "--not-now", "--reason", "Not this week"], fetchFn);
+  assert.equal(rejected.code, 0);
+  assert.equal(rejected.out, "Change set cs8: rejected", "a rejected change set has nothing to preview or publish");
+  assert.deepEqual(calls.at(-1)?.body, { reason: "Not this week", kind: "not_now" });
+
+  for (const r of [approved, rejected]) assert.doesNotMatch(r.out, /undefined/);
+  const json = await run(["approve", "cs7", "--json"], fetchFn);
+  const parsed = JSON.parse(json.out) as { id: string; status: string };
+  assert.deepEqual([parsed.id, parsed.status], ["cs7", "approved"], "--json carries the id too");
+});
+
 await test("enid eval: an agent's golden tasks on a scratch site; 0 when all pass, 1 on a regression, 2 on usage", async () => {
   const { fetchFn, calls } = site({});
   const app = await mkdtemp(join(tmpdir(), "enid-eval-"));

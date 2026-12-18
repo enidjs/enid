@@ -69,6 +69,17 @@ an argument, and are never logged or returned (`logs` redacts them).
   because sites may share a registrable domain with the host's dashboard. A custom domain answers
   with `Strict-Transport-Security: max-age=31536000`, for that name alone: `includeSubDomains`
   there would bind the owner's other names, which this host does not serve.
+- **Usage (`caddy.perHostMetrics`, off by default):** Caddy's metrics count requests and response
+  bytes per site hostname, for the control plane to read from `localhost:2019/metrics`, which
+  only the server reaches. A Host header that no site block names is counted as `_other`. That
+  bound is Caddy 2.11's: before it, every Host header a client sent became its own series, so
+  the driver asks Caddy's version before each write and, on an older Caddy (or one that does not
+  answer), writes the file without per-host metrics. It asks the `caddy` command, not the running
+  server: after upgrading Caddy, restart it (`systemctl restart caddy`) before turning this on.
+  On Debian 13, Caddy 2.11 is in `trixie-backports` (`apt-get install -t trixie-backports caddy`);
+  the stable package is 2.6. Metrics show up at the next change to a site, which rewrites the file.
+  `observe_catchall_hosts` is never written. A forced reload (every Caddyfile change) sets the counters back to zero, so a
+  reader treats a smaller value as a restart.
 - **SSH:** the system's `ssh`, with the user's configuration and any agent ignored, the server's
   host key pinned, and the private key in a temporary 0600 file only while a command runs.
 
@@ -76,8 +87,8 @@ an argument, and are never logged or returned (`logs` redacts them).
 
 The operations work sets this up (this package does not install anything):
 
-- Linux with Docker, Caddy 2 run from `/etc/caddy/Caddyfile` with its admin API on
-  `localhost:2019`, `curl`, `getent`, and `useradd`.
+- Linux with Docker, Caddy 2 (2.11 or later for `perHostMetrics`) run from `/etc/caddy/Caddyfile`
+  with its admin API on `localhost:2019`, `curl`, `getent`, and `useradd`.
 - PostgreSQL 16 or later. It listens on `127.0.0.1` for the tunnel, and on the Docker bridge
   gateway for the sites, which reach it as `db`. `max_connections` must cover every site's
   connection limit (20 each by default) plus the platform's. `pg_hba.conf`, as

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 770 320" width="770" height="320" role="img"><title>How a change reaches the live site</title><style>
+.box{fill:#FBF8F2;stroke:#1C1712;stroke-width:1.5}
+.key{fill:#1C1712;stroke:#1C1712;stroke-width:1.5}
+.soft{fill:#EFE7D7;stroke:#CDBFA8;stroke-width:1}
+.t{font:15px Charter,&quot;Charis SIL&quot;,&quot;Iowan Old Style&quot;,Georgia,serif;fill:#1C1712}
+.tb{font:700 15px Charter,&quot;Charis SIL&quot;,&quot;Iowan Old Style&quot;,Georgia,serif;fill:#1C1712}
+.tk{font:700 15px Charter,&quot;Charis SIL&quot;,&quot;Iowan Old Style&quot;,Georgia,serif;fill:#F6F1E7}
+.sm{font:13px Charter,&quot;Charis SIL&quot;,&quot;Iowan Old Style&quot;,Georgia,serif;fill:#5E5347}
+.m{font:13px ui-monospace,Menlo,Consolas,monospace;fill:#1C1712}
+.mk{font:13px ui-monospace,Menlo,Consolas,monospace;fill:#F6F1E7}
+.cap{font:600 11.5px Charter,&quot;Charis SIL&quot;,&quot;Iowan Old Style&quot;,Georgia,serif;letter-spacing:.12em;fill:#5E5347}
+.ln{stroke:#1C1712;stroke-width:2;fill:none}
+.dash{stroke-dasharray:5 4}
+.ah{fill:#1C1712}
+.dot{fill:#B8351A}
+@media (prefers-color-scheme:dark){
+.box{fill:#2A231C;stroke:#F1EADC}.key{fill:#F1EADC;stroke:#F1EADC}.soft{fill:#231D17;stroke:#4A3F35}
+.t,.tb,.m{fill:#F1EADC}.tk,.mk{fill:#1C1712}.sm,.cap{fill:#B9AC98}.ln{stroke:#F1EADC}.ah{fill:#F1EADC}.dot{fill:#E0603F}}
+</style>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="ah" d="M0,0L10,5L0,10z"/></marker></defs><rect class="box" x="20" y="30" width="150" height="60" rx="10"/><text class="tb" x="95.0" y="55.0" text-anchor="middle">People</text><text class="sm" x="95.0" y="75.0" text-anchor="middle">site editor</text><path class="ln" d="M170,60 L202,150" marker-end="url(#a)"/><rect class="box" x="20" y="114" width="150" height="60" rx="10"/><text class="tb" x="95.0" y="139.0" text-anchor="middle">enid CLI</text><text class="sm" x="95.0" y="159.0" text-anchor="middle">operator API</text><path class="ln" d="M170,144 L202,150" marker-end="url(#a)"/><rect class="box" x="20" y="198" width="150" height="60" rx="10"/><text class="tb" x="95.0" y="223.0" text-anchor="middle">AI agents</text><text class="sm" x="95.0" y="243.0" text-anchor="middle">MCP</text><path class="ln" d="M170,228 L202,150" marker-end="url(#a)"/><rect class="box" x="205" y="115" width="130" height="70" rx="10"/><text class="tb" x="270.0" y="145.0" text-anchor="middle">Change set</text><text class="sm" x="270.0" y="165.0" text-anchor="middle">intent + ops</text><path class="ln" d="M335,150 L368,150" marker-end="url(#a)"/><rect class="key" x="370" y="70" width="150" height="160" rx="10"/><text class="tk" x="445.0" y="125.0" text-anchor="middle">Checks</text><text class="mk" x="445.0" y="145.0" text-anchor="middle">validate</text><text class="mk" x="445.0" y="165.0" text-anchor="middle">classify()</text><text class="mk" x="445.0" y="185.0" text-anchor="middle">decide()</text><circle class="dot" cx="508" cy="82" r="4"/><path class="ln" d="M520,90 L598,90" marker-end="url(#a)"/><text class="sm" x="559" y="80" text-anchor="middle">approved</text><rect class="box" x="600" y="58" width="150" height="64" rx="10"/><text class="tb" x="675.0" y="85.0" text-anchor="middle">New version</text><text class="sm" x="675.0" y="105.0" text-anchor="middle">v4, immutable</text><path class="ln" d="M675,122 L675,176" marker-end="url(#a)"/><text class="sm" x="685" y="155" text-anchor="start">publish</text><rect class="box" x="600" y="178" width="150" height="64" rx="10"/><text class="tb" x="675.0" y="205.0" text-anchor="middle">Live site</text><text class="sm" x="675.0" y="225.0" text-anchor="middle">production → v4</text><text class="sm" x="675" y="266" text-anchor="middle">rollback points it back to v3</text><path class="ln" d="M445,230 L445,252" marker-end="url(#a)"/><rect class="box" x="370" y="254" width="150" height="50" rx="10"/><text class="tb" x="445.0" y="274.0" text-anchor="middle">A person decides</text><text class="sm" x="445.0" y="294.0" text-anchor="middle">when one must</text></svg>

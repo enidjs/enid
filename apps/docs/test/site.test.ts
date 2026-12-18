@@ -37,6 +37,15 @@ await test("text is always text: HTML in prose, code, tables, and links is escap
   refuses('# T\n\n[x](https://example.com/?q="x")', /is not allowed/);
 });
 
+await test("a figure is an SVG from the docs folder with real alt text, and nothing else", () => {
+  const r = renderMarkdown("# T\n\n![How a change reaches the site](diagram-loop.svg)", "t.md");
+  assert.match(r.html, /<figure><img src="diagram-loop\.svg" alt="How a change reaches the site"[^>]*><\/figure>/);
+  assert.deepEqual(r.images, ["diagram-loop.svg"]);
+  refuses("# T\n\n![diagram](d.svg)", /t\.md:3/);
+  refuses("# T\n\n![A long enough description](https://example.com/x.svg)", /t\.md:3/);
+  refuses("# T\n\n![A long enough description](x.png)", /t\.md:3/);
+});
+
 await test("the supported subset renders: headings with ids, lists, quotes, tables, bold, code, doc links", () => {
   const html = md(
     "# Title\n\n## Getting `started`\n\n- one **two**\n- three\n\n1. a\n2. b\n\n> quoted\n> more\n\nSee [CLI](cli.md#in-ci) and [top](#title).",
@@ -68,10 +77,13 @@ await test("the whole site builds from the bundled docs, and every link and anch
   try {
     const nav = parseLlms(readFileSync(join(docs, "llms.txt"), "utf8"));
     const { pages } = await buildSite(docs, out);
-    assert.equal(pages.length, nav.length);
+    assert.deepEqual(pages, [...nav.map((n) => n.file.replace(/\.md$/, ".html")), "topics.html"], "a page per doc, then the topic index");
     const mdDocs = readdirSync(docs).filter((f) => f.endsWith(".md"));
     assert.deepEqual(nav.map((n) => n.file).sort(), mdDocs.sort(), "llms.txt covers every doc");
-    for (const f of ["index.html", "llms.txt", "llms-full.txt", "style.css", ...mdDocs])
+    const figures = readdirSync(docs).filter((f) => f.endsWith(".svg"));
+    assert.ok(figures.length >= 7, "the concept diagrams are there");
+    const brand = ["brand/favicon.svg", "brand/icon-32.png", "brand/icon-180.png"];
+    for (const f of ["index.html", "topics.html", "llms.txt", "llms-full.txt", "style.css", ...mdDocs, ...figures, ...brand])
       assert.ok(existsSync(join(out, f)), `${f} is in the site`);
     const full = readFileSync(join(out, "llms-full.txt"), "utf8");
     for (const f of mdDocs) assert.ok(full.includes(`<!-- ${f} -->`), `llms-full.txt has ${f}`);
@@ -87,7 +99,12 @@ await test("the whole site builds from the bundled docs, and every link and anch
         /<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'/,
         `${p} carries the CSP`,
       );
-      for (const m of html.matchAll(/href="([^"]+)"/g)) {
+      assert.match(
+        html,
+        /<a class="brand" href="index\.html" aria-label="Enid docs, home"><svg class="wordmark" aria-hidden="true"/,
+        `${p} shows the wordmark`,
+      );
+      for (const m of html.matchAll(/(?:href|src)="([^"]+)"/g)) {
         const href = (m[1] as string).replace(/&amp;/g, "&");
         if (/^https?:/.test(href)) continue;
         const [file, anchor] = href.split("#");
@@ -96,6 +113,17 @@ await test("the whole site builds from the bundled docs, and every link and anch
         if (anchor) assert.ok(ids.get(target)?.has(anchor), `${p} links to #${anchor} in ${target}`);
       }
     }
+
+    // Learning order: each page links to the one before and after it in llms.txt.
+    const order = nav.map((n) => n.file.replace(/\.md$/, ".html"));
+    order.forEach((p, i) => {
+      const pager = /<nav class="pager"[\s\S]*?<\/nav>/.exec(readFileSync(join(out, p), "utf8"))?.[0] ?? "";
+      if (i > 0) assert.ok(pager.includes(`href="${order[i - 1]}"`), `${p} links back to ${order[i - 1]}`);
+      if (i < order.length - 1) assert.ok(pager.includes(`href="${order[i + 1]}"`), `${p} links on to ${order[i + 1]}`);
+    });
+    // The topic index reaches every page.
+    const topics = readFileSync(join(out, "topics.html"), "utf8");
+    for (const p of order) assert.ok(topics.includes(`href="${p}`), `topics.html reaches ${p}`);
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

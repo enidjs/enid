@@ -34,8 +34,9 @@ Production needs PostgreSQL and your own sign-in.
 
 The docs ship inside `@enidjs/next`, matched to the installed version, at
 `node_modules/@enidjs/next/docs/` (start with `llms.txt`; `npx enid docs` prints the path). The
-same pages are in [packages/next/docs](packages/next/docs), and `apps/docs` builds them into a
-site, which will deploy itself to `enidjs.org` from `main` once that domain is set up.
+same pages are in [packages/next/docs](packages/next/docs), and `apps/docs` builds them into the
+site at [enidjs.org](https://enidjs.org), which deploys itself from `main`. New to Enid? Start with
+the [quickstart](https://enidjs.org/quickstart.html).
 
 ## Packages
 

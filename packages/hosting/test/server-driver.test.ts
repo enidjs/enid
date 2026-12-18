@@ -4,7 +4,7 @@
  * deletion, and refusals before anything is written. The real server is test:docker.
  */
 import assert from "node:assert/strict";
-import { approvedHostnames, SCRIPTS, serverDriver, type SiteRecord } from "../src/index";
+import { approvedHostnames, caddySupportsPerHostMetrics, SCRIPTS, serverDriver, type SiteRecord } from "../src/index";
 import { computeContract } from "./contract";
 import { done, memoryBroker, must, ok, refuses } from "./helpers";
 import { simServer } from "./sim-server";
@@ -288,6 +288,34 @@ const noSecretInArgs = (sim: ReturnType<typeof simServer>) => {
   sim.files.set("/srv/enid/sites/x/site.json", { content: "not json", mode: "600" });
   await refuses(driver.status("site-x"), "conflict", /not JSON/);
   ok("state read back from the server is parsed strictly");
+}
+
+/* ---------- per-host metrics: only on a Caddy that bounds them ---------- */
+{
+  // Caddy's own builds, then Debian's package (trixie-backports prints "2.11.2", without the "v").
+  for (const line of ["v2.11.0 h1:x", "v2.11.9 h1:bhZt=", "v2.12.0", "v3.0.1 h1:y", "2.11.2", "2.11.2\n", "2.12.0"]) assert.ok(caddySupportsPerHostMetrics(line), line);
+  for (const line of ["v2.10.2 h1:x", "v2.9.1", "v1.0.4", "v2.11.0-beta.1 h1:x", "2.6.2", "2.11.0-beta.1", "vv2.11.0", "", "caddy: command not found"])
+    assert.ok(!caddySupportsPerHostMetrics(line), `refused: "${line}"`);
+
+  const off = make();
+  await off.driver.createSite({ id: "site-a", image: "enid/site:1" });
+  assert.doesNotMatch(off.sim.caddyfile(), /metrics/, "off by default");
+  assert.ok(!off.sim.commands.some((c) => c.argv.includes(SCRIPTS.caddyVersion)), "and Caddy's version is not asked");
+
+  const on = make(simServer(), { caddy: { perHostMetrics: true } });
+  await on.driver.createSite({ id: "site-a", image: "enid/site:1" });
+  assert.match(on.sim.caddyfile(), /^\tadmin localhost:2019\n\tmetrics \{\n\t\tper_host\n\t\}\n/m);
+  assert.doesNotMatch(on.sim.caddyfile(), /observe_catchall_hosts/);
+
+  const old = make(simServer(), { caddy: { perHostMetrics: true } });
+  old.sim.setCaddyVersion("v2.10.2 h1:abc");
+  await old.driver.createSite({ id: "site-a", image: "enid/site:1" });
+  assert.match(old.sim.caddyfile(), /site-a\.sites\.test/, "the site is still served");
+  assert.doesNotMatch(old.sim.caddyfile(), /metrics/, "but an older Caddy gets no per-host metrics");
+  await old.driver.suspendSite("site-a");
+  await old.driver.deleteSite("site-a");
+  assert.doesNotMatch(old.sim.caddyfile(), /site-a/, "and nothing else is held up by them");
+  ok("per-host metrics are written only when asked for, and only when Caddy reports 2.11 or later; otherwise the file is written without them");
 }
 
 done("server-driver.test.ts");

@@ -4,7 +4,8 @@
  * The docs use a narrow subset, and this renders exactly that and refuses everything else, so a
  * construct the site would mangle fails the build instead:
  *   blocks:  # to #### headings, paragraphs, - and 1. lists (one line per item), > quotes,
- *            fenced code, and tables (with \| for a literal bar in a cell)
+ *            fenced code, tables (with \| for a literal bar in a cell), and figures: a line of its
+ *            own, ![what the diagram shows](name.svg), naming an SVG beside the docs
  *   inline:  `code`, **bold**, [text](href), and backslash escapes
  * All text is HTML-escaped; there is no raw HTML. Links may go only to http(s) URLs, to another
  * doc (x.md, rewritten to x.html), or to an anchor.
@@ -24,6 +25,8 @@ export interface Rendered {
   title: string;
   html: string;
   headings: Heading[];
+  /** The SVG files the doc's figures show, beside the doc. */
+  images: string[];
 }
 
 const esc = (s: string) =>
@@ -105,8 +108,9 @@ export function renderMarkdown(source: string, file: string): Rendered {
   const lines = source.replace(/\r\n/g, "\n").split("\n");
   const html: string[] = [];
   const headings: Heading[] = [];
+  const images: string[] = [];
   let title = "";
-  const isBlockStart = (l: string) => /^(#{1,6} |```|\||> |- |\d+\. )/.test(l);
+  const isBlockStart = (l: string) => /^(#{1,6} |```|\||> |- |\d+\. |!\[)/.test(l);
 
   for (let i = 0; i < lines.length;) {
     const line = lines[i] as string;
@@ -127,6 +131,17 @@ export function renderMarkdown(source: string, file: string): Rendered {
       if (i >= lines.length) fail(n, "an unclosed code fence");
       i++;
       html.push(`<pre><code${lang ? ` class="language-${lang}"` : ""}>${esc(body.join("\n"))}</code></pre>`);
+      continue;
+    }
+
+    if (line.startsWith("![")) {
+      const fig = /^!\[([^\]]{10,})\]\(([a-z0-9-]+\.svg)\)$/.exec(line.trim());
+      if (!fig)
+        fail(n, "a figure is a line of its own, ![what it shows, in at least 10 characters](name.svg), naming an SVG beside the docs.");
+      const [, alt, src] = fig as RegExpExecArray;
+      images.push(src as string);
+      html.push(`<figure><img src="${esc(src as string)}" alt="${esc(alt as string)}"></figure>`);
+      i++;
       continue;
     }
 
@@ -196,5 +211,5 @@ export function renderMarkdown(source: string, file: string): Rendered {
     html.push(`<p>${inline(para.join(" "), n)}</p>`);
   }
   if (!title) throw new MarkdownError(`${file}: a doc starts with a # title`);
-  return { title, html: html.join("\n"), headings };
+  return { title, html: html.join("\n"), headings, images };
 }
