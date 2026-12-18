@@ -2,6 +2,41 @@
 
 Every package in `packages/` is released together, at one version.
 
+## 0.2.2
+
+Sign-in to development pages without the browser console, a designed website as the default starter, `--site` for the site commands on a hosted site, and the first parts of connectors. 0.2.1 was prepared but never published (its npm job could not authenticate), so 0.2.2 is the first release on npm after 0.2.0 and includes its changes too. Run migrations 0026 and 0027 (both additive). Existing apps run `npx enid init` again to get 0.2.1's new files.
+
+### Starting a site
+
+- **`npx create-enid-app` starts from a designed website** (`--template website`, now the default): Home, Services, About and Contact, a contact form, and a header that folds into a Menu button on a phone. It is built only from the design primitives, and every colour, font and radius is in the site's `theme` node. The blank, marketing and app templates are unchanged.
+- **The built-in agents are installed from the start.** The starter's first change set installs the Site Manager, the SEO Manager and API Maintenance at L1: each proposes and a person publishes. None has `publish`, `agents.manage`, `components.write` or `modules.write`. The approvals page lists each installed agent and what it can do now.
+- **Development sign-in page.** `/_enid/dev-sign-in` (development only; 404 anywhere else) signs you in as `owner`, `editor` or `viewer` with one button, and signs you out. The editor, the approvals page and unsigned preview links point to it, so the quickstart has no console step any more.
+- **Docs: a learning path** from `create-enid-app` to a first agent-made change on a branded site.
+
+### The CLI
+
+- **`--site <name>` on the site commands** (`history`, `rollback`, `pull` and the rest that use the site API). After `enid login`, the CLI gets a short-lived token on that site from the hosting service, as `enid deploy` does; it goes only to `https://<site>.<platform>/_enid/api`. `--site` with `--url` is refused. The starter README says how to put a site online, look at its history and roll it back.
+- **`enid approve` and `enid reject` name the change set they acted on.** They printed `enid preview undefined` before.
+
+### Connectors (in progress)
+
+The parts of Track B1 merged so far. Connectors are not complete in this release: nothing is granted `backend.read` or `backend.write`, so nothing can call a backend until a later release adds the rest.
+
+- **`backend.read` and `backend.write` capabilities**, granted to nothing. `backend.write` is lost to taint, and an agent's backend write always waits for a person unless an allowance covers it. Migration 0026 adds them to the token scopes check.
+- **`defineConnector`** checks a connector file when the app is built, and **an OpenAPI importer** turns a description into one, treating it as untrusted input.
+- **`callConnector`** calls one operation through `decide()` and the egress guard, with the credential from the secret broker and the answer parsed against the operation's output schema.
+- **Backend writes wait for approval and are sent at most once** (migration 0027: two append-only tables). Only an owner or admin decides; a write whose outcome is unknown is shown, never retried. Writes that carry personal data are sealed.
+- **The approvals page and the daily digest** list backend writes waiting for a person and those that ended uncertain.
+
+### Hosting
+
+- **Per-site Caddy metrics**, opt-in (`caddy.perHostMetrics`), written only when the server's Caddy is 2.11 or later (Debian's version line included). With the option off, the Caddyfile is unchanged.
+
+### Upgrading
+
+- Run migrations 0026 and 0027. Both only add: 0026 redefines one check constraint to allow two more names, and 0027 adds two tables.
+- A custom store does not need to change unless it uses connectors.
+
 ## 0.2.1
 
 Errors in the site's own design, and a development Content-Security-Policy that lets Next.js's dev tools work: no more false "eval() is not supported" overlay in `enid dev`. No migrations. To get the new error and not-found pages and `.mcp.json` in an existing app, run `npx enid init` again.
