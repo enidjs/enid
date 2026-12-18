@@ -29,7 +29,7 @@ import {
 import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from "./files";
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
-import { CloudExit, DEFAULT_HOSTING, deploy, login, logout } from "./cloud";
+import { CloudExit, DEFAULT_HOSTING, deploy, login, logout, siteAccess } from "./cloud";
 import { DOCS_PATH, installedEnid, updateAgentsMd } from "./agents-md";
 import { visualDiff, VisualError } from "./visual";
 
@@ -118,7 +118,9 @@ Operate
   metrics [--hours <n>]                        per-action calls, errors, p95, and cost
   report [--week <monday>] [--preview]         the weekly report, as Markdown (--json for the data)
 
-Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.`;
+Options: --url <site> (or ENID_URL), --json. Set ENID_TOKEN to an operator token.
+A site on ${DEFAULT_HOSTING.name} (or another hosting service you signed in to with enid login): pass
+--site <name> instead of --url and ENID_TOKEN, e.g. enid history --site my-site.`;
 
 /** The site and secret for an owner command: https (or http to this machine) and the secret from the environment only. */
 function ownerSite(io: Io, urlFlag: string | undefined): { site: URL; secret: string } {
@@ -316,8 +318,8 @@ const usage = (message: string) => new Exit(2, `${message}\n\n${USAGE}`);
 
 type Json = Record<string, unknown>;
 
-function client(io: Io, urlFlag: string | undefined) {
-  const raw = urlFlag ?? io.env.ENID_URL;
+function client(io: Io, urlFlag: string | undefined, signedIn?: { origin: string; token: string }) {
+  const raw = signedIn?.origin ?? urlFlag ?? io.env.ENID_URL;
   if (!raw) throw new Exit(2, "Set ENID_URL to your site's address (e.g. https://site.example), or pass --url.");
   let site: URL;
   try {
@@ -328,8 +330,12 @@ function client(io: Io, urlFlag: string | undefined) {
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(site.hostname);
   if (site.protocol !== "https:" && !(site.protocol === "http:" && local))
     throw new Exit(2, `Refusing to send a token to ${site.origin}: use https (plain http only for this machine).`);
-  const token = io.env.ENID_TOKEN;
-  if (!token) throw new Exit(2, `Set ENID_TOKEN to an operator token. Mint one while signed in: POST ${site.origin}/_enid/api/tokens.`);
+  const token = signedIn?.token ?? io.env.ENID_TOKEN;
+  if (!token)
+    throw new Exit(
+      2,
+      `Set ENID_TOKEN to an operator token (mint one while signed in: POST ${site.origin}/_enid/api/tokens), or, for a site on ${DEFAULT_HOSTING.name}, run enid login and pass --site <name>.`,
+    );
   const doFetch = io.fetch ?? fetch;
   const origin = site.origin;
 
@@ -357,7 +363,7 @@ function client(io: Io, urlFlag: string | undefined) {
     }
     if (res.ok || res.status === 409 || res.status === 422) return { ...parsed, httpStatus: res.status };
     const reason = typeof parsed.reason === "string" ? ` (${parsed.reason})` : "";
-    const hint = res.status === 401 ? " Mint a new token and set ENID_TOKEN." : "";
+    const hint = res.status === 401 ? (signedIn ? " Run the command again; if it persists, enid login." : " Mint a new token and set ENID_TOKEN.") : "";
     throw new Exit(1, `${typeof parsed.error === "string" ? parsed.error : `HTTP ${res.status}`}${reason}${hint}`);
   }
   return { call, origin, token };
@@ -740,7 +746,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
 
     if (command === "worker") return await worker(io, o.url, { every: o.every, once: Boolean(o.once) }, print);
 
-    const api = client(io, o.url);
+    if (o.site && o.url) throw usage("Pass --site <name> or --url <site>, not both.");
+    const api = o.site ? client(io, undefined, await siteAccess(io, o.site)) : client(io, o.url);
 
     switch (command) {
       case "graph": {
