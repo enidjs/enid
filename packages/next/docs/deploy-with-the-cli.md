@@ -19,9 +19,10 @@ The templates:
 
 | Command | Starts with |
 |---|---|
-| `npx create-enid-app my-site` | The welcome page, on the dev store. No production setup. |
+| `npx create-enid-app my-site` | The website starter: four designed pages, a contact form, and the built-in agents installed at L1. Production on `docker compose up`. See [Starters](starter.md#website-starter). |
 | `npx create-enid-app my-site --template blank` | One page with a heading and a short text, and the theme. Production on `docker compose up` with PostgreSQL. |
-| `npx create-enid-app my-site --template marketing` | A whole lead-generation site: pages, forms, a calculator. Production on `docker compose up`. See [Marketing starter](starter.md). |
+| `npx create-enid-app my-site --template marketing` | A whole lead-generation site: pages, forms, a calculator. Production on `docker compose up`. See [Marketing starter](starter.md#marketing-starter). |
+| `npx create-enid-app my-site --template minimal` | The welcome page, on the dev store. No production setup. |
 | `npx create-enid-app my-app --template app` | A todo app: visitors sign up and add, list, open, edit, and archive their own todos. Production on `docker compose up`, with a mailer for sign-up. See [Build an app](build-an-app.md). |
 
 The starter's content is published on the first start, in place of the welcome page. After that the site changes only through change sets.

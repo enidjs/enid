@@ -193,6 +193,7 @@ import {
   type FormService,
   type FreezeService,
   type AgentSwitchService,
+  type AgentListService,
   type RecordsService,
   type UploadService,
   type Executor,
@@ -276,6 +277,8 @@ export interface EnidSiteConfig {
   memory?: MemoryService;
   /** The stop-agents switch at GET and POST /_enid/api/agents/stop (M4-2), for signed-in callers. */
   agentSwitch?: AgentSwitchService;
+  /** The installed agents and the framework's checks, at GET /_enid/api/agents and on the approvals page (graph.read). */
+  agents?: AgentListService;
   /** Form records and the outbox, for signed-in callers (M3-3): GET /_enid/api/records, /_enid/api/outbox. */
   records?: RecordsService;
   /** Budgets and scheduled runs (M3-10): GET and POST /_enid/api/budgets, GET /_enid/api/runs, POST /_enid/api/runs/<id>/approve or /cancel. */
@@ -1251,6 +1254,14 @@ export function createEnidSite(config: EnidSiteConfig) {
       console.error("enid: the approvals page could not read backend writes", e);
       backend = { unavailable: true };
     }
+    // The installed agents and the checks, for a person who may read the graph; otherwise not shown.
+    let agents: Awaited<ReturnType<AgentListService["list"]>> | undefined;
+    if (config.agents)
+      try {
+        agents = await config.agents.list(config.projectId, person.by);
+      } catch {
+        agents = undefined;
+      }
     const body = renderApprovals({
       who: person.who,
       mayAct,
@@ -1262,6 +1273,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       ask: config.siteManager !== undefined,
       ...(memory ? { memory } : {}),
       ...(backend ? { backend } : {}),
+      ...(agents ? { agents } : {}),
     });
     return new Response(body, { status, headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
   }
@@ -1703,6 +1715,17 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof ChangeSetError) return json(404, { error: e.message });
+        throw e;
+      }
+    }
+
+    if (route === "api/agents") {
+      const by = await operator(request, Boolean(config.agents), "Sign in to see the installed agents.");
+      if (by instanceof Response || !config.agents) return by as Response;
+      try {
+        return json(200, await config.agents.list(config.projectId, by));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
       }
     }

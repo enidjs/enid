@@ -3,7 +3,8 @@
  * workspace into an app; this one packs each package with `pnpm pack` (which rewrites workspace:
  * ranges), installs the tarballs with npm into a fresh app outside the repository (so nothing
  * resolves from the workspace's own node_modules), and then:
- *   - the create-enid-app tarball generates the app;
+ *   - the create-enid-app tarball generates the app (--template minimal: the welcome page on the dev
+ *     store; the default website template builds for production as the blank one does);
  *   - `next build` type-checks and builds it;
  *   - `next dev` serves it, and the installed `enid` CLI mints a token and reads the history;
  *   - create-enid-app --template blank builds for production and serves the blank starter's page;
@@ -103,7 +104,7 @@ try {
   pin(join(gen, "package.json"), ["create-enid-app"]);
   run("npm", ["install", "--no-package-lock", "--loglevel=error"], gen);
   const app = join(root, "app");
-  run(process.execPath, [join(gen, "node_modules/create-enid-app/bin/create-enid-app.mjs"), app], gen);
+  run(process.execPath, [join(gen, "node_modules/create-enid-app/bin/create-enid-app.mjs"), app, "--template", "minimal"], gen);
   assert.ok(existsSync(join(app, "app/[[...slug]]/page.tsx")), "create-enid-app wrote the app");
   ok("create-enid-app runs from its installed tarball");
 

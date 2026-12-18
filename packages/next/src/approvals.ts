@@ -18,7 +18,7 @@
  *   service decides it (policy.manage, step-up for a delete), and the page says Enid cannot undo it.
  */
 import type { MemoryEntry } from "@enidjs/core";
-import type { BackendOperationView, ChangeSetSummary } from "@enidjs/server";
+import type { AgentListing, BackendOperationView, ChangeSetSummary, FrameworkCheck } from "@enidjs/server";
 
 /** HTML that is already safe: only html`` and esc() make one. */
 export class Html {
@@ -66,6 +66,8 @@ export interface ApprovalsModel {
   memory?: readonly MemoryEntry[];
   /** Backend writes (B1-5b), when the app has connectors and this person may read them; unavailable when they could not be read. */
   backend?: BackendModel | { unavailable: true };
+  /** The installed agents and the framework's checks, when this person may read the graph. */
+  agents?: { agents: readonly AgentListing[]; checks: readonly FrameworkCheck[]; model: boolean };
 }
 
 export interface BackendModel {
@@ -88,6 +90,8 @@ main{max-width:960px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 
 ul{margin:0 0 8px;padding-left:20px}li{overflow-wrap:anywhere}.warning{color:#8a5300}.err{color:#b00020}
 form{display:inline-block;margin:4px 8px 0 0}input[type=text]{width:220px;max-width:100%}button{padding:4px 10px}
 .memory h2,.backend h2{font-size:18px;margin:24px 0 8px}.data{font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px}
+.agents h2{font-size:18px;margin:24px 0 8px}.status{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;background:#eee;margin-left:6px}
+.status-ready{background:#e8f5e9}.status-checks_only{background:#e3f2fd}.status-needs_model,.status-stopped,.status-frozen,.status-unknown_agent{background:#fff4e5}
 .digest{color:#555;font-size:13px;margin:16px 0 0}.ask{display:block;margin:0 0 16px}.ask textarea{display:block;width:100%;max-width:640px}`;
 
 function row(cs: ChangeSetSummary, model: ApprovalsModel): Html {
@@ -214,6 +218,39 @@ function memoryRow(e: MemoryEntry, csrf: string): Html {
   </section>`;
 }
 
+const STATUS_WORDS: Readonly<Record<AgentListing["status"], string>> = {
+  ready: "Ready",
+  checks_only: "Ready, without a model",
+  needs_model: "Waiting for a model key",
+  stopped: "Stopped",
+  frozen: "Frozen",
+  unknown_agent: "Not in this deployment",
+};
+
+function agentsSection(list: NonNullable<ApprovalsModel["agents"]>): Html {
+  return html`<div class="agents">
+    <h2>Agents</h2>
+    ${
+      list.agents.length
+        ? list.agents.map(
+            (a) => html`<section class="row">
+              <p class="intent">${a.agent}<span class="status status-${a.status}">${STATUS_WORDS[a.status]}</span></p>
+              ${a.description ? html`<p>${a.description}</p>` : html``}
+              <p class="meta">
+                ${a.node} · autonomy ${a.autonomy} · granted ${a.grants.length ? a.grants.join(", ") : "nothing"} · runs ${a.runs.join("; ") || "never"}
+              </p>
+              <p class="meta">${a.note}</p>
+            </section>`,
+          )
+        : html`<p class="meta">No agent is installed. Installing one is a change set an owner approves; see Agents in the docs.</p>`
+    }
+    <p class="meta">
+      ${list.model ? "A model is configured." : "No model key is set: what needs no model still runs, and nothing spends tokens."} Always on,
+      with no model: ${list.checks.map((c) => `${c.name} (${c.schedule})`).join(", ")}.
+    </p>
+  </div>`;
+}
+
 /** The whole page, as HTML text. */
 export function renderApprovals(model: ApprovalsModel): string {
   const body = html`<!doctype html>
@@ -267,6 +304,7 @@ export function renderApprovals(model: ApprovalsModel): string {
                 </div>`
               : html``
           }
+          ${model.agents ? agentsSection(model.agents) : html``}
           <p class="digest">
             ${model.digestDelivered ? "The daily digest is sent through the app's enid.digest handler." : "The daily digest is stored but not sent: the app has no enid.digest handler. Read it at /_enid/api/digests."}
           </p>

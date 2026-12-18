@@ -30,7 +30,7 @@ None of these is public: never give one a `NEXT_PUBLIC_` name.
 
 ## The steps, on any host
 
-1. **Create the app** with `npx create-enid-app my-site --template blank` (or `--template marketing`). Its `enid/site.ts` uses PostgreSQL and the owner sign-in in production and the dev store in development. To add Enid to an app you have, see [Configuration](configuration.md#production).
+1. **Create the app** with `npx create-enid-app my-site` (or `--template blank` or `--template marketing`). Its `enid/site.ts` uses PostgreSQL and the owner sign-in in production and the dev store in development. To add Enid to an app you have, see [Configuration](configuration.md#production).
 2. **Set up the database** before each release starts, from a machine that holds the admin URL: `npx enid-postgres setup`. It applies the migrations, creates or updates the app's login, and makes sure the organization and the project exist. It is safe to run every time.
 3. **Build and start**: `next build`, then `next start`, with the values above in the app's environment.
 4. **Call the tick** from your host's scheduler, or run `enid worker` on any machine that can reach the site (below).
@@ -41,7 +41,7 @@ ENID_URL=https://www.example.com ENID_TICK_SECRET=... npx enid worker          #
 ENID_URL=https://www.example.com ENID_TICK_SECRET=... npx enid worker --once   # one tick, for cron
 ```
 
-On one server, the templates do all of this with `docker compose up`: see [Marketing starter](starter.md#in-production-docker-compose-up), which the blank template shares.
+On one server, the templates do all of this with `docker compose up`: see [Starters](starter.md#in-production-docker-compose-up), which every template but `minimal` shares.
 
 ## On Vercel
 

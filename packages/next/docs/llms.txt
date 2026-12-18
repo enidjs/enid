@@ -16,7 +16,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Give agents an action](add-an-action.md): defineAction in actions/ that proposes with ctx.propose, calling it over HTTP with an Idempotency-Key and as the action.<id> MCP tool, and what an action does and does not limit
 - [Review changes from others](review-changes.md): tokens for an editor, a viewer, and an agent without publish; what each may do; enid approvals, approve, reject, and publish
 - [Build an app](build-an-app.md): create-enid-app --template app, a todo app as graph data: a collection visitors keep their own records in, list and record pages with param routes, record forms and the archive button, visitors' sign-up with Enid Auth (in development the link is printed in the terminal), a second visitor who sees none of it, an agent adding a page, and the owner adding a field
-- [Marketing starter](starter.md): create-enid-app --template marketing, its pages, components, forms, and calculator, the seed content and its draft facts, docker compose up with PostgreSQL, the values in .env, and the owner sign-in
+- [Starters](starter.md): create-enid-app's templates; the website starter (the default), its pages, theme, contact form, and the built-in agents installed at L1; the marketing starter, its pages, components, forms, and calculator, the seed content and its draft facts; docker compose up with PostgreSQL, the values in .env, and the owner sign-in
 
 ## Concepts
 

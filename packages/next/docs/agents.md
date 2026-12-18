@@ -58,7 +58,24 @@ Every change an agent proposes is validated like a person's (structure, then qua
 
 ## The built-in agents
 
-Three agents come with the framework (`@enidjs/agents/builtin`). None is installed until you install it, with a change set that creates an agent node running `enid.site-manager@1.0.0`, `enid.seo-manager@1.0.0`, or `enid.api-maintenance@1.0.0`, as for any agent (a security change: an owner with step-up).
+Three agents come with the framework (`@enidjs/agents/builtin`): `enid.site-manager@1.0.0`, `enid.seo-manager@1.0.0`, and `enid.api-maintenance@1.0.0`.
+
+**In the website starter** (`npx create-enid-app`, the default), all three are installed on the first start: their agent nodes are part of the starter's first change set, which the app's setup proposes and publishes through the normal validation and audit, before anyone signs in. Each is at L1 with only the grants its work needs: `graph.read` and `pages.write` for the Site Manager and the SEO Manager, and those with `analytics.read` and `data.write` for API Maintenance. None has `publish`, `agents.manage`, `components.write`, or `modules.write`. See [Starters](starter.md#the-built-in-agents).
+
+**Anywhere else** (the other templates, and an app made with `enid init`), none is installed until you install it, with a change set that creates its agent node, as for any agent (a security change: an owner with step-up).
+
+**See what is installed** with `npx enid agents`, `GET /_enid/api/agents` (`graph.read`), or on `/_enid/approvals`. Each install shows its grants, its autonomy, when it runs, and whether it can work now:
+
+| Status | Means |
+|---|---|
+| `ready` | A model key is set: it can do all its work, within its budget. |
+| `checks_only` | No model key, but it still does the part that needs none (the SEO Manager's broken links, API Maintenance's restores). |
+| `needs_model` | It needs a model key for any of its work (the Site Manager, or an agent of your own). |
+| `stopped` | Agents are stopped for the project. |
+| `frozen` | The project is frozen. |
+| `unknown_agent` | The install names an agent this deployment does not provide. |
+
+The answer also lists the checks that always run with no install and no model: the API Monitor, the SEO scanner, and the weekly report.
 
 - **The Site Manager** turns your requests into proposals for the site's pages. It reads the published pages (`enid.graph.pages`, `enid.graph.node`) and proposes through `enid.change.propose`; it has no publish tool, so its changes publish only where its autonomy allows after validation, review, and the watch. Ask it with `enid ask-site-manager "add a page for gutter repairs"`, the ask box on `/_enid/approvals`, or `POST /_enid/api/site-manager/ask` (an owner or admin). It plans at tier 4.
 - **A dry run** (`--dry-run`, or the box's checkbox, on by default) is offered only reads and propose, and its propose stores nothing: no change set, no version. Read what it would have proposed, with the status each change would get and its findings, with `enid run <run id>` or `GET /_enid/api/runs/<id>`.
@@ -72,7 +89,7 @@ Three agents come with the framework (`@enidjs/agents/builtin`). None is install
 
 ### The API Maintenance agent
 
-`enid.api-maintenance@1.0.0` repairs what the monitoring found broken. It runs after the API Monitor, when it is installed. Grant it `graph.read` and `analytics.read`, and the writes it may propose: `pages.write`, `data.write`, `components.write`, and `modules.write` (for pull requests).
+`enid.api-maintenance@1.0.0` repairs what the monitoring found broken. It runs after the API Monitor, when it is installed. Grant it `graph.read` and `analytics.read`, and the writes it may propose: `pages.write`, `data.write`, `components.write`, and `modules.write` (for pull requests). The website starter grants it the first four only, so code fixes stay with a person until an owner adds the others.
 
 **When it starts.** Only for a regression the monitoring found, never on a model's say:
 

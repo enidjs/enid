@@ -19,6 +19,7 @@ import {
 } from "@enidjs/core";
 import {
   actionRunner,
+  agentListService,
   budgetService,
   monitorService,
   reportService,
@@ -188,6 +189,15 @@ const monitoring = monitorService({
   policy: dir,
   audit: async () => undefined,
 });
+// The installed agents (GET /_enid/api/agents): reading needs graph.read.
+const agentList = agentListService({
+  storage: store,
+  manifests: new Map(),
+  modelConfigured: false,
+  agentSwitch: { agentsStopped: async () => false },
+  control: store,
+  policy: dir,
+});
 const notFound = (p: Promise<unknown>) =>
   p.then(
     () => true,
@@ -296,6 +306,11 @@ for (const frozen of [false, true]) {
       await notFound(budgets.decideRun(P, ref, "00000000-0000-4000-8000-000000000000", "approved")),
       await spends(ref, frozen),
       `${ref.type}:${ref.id} approving a run (frozen: ${frozen})`,
+    );
+    assert.equal(
+      await notFound(agentList.list(P, ref)),
+      await reads("graph.read"),
+      `${ref.type}:${ref.id} listing the installed agents (frozen: ${frozen})`,
     );
     assert.equal(
       await notFound(monitoring.list(P, ref)),

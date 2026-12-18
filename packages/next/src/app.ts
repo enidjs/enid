@@ -123,6 +123,7 @@ import {
   graphService,
   memoryIdempotencyStore,
   agentSwitchService,
+  agentListService,
   frameworkReads,
   agentEvents,
   memoryActions,
@@ -1567,6 +1568,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     freeze: freezeService({ control: storage, policy, audit }),
     memory: memoryService({ memory: memoryStore, policy, audit, ...(options.clock ? { now: options.clock } : {}) }),
     agentSwitch: agentSwitchService({ control: runStore, policy, audit }),
+    agents: agentListService({
+      storage: readyStorage,
+      manifests,
+      modelConfigured: gateway !== null,
+      agentSwitch: runStore,
+      control: readyStorage,
+      policy,
+    }),
     tokens,
     ...(owner ? { owner } : {}),
     ...(makeEnid

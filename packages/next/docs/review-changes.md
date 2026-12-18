@@ -22,8 +22,8 @@ Save this as `editor-copy.json`:
 
 ```json
 {
-  "intent": "Tighten the welcome text",
-  "ops": [{ "op": "setProp", "nodeId": "home", "instanceId": "next", "prop": "text", "value": "Edit this page with enid pull and enid push, or let an agent do it over MCP." }]
+  "intent": "Tighten the home page's opening",
+  "ops": [{ "op": "setProp", "nodeId": "home", "instanceId": "home-lede", "prop": "text", "value": "We help small teams with honest, careful work. Tell us what you need." }]
 }
 ```
 
@@ -81,7 +81,7 @@ Not allowed (capability_not_granted). Ask an owner or admin for the capability, 
 
 ## An agent without publish waits for you
 
-Give an agent `AGENT_TOKEN` (put `${AGENT_TOKEN}` in its `.mcp.json`, as in [the quickstart](quickstart.md#5-let-an-agent-change-it)). It is the owner's token without `publish`, so whatever it proposes waits, however small. Try it from the CLI with this `agent-title.json`:
+Give an agent `AGENT_TOKEN` (put `${AGENT_TOKEN}` in its `.mcp.json`, as in [the quickstart](quickstart.md#6-let-an-agent-change-it)). It is the owner's token without `publish`, so whatever it proposes waits, however small. Try it from the CLI with this `agent-title.json`:
 
 ```json
 {
@@ -134,7 +134,7 @@ npx enid reject c4d4c714-8731-4cf8-a46f-17432ed2904e --not-now --reason "Keep th
 
 `--not-now` means the change is fine but not wanted now. `--wrong` means it was a mistake; for an agent's change, that also lowers what the agent may publish on its own.
 
-You can do the same in the browser at `/_enid/approvals`, signed in as the owner (in development, choose `owner` at `/_enid/dev-sign-in`: see [the quickstart](quickstart.md#3-change-the-site-from-files)).
+You can do the same in the browser at `/_enid/approvals`, signed in as the owner (in development, choose `owner` at `/_enid/dev-sign-in`: see [the quickstart](quickstart.md#4-change-the-site-from-files)).
 
 ## What you learned
 
