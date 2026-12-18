@@ -124,7 +124,7 @@ npx enid approve 01bd726e-eef1-4020-a4d5-da9a809abd3a
 npx enid publish 01bd726e-eef1-4020-a4d5-da9a809abd3a
 ```
 
-In Enid 0.2, `enid approve` prints `Change set : approved` without the id, and its "Next" line says `undefined`. The approval still happened: publish with the id you passed.
+`enid approve` prints `Change set 01bd726e-…: approved` and what to do next. Releases up to 0.2.1 print `Change set : approved` without the id, and a "Next" line that says `undefined`; the approval still happened there, so publish with the id you passed.
 
 Reject the deletion, and say why:
 
@@ -134,7 +134,7 @@ npx enid reject c4d4c714-8731-4cf8-a46f-17432ed2904e --not-now --reason "Keep th
 
 `--not-now` means the change is fine but not wanted now. `--wrong` means it was a mistake; for an agent's change, that also lowers what the agent may publish on its own.
 
-You can do the same in the browser at `/_enid/approvals`, signed in as the owner (in development, with the `enid_dev_user` cookie: see [the quickstart](quickstart.md#3-change-the-site-from-files)).
+You can do the same in the browser at `/_enid/approvals`, signed in as the owner (in development, choose `owner` at `/_enid/dev-sign-in`: see [the quickstart](quickstart.md#3-change-the-site-from-files)).
 
 ## What you learned
 

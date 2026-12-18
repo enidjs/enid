@@ -112,6 +112,8 @@ export interface EditorDeps {
   formToken: (request: Request) => { token: string; setCookie?: string };
   /** A request body, or null when it is larger than max. */
   readCapped: (request: Request, max: number) => Promise<Uint8Array | null>;
+  /** Where a person who is not signed in signs in, when the site has a page for it (development sign-in). */
+  signInLink?: (request: Request) => { href: string; label: string } | null;
 }
 
 /** Everything a screen needs about this request. */
@@ -239,7 +241,15 @@ export function createEditor(deps: EditorDeps) {
     const session = await deps.auth.authenticate(request);
     if (!session) {
       const to = deps.auth.stepUpUrl?.(request) ?? null;
-      return to ? redirect(to) : message(request, 401, "Sign in", "Sign in to this site to edit it, then open this page again.");
+      return to
+        ? redirect(to)
+        : message(
+            request,
+            401,
+            "Sign in",
+            "Sign in to this site to edit it, then open this page again.",
+            deps.signInLink?.(request) ?? undefined,
+          );
     }
     if (session.actor.type === "system")
       return message(request, 403, "Site editor", "A request cannot act as the system. Sign in as a person.");

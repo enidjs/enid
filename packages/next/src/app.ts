@@ -12,8 +12,8 @@
  * services, and the site handlers, all sharing one storage and one policy.
  *
  * In development it needs nothing else: storage defaults to the dev store, saved to
- * .enid/dev-store.json, and auth to devAuth (owner, editor, viewer; sign in by setting the
- * enid_dev_user cookie, or mint a token with `enid token --dev-user owner`). Both refuse to run
+ * .enid/dev-store.json, and auth to devAuth (owner, editor, viewer; sign in at /_enid/dev-sign-in,
+ * which sets the enid_dev_user cookie, or mint a token with `enid token --dev-user owner`). Both refuse to run
  * in production: pass storage (postgresAdapter) and your AuthAdapter there. With `visitors` set,
  * the app's own customers also sign in during development, with Enid Auth (devWithVisitors).
  */
@@ -114,6 +114,7 @@ import {
   changeSetService,
   devAuth,
   devModeOn,
+  type DevUser,
   devStore,
   freezeService,
   graphService,
@@ -400,6 +401,13 @@ function within<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
     p.then(resolve, reject).finally(() => clearTimeout(timer));
   });
 }
+/** devAuth's people in development: sign in as one at /_enid/dev-sign-in (or with the enid_dev_user cookie). */
+const DEV_USERS = [
+  { id: "owner", role: "owner", stepUp: true },
+  { id: "editor", role: "editor" },
+  { id: "viewer", role: "viewer" },
+] as const satisfies readonly (DevUser & { role: "owner" | "editor" | "viewer" })[];
+
 /** How long /_enid/health waits for a storage attempt in progress. */
 const HEALTH_WAIT_MS = 2000;
 
@@ -626,15 +634,11 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       }
     : undefined;
   // devAuth refuses production, so it is made only when it is the sign-in (or half of it).
-  const devPeople = () =>
-    devAuth({
-      users: [
-        { id: "owner", role: "owner", stepUp: true },
-        { id: "editor", role: "editor" },
-        { id: "viewer", role: "viewer" },
-      ],
-    });
+  const devPeople = () => devAuth({ users: DEV_USERS });
   const auth = options.auth ?? enidDefault ?? (devVisitors ? devWithVisitors(devPeople(), () => enidOf().adapter) : devPeople());
+  // Development sign-in (/_enid/dev-sign-in) only where this devAuth is the sign-in, in development
+  // mode; the route checks development mode again on every request.
+  const devSignIn = !options.auth && !enidDefault && !production && devModeOn(env()) ? { users: DEV_USERS } : undefined;
   // This deployment's public address: tokens are bound to it, and links and sitemaps use it. In
   // production it must be given (refused at start, not guessed); next build loads the app without it.
   const givenResource = options.resource ?? (env().ENID_RESOURCE?.trim() || undefined);
@@ -1465,6 +1469,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     policy: sitePolicy,
     ...(options.env ? { env: options.env } : {}),
     auth,
+    ...(devSignIn ? { devSignIn } : {}),
     // Preview is decided with the same policy as every service (token scopes, runs included).
     previewPolicy: policy,
     ...(previewSecret ? { previewSecret } : {}),

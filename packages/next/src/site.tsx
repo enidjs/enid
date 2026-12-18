@@ -206,6 +206,7 @@ import { APPROVALS_HEADERS, renderApprovals, renderApprovalsMessage } from "./ap
 import { clientAddressReader } from "./client-address";
 import { createEditor, type PageTemplate } from "./editor";
 import { previewCookies, type PreviewBinding, type PreviewClaim } from "./preview-cookie";
+import { devSignInHref, devSignInLink, devSignInRoutes, type DevSignInUser } from "./dev-sign-in";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
 const SLOT_ORDER = ["header", "main", "footer"];
@@ -358,6 +359,13 @@ export interface EnidSiteConfig {
    * through it. Without it, those components show a notice and the routes are off.
    */
   appRecords?: AppRecordsService;
+  /**
+   * Development sign-in (GET and POST /_enid/dev-sign-in): devAuth's users, each a button that sets
+   * the enid_dev_user cookie. createEnidApp sets it only when its own devAuth is the sign-in, in
+   * development mode; the route checks development mode again on every request and is a 404
+   * anywhere else. The sign-in screens (editor, approvals, preview) point to it while it is on.
+   */
+  devSignIn?: { users: readonly DevSignInUser[] };
 }
 
 /** The cache tag for one node. Tags are at most 256 characters (Next.js cacheTag). */
@@ -1109,8 +1117,8 @@ export function createEnidSite(config: EnidSiteConfig) {
   /* ---------- The approvals page (M4-5, E6) ---------- */
 
   /** A page of plain text, for the approvals route's refusals. */
-  const textPage = (status: number, text: string, headers: Record<string, string> = {}) =>
-    new Response(renderApprovalsMessage(text), { status, headers: { ...APPROVALS_HEADERS, ...headers } });
+  const textPage = (status: number, text: string, headers: Record<string, string> = {}, link?: { href: string; label: string }) =>
+    new Response(renderApprovalsMessage(text, link), { status, headers: { ...APPROVALS_HEADERS, ...headers } });
   /**
    * The signed-in person for the approvals page: a session only, never a token (agents and the CLI
    * use the API), with a role. Anyone not signed in is sent to sign in.
@@ -1128,7 +1136,12 @@ export function createEnidSite(config: EnidSiteConfig) {
       return {
         response: to
           ? new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } })
-          : textPage(401, "Sign in to this site to see what waits for approval, then open this page again."),
+          : textPage(
+              401,
+              "Sign in to this site to see what waits for approval, then open this page again.",
+              {},
+              devSignIn.on() ? devSignInLink(request) : undefined,
+            ),
       };
     }
     if (session.actor.type === "system") return { response: textPage(403, "A request cannot act as the system. Sign in as a person.") };
@@ -1309,6 +1322,13 @@ export function createEnidSite(config: EnidSiteConfig) {
     return new Response(null, { status: 303, headers: { Location: `/_enid/approvals?done=memory`, "Cache-Control": "no-store" } });
   }
 
+  /** Development sign-in (/_enid/dev-sign-in): a 404 unless createEnidApp turned it on and development mode is on now. */
+  const devSignIn = devSignInRoutes({
+    users: config.devSignIn?.users,
+    formToken,
+    readCapped: (request, max) => readCapped(request, max),
+    allowedOrigins: config.allowedOrigins ?? [],
+  });
   /**
    * The site editor at /_enid/edit: a client of the change-set, graph, version, upload, records,
    * and ask services above, for a signed-in person. Its posts carry the approvals page's token.
@@ -1329,6 +1349,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     pageTemplates: config.pageTemplates,
     formToken,
     readCapped: (request, max) => readCapped(request, max),
+    signInLink: (request) => (devSignIn.on() ? devSignInLink(request) : null),
   });
 
   /** POST /_enid/tick (M3-8): runs the project's due work once. */
@@ -1515,6 +1536,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       });
     }
 
+    if (route === "dev-sign-in") return devSignIn.get(request, url);
     if (route === "approvals") return approvalsPage(request, url.searchParams.get("cursor"), doneNotice(url.searchParams.get("done")));
     if (route === "edit" || route.startsWith("edit/")) return editor.get(request, route.split("/").slice(1));
 
@@ -1903,8 +1925,16 @@ export function createEnidSite(config: EnidSiteConfig) {
         const { binding: allowed, who } = await previewerOf(request);
         if (!allowed) {
           await auditPreview("deny", "session:not_allowed", who ?? undefined, version.success ? version.data : undefined);
+          // Nobody signed in, in development: sign in there, then come back to this link.
+          if (!who && devSignIn.on())
+            return new Response(null, {
+              status: 303,
+              headers: { Location: devSignInHref(url.pathname + url.search), "Cache-Control": "no-store" },
+            });
           return json(403, {
-            error: "Preview needs an authorized session. Sign in with a role that may preview, then open the link again.",
+            error: `Preview needs an authorized session. Sign in with a role that may preview, then open the link again.${
+              devSignIn.on() ? ` In development, choose a user at ${devSignInHref(url.pathname + url.search)}.` : ""
+            }`,
           });
         }
         binding = allowed;
@@ -2193,6 +2223,8 @@ export function createEnidSite(config: EnidSiteConfig) {
         answered ?? json(404, { error: config.enidAuth ? "No Enid Auth route here." : "Sign-in is this site's own: Enid Auth is off." })
       );
     }
+    // Development sign-in's buttons carry the page's form token in a field; their check is checkFormToken.
+    if (route0 === "dev-sign-in" && ((await context.params).path ?? []).length === 1) return devSignIn.post(request);
     // So do the site editor's forms (multipart when they carry an image).
     if (route0 === "edit") return editor.post(request, ((await context.params).path ?? []).slice(1));
     const crossSite = checkCrossSite(request, { allowedOrigins: config.allowedOrigins ?? [] });

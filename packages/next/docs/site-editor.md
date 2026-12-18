@@ -12,7 +12,7 @@ Anyone signed in to the site who may read it. Every button goes through the same
 | editor | yes; deleting a page waits for approval | yes | no | yes |
 | viewer | no: they can look, and a save is refused | no | no | no |
 
-A request with an `Authorization` header (an agent's or the CLI's token) is refused: the editor is for people. Anyone not signed in is sent to the auth adapter's `stepUpUrl`, or refused when it has none.
+A request with an `Authorization` header (an agent's or the CLI's token) is refused: the editor is for people. Anyone not signed in is sent to the auth adapter's `stepUpUrl`, or refused when it has none; in development, the refusal links to `/_enid/dev-sign-in`, where you choose a user.
 
 ## Screens
 
