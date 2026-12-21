@@ -8,7 +8,7 @@
  * removes what it made. Every value in a command is checked first, like the server driver's.
  */
 import { check, type Remote } from "./remote";
-import { HostingError } from "./schemas";
+import { HostingError, Image, pinnedImage } from "./schemas";
 
 export interface UnitStatus {
   unit: string;
@@ -73,18 +73,35 @@ export function serverChecks(remote: Remote) {
       return parseUnits(check(out, "Reading the backup units").stdout, units);
     },
 
-    /** Runs the restore drill for one site's database, from the newest backups, and times it. */
-    async restoreDrill(o: { script: string; database: string; timeoutSeconds?: number; now?: () => number }): Promise<DrillResult> {
+    /**
+     * Runs the restore drill for one site's database, from the newest backups, and times it.
+     * `verifyImage` is the site image, pinned by digest, whose `@enidjs/postgres` checks the restored
+     * audit chain (ENID_AUDIT_VERIFY=image:…). Without it the drill checks with this repository's
+     * code through pnpm, which a server does not have.
+     */
+    async restoreDrill(o: {
+      script: string;
+      database: string;
+      verifyImage?: string;
+      timeoutSeconds?: number;
+      now?: () => number;
+    }): Promise<DrillResult> {
       if (!PATH.test(o.script) || o.script.split("/").includes(".."))
         throw new HostingError(
           "invalid_input",
           `The drill script "${o.script}" is not an absolute path. Give e.g. /opt/enid/ops/backup/restore-drill.`,
         );
       if (!DATABASE.test(o.database)) throw new HostingError("invalid_input", `"${o.database}" is not a database name.`);
+      if (o.verifyImage !== undefined && (!Image.safeParse(o.verifyImage).success || !pinnedImage(o.verifyImage)))
+        throw new HostingError(
+          "invalid_input",
+          `The drill's verify image "${o.verifyImage}" is not an image pinned by digest. Give the sites' image as <name>@sha256:<64 hex digits>.`,
+        );
       const seconds = o.timeoutSeconds ?? 4 * 3600;
       const now = o.now ?? Date.now;
       const started = now();
-      const r = await remote.run({ argv: ["timeout", String(seconds), o.script, "--db", o.database, "--latest"] });
+      const env = o.verifyImage ? ["env", `ENID_AUDIT_VERIFY=image:${o.verifyImage}`] : [];
+      const r = await remote.run({ argv: [...env, "timeout", String(seconds), o.script, "--db", o.database, "--latest"] });
       const output = `${r.stdout}\n${r.stderr}`.trim().split("\n").slice(-40).join("\n");
       return { ok: r.code === 0, seconds: Math.round((now() - started) / 100) / 10, output };
     },

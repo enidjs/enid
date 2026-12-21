@@ -2,6 +2,22 @@
 
 Every package in `packages/` is released together, at one version.
 
+## Unreleased
+
+Backups that hold up on a real server. No migrations. The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
+
+### Backups (`ops/backup`)
+
+- **The restore drill replays WAL from a server with higher settings.** A sites server runs PostgreSQL with `max_connections=150`, which a restore does not carry, and the restored server refused to replay ("recovery aborted because of insufficient parameter settings"). `restore-drill` now starts it with `hot_standby=off`. `drill/run-local` starts its server with `max_connections=150`, so the local drill catches this.
+- **Far fewer requests to object storage.** WAL is archived at least every ten minutes rather than every minute (A5.1 asks for an hour), and pgBackRest archives in batches (`archive-async`). The hourly check reads archiving from PostgreSQL rather than forcing a segment through object storage, and lists every dump in one request. A Backblaze B2 account at its free daily request allowance ran out every afternoon, after which WAL waited on disk and, past 4 GiB, was dropped.
+- **The hourly check reports dropped WAL.** When pgBackRest has dropped WAL (archive queue past its limit), the check fails and names the moment, until a backup finishes after it: point-in-time restore has a gap until then.
+- **The drill says when it cannot check the audit chain.** Without `ENID_AUDIT_VERIFY=image:<site image>` it checks with this repository's code through pnpm; on a machine without pnpm it now says so before restoring anything.
+- **`run-postgres` and `pg_hba.conf`:** the sites server's PostgreSQL as it runs (the host network, listening on 127.0.0.1 and docker0, `pg_hba.conf` outside the data directory, `max_connections=150`), in the repository. The server-loss runbook uses them, so a rebuilt server matches the old one.
+
+### Hosting
+
+- **`serverChecks().restoreDrill({ verifyImage })`** runs the drill with the sites' image checking the restored audit chain. The image must be pinned by digest.
+
 ## 0.2.2
 
 Sign-in to development pages without the browser console, a designed website as the default starter, `--site` for the site commands on a hosted site, and the first parts of connectors. 0.2.1 was prepared but never published (its npm job could not authenticate), so 0.2.2 is the first release on npm after 0.2.0 and includes its changes too. Run migrations 0026 and 0027 (both additive). Existing apps run `npx enid init` again to get 0.2.1's new files.

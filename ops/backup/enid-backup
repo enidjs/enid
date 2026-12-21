@@ -158,15 +158,33 @@ expire_dumps() {
 # The newest stored dump of a database, by name (the names sort by time).
 newest_dump() { rclone lsf --files-only --include "*.age" "$DUMPS/$1" 2>/dev/null | sort | tail -n 1; }
 
+# The newest "dropped WAL file" in pgBackRest's logs, as seconds since 1970, or nothing.
+newest_drop() {
+  local line
+  line=$(grep -h "dropped WAL file" /var/log/pgbackrest/*archive-push*.log 2>/dev/null | sort | tail -n 1)
+  [ -z "$line" ] || date -u -d "$(cut -c1-19 <<<"$line")" +%s
+}
+
+# The hourly check. It reads archiving from PostgreSQL itself and lists object storage only a few
+# times, so it costs few requests: a bucket's daily request cap (a free Backblaze B2 account has
+# one) is spent by archiving, not by checking. The nightly backup proves the archive end to end.
 check() {
-  local problems=0 now stop newest age_h
-  if pgbackrest --stanza=$STANZA check >/dev/null 2>&1; then
-    say "archiving: ok (a WAL segment was switched and reached object storage)"
-  else
-    say "archiving: FAILED. Run pgbackrest --stanza=$STANZA check for the reason (README, When archiving fails)."
-    problems=1
-  fi
+  local problems=0 now stop newest age_h arch ok_at fail_at waiting dropped listing
   now=$(date -u +%s)
+  arch=$(psql -X -At -F ' ' -v ON_ERROR_STOP=1 -d postgres -c "select coalesce(extract(epoch from last_archived_time)::bigint, 0), coalesce(extract(epoch from last_failed_time)::bigint, 0), (select count(*) from pg_ls_archive_statusdir() where name like '%.ready') from pg_stat_archiver") || arch=""
+  read -r ok_at fail_at waiting <<<"$arch"
+  if [ -z "$arch" ]; then
+    say "archiving: PostgreSQL could not be asked. Is it running? (docker ps)"
+    problems=1
+  elif [ "$fail_at" -gt "$ok_at" ]; then
+    say "archiving: FAILED since $(date -u -d "@$fail_at" +%H:%MZ) at the latest, $waiting segments waiting. Run pgbackrest --stanza=$STANZA check for the reason (README, When archiving fails)."
+    problems=1
+  elif [ "$waiting" -gt 12 ]; then
+    say "archiving: $waiting segments waiting (more than 12), the newest archived at $(date -u -d "@$ok_at" +%H:%MZ). Run pgbackrest --stanza=$STANZA check for the reason."
+    problems=1
+  else
+    say "archiving: ok ($waiting segments waiting)"
+  fi
   if ! stop=$(pgbackrest --stanza=$STANZA info --output=json 2>/dev/null | jq -r '[.[0].backup[]?.timestamp.stop] | max // empty'); then
     say "backups: pgbackrest info failed. Run pgbackrest --stanza=$STANZA info for the reason."
     problems=1
@@ -180,14 +198,21 @@ check() {
       problems=1
     else say "backups: the newest is ${age_h} hours old"; fi
   fi
+  # WAL that pgBackRest dropped (past archive-push-queue-max) leaves a gap in point-in-time restore
+  # until the next backup. A backup that finished after the drop closes it.
+  dropped=$(newest_drop)
+  if [ -n "$dropped" ] && { [ -z "$stop" ] || [ "$dropped" -gt "$stop" ]; }; then
+    say "archiving: WAL was dropped at $(date -u -d "@$dropped" '+%F %H:%MZ') (archive queue past its limit): point-in-time restore has a gap from then. Run enid-backup physical diff once archiving works (README, When archiving fails)."
+    problems=1
+  fi
+  # Every database's dumps in one listing.
+  if ! listing=$(rclone lsf -R --files-only --include "*.age" "$DUMPS" 2>/dev/null); then
+    say "dumps: object storage cannot be listed. Run rclone lsf \"$DUMPS\" for the reason."
+    problems=1
+  fi
   while read -r db; do
-    [ -n "$db" ] || continue
-    if ! rclone lsf --max-depth 1 "$DUMPS" >/dev/null 2>&1; then
-      say "dumps: object storage cannot be listed. Run rclone lsf \"$DUMPS\" for the reason."
-      problems=1
-      break
-    fi
-    newest=$(newest_dump "$db")
+    [ -n "$db" ] && [ -n "$listing" ] || continue
+    newest=$(awk -F/ -v db="$db" '$1 == db && NF == 2 { print $2 }' <<<"$listing" | sort | tail -n 1)
     if [ -z "$newest" ]; then
       say "dump $db: none yet"
       problems=1

@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# run-postgres: starts the sites server's PostgreSQL container as packages/hosting expects it, from
+# the image this folder builds (ops/backup/README.md). Use it to set up a server, to rebuild one
+# after a loss (docs/runbooks/server-loss.md), and to restart the database on a new image.
+#
+#   ops/backup/run-postgres [--replace] [--name enid-postgres] [--volume enid-pg]
+#                           [--image enid-postgres-backup:17] [--max-connections 150]
+#
+#   --replace          stop the running container (PostgreSQL shuts down cleanly; its sites wait
+#                      for it, a few seconds) and start it again on the same volume
+#   --volume           the data volume; a new, empty one is initialized (POSTGRES_PASSWORD from
+#                      /etc/enid/postgres.env)
+#   --max-connections  every site's web and job processes hold connections; 150 serves the
+#                      25 sites a server takes
+#
+# What the container gets:
+#   - the host's network, listening on 127.0.0.1 (the control plane's SSH tunnel) and on docker0's
+#     address, which every site reaches as "db" (--add-host db:host-gateway). The firewall keeps
+#     5432 closed to the internet;
+#   - /etc/enid/pg_hba.conf, read-only, outside the data directory: who may connect from where
+#     (the template is ops/backup/pg_hba.conf). It is not in the backups; a rebuilt server gets
+#     it from this folder;
+#   - /etc/enid/backup.env (the backups' settings and keys) and /etc/enid/postgres.env, when
+#     present (root, 0600);
+#   - the image's own command (archiving on, archive_timeout), plus the settings above.
+set -euo pipefail
+
+name=enid-postgres
+volume=enid-pg
+image=enid-postgres-backup:17
+max_connections=150
+replace=0
+hba=/etc/enid/pg_hba.conf
+
+die() {
+  printf 'run-postgres: %s\n' "$*" >&2
+  exit 2
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --replace) replace=1; shift ;;
+    --name) name=${2:?}; shift 2 ;;
+    --volume) volume=${2:?}; shift 2 ;;
+    --image) image=${2:?}; shift 2 ;;
+    --max-connections) max_connections=${2:?}; shift 2 ;;
+    -h | --help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+    *) die "unknown option $1. Run it with --help." ;;
+  esac
+done
+[[ $name =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] && [[ $volume =~ ^[a-z0-9][a-z0-9_.-]{0,62}$ ]] || die "--name and --volume take a container or volume name."
+[[ $max_connections =~ ^[0-9]+$ ]] && [ "$max_connections" -ge 20 ] || die "--max-connections takes a number, at least 20."
+[ -r "$hba" ] || die "$hba is missing. Copy ops/backup/pg_hba.conf there (root, 0644), then run this again."
+docker image inspect "$image" >/dev/null 2>&1 || die "no image $image. Build it: docker build -t $image ops/backup"
+
+gateway=$(ip -4 -o addr show dev docker0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1)
+[ -n "$gateway" ] || die "docker0 has no IPv4 address, so the sites could not reach the database. Is Docker running?"
+
+cmd=()
+while IFS= read -r arg; do [ -z "$arg" ] || cmd+=("$arg"); done < <(docker image inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' "$image")
+[ "${cmd[0]:-}" = postgres ] || die "$image has no postgres command (CMD) to start from."
+cmd+=(-c "listen_addresses=127.0.0.1,$gateway" -c "hba_file=$hba" -c "max_connections=$max_connections")
+
+envs=()
+for f in /etc/enid/backup.env /etc/enid/postgres.env; do [ ! -r "$f" ] || envs+=(--env-file "$f"); done
+[ ${#envs[@]} -gt 0 ] || die "neither /etc/enid/backup.env nor /etc/enid/postgres.env is there. Fill in backup.env from ops/backup/backup.env.example."
+
+if docker container inspect "$name" >/dev/null 2>&1; then
+  [ "$replace" = 1 ] || die "a container $name exists. Give --replace to stop it and start it again on $image."
+  used=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$name")
+  [ "$used" = "$volume" ] || die "$name runs on the volume \"$used\", not \"$volume\". Give --volume $used."
+  printf 'run-postgres: stopping %s (a clean shutdown)\n' "$name" >&2
+  docker stop -t 120 "$name" >/dev/null
+  docker rm "$name" >/dev/null
+fi
+
+docker run -d --name "$name" --restart unless-stopped --network host \
+  "${envs[@]}" -v "$volume:/var/lib/postgresql/data" -v "$hba:$hba:ro" "$image" "${cmd[@]}" >/dev/null
+
+for _ in $(seq 1 120); do
+  if docker exec -u postgres "$name" psql -X -At -d postgres -c "select 1" >/dev/null 2>&1; then
+    printf 'run-postgres: %s is up on %s, listening on 127.0.0.1 and %s\n' "$name" "$image" "$gateway" >&2
+    exit 0
+  fi
+  [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = true ] || break
+  sleep 1
+done
+docker logs --tail 30 "$name" >&2 || true
+die "$name did not start (its log is above)."

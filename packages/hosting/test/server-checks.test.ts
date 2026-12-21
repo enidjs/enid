@@ -84,4 +84,11 @@ await refuses(
 await refuses(serverChecks(remote({ code: 0, stdout: "" })).restoreDrill({ script: "/opt/x", database: "a; drop" }), "invalid_input");
 ok("the drill: timed, bounded by timeout, its report's last lines; a failure is not ok; arguments are checked");
 
+const site = `ghcr.io/enidjs/site@sha256:${"a".repeat(64)}`;
+await serverChecks(remote({ code: 0, stdout: "ok" })).restoreDrill({ script: "/opt/x", database: "enid_s_a", verifyImage: site });
+assert.deepEqual(last(), ["env", `ENID_AUDIT_VERIFY=image:${site}`, "timeout", "14400", "/opt/x", "--db", "enid_s_a", "--latest"]);
+for (const bad of ["ghcr.io/enidjs/site:latest", "-v /:/x", `x@sha256:${"a".repeat(64)} --rm`, "a=b; rm -rf /"])
+  await refuses(serverChecks(remote({ code: 0, stdout: "" })).restoreDrill({ script: "/opt/x", database: "enid_s_a", verifyImage: bad }), "invalid_input");
+ok("the drill checks the audit chain with the sites' image when given one, pinned by digest only");
+
 done("server-checks.test.ts");

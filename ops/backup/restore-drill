@@ -90,6 +90,7 @@ if [ "$from" = dump ]; then
   ENID_BACKUP_AGE_IDENTITY=$(cd "$(dirname "$ENID_BACKUP_AGE_IDENTITY")" && pwd)/$(basename "$ENID_BACKUP_AGE_IDENTITY")
 fi
 case "$verify_with" in repo | image:?*) ;; *) die "ENID_AUDIT_VERIFY is \"repo\" or \"image:<site image>\"." ;; esac
+[ "$verify_with" != repo ] || command -v pnpm >/dev/null 2>&1 || die "the audit check runs this repository's code with pnpm, which is not installed here. On a server, give the sites' image: ENID_AUDIT_VERIFY=image:<the sites' image>."
 command -v docker >/dev/null || die "docker is not installed."
 docker image inspect "$image" >/dev/null 2>&1 || die "no image $image. Build it: docker build -t $image ops/backup"
 
