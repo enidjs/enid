@@ -185,8 +185,18 @@ check() {
   else
     say "archiving: ok ($waiting segments waiting)"
   fi
-  if ! stop=$(pgbackrest --stanza=$STANZA info --output=json 2>/dev/null | jq -r '[.[0].backup[]?.timestamp.stop] | max // empty'); then
+  # info exits 0 when it cannot read the repository; the error is in the JSON's status. Without this
+  # check an unreadable repository (a spent request cap, a revoked key) reads as "no backups".
+  info=$(pgbackrest --stanza=$STANZA info --output=json 2>/dev/null) || info=""
+  unreadable=$(printf '%s' "$info" | jq -r '.[0].status.code as $c | if $c == 0 or $c == 2 then empty else "status \($c): \(.[0].status.message // "unknown")" end' 2>/dev/null) || unreadable="no answer"
+  if [ -z "$info" ]; then
     say "backups: pgbackrest info failed. Run pgbackrest --stanza=$STANZA info for the reason."
+    problems=1
+  elif [ -n "$unreadable" ]; then
+    say "backups: the repository cannot be read ($unreadable). Run pgbackrest --stanza=$STANZA info for the reason; a daily request cap is in the README, When archiving fails. Take no new backup for this."
+    problems=1
+  elif ! stop=$(printf '%s' "$info" | jq -r '[.[0].backup[]?.timestamp.stop] | max // empty'); then
+    say "backups: pgbackrest info gave JSON this check cannot read. Run pgbackrest --stanza=$STANZA info."
     problems=1
   elif [ -z "$stop" ]; then
     say "backups: none. Run enid-backup physical full."
