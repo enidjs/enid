@@ -19,7 +19,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       "pgbackrest=${PGBACKREST_VERSION}" "age=${AGE_VERSION}" "rclone=${RCLONE_VERSION}" "jq=${JQ_VERSION}" ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
- && install -d -o postgres -g postgres -m 0750 /var/log/pgbackrest /var/lib/pgbackrest /var/spool/pgbackrest
+ && install -d -o postgres -g postgres -m 0750 /var/log/pgbackrest /var/lib/pgbackrest
 
 COPY pgbackrest.conf /etc/pgbackrest/pgbackrest.conf
 COPY enid-backup /usr/local/bin/enid-backup

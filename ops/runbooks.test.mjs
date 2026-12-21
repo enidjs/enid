@@ -120,6 +120,16 @@ for (const p of shells) {
 }
 ok(`the ${shells.length} shell scripts under ops/ parse and are executable`);
 
+/* ---------- archiving cannot restart PostgreSQL ---------- */
+// archive-async's background process is inherited by PostgreSQL (process 1 in the container), which
+// restarts the server when it exits with an error. Seen live on 2026-12-21.
+const pgbackrest = read("ops/backup/pgbackrest.conf");
+assert.ok(
+  !/^\s*archive-async\s*=\s*y/m.test(pgbackrest),
+  "ops/backup/pgbackrest.conf sets archive-async=y. Remove it: in a container PostgreSQL inherits its background process and restarts the whole server when that process fails.",
+);
+ok("pgbackrest.conf archives synchronously");
+
 /* ---------- no secret in the examples ---------- */
 const example = read("ops/backup/backup.env.example");
 for (const line of example.split("\n").filter((l) => /^[A-Z0-9_]+=/.test(l)))
