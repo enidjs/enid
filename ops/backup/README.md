@@ -56,7 +56,7 @@ The hourly check fails, and PostgreSQL logs `archive command failed`. Find the r
 
 Until archiving works again, WAL waits in `pg_wal` on the server's disk. Watch it with `du -sh` on the data directory's `pg_wal`. Past 4 GiB (`archive-push-queue-max`), pgBackRest lets PostgreSQL drop WAL rather than fill the disk and stop every site. Point-in-time restore then has a gap until the next backup: the hourly check fails and names the moment, until a backup finishes after it. Once archiving works again, run `enid-backup physical diff` at once to close it.
 
-**A daily request cap.** Object storage that caps requests per day (a Backblaze B2 account's caps start at the free allowance, 2,500 class B and 2,500 class C requests a day for the whole account) refuses everything once the cap is spent, with `AccessDenied` and "Transaction cap exceeded" in `pgbackrest info`, until midnight UTC. Archiving every ten minutes, in batches, uses a few hundred requests a day per server; a cap at the free allowance still leaves little room when several servers share the account. Raise the caps (B2: Caps & Alerts) to a few dollars a day, which costs cents.
+**A daily request cap.** Object storage that caps requests per day (a Backblaze B2 account's caps start at the free allowance, 2,500 class B and 2,500 class C requests a day for the whole account) refuses everything once the cap is spent, with `AccessDenied` and "Transaction cap exceeded" in `pgbackrest info`, until midnight UTC. Archiving every ten minutes uses a few hundred requests a day per server; a cap at the free allowance still leaves little room when several servers share the account. Raise the caps (B2: Caps & Alerts) to a few dollars a day, which costs cents.
 
 ## What a restore needs
 
