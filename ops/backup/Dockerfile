@@ -25,13 +25,16 @@ COPY pgbackrest.conf /etc/pgbackrest/pgbackrest.conf
 COPY enid-backup /usr/local/bin/enid-backup
 RUN chmod 0644 /etc/pgbackrest/pgbackrest.conf && chmod 0755 /usr/local/bin/enid-backup
 
-# Archiving is on from the first start. archive_timeout closes a segment at least once a minute
-# while anything is written, so at most about a minute of writes waits to be archived (A5.1 asks
-# for an hour). A restore starts this image with -c archive_mode=off so it never writes into the
-# live archive.
+# Archiving is on from the first start. archive_timeout closes a segment at least every ten minutes
+# while anything is written, so at most about ten minutes of writes waits to be archived (A5.1 asks
+# for an hour). It was one minute: that made 1,440 segments a day on a busy server, each one a few
+# requests to object storage, past the daily request cap of a free Backblaze B2 account; and a day
+# of failed archiving queued 22 GiB, past archive-push-queue-max, so WAL was dropped. At ten
+# minutes a whole day queues about 2.3 GiB. A restore starts this image with -c archive_mode=off
+# so it never writes into the live archive.
 CMD ["postgres", \
      "-c", "wal_level=replica", \
      "-c", "archive_mode=on", \
      "-c", "archive_command=pgbackrest --stanza=enid archive-push %p", \
-     "-c", "archive_timeout=60", \
+     "-c", "archive_timeout=600", \
      "-c", "max_wal_senders=3"]

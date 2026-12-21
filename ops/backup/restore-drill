@@ -90,6 +90,7 @@ if [ "$from" = dump ]; then
   ENID_BACKUP_AGE_IDENTITY=$(cd "$(dirname "$ENID_BACKUP_AGE_IDENTITY")" && pwd)/$(basename "$ENID_BACKUP_AGE_IDENTITY")
 fi
 case "$verify_with" in repo | image:?*) ;; *) die "ENID_AUDIT_VERIFY is \"repo\" or \"image:<site image>\"." ;; esac
+[ "$verify_with" != repo ] || command -v pnpm >/dev/null 2>&1 || die "the audit check runs this repository's code with pnpm, which is not installed here. On a server, give the sites' image: ENID_AUDIT_VERIFY=image:<the sites' image>."
 command -v docker >/dev/null || die "docker is not installed."
 docker image inspect "$image" >/dev/null 2>&1 || die "no image $image. Build it: docker build -t $image ops/backup"
 
@@ -157,8 +158,14 @@ if [ "$from" = physical ]; then
   fetched=$(now)
   say "files restored from object storage in $(secs "$started" "$fetched") s; replaying WAL"
   # archive_mode=off: the restored server must never archive into the live repository.
+  # hot_standby=off: the live server may run with settings above the image's defaults, given on
+  # its command line (max_connections=150 on a sites server), which a restore does not carry.
+  # With hot standby on, PostgreSQL refuses to replay WAL from a server whose max_connections,
+  # max_worker_processes, max_wal_senders, max_prepared_transactions or max_locks_per_transaction
+  # was higher ("recovery aborted because of insufficient parameter settings"). With it off,
+  # recovery replays to its target and promotes; nobody connects before that, as wait_ready waits.
   docker run -d --name "$name" --env-file "$env_file" ${extra[@]+"${extra[@]}"} -v "$volume:/var/lib/postgresql/data" -p 127.0.0.1::5432 "$image" \
-    postgres -c archive_mode=off >/dev/null
+    postgres -c archive_mode=off -c hot_standby=off >/dev/null
   wait_ready
   ready=$(now)
   recovered_to=$(psql_in -d postgres -c "select coalesce(to_char(pg_last_xact_replay_timestamp() at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS+00'), '')")

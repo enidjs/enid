@@ -32,15 +32,13 @@ Give the new server its own folder in the bucket, so the old server's backups st
 
 ```bash
 docker rm -f enid-restore
-gateway=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
-docker run -d --name enid-postgres --restart unless-stopped --env-file /etc/enid/backup.env \
-  -p 127.0.0.1:5432:5432 -p "$gateway:5432:5432" \
-  -v enid-postgres-data:/var/lib/postgresql/data enid-postgres-backup:17
+sudo install -m 0644 ops/backup/pg_hba.conf /etc/enid/pg_hba.conf
+sudo ops/backup/run-postgres --volume enid-postgres-data
 docker exec -u postgres enid-postgres enid-backup init
 docker exec -u postgres enid-postgres enid-backup physical full
 ```
 
-The two ports are what `packages/hosting`'s README asks of the server's PostgreSQL: `127.0.0.1` for the control plane's tunnel, and the Docker bridge gateway for the sites, which reach it as `db` (`--add-host db:host-gateway`). The firewall keeps 5432 closed to the internet. The restored `pg_hba.conf` is the old server's. Then install the timers again:
+`run-postgres` starts it as the sites and the control plane expect: on the host's network, listening on `127.0.0.1` for the control plane's tunnel and on docker0's address for the sites, which reach it as `db` (`--add-host db:host-gateway`), with `pg_hba.conf` from this repository (it is not in the backups) and `max_connections=150`. The firewall keeps 5432 closed to the internet. Then install the timers again:
 
 ```bash
 sudo cp ops/backup/systemd/* /etc/systemd/system/ && sudo systemctl daemon-reload
