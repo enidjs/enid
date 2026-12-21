@@ -116,8 +116,14 @@ done
 say "the server's PostgreSQL ($IMAGE), archiving to object storage"
 admin_pw=$(openssl rand -hex 24)
 docker volume create "$srcvol" >/dev/null
+# The image's own command, plus max_connections above the default, given on the command line as a
+# live sites server does: every restore below must still replay its WAL (restore-drill starts the
+# restored server with the image's defaults, and hot standby off).
+src_cmd=()
+while IFS= read -r arg; do src_cmd+=("$arg"); done < <(docker image inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' "$IMAGE" | sed '/^$/d')
+[ "${src_cmd[0]:-}" = postgres ] || { printf 'run-local: %s has no postgres command (CMD) to start from.\n' "$IMAGE" >&2; exit 1; }
 POSTGRES_PASSWORD=$admin_pw docker run -d --name "$src" "${extra[@]}" --env-file "$work/backup.env" -e POSTGRES_PASSWORD \
-  -v "$srcvol:/var/lib/postgresql/data" -p 127.0.0.1::5432 "$IMAGE" >/dev/null
+  -v "$srcvol:/var/lib/postgresql/data" -p 127.0.0.1::5432 "$IMAGE" "${src_cmd[@]}" -c max_connections=150 >/dev/null
 for i in $(seq 1 90); do
   docker exec -u postgres "$src" psql -X -At -h 127.0.0.1 -d postgres -c "select 1" >/dev/null 2>&1 && break
   [ "$i" -lt 90 ] || { docker logs --tail 30 "$src" >&2; exit 1; }
