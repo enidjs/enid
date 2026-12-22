@@ -4,9 +4,7 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Backups that hold up on a real server, and a development site that starts fast and stays on your machine. No migrations. The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
-
-Publishing that is all or nothing, changes that never undo each other's work, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
+Publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
 
 ### Publishing
 
@@ -23,8 +21,6 @@ Publishing that is all or nothing, changes that never undo each other's work, an
 - **Additions and moves keep their place.** A position is found again by the components it was between. When that is not clear, the change is a conflict. The change set stores the operations as they were published.
 - **An agent's change that leaves a page with no sections, or removes most of it, waits for a person**, at every autonomy level (warnings `page.emptied` and `page.mostly_removed`; SPEC §9). A change held when it is published keeps its warnings, and moves to the version it was held against, so the approver sees and previews what it would do now.
 - **"Start again from the live site" in the site editor follows the same rules.** Sections keep their place, and changes that would remove newer work, or whose place is no longer clear, are listed for you to make again and are not proposed.
-
-Backups that hold up on a real server. No migrations. The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
 
 ### Permissions
 
