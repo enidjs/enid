@@ -13,51 +13,52 @@
  * - The response forbids framing and caching, and sets a Content-Security-Policy with no script.
  * - What agents remember (M4-15) is text a model or a person wrote: shown escaped like the rest.
  *   Editing or forgetting an entry is a form post decided by the memory service (agents.manage).
+ * - Each change shows the old and new value of everything it changes (change-values.ts), read by the
+ *   graph service for this person, so nobody sees a value they may not read. A change too long for
+ *   the list has its buttons on its own page, /_enid/approvals/<id>, under all of its values.
  * - Backend writes (B1-5b) are shown in their operation's sentence, filled from the validated input
  *   by a template, escaped like the rest. Approving one sends it to the backend once; the connector
  *   service decides it (policy.manage, step-up for a delete), and the page says Enid cannot undo it.
  */
 import type { MemoryEntry } from "@enidjs/core";
 import type { AgentListing, BackendOperationView, ChangeSetSummary, FrameworkCheck } from "@enidjs/server";
+import type { ChangedParts } from "./change-parts";
+import { renderChanges, shownText, VIEW_LIMITS } from "./change-values";
+import { DRAFT_PREFIX } from "./editor-draft";
+import { html, Html } from "./html";
 
-/** HTML that is already safe: only html`` and esc() make one. */
-export class Html {
-  constructor(readonly value: string) {}
-  toString() {
-    return this.value;
-  }
-}
+export { esc, html, Html } from "./html";
 
-const ESCAPES: Readonly<Record<string, string>> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-/** A value as text: every character that could start markup or end an attribute is escaped. */
-export const esc = (value: unknown): Html => new Html(String(value).replace(/[&<>"']/g, (c) => ESCAPES[c] as string));
-
-/** A template whose interpolations are escaped, unless they are Html (or a list of Html). */
-export function html(strings: TemplateStringsArray, ...values: unknown[]): Html {
-  let out = strings[0] ?? "";
-  values.forEach((v, i) => {
-    const part = Array.isArray(v)
-      ? v.map((x) => (x instanceof Html ? x.value : esc(x).value)).join("")
-      : v instanceof Html
-        ? v.value
-        : esc(v).value;
-    out += part + (strings[i + 1] ?? "");
-  });
-  return new Html(out);
+/** One change set on the page, with what it changes. */
+export interface ApprovalsItem {
+  cs: ChangeSetSummary;
+  /** Its old and new values, or null when they could not be read. */
+  changed: ChangedParts | null;
+  /** Proposed with an operator token: by the CLI or a connected assistant, in that person's name. */
+  byToken: boolean;
 }
 
 export interface ApprovalsModel {
   /** The signed-in person. */
   who: string;
-  /** The change sets this person may approve or reject, as decide() decides (the page shows their buttons only). */
+  /** This request's nonce from Enid's proxy, whose policy admits only styles that carry it. */
+  nonce?: string | undefined;
+  /** The change sets this person may decide, as decide() decides (the page shows their buttons only). */
   mayAct: ReadonlySet<string>;
-  items: readonly ChangeSetSummary[];
+  /** The ones they may decide once they have signed in again. */
+  afterSignIn: ReadonlySet<string>;
+  /** The kill switch is on: nobody may decide anything. */
+  frozen: boolean;
+  /** What waits for a person, newest first. */
+  items: readonly ApprovalsItem[];
   /** The next page's cursor, if any. */
   next: string | null;
+  /** What is approved and not published, newest first, and the next page's cursor. */
+  approved: { items: readonly ApprovalsItem[]; next: string | null };
   /** The per-session token for the forms. */
   csrf: string;
   /** A notice to show at the top (the result of the last action), as text. */
-  notice?: { kind: "done" | "error"; text: string };
+  notice?: ApprovalsNotice;
   /** Whether the daily digest is delivered: false when the app has no enid.digest handler. */
   digestDelivered: boolean;
   /** Show the box that asks the Site Manager (M4-3). Starting a run is decided again when it is asked. */
@@ -68,6 +69,13 @@ export interface ApprovalsModel {
   backend?: BackendModel | { unavailable: true };
   /** The installed agents and the framework's checks, when this person may read the graph. */
   agents?: { agents: readonly AgentListing[]; checks: readonly FrameworkCheck[]; model: boolean };
+}
+
+export interface ApprovalsNotice {
+  kind: "done" | "error";
+  text: string;
+  /** The change set it is about, to link to. */
+  about?: string;
 }
 
 export interface BackendModel {
@@ -92,48 +100,131 @@ form{display:inline-block;margin:4px 8px 0 0}input[type=text]{width:220px;max-wi
 .memory h2,.backend h2{font-size:18px;margin:24px 0 8px}.data{font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px}
 .agents h2{font-size:18px;margin:24px 0 8px}.status{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;background:#eee;margin-left:6px}
 .status-ready{background:#e8f5e9}.status-checks_only{background:#e3f2fd}.status-needs_model,.status-stopped,.status-frozen,.status-unknown_agent{background:#fff4e5}
+.waiting h2,.approved h2{font-size:18px;margin:24px 0 8px}h3.intent{font-size:15px}h4{font-size:14px;margin:10px 0 4px}.part{font-size:14px;margin:8px 0 4px}
+.what{color:#555;font-weight:400;font-size:13px}code{font:12px/1.4 ui-monospace,monospace;overflow-wrap:anywhere}
+.changes dl{margin:0 0 8px;padding-left:10px;border-left:2px solid #ddd}.changes dt{font-weight:600;font-size:13px;margin:6px 0 2px;overflow-wrap:anywhere}.changes dd{margin:0 0 4px}
+.side{color:#555;font-size:12px}.val{font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f6f6;padding:4px 8px;border-radius:4px}
+.val ul{margin:0;padding-left:16px;white-space:normal}.val li{white-space:pre-wrap}.val details{white-space:normal}.val .val{background:none;padding:4px 0}
+del{background:#fdd8d4}ins{background:#cdeccf}.odd{background:#ffe0b2;color:#7a2e00}.note,.aside{color:#555;font-weight:400}.changes summary{cursor:pointer;color:#0b57d0}
+button.main{background:#1a1a1a;color:#fff;border:1px solid #1a1a1a;border-radius:4px;padding:8px 14px}
 .digest{color:#555;font-size:13px;margin:16px 0 0}.ask{display:block;margin:0 0 16px}.ask textarea{display:block;width:100%;max-width:640px}`;
 
-function row(cs: ChangeSetSummary, model: ApprovalsModel): Html {
+const styles = (nonce: string | undefined) =>
+  html`<style ${nonce ? html`nonce="${nonce}"` : ""}>
+    ${new Html(STYLE)}
+  </style>`;
+
+type RowModel = Pick<ApprovalsModel, "mayAct" | "afterSignIn" | "frozen" | "csrf" | "nonce">;
+
+/** What a closed change set's own page says instead of buttons. */
+const CLOSED: Partial<Record<ChangeSetSummary["status"], string>> = {
+  published: "This change was published.",
+  rolled_back: "This change was published, and rolled back since.",
+  rejected: "This change was rejected.",
+  conflict: "Another change to the same part of the site went live first, so this one was not published. Ask for it to be proposed again.",
+  invalid: "This change does not fit the site as it is, so it cannot be published. Ask for it to be proposed again.",
+};
+
+function row(item: ApprovalsItem, model: RowModel, alone = false): Html {
+  const { cs } = item;
   const id = encodeURIComponent(cs.id);
+  const may = model.mayAct.has(cs.id);
+  const later = model.afterSignIn.has(cs.id);
+  // Someone who may only look at what a tainted run wrote does not see contact details it may have read.
+  const text = { hideContacts: cs.tainted && !may && !later };
+  const shown = item.changed ? renderChanges(item.changed, { ...text, limits: alone ? VIEW_LIMITS.one : VIEW_LIMITS.list }) : null;
   const token = html`<input type="hidden" name="csrf" value="${model.csrf}" />`;
-  const buttons = model.mayAct.has(cs.id)
-    ? html`<form method="post" action="/_enid/approvals/${id}/approve">${token}<button type="submit">Approve</button></form>
-        <form method="post" action="/_enid/approvals/${id}/reject">
-          ${token}<input type="text" name="reason" required maxlength="500" placeholder="Why" /><input
-            type="hidden"
-            name="kind"
-            value="wrong"
-          /><button type="submit">Reject as wrong</button>
-        </form>
-        <form method="post" action="/_enid/approvals/${id}/reject">
-          ${token}<input type="text" name="reason" required maxlength="500" placeholder="Why" /><input
-            type="hidden"
-            name="kind"
-            value="not_now"
-          /><button type="submit">Reject as not now</button>
-        </form>
-        <form method="post" action="/_enid/approvals/${id}/preview">${token}<button type="submit">Preview</button></form>`
-    : html`<p class="meta">You may look; approving needs an owner, admin, or editor allowed to publish this change.</p>`;
+  const about = html`aria-describedby="cs-${id}"`;
+  const button = (verb: string, label: string, main = false) =>
+    html`<form method="post" action="/_enid/approvals/${id}/${verb}">
+      ${token}<button type="submit" ${main ? html`class="main"` : ""} ${about}>${label}</button>
+    </form>`;
+  const reject = (kind: "wrong" | "not_now", label: string) =>
+    html`<form method="post" action="/_enid/approvals/${id}/reject">
+      ${token}<input
+        type="text"
+        name="reason"
+        required
+        maxlength="500"
+        placeholder="Why"
+        aria-label="Why, to ${label.toLowerCase()}"
+      /><input type="hidden" name="kind" value="${kind}" /><button type="submit" ${about}>${label}</button>
+    </form>`;
+  const open = cs.status === "awaiting_approval" || cs.status === "approved";
+  const buttons = !open
+    ? html`<p><strong>${CLOSED[cs.status] ?? `This change is ${cs.status}.`}</strong></p>`
+    : model.frozen
+      ? html`<p class="meta">The site is frozen: nothing can be approved or published until an owner unfreezes it (enid unfreeze).</p>`
+      : !may && !later
+        ? html`<p class="meta">You may look; approving needs an owner, admin, or editor allowed to publish this change.</p>`
+        : !shown || (shown.cut && !alone)
+          ? html`<p><a href="/_enid/approvals/${id}">Read the whole change to decide</a></p>`
+          : html`${later ? html`<p class="meta">This one needs a recent sign-in: you are asked to sign in again, and come back here.</p>` : ""}
+            ${
+              cs.status === "approved"
+                ? button("publish", "Publish", true)
+                : html`${button("approve-and-publish", "Approve and publish", true)} ${button("approve", "Approve")}`
+            }
+            ${button("preview", "Preview")} ${reject("wrong", "Reject as wrong")} ${reject("not_now", "Reject as not now")}`;
   return html`<section class="row">
-    <p class="intent">${cs.intent}</p>
+    <h3 class="intent" id="cs-${id}">${shownText(cs.intent, text)}</h3>
     <p class="meta">
-      ${cs.id} · proposed by ${cs.actor.type} ${cs.actor.id} · ${cs.classification.riskClass}, rung
-      ${cs.classification.rung}${cs.classification.destructive ? ", destructive" : ""} · ${cs.createdAt}
+      <a href="/_enid/approvals/${id}">${cs.id}</a> · proposed by ${cs.actor.type}
+      ${shownText(cs.actor.id)}${item.byToken ? ", with an operator token (the CLI or a connected assistant)" : ""} ·
+      ${cs.classification.riskClass}, rung ${cs.classification.rung}${cs.classification.destructive ? ", destructive" : ""} ·
+      ${cs.createdAt}
     </p>
     ${cs.tainted ? html`<p class="taint">Proposed by a run that read untrusted content. Only a person may approve it; check every word.</p>` : html``}
-    <ul>
-      ${cs.changes.map((c) => html`<li>${c}</li>`)}
-    </ul>
+    ${cs.status === "approved" && cs.intent.startsWith(DRAFT_PREFIX) ? html`<p class="meta">A draft in the site editor: whoever is making it may not have finished.</p>` : ""}
+    ${
+      shown
+        ? html`<div class="changes">${shown.html}</div>`
+        : html`<p class="warning">The old and new values could not be read just now. Open it again in a moment.</p>
+            <ul>
+              ${cs.changes.map((c) => html`<li>${shownText(c, text)}</li>`)}
+            </ul>`
+    }
+    ${
+      shown?.cut
+        ? html`<p class="warning">
+            ${shown.cut} more ${shown.cut === 1 ? "value is" : "values are"} not shown here.
+            ${alone ? html`<a href="/_enid/api/change-sets/${id}">Read its operations in full</a>.` : html`<a href="/_enid/approvals/${id}">See the whole change</a>.`}
+          </p>`
+        : html``
+    }
     ${
       cs.findings.items.length
         ? html`<ul>
-            ${cs.findings.items.map((f) => html`<li class="${f.level === "error" ? "err" : "warning"}">${f.level}: ${f.code}: ${f.message}</li>`)}
+            ${cs.findings.items.map((f) => html`<li class="${f.level === "error" ? "err" : "warning"}">${f.level}: ${f.code}: ${shownText(f.message, text)}</li>`)}
           </ul>`
         : html`<p class="meta">No findings.</p>`
     }
     ${buttons}
   </section>`;
+}
+
+const noticeHtml = (n: ApprovalsNotice | undefined): Html =>
+  n
+    ? html`<p class="notice ${n.kind}" role="${n.kind === "error" ? "alert" : "status"}">
+        ${shownText(n.text)}${n.about ? html` <a href="/_enid/approvals/${encodeURIComponent(n.about)}">See the change</a>.` : ""}
+      </p>`
+    : html``;
+
+function approvedSection(model: ApprovalsModel): Html {
+  const { items, next } = model.approved;
+  if (!items.length) return html``;
+  return html`<div class="approved">
+    <h2>Approved, not live yet</h2>
+    <p class="meta">These are approved, and visitors do not see them until someone publishes them.</p>
+    ${items.map((i) => row(i, model))}
+    ${
+      next
+        ? html`<p>
+            Only ${items.length} are shown here. <a href="/_enid/approvals?approved=${encodeURIComponent(next)}">Older approved changes</a>
+          </p>`
+        : html``
+    }
+  </div>`;
 }
 
 /** Who asked for a backend write, in words. */
@@ -233,20 +324,22 @@ function agentsSection(list: NonNullable<ApprovalsModel["agents"]>): Html {
     ${
       list.agents.length
         ? list.agents.map(
-            (a) => html`<section class="row">
-              <p class="intent">${a.agent}<span class="status status-${a.status}">${STATUS_WORDS[a.status]}</span></p>
-              ${a.description ? html`<p>${a.description}</p>` : html``}
-              <p class="meta">
-                ${a.node} · autonomy ${a.autonomy} · granted ${a.grants.length ? a.grants.join(", ") : "nothing"} · runs ${a.runs.join("; ") || "never"}
-              </p>
-              <p class="meta">${a.note}</p>
-            </section>`,
+            (a) =>
+              html`<section class="row">
+                <p class="intent">${a.agent}<span class="status status-${a.status}">${STATUS_WORDS[a.status]}</span></p>
+                ${a.description ? html`<p>${a.description}</p>` : html``}
+                <p class="meta">
+                  ${a.node} · autonomy ${a.autonomy} · granted ${a.grants.length ? a.grants.join(", ") : "nothing"} · runs
+                  ${a.runs.join("; ") || "never"}
+                </p>
+                <p class="meta">${a.note}</p>
+              </section>`,
           )
         : html`<p class="meta">No agent is installed. Installing one is a change set an owner approves; see Agents in the docs.</p>`
     }
     <p class="meta">
-      ${list.model ? "A model is configured." : "No model key is set: what needs no model still runs, and nothing spends tokens."} Always on,
-      with no model: ${list.checks.map((c) => `${c.name} (${c.schedule})`).join(", ")}.
+      ${list.model ? "A model is configured." : "No model key is set: what needs no model still runs, and nothing spends tokens."} Always
+      on, with no model: ${list.checks.map((c) => `${c.name} (${c.schedule})`).join(", ")}.
     </p>
   </div>`;
 }
@@ -259,15 +352,13 @@ export function renderApprovals(model: ApprovalsModel): string {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         <title>Approvals</title>
-        <style>
-          ${new Html(STYLE)}
-        </style>
+        ${styles(model.nonce)}
       </head>
       <body>
         <main>
           <h1>Approvals</h1>
           <p class="who">Signed in as ${model.who}.</p>
-          ${model.notice ? html`<p class="notice ${model.notice.kind}">${model.notice.text}</p>` : html``}
+          ${noticeHtml(model.notice)}
           ${
             model.ask
               ? html`<form method="post" action="/_enid/approvals/ask" class="ask">
@@ -280,8 +371,12 @@ export function renderApprovals(model: ApprovalsModel): string {
                 </form>`
               : html``
           }
-          ${model.items.length ? model.items.map((cs) => row(cs, model)) : html`<p>Nothing is waiting for a person.</p>`}
-          ${model.next ? html`<p><a href="/_enid/approvals?cursor=${encodeURIComponent(model.next)}">Older</a></p>` : html``}
+          <div class="waiting">
+            <h2>Waiting for a person</h2>
+            ${model.items.length ? model.items.map((i) => row(i, model)) : html`<p>Nothing is waiting for a person.</p>`}
+            ${model.next ? html`<p>Only ${model.items.length} are shown here. <a href="/_enid/approvals?cursor=${encodeURIComponent(model.next)}">Older</a></p>` : html``}
+          </div>
+          ${approvedSection(model)}
           ${
             model.backend
               ? "unavailable" in model.backend
@@ -312,6 +407,26 @@ export function renderApprovals(model: ApprovalsModel): string {
       </body>
     </html>`;
   return body.value;
+}
+
+/** One change set on its own page, with every value it changes. */
+export function renderApproval(item: ApprovalsItem, model: RowModel & Pick<ApprovalsModel, "who" | "notice">): string {
+  return html`<!doctype html>
+    <html lang="en">
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width,initial-scale=1" />
+        <title>One change · Approvals</title>
+        ${styles(model.nonce)}
+      </head>
+      <body>
+        <main>
+          <h1>One change</h1>
+          <p class="who">Signed in as ${model.who}. <a href="/_enid/approvals">All approvals</a></p>
+          ${noticeHtml(model.notice)} ${row(item, model, true)}
+        </main>
+      </body>
+    </html>`.value;
 }
 
 /** A page holding one message, as text: a refusal or a sign-in prompt, with a link to act on it. */

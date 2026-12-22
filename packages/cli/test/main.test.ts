@@ -281,6 +281,52 @@ await test("approve and reject name the change set they acted on, though the sit
   assert.deepEqual([parsed.id, parsed.status], ["cs7", "approved"], "--json carries the id too");
 });
 
+await test("a change that needs a person: propose, approve and publish print the link to its approvals page", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "enid-cli-"));
+  try {
+    const stepUp = { error: "Not allowed (step_up_required).", reason: "step_up_required" };
+    const link = "https://www.site.example/_enid/approvals/cs1";
+    const { fetchFn } = site({
+      "POST /_enid/api/change-sets/cs1/publish": () => [403, { ...stepUp, approvalUrl: link }],
+      "POST /_enid/api/change-sets/cs2/publish": () => [403, stepUp],
+      "POST /_enid/api/change-sets/cs2/approve": () => [403, stepUp],
+      "POST /_enid/api/change-sets/cs3/publish": () => [403, { ...stepUp, approvalUrl: "javascript:alert(1)\u001b[2J" }],
+      "POST /_enid/api/change-sets/cs4/publish": () => [
+        409,
+        { status: "awaiting_approval", reason: "step_up_required", approvalUrl: link },
+      ],
+      "POST /_enid/api/change-sets": () => [
+        201,
+        { id: "cs1", status: "awaiting_approval", reason: "data", findings: [], approvalUrl: link },
+      ],
+    });
+    const refused = await run(["publish", "cs1"], fetchFn);
+    assert.equal(refused.code, 1);
+    assert.ok(refused.err.includes(link) && /step_up_required/.test(refused.err), refused.err);
+    for (const verb of ["publish", "approve"]) {
+      const older = await run([verb, "cs2"], fetchFn);
+      assert.ok(older.err.includes("https://site.example/_enid/approvals"), "a site that sends no link: its approvals page");
+    }
+    const odd = await run(["publish", "cs3"], fetchFn);
+    assert.ok(
+      odd.err.includes("https://site.example/_enid/approvals") && !odd.err.includes("javascript") && !odd.err.includes("\u001b"),
+      "only a web address is printed",
+    );
+    const held = await run(["publish", "cs4"], fetchFn);
+    assert.deepEqual([held.code, held.out.includes(link)], [1, true]);
+    await writeFile(join(dir, "ops.json"), JSON.stringify([{ op: "deleteNode", nodeId: "x" }]));
+    const proposed = await run(["propose", "ops.json", "--intent", "remove x"], fetchFn, {}, dir);
+    assert.ok(proposed.out.includes(link), proposed.out);
+    const json = JSON.parse((await run(["propose", "ops.json", "--intent", "remove x", "--json"], fetchFn, {}, dir)).out) as Record<
+      string,
+      unknown
+    >;
+    assert.equal(json.approvalUrl, link);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 await test("enid eval: an agent's golden tasks on a scratch site; 0 when all pass, 1 on a regression, 2 on usage", async () => {
   const { fetchFn, calls } = site({});
   const app = await mkdtemp(join(tmpdir(), "enid-eval-"));

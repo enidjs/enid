@@ -193,4 +193,282 @@ await test("review of 2c939d3: a host session that says it is the system is refu
   assert.equal(((await api.json()) as { reason?: string }).reason, "system_session");
 });
 
+/* ---------- approve and publish, and what is approved and not live (R0-5) ---------- */
+
+const text = async (r: Response) =>
+  (await r.text())
+    .replace(/<style>[\s\S]*?<\/style>/g, "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ");
+const one = (id: string, who = "owner", query = "") =>
+  app.GET(
+    new Request(`${ORIGIN}/_enid/approvals/${id}${query}`, { headers: { cookie: `enid_dev_user=${who}; __Host-enid-approvals=${TOKEN}` } }),
+    params(["approvals", id]),
+  );
+const live = async (id = "home") =>
+  (await store.readNode(P, (await store.getPublishedVersion(P, "production")) as string, id))?.data as Record<string, unknown>;
+const change = (intent: string, value: string, extra: { baseVersion?: string; path?: string; status?: "approved" } = {}) =>
+  store.createChangeSet({
+    projectId: P,
+    baseVersion: extra.baseVersion ?? base,
+    actor: { type: "user", id: "owner", token: "tok-1" },
+    intent,
+    ops: [{ op: "setField", nodeId: "home", path: [extra.path ?? "description"], value }],
+    status: extra.status ?? "awaiting_approval",
+    classification: { rung: 0, riskClass: "content", destructive: false, touched: [`home#field:${extra.path ?? "description"}`] },
+    findings: [],
+    tainted: false,
+  });
+
+await test("a row shows the old and new value, and that a token proposed it; the change has a page of its own", async () => {
+  const was = (await live()).description as string;
+  const id = await change("New description", "Roofs mended across Leeds.");
+  for (const page of [await get("owner"), await one(id)]) {
+    assert.equal(page.status, 200);
+    const said = await text(page);
+    assert.match(said, /description changed Before .*After/);
+    assert.ok(said.replace(/\s/g, "").includes(was.replace(/\s/g, "").slice(0, 10)), "the old value");
+    assert.match(said, /with an operator token/);
+  }
+  assert.equal((await one("no-such-change")).status, 404);
+  assert.equal((await app.GET(new Request(`${ORIGIN}/_enid/approvals/${id}`), params(["approvals", id]))).status, 401);
+  const viewer = await (await one(id, "viewer")).text();
+  assert.ok(viewer.includes("After") && !viewer.includes("<button"), "a viewer may read the graph, so may look");
+  await post(id, "reject", { csrf: TOKEN, reason: "test", kind: "not_now" });
+});
+
+await test("behind the proxy the page's styles carry the request's nonce, so its policy lets them in; no script does, and a made-up nonce is not echoed", async () => {
+  const id = await change("Styled", "Styled.");
+  const page = async (nonce: string, path: string[]) =>
+    (
+      await app.GET(
+        new Request(`${ORIGIN}/_enid/${path.join("/")}`, { headers: { cookie: "enid_dev_user=owner", "x-nonce": nonce } }),
+        params(path),
+      )
+    ).text();
+  for (const path of [["approvals"], ["approvals", id]]) {
+    const styled = await page("dGVzdC1ub25jZS1mb3ItZW5pZA==", path);
+    assert.match(styled, /<style nonce="dGVzdC1ub25jZS1mb3ItZW5pZA==">/, path.join("/"));
+    assert.ok(!styled.includes("<script"));
+    assert.ok(!(await page('x"><script>alert(1)</script>', path)).includes("alert(1)"), path.join("/"));
+  }
+  await post(id, "reject", { csrf: TOKEN, reason: "test", kind: "not_now" });
+});
+
+await test("Approve and publish makes it live in one press, through publishAs", async () => {
+  const id = await change("One press", "Live in one press.");
+  const r = await post(id, "approve-and-publish", { csrf: TOKEN });
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get("location"), "/_enid/approvals?done=published");
+  assert.equal((await live()).description, "Live in one press.");
+  const after = await store.getChangeSet(P, id);
+  assert.deepEqual([after?.status, after?.decidedBy], ["published", "user:owner"]);
+  assert.match(await text(await one(id)), /This change was published/);
+});
+
+await test("Approve alone keeps the change in “Approved, not live yet”, with a Publish button that publishes it", async () => {
+  const now = (await store.getPublishedVersion(P, "production")) as string;
+  const id = await change("Two presses", "Live in two presses.", { baseVersion: now });
+  assert.equal((await post(id, "approve", { csrf: TOKEN })).headers.get("location"), "/_enid/approvals?done=approved");
+  assert.notEqual((await live()).description, "Live in two presses.");
+  const page = await (await get("owner")).text();
+  assert.match(page, /<h2>Approved, not live yet<\/h2>/);
+  assert.ok(page.includes(`action="/_enid/approvals/${id}/publish"`));
+  assert.ok(!(await (await get("viewer")).text()).includes(`/${id}/publish"`), "a viewer has no button");
+  assert.equal((await post(id, "publish", { csrf: TOKEN }, "viewer")).status, 403);
+  assert.equal((await post(id, "publish", { csrf: TOKEN })).status, 303);
+  assert.equal((await live()).description, "Live in two presses.");
+});
+
+await test("a conflict, a change that no longer fits, and one already published are each said as they are", async () => {
+  const old = await change("Against the first version", "Too late.");
+  const conflict = await post(old, "approve-and-publish", { csrf: TOKEN });
+  assert.equal(conflict.status, 409);
+  assert.match(await text(conflict), /Not published: another change to the same part of the site went live first/);
+  assert.equal((await store.getChangeSet(P, old))?.status, "conflict");
+  assert.match(await text(await one(old)), /went live first/, "its page still shows it");
+
+  const gone = await store.createChangeSet({
+    projectId: P,
+    baseVersion: base,
+    actor: { type: "agent", id: "core.copy" },
+    intent: "On a page that is not there",
+    ops: [{ op: "setField", nodeId: "no-such-page", path: ["title"], value: "x" }],
+    status: "awaiting_approval",
+    classification: { rung: 0, riskClass: "content", destructive: false, touched: ["no-such-page"] },
+    findings: [],
+    tainted: false,
+  });
+  const invalid = await post(gone, "approve-and-publish", { csrf: TOKEN });
+  assert.equal(invalid.status, 409);
+  assert.match(await text(invalid), /Not published: this change no longer fits the site/);
+
+  const again = await post(old, "publish", { csrf: TOKEN });
+  assert.equal(again.status, 409);
+});
+
+await test("a frozen site: nothing is approved, and the page says why there are no buttons", async () => {
+  const id = await change("While frozen", "No.", { baseVersion: (await store.getPublishedVersion(P, "production")) as string });
+  await store.setFrozen(P, true);
+  const r = await post(id, "approve-and-publish", { csrf: TOKEN });
+  assert.equal(r.status, 403);
+  const said = await text(r);
+  assert.match(said, /The site is frozen, so nothing was approved/);
+  assert.match(said, /nothing can be approved or published until an owner unfreezes it/);
+  assert.equal((await store.getChangeSet(P, id))?.status, "awaiting_approval");
+  await store.setFrozen(P, false);
+  await post(id, "reject", { csrf: TOKEN, reason: "test", kind: "not_now" });
+});
+
+await test("a change too long for the list is cut there, says so, and is decided on its own page", async () => {
+  const id = await store.createChangeSet({
+    projectId: P,
+    baseVersion: (await store.getPublishedVersion(P, "production")) as string,
+    actor: { type: "agent", id: "core.copy" },
+    intent: "Many values",
+    ops: Array.from({ length: 80 }, (_, i) => ({
+      op: "createNode" as const,
+      nodeId: `fact:f${i}`,
+      type: "fact" as const,
+      data: { value: `v${i}` },
+    })),
+    status: "awaiting_approval",
+    classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
+    findings: [],
+    tainted: false,
+  });
+  const list = await (await get("owner")).text();
+  assert.match(list, /20 more values are not shown here/);
+  assert.ok(!list.includes(`/${id}/approve-and-publish"`) && list.includes("Read the whole change to decide"));
+  const own = await (await one(id)).text();
+  assert.ok(own.includes("fact:f79") && own.includes(`/${id}/approve-and-publish"`));
+  await post(id, "reject", { csrf: TOKEN, reason: "test", kind: "not_now" });
+});
+
+await test("the list of what is approved and not live is bounded, and says when there is more", async () => {
+  const now = (await store.getPublishedVersion(P, "production")) as string;
+  for (let i = 0; i < 25; i++) await change(`Queued ${i}`, `q${i}`, { baseVersion: now, status: "approved" });
+  const page = await (await get("owner")).text();
+  assert.match(page, /Only 20\s+are shown here/);
+  const next = /href="\/_enid\/approvals\?approved=([0-9a-f]+)"/.exec(page)?.[1];
+  assert.ok(next);
+  const older = await app.GET(
+    new Request(`${ORIGIN}/_enid/approvals?approved=${next}`, { headers: { cookie: "enid_dev_user=owner" } }),
+    params(["approvals"]),
+  );
+  const seen = new Set([page, await older.text()].flatMap((p) => p.match(/Queued \d+/g) ?? []));
+  assert.equal(seen.size, 25, "every one of them is on one page or the other");
+});
+
+await test("a change that needs a recent sign-in sends the person to it and back to the change, with nothing done yet", async () => {
+  let fresh = false;
+  const s = await devStore();
+  const again = createEnidApp({
+    projectId: "again",
+    storage: s,
+    inline: false,
+    initialGraph: () => starterGraph({ demo: true }),
+    embeds: STARTER_EMBEDS,
+    auth: {
+      authenticate: async (r) =>
+        (r.headers.get("cookie") ?? "").includes("me=1") ? { actor: { type: "user", id: "ann", role: "owner" } } : null,
+      stepUpUrl: (r) => {
+        const u = new URL((r as Request).url);
+        return `/sign-in?next=${encodeURIComponent(u.pathname + u.search)}`;
+      },
+      policyContext: async (_p, a) => ({
+        actor: { ...a, role: "owner" as const },
+        granted: ["graph.read", "data.write", "publish"],
+        stepUp: fresh,
+      }),
+    },
+  });
+  await again.ready;
+  const at = (await s.getPublishedVersion("again", "production")) as string;
+  const tool = Object.entries(starterGraph({ demo: true })).find(([id]) => id === "tool:water-heater");
+  assert.ok(tool, "the starter has a calculator");
+  const id = await s.createChangeSet({
+    projectId: "again",
+    baseVersion: at,
+    actor: { type: "user", id: "ed" },
+    intent: "Rename the calculator",
+    ops: [{ op: "setField", nodeId: "tool:water-heater", path: ["title"], value: "What a new heater costs" }],
+    status: "awaiting_approval",
+    classification: { rung: 3, riskClass: "data", destructive: false, touched: ["tool:water-heater#field:title"] },
+    findings: [],
+    tainted: false,
+  });
+  const headers = {
+    cookie: `me=1; __Host-enid-approvals=${TOKEN}`,
+    origin: ORIGIN,
+    "sec-fetch-site": "same-origin",
+    "content-type": "application/x-www-form-urlencoded",
+  };
+  const press = (cookie = headers.cookie) =>
+    again.POST(
+      new Request(`${ORIGIN}/_enid/approvals/${id}/approve-and-publish`, {
+        method: "POST",
+        headers: { ...headers, cookie },
+        body: `csrf=${TOKEN}`,
+      }),
+      params(["approvals", id, "approve-and-publish"]),
+    );
+  const read = (query = "") =>
+    again.GET(new Request(`${ORIGIN}/_enid/approvals/${id}${query}`, { headers: { cookie: headers.cookie } }), params(["approvals", id]));
+  const before = await (await read()).text();
+  assert.match(before, /needs a recent sign-in/);
+  assert.ok(before.includes("Approve and publish</button>"), "the button is there: it leads to the sign-in");
+  const sent = await press();
+  assert.equal(sent.status, 303);
+  assert.equal(sent.headers.get("location"), `/sign-in?next=${encodeURIComponent(`/_enid/approvals/${id}?again=1`)}`);
+  assert.equal((await s.getChangeSet("again", id))?.status, "awaiting_approval");
+  assert.equal(
+    (await press(`__Host-enid-approvals=${TOKEN}`)).headers.get("location"),
+    `/sign-in?next=${encodeURIComponent(`/_enid/approvals/${id}`)}`,
+    "a session that ended comes back to the change, not to the button's address",
+  );
+  const csrf = "c".repeat(43);
+  const viaApi = await again.POST(
+    new Request(`${ORIGIN}/_enid/api/change-sets/${id}/approve`, {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json", cookie: `me=1; __Host-enid-csrf=${csrf}`, "x-enid-csrf": csrf },
+      body: "{}",
+    }),
+    params(["api", "change-sets", id, "approve"]),
+  );
+  assert.equal(viaApi.status, 403);
+  const said = (await viaApi.json()) as { reason: string; approvalUrl?: string };
+  assert.equal(said.reason, "step_up_required");
+  assert.ok(said.approvalUrl?.endsWith(`/_enid/approvals/${id}`) && /^https?:/.test(said.approvalUrl), "the API says where a person can");
+  fresh = true;
+  assert.match(await (await read("?again=1")).text(), /Press it again to finish/);
+  assert.equal((await press()).headers.get("location"), "/_enid/approvals?done=published");
+  const version = (await s.getPublishedVersion("again", "production")) as string;
+  assert.equal(((await s.readNode("again", version, "tool:water-heater"))?.data as { title: string }).title, "What a new heater costs");
+});
+
+await test("the API's proposal answers with an absolute link to the change's page", async () => {
+  const csrf = "c".repeat(43);
+  const r = await app.POST(
+    new Request(`${ORIGIN}/_enid/api/change-sets`, {
+      method: "POST",
+      headers: {
+        cookie: `enid_dev_user=editor; __Host-enid-csrf=${csrf}`,
+        "x-enid-csrf": csrf,
+        origin: ORIGIN,
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        intent: "Drop the calculator",
+        ops: [{ op: "setField", nodeId: "tool:water-heater", path: ["title"], value: "Costs" }],
+      }),
+    }),
+    params(["api", "change-sets"]),
+  );
+  const body = (await r.json()) as { id: string; status: string; approvalUrl?: string };
+  assert.equal(body.status, "awaiting_approval");
+  assert.equal(body.approvalUrl, `http://localhost:${process.env.PORT ?? "3000"}/_enid/approvals/${body.id}`);
+});
+
 console.log(`\n${passed} tests passed`);

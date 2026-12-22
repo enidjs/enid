@@ -10,7 +10,7 @@ Publishing and rolling back move a pointer. Neither copies, edits, or deletes a 
 
 ## Publish
 
-`enid publish <change set>` (or the `enid.publish` tool, or the site editor's button):
+`enid publish <change set>` (or the `enid.publish` tool, or the buttons on `/_enid/approvals` and in the site editor):
 
 1. checks permission again, with the publisher's grants as they are now, not as they were at proposal;
 2. rebases the change set onto the current version if others were published since its base, or marks it `conflict` if they changed the same thing;

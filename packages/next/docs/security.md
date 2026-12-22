@@ -97,7 +97,14 @@ A warning never stops a person. It stops an agent from publishing on its own, at
 
 ## The approvals page
 
-`/_enid/approvals` is for a person signed in to the site: a request with an `Authorization` header (an agent's or the CLI's token) is refused, and anyone not signed in is sent to sign in. Every string from a change set is rendered as text, and the page sends `Content-Security-Policy: default-src 'none'` (no script at all), `X-Frame-Options: DENY`, and `Cache-Control: no-store`. Its buttons are plain form posts: each carries the page's token in a hidden field, which must match the page's own `__Host-enid-approvals` cookie (`HttpOnly`, `SameSite=Lax`, so the page works when opened from the digest's link in mail or chat), and the post must come from this site (an `Origin`, and `Sec-Fetch-Site` when the browser sends it). A post with no browser signals, or with a field its button does not send, is refused. Who sees which buttons, and what a button may do, is decided by `decide()`, as for the API; a change that no longer validates is marked invalid only by someone who may decide it.
+`/_enid/approvals` is for a person signed in to the site: a request with an `Authorization` header (an agent's or the CLI's token) is refused, and anyone not signed in is sent to sign in. Every string from a change set is rendered as text, and the page sends `Content-Security-Policy: default-src 'none'` (no script at all), `X-Frame-Options: DENY`, and `Cache-Control: no-store`. Behind Enid's proxy it gets the policy every page of the site has instead: scripts and styles by nonce only. The page has no script, and its styles carry the nonce. Its buttons are plain form posts: each carries the page's token in a hidden field, which must match the page's own `__Host-enid-approvals` cookie (`HttpOnly`, `SameSite=Lax`, so the page works when opened from the digest's link in mail or chat), and the post must come from this site (an `Origin`, and `Sec-Fetch-Site` when the browser sends it). A post with no browser signals, or with a field its button does not send, is refused. Who sees which buttons, and what a button may do, is decided by `decide()`, as for the API; a change that no longer validates is marked invalid only by someone who may decide it. **Approve and publish** is an approval and then a publish, each decided with the person's live session.
+
+The old and new values it shows are read through the graph service as the person looking (`graph.read`), and whoever proposed the change wrote the new ones, so:
+
+- Rich text is spelled out as text, an address is never a link, and an image is never loaded.
+- Characters that cannot be seen or that change the reading direction, letters of another alphabet inside a Latin word, and anything but plain letters in an address are followed by their code point and what they are.
+- A value shaped like a secret, or under a name like `password`, is not shown, and the page says so. Contact details in a tainted change are shown only to someone who may decide it.
+- Whatever is cut (a long text, a long change, a long list) says that it is, with the way to all of it.
 
 ## Preview
 

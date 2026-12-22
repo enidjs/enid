@@ -9,9 +9,10 @@ Every Enid error says what to change. Find yours below if the message alone is n
 | `The token is for another project` / `another deployment` | Mint one on the site you are calling; tokens are bound to one project and one address (`ENID_RESOURCE`). |
 | `Refusing to send a token to http://…` | Use `https:`; plain `http:` is allowed only for this machine. |
 | `Not allowed (capability_not_granted)` | Your role or token lacks the capability. Mint a token with the scope, or ask an owner. |
-| `Not allowed (step_up_required)` | Sign in again (the response's `stepUp` says where). Tokens never have step-up, so do it in the browser. |
+| `Not allowed (step_up_required)` | Sign in again (the response's `stepUp` says where). Tokens never have step-up, so do it in the browser: for a change set, at `/_enid/approvals/<id>`. |
 | `Not allowed (project_frozen)` | The project is frozen. An owner unfreezes it after the incident. |
-| A change set is `awaiting_approval` | Someone who may publish it runs `enid approve <id>`. |
+| A change set is `awaiting_approval` | Someone who may publish it opens `/_enid/approvals/<id>`, or runs `enid approve <id>` and `enid publish <id>`. |
+| A change set is `approved`, and the site has not changed | Approving does not publish. Press **Publish** under "Approved, not live yet" on `/_enid/approvals`, or run `enid publish <id>`. |
 | A change set is `invalid` | Read its findings; each names the node, instance, and fix. Propose again. |
 | `conflict` on publish | Something else changed the same part first. Pull again, redo the edit, push again. |
 | `… which is not registered` | The page uses a component this deployment does not have. Add it in `components/`, or use one it lists. |

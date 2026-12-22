@@ -11,8 +11,10 @@ import {
   mcpServer,
   memoryIdempotencyStore,
   operatorTools,
+  PolicyDeniedError,
   publicTools,
   versionService,
+  type ChangeSetService,
   type McpTool,
 } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
@@ -247,6 +249,45 @@ await test("A2.4, T-25: the public tool list holds only anonymous actions; opera
   assert.ok(pub.every((n) => !n.startsWith("enid.")));
   const tool = publicTools(runner, exposure)[0];
   assert.deepEqual(tool?.inputSchema, { type: "object", properties: { x: { type: "string" } }, additionalProperties: false });
+});
+
+await test("enid.propose and a publish refused for a recent sign-in answer with the link where a person decides", async () => {
+  let proposed: unknown = { id: "cs1", status: "awaiting_approval", reason: "step_up_required", findings: [] };
+  let published: () => Promise<unknown> = () => Promise.reject(new PolicyDeniedError("step_up_required"));
+  const changeSets = {
+    propose: () => Promise.resolve(proposed),
+    publishAs: () => published(),
+  } as unknown as ChangeSetService;
+  const approvalUrl = (id: string) => `https://site.example/_enid/approvals/${id}`;
+  const tools = (known: boolean) => operatorTools({ projectId: "site", env: "production", changeSets, ...(known ? { approvalUrl } : {}) });
+  const call = async (name: string, args: Record<string, unknown>, known = true) => {
+    const tool = tools(known).find((t) => t.name === name);
+    assert.ok(tool);
+    return tool.call(args, caller);
+  };
+  const p = await call("enid.propose", { intent: "x", ops: [{}] });
+  assert.equal((p.structuredContent as { approvalUrl?: string }).approvalUrl, approvalUrl("cs1"));
+  assert.ok(
+    !("approvalUrl" in ((await call("enid.propose", { intent: "x", ops: [{}] }, false)).structuredContent as object)),
+    "no address known",
+  );
+  proposed = { id: "cs2", status: "invalid", findings: [] };
+  assert.ok(
+    !("approvalUrl" in ((await call("enid.propose", { intent: "x", ops: [{}] })).structuredContent as object)),
+    "nothing to approve",
+  );
+
+  const refused = await call("enid.publish", { changeSet: "cs1" });
+  assert.equal(refused.isError, true);
+  assert.match(JSON.stringify(refused.content), /step_up_required.*https:\/\/site\.example\/_enid\/approvals\/cs1/);
+  await assert.rejects(call("enid.publish", { changeSet: "cs1" }, false), PolicyDeniedError);
+  published = () => Promise.reject(new PolicyDeniedError("project_frozen"));
+  await assert.rejects(call("enid.publish", { changeSet: "cs1" }), PolicyDeniedError, "another refusal is not one a sign-in mends");
+  published = () => Promise.resolve({ status: "awaiting_approval", reason: "step_up_required" });
+  assert.equal(
+    ((await call("enid.publish", { changeSet: "cs1" })).structuredContent as { approvalUrl?: string }).approvalUrl,
+    approvalUrl("cs1"),
+  );
 });
 
 console.log(`\n${passed} tests passed`);

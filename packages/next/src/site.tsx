@@ -22,6 +22,11 @@
  * api/change-sets/<id>, POST api/change-sets/<id>/approve | reject | preview | publish), and the
  * routes below. Health, preview, and the MCP endpoints stay at the top level.
  *
+ * Approvals. GET /_enid/approvals lists what waits for a person and what is approved and not live;
+ * GET /_enid/approvals/<id> is one change with every value; its buttons post to
+ * /_enid/approvals/<id>/approve-and-publish | approve | publish | reject | preview. For a signed-in
+ * person only (approvals.ts, approvals-publish.ts, change-values.ts).
+ *
  * History, check, and rollback. GET /_enid/api/versions, GET /_enid/api/check[?version=<id>], and
  * POST /_enid/api/rollback {"version", "env"} for signed-in callers, through the version service
  * (decide() for graph.read and rollback). Rollback refuses a version that fails the check.
@@ -123,6 +128,8 @@ import {
   type FieldView,
   type FormData as FormDataT,
   type MemoryEntry,
+  type ChangeSetRecord,
+  type GraphNode,
   decodeCursor,
 } from "@enidjs/core";
 import {
@@ -187,6 +194,8 @@ import {
   type ActionRunner,
   type Environment,
   type ChangeSetService,
+  type ChangeSetSummary,
+  summarizeChangeSet,
   type BackendOperationView,
   type ConnectorOperations,
   type DigestReader,
@@ -206,9 +215,18 @@ import {
 } from "@enidjs/server";
 import { AutonomyError, type ClassAutonomyService } from "@enidjs/agents";
 import { AskError, type SiteManagerAsk } from "@enidjs/agents/builtin";
-import { APPROVALS_HEADERS, renderApprovals, renderApprovalsMessage } from "./approvals";
+import {
+  APPROVALS_HEADERS,
+  renderApproval,
+  renderApprovals,
+  renderApprovalsMessage,
+  type ApprovalsItem,
+  type ApprovalsNotice,
+} from "./approvals";
+import { approveAndPublish, approveOnly, publishApproved } from "./approvals-publish";
+import { changedParts } from "./change-parts";
 import { clientAddressReader } from "./client-address";
-import { createEditor, type PageTemplate } from "./editor";
+import { createEditor, NONCE, type PageTemplate } from "./editor";
 import { previewCookies, type PreviewBinding, type PreviewClaim } from "./preview-cookie";
 import { devSignInHref, devSignInLink, devSignInRoutes, type DevSignInUser } from "./dev-sign-in";
 
@@ -1056,9 +1074,21 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   const json = (status: number, body: unknown) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
   /** A policy refusal; one that needs a recent sign-in says where to get it. */
-  const denied = (e: PolicyDeniedError, request: Request) => {
+  const denied = (e: PolicyDeniedError, request: Request, more: Record<string, unknown> = {}) => {
     const stepUp = e.reason === "step_up_required" ? (config.auth?.stepUpUrl?.(request) ?? null) : null;
-    return json(403, { error: e.message, reason: e.reason, ...(stepUp ? { stepUp } : {}) });
+    return json(403, { error: e.message, reason: e.reason, ...(stepUp ? { stepUp } : {}), ...more });
+  };
+  /**
+   * The absolute address of a change set's page, for an answer that leaves the site: from this
+   * deployment's own configured address, never the request's, which its sender chooses.
+   */
+  const approvalUrl = (id: string): string | undefined => {
+    const site = config.baseUrl ?? config.tokens?.audience;
+    return site && config.changeSets && config.auth ? `${site.replace(/\/+$/, "")}/_enid/approvals/${encodeURIComponent(id)}` : undefined;
+  };
+  const approvalLink = (id: string) => {
+    const url = approvalUrl(id);
+    return url ? { approvalUrl: url } : {};
   };
   /** Where an MCP client finds how to authenticate (RFC 9728), when tokens are configured. */
   const metadataUrl = config.tokens ? `${config.tokens.audience}/.well-known/oauth-protected-resource/_enid/mcp` : null;
@@ -1131,10 +1161,23 @@ export function createEnidSite(config: EnidSiteConfig) {
   const textPage = (status: number, text: string, headers: Record<string, string> = {}, link?: { href: string; label: string }) =>
     new Response(renderApprovalsMessage(text, link), { status, headers: { ...APPROVALS_HEADERS, ...headers } });
   /**
-   * The signed-in person for the approvals page: a session only, never a token (agents and the CLI
-   * use the API), with a role. Anyone not signed in is sent to sign in.
+   * The page a request belongs to, for coming back after signing in: a button's own address answers
+   * only a post, so it is the page the button is on (`path`, or the list).
    */
-  const approvalsPerson = async (request: Request): Promise<{ by: ActorRef; who: string } | { response: Response }> => {
+  const approvalsPageOf = (request: Request, path?: string): Request =>
+    request.method === "GET" && path === undefined
+      ? request
+      : new Request(new URL(path ?? "/_enid/approvals", request.url), { headers: request.headers });
+  /** A change set's own page. */
+  const approvalPath = (id: string) => `/_enid/approvals/${encodeURIComponent(id)}`;
+  /**
+   * The signed-in person for the approvals page: a session only, never a token (agents and the CLI
+   * use the API), with a role. Anyone not signed in is sent to sign in, and back to `page`.
+   */
+  const approvalsPerson = async (
+    request: Request,
+    page = approvalsPageOf(request),
+  ): Promise<{ by: ActorRef; who: string } | { response: Response }> => {
     if (!config.changeSets || !config.auth)
       return { response: json(404, { error: "No Enid handler here. The approvals page needs change sets and sign-in." }) };
     if (request.headers.get("authorization") !== null)
@@ -1143,7 +1186,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       };
     const session = await config.auth.authenticate(request);
     if (!session) {
-      const to = config.auth.stepUpUrl?.(request) ?? null;
+      const to = config.auth.stepUpUrl?.(page) ?? null;
       return {
         response: to
           ? new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } })
@@ -1151,7 +1194,7 @@ export function createEnidSite(config: EnidSiteConfig) {
               401,
               "Sign in to this site to see what waits for approval, then open this page again.",
               {},
-              devSignIn.on() ? devSignInLink(request) : undefined,
+              devSignIn.on() ? devSignInLink(page) : undefined,
             ),
       };
     }
@@ -1178,18 +1221,42 @@ export function createEnidSite(config: EnidSiteConfig) {
   };
   /** A refusal as a sentence, with where to confirm it is you when that is what is missing. */
   const refusal = (request: Request, e: PolicyDeniedError) => {
-    const stepUp = e.reason === "step_up_required" ? config.auth?.stepUpUrl?.(request) : null;
+    const stepUp = e.reason === "step_up_required" ? config.auth?.stepUpUrl?.(approvalsPageOf(request)) : null;
     return `That was refused: ${e.reason}. ${e.message}${stepUp ? ` Confirm it is you at ${stepUp}, then try again.` : ""}`;
   };
   const DONE: Readonly<Record<string, string>> = {
-    approved: "Approved. It publishes when you publish it, or on its own where the policy allows.",
+    published:
+      env === "production" ? "Approved and published: it is live now." : "Approved and published to staging. Production has not changed.",
+    approved: "Approved. It is not live yet: publish it from “Approved, not live yet” below.",
     rejected: "Rejected.",
-    invalid: "It no longer validates against the site as it is now, so it was marked invalid. Ask for it to be proposed again.",
     memory: "Saved. The agent reads it that way from its next run.",
     backend_sent: "Sent. The backend's answer is recorded with the operation.",
     backend_rejected: "Rejected. It was not sent, and any allowance the agent had for it has ended.",
   };
-  const doneNotice = (code: string | null) => (code && DONE[code] ? ({ kind: "done", text: DONE[code] } as const) : undefined);
+  const doneNotice = (code: string | null): ApprovalsNotice | undefined =>
+    code && Object.hasOwn(DONE, code) ? { kind: "done", text: DONE[code] as string } : undefined;
+
+  /** A change set with its old and new values, read as this person: the change set and its base version's nodes. */
+  async function approvalsItem(by: ActorRef, cs: ChangeSetSummary, known?: ChangeSetRecord): Promise<ApprovalsItem> {
+    try {
+      const record = known ?? (await (config.changeSets as ChangeSetService).get(config.projectId, cs.id, by));
+      const ids = [...new Set(record.ops.map((op) => op.nodeId))];
+      const at = { version: record.baseVersion };
+      const base = new Map<string, GraphNode>();
+      if (config.graph && ids.length > 20) {
+        for (const n of (await config.graph.nodes(config.projectId, by, at)).nodes)
+          if (ids.includes(n.id)) base.set(n.id, { type: n.type, data: n.data });
+      } else if (config.graph)
+        for (const id of ids) {
+          const { node } = await config.graph.node(config.projectId, by, id, at);
+          if (node) base.set(id, { type: node.type, data: node.data });
+        }
+      return { cs, changed: changedParts(base, record.ops), byToken: record.actor.token !== undefined };
+    } catch (e) {
+      console.error(`enid: the approvals page could not read the values of change set ${cs.id}`, e);
+      return { cs, changed: null, byToken: false };
+    }
+  }
 
   /** A started write is unsettled once it has run longer than any call may (the longest timeout is 60 s). */
   const STALLED_MS = 2 * 60_000;
@@ -1209,32 +1276,45 @@ export function createEnidSite(config: EnidSiteConfig) {
     return { pending: pending.items, next: pending.next, mayAct: await ops.mayDecide(config.projectId, by, pending.items), unsettled };
   }
 
-  /** GET /_enid/approvals: what waits, for a signed-in person. */
+  /** The proxy's nonce for this request's styles, or nothing when it is not one. */
+  const styleNonce = (request: Request): string | undefined => {
+    const n = request.headers.get("x-nonce");
+    return n && NONCE.test(n) ? n : undefined;
+  };
+  /** Whether the site is frozen, for the page to say so. A person who may not ask is not told. */
+  const frozenNow = async (by: ActorRef): Promise<boolean> =>
+    (await config.freeze?.status(config.projectId, by).catch(() => null))?.frozen === true;
+
+  /** GET /_enid/approvals: what waits, and what is approved and not live, for a signed-in person. */
   async function approvalsPage(
     request: Request,
-    cursor: string | null,
-    notice?: { kind: "done" | "error"; text: string },
+    notice?: ApprovalsNotice,
     status = 200,
-    backendCursor: string | null = null,
+    from: { waiting?: string | null; approved?: string | null; backend?: string | null } = {},
   ): Promise<Response> {
+    const backendCursor = from.backend ?? null;
     const person = await approvalsPerson(request);
     if ("response" in person) return person.response;
     if (backendCursor !== null && !decodeCursor(backendCursor))
       return textPage(400, "That link's place in the backend writes is not one this page gave. Open /_enid/approvals again.");
     const { token, setCookie } = formToken(request);
+    const changeSets = config.changeSets as ChangeSetService;
     let page;
+    let approved;
     try {
-      page = await (config.changeSets as ChangeSetService).list(config.projectId, person.by, {
-        status: "awaiting_approval",
-        limit: 50,
-        cursor,
-      });
+      const limit = 20;
+      page = await changeSets.list(config.projectId, person.by, { status: "awaiting_approval", limit, cursor: from.waiting ?? null });
+      approved = await changeSets.list(config.projectId, person.by, { status: "approved", limit, cursor: from.approved ?? null });
     } catch (e) {
       if (e instanceof PolicyDeniedError) return textPage(403, `You may not read this site's change sets (${e.reason}).`);
       if (e instanceof ChangeSetError) return textPage(400, e.message);
       throw e;
     }
-    const mayAct = await (config.changeSets as ChangeSetService).mayDecide(config.projectId, person.by, page.items);
+    const all = [...page.items, ...approved.items];
+    const mayAct = await changeSets.mayDecide(config.projectId, person.by, all);
+    const afterSignIn = await changeSets.mayDecideAfterSignIn(config.projectId, person.by, all);
+    const items: ApprovalsItem[] = [];
+    for (const cs of all) items.push(await approvalsItem(person.by, cs));
     // What agents remember, for a person who may read it (decided by the service); otherwise not shown.
     let memory: MemoryEntry[] | undefined;
     if (config.memory)
@@ -1265,8 +1345,12 @@ export function createEnidSite(config: EnidSiteConfig) {
     const body = renderApprovals({
       who: person.who,
       mayAct,
-      items: page.items,
+      afterSignIn,
+      frozen: await frozenNow(person.by),
+      nonce: styleNonce(request),
+      items: items.slice(0, page.items.length),
       next: page.next,
+      approved: { items: items.slice(page.items.length), next: approved.next },
       csrf: token,
       ...(notice ? { notice } : {}),
       digestDelivered: config.digestDelivered === true,
@@ -1278,13 +1362,45 @@ export function createEnidSite(config: EnidSiteConfig) {
     return new Response(body, { status, headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
   }
 
-  /** POST /_enid/approvals/<id>/approve | reject | preview: a form post through the same service and decide() as the API. */
+  /** GET /_enid/approvals/<id>: one change set, with every value it changes, for whoever may read the graph. */
+  async function approvalPage(request: Request, id: string, url: URL): Promise<Response> {
+    const person = await approvalsPerson(request);
+    if ("response" in person) return person.response;
+    const changeSets = config.changeSets as ChangeSetService;
+    let record;
+    try {
+      record = await changeSets.get(config.projectId, id, person.by);
+    } catch (e) {
+      if (e instanceof PolicyDeniedError) return textPage(403, `You may not read this site's change sets (${e.reason}).`);
+      if (e instanceof ChangeSetError)
+        return textPage(404, "This site has no such change. Check the link.", {}, { href: "/_enid/approvals", label: "All approvals" });
+      throw e;
+    }
+    const { token, setCookie } = formToken(request);
+    const cs = summarizeChangeSet(record);
+    const mayAct = await changeSets.mayDecide(config.projectId, person.by, [cs]);
+    const afterSignIn = await changeSets.mayDecideAfterSignIn(config.projectId, person.by, [cs]);
+    const body = renderApproval(await approvalsItem(person.by, cs, record), {
+      who: person.who,
+      mayAct,
+      afterSignIn,
+      frozen: await frozenNow(person.by),
+      nonce: styleNonce(request),
+      csrf: token,
+      ...(url.searchParams.get("again") === "1" && mayAct.has(cs.id)
+        ? { notice: { kind: "done", text: "That button needed a recent sign-in. Press it again to finish." } }
+        : {}),
+    });
+    return new Response(body, { headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
+  }
+
+  /** POST /_enid/approvals/<id>/approve-and-publish | approve | publish | reject | preview: a form post through the same service and decide() as the API. */
   async function approvalsPost(request: Request, rest: string[]): Promise<Response> {
     if (rest[0] === "memory") return approvalsMemoryPost(request, rest.slice(1));
     if (rest[0] === "backend") return approvalsBackendPost(request, rest.slice(1));
     const [id, verb, ...more] = rest;
     const asking = id === "ask" && verb === undefined && config.siteManager !== undefined;
-    if (!asking && (!id || !verb || more.length || !["approve", "reject", "preview"].includes(verb)))
+    if (!asking && (!id || !verb || more.length || !["approve-and-publish", "approve", "publish", "reject", "preview"].includes(verb)))
       return textPage(404, "Use the buttons on /_enid/approvals.");
     const raw = await readCapped(request, 8192);
     if (!raw) return textPage(413, "That form is too large. A reason is at most 500 characters.");
@@ -1296,57 +1412,55 @@ export function createEnidSite(config: EnidSiteConfig) {
     const keys = [...form.keys()];
     if (keys.some((k) => !allowed.includes(k)) || new Set(keys).size !== keys.length)
       return textPage(400, `This form sends ${allowed.join(", ")} and nothing else. Use the buttons on /_enid/approvals.`);
-    const person = await approvalsPerson(request);
+    const person = await approvalsPerson(request, asking ? undefined : approvalsPageOf(request, approvalPath(id as string)));
     if ("response" in person) return person.response;
+    const failed = (text: string, status: number) => approvalsPage(request, { kind: "error", text }, status);
     if (asking && config.siteManager) {
       try {
         const r = await config.siteManager.ask(person.by, { task: form.get("task") ?? "", dryRun: form.get("dryRun") === "true" });
-        return approvalsPage(request, null, {
+        return approvalsPage(request, {
           kind: "done",
           text: `${r.dryRun ? "Dry run" : "Run"} ${r.runId} started. It runs on the site's next ticks; read it with enid run ${r.runId}, or GET /_enid/api/runs/${r.runId}.`,
         });
       } catch (e) {
-        if (e instanceof AskError)
-          return approvalsPage(
-            request,
-            null,
-            { kind: "error", text: e.message },
-            e.code === "ask.denied" ? 403 : e.code === "ask.input" ? 400 : 409,
-          );
+        if (e instanceof AskError) return failed(e.message, e.code === "ask.denied" ? 403 : e.code === "ask.input" ? 400 : 409);
         throw e;
       }
     }
     const cs = config.changeSets as ChangeSetService;
-    let done = verb === "approve" ? "approved" : "rejected";
+    const go = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
     try {
-      if (verb === "approve") {
-        const r = await cs.approve(config.projectId, id, person.by);
-        if (r.status === "invalid") done = "invalid";
-      } else if (verb === "reject") {
+      if (verb === "reject") {
         const kind = form.get("kind");
         const reason = form.get("reason") ?? "";
-        if (kind !== "wrong" && kind !== "not_now")
-          return approvalsPage(request, null, { kind: "error", text: "Reject as wrong or as not now." }, 400);
+        if (kind !== "wrong" && kind !== "not_now") return failed("Reject as wrong or as not now.", 400);
         await cs.reject(config.projectId, id, person.by, { reason, kind });
-      } else {
-        const { version } = await cs.preview(config.projectId, id, person.by);
-        return new Response(null, {
-          status: 303,
-          headers: { Location: `/_enid/preview?version=${encodeURIComponent(version)}&path=/`, "Cache-Control": "no-store" },
-        });
+        return go("/_enid/approvals?done=rejected");
       }
+      if (verb === "preview") {
+        const { version } = await cs.preview(config.projectId, id, person.by);
+        return go(`/_enid/preview?version=${encodeURIComponent(version)}&path=/`);
+      }
+      const act = verb === "approve" ? approveOnly : verb === "publish" ? publishApproved : approveAndPublish;
+      const r = await act({ changeSets: cs, projectId: config.projectId, id, by: person.by, env });
+      return "done" in r ? go(`/_enid/approvals?done=${r.done}`) : approvalsPage(request, r.notice, r.status);
     } catch (e) {
-      if (e instanceof PolicyDeniedError) return approvalsPage(request, null, { kind: "error", text: refusal(request, e) }, 403);
-      if (e instanceof ChangeSetError)
-        return approvalsPage(
-          request,
-          null,
-          { kind: "error", text: e.message },
-          e.code === "changeset.missing" ? 404 : e.code === "changeset.reject" ? 400 : 409,
+      if (e instanceof PolicyDeniedError) {
+        // A recent sign-in is all that is missing: go and get it, then back to this change to press the button again.
+        const signIn =
+          e.reason === "step_up_required" ? config.auth?.stepUpUrl?.(approvalsPageOf(request, `${approvalPath(id)}?again=1`)) : null;
+        if (signIn) return go(signIn);
+        return failed(
+          e.reason === "project_frozen"
+            ? "The site is frozen, so nothing was approved, published, or rejected. An owner unfreezes it first (enid unfreeze)."
+            : refusal(request, e),
+          403,
         );
+      }
+      if (e instanceof ChangeSetError)
+        return failed(e.message, e.code === "changeset.missing" ? 404 : e.code === "changeset.reject" ? 400 : 409);
       throw e;
     }
-    return new Response(null, { status: 303, headers: { Location: `/_enid/approvals?done=${done}`, "Cache-Control": "no-store" } });
   }
 
   /**
@@ -1384,7 +1498,7 @@ export function createEnidSite(config: EnidSiteConfig) {
           "Cache-Control": "no-store",
         },
       });
-    const stepUp = r.code === "denied" && r.reason === "step_up_required" ? config.auth?.stepUpUrl?.(request) : null;
+    const stepUp = r.code === "denied" && r.reason === "step_up_required" ? config.auth?.stepUpUrl?.(approvalsPageOf(request)) : null;
     const text = `${r.message}${stepUp ? ` Confirm it is you at ${stepUp}, then approve it again.` : ""}`;
     const status =
       r.code === "denied"
@@ -1399,7 +1513,7 @@ export function createEnidSite(config: EnidSiteConfig) {
                 ? 400
                 : // Approved, and the call did not end as hoped (failed, uncertain, refused by the guard): the operation shows how it ended.
                   502;
-    return approvalsPage(request, null, { kind: "error", text }, status);
+    return approvalsPage(request, { kind: "error", text }, status);
   }
 
   /** POST /_enid/approvals/memory/<id>/edit | forget: the owner's edit of what an agent remembers. */
@@ -1424,8 +1538,8 @@ export function createEnidSite(config: EnidSiteConfig) {
         await config.memory.edit(config.projectId, person.by, id, { note: note ? note : null });
       } else await config.memory.forget(config.projectId, person.by, id);
     } catch (e) {
-      if (e instanceof PolicyDeniedError) return approvalsPage(request, null, { kind: "error", text: refusal(request, e) }, 403);
-      if (e instanceof MemoryError) return approvalsPage(request, null, { kind: "error", text: e.message }, e.status);
+      if (e instanceof PolicyDeniedError) return approvalsPage(request, { kind: "error", text: refusal(request, e) }, 403);
+      if (e instanceof MemoryError) return approvalsPage(request, { kind: "error", text: e.message }, e.status);
       throw e;
     }
     return new Response(null, { status: 303, headers: { Location: `/_enid/approvals?done=memory`, "Cache-Control": "no-store" } });
@@ -1647,13 +1761,13 @@ export function createEnidSite(config: EnidSiteConfig) {
 
     if (route === "dev-sign-in") return devSignIn.get(request, url);
     if (route === "approvals")
-      return approvalsPage(
-        request,
-        url.searchParams.get("cursor"),
-        doneNotice(url.searchParams.get("done")),
-        200,
-        url.searchParams.get("backend"),
-      );
+      return approvalsPage(request, doneNotice(url.searchParams.get("done")), 200, {
+        waiting: url.searchParams.get("cursor"),
+        approved: url.searchParams.get("approved"),
+        backend: url.searchParams.get("backend"),
+      });
+    const oneApproval = /^approvals\/([^/]+)$/.exec(route)?.[1];
+    if (oneApproval) return approvalPage(request, oneApproval, url);
     if (route === "edit" || route.startsWith("edit/")) return editor.get(request, route.split("/").slice(1));
 
     if (route === "theme.css") {
@@ -2127,6 +2241,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       ...(config.freeze ? { freeze: config.freeze } : {}),
       ...(config.actions ? { runner: config.actions.runner } : {}),
       ...(config.changeSets ? { changeSets: config.changeSets } : {}),
+      approvalUrl,
     }),
     allowedOrigins: config.allowedOrigins ?? [],
   });
@@ -2410,7 +2525,7 @@ export function createEnidSite(config: EnidSiteConfig) {
           const body = await strictBody(request, ["intent", "ops", "base"]);
           if (!body) return json(400, { error: 'Send {"intent": "...", "ops": [...], "base"?: "<version>"}.' });
           const proposed = await cs.propose({ ...body, projectId: config.projectId }, by);
-          return json(proposed.status === "invalid" ? 422 : 201, proposed);
+          return proposed.status === "invalid" ? json(422, proposed) : json(201, { ...proposed, ...approvalLink(proposed.id) });
         }
         const verb = rest[0];
         if (rest.length !== 1) return json(404, { error: "Use /_enid/api/change-sets/<id>/approve, reject, preview, or publish." });
@@ -2438,11 +2553,15 @@ export function createEnidSite(config: EnidSiteConfig) {
           const target = body.env ?? env;
           if (target !== "production" && target !== "staging") return json(400, { error: 'Send {"env": "production" | "staging"}.' });
           const result = await cs.publishAs(config.projectId, id, target, by);
-          return json(result.status === "published" ? 200 : 409, result);
+          return json(result.status === "published" ? 200 : 409, {
+            ...result,
+            ...(result.status === "awaiting_approval" ? approvalLink(id) : {}),
+          });
         }
         return json(404, { error: "Use /_enid/api/change-sets/<id>/approve, reject, preview, or publish." });
       } catch (e) {
-        if (e instanceof PolicyDeniedError) return denied(e, request);
+        if (e instanceof PolicyDeniedError)
+          return denied(e, request, id !== undefined && e.reason === "step_up_required" ? approvalLink(id) : {});
         if (e instanceof ChangeSetError)
           return json(e.code === "changeset.missing" ? 404 : e.code === "changeset.state" ? 409 : 400, { error: e.message, code: e.code });
         throw e;

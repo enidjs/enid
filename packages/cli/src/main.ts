@@ -365,11 +365,27 @@ function client(io: Io, urlFlag: string | undefined, signedIn?: { origin: string
     }
     if (res.ok || res.status === 409 || res.status === 422) return { ...parsed, httpStatus: res.status };
     const reason = typeof parsed.reason === "string" ? ` (${parsed.reason})` : "";
-    const hint = res.status === 401 ? (signedIn ? " Run the command again; if it persists, enid login." : " Mint a new token and set ENID_TOKEN.") : "";
-    throw new Exit(1, `${typeof parsed.error === "string" ? parsed.error : `HTTP ${res.status}`}${reason}${hint}`);
+    const hint =
+      res.status === 401
+        ? signedIn
+          ? " Run the command again; if it persists, enid login."
+          : " Mint a new token and set ENID_TOKEN."
+        : "";
+    // Publishing this one takes a recent sign-in, which a token never carries: say where a person does it.
+    const person =
+      parsed.reason === "step_up_required" && /^change-sets\/[^/]+\/(?:publish|approve)$/.test(path)
+        ? ` Approve and publish it signed in, at ${approvalPage(parsed, origin)}`
+        : "";
+    throw new Exit(1, `${typeof parsed.error === "string" ? parsed.error : `HTTP ${res.status}`}${reason}${hint}${person}`);
   }
   return { call, origin, token };
 }
+
+/** Where a person decides a change set: the site's own link when it is a plain web address, else its approvals page. */
+const approvalPage = (answer: Json, origin: string): string => {
+  const url = answer.approvalUrl;
+  return typeof url === "string" && url.length <= 2_000 && /^https?:\/\/[!-~]+$/.test(url) ? url : `${origin}/_enid/approvals`;
+};
 
 const asGraph = (nodes: readonly SnapshotNode[]): Graph => new Map(nodes.map((n) => [n.id, { type: n.type, data: n.data } as GraphNode]));
 const q = (params: Record<string, string | string[] | undefined>) => {
@@ -820,7 +836,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         const intent = o.intent ?? body.intent;
         if (typeof intent !== "string" || !intent.trim())
           throw usage('Say what the change is for: --intent "..." or "intent" in the file.');
-        return report(await api.call("POST", "change-sets", { intent, ops: body.ops }));
+        return report(api.origin, await api.call("POST", "change-sets", { intent, ops: body.ops }));
       }
 
       case "pull": {
@@ -846,13 +862,13 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
             1,
             `The edits need ${ops.length} operations; a change set holds at most ${GRAPH_LIMITS.maxOps}. Push them in smaller steps.`,
           );
-        return report(await api.call("POST", "change-sets", { intent: o.intent, ops, base: local.base }));
+        return report(api.origin, await api.call("POST", "change-sets", { intent: o.intent, ops, base: local.base }));
       }
 
       case "approve": {
         // The approve and reject endpoints answer {status} only; the id is the one asked about.
         const id = need(args[0], "the change set id");
-        return report(await api.call("POST", `change-sets/${encodeURIComponent(id)}/approve`, {}), id);
+        return report(api.origin, await api.call("POST", `change-sets/${encodeURIComponent(id)}/approve`, {}), id);
       }
 
       case "reject": {
@@ -863,6 +879,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           );
         const id = need(args[0], "the change set id");
         return report(
+          api.origin,
           await api.call("POST", `change-sets/${encodeURIComponent(id)}/reject`, {
             reason: need(o.reason, '--reason "..."'),
             kind: o.wrong ? "wrong" : "not_now",
@@ -979,7 +996,12 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           `change-sets/${encodeURIComponent(need(args[0], "the change set id"))}/publish`,
           env ? { env } : {},
         );
-        print(r.status === "published" ? `Published: version ${String(r.version)} is live.` : `Not published: ${JSON.stringify(r)}`, r);
+        print(
+          r.status === "published"
+            ? `Published: version ${String(r.version)} is live.`
+            : `Not published: ${JSON.stringify(r)}${r.status === "awaiting_approval" ? `\nA person approves it at ${approvalPage(r, api.origin)}` : ""}`,
+          r,
+        );
         return r.status === "published" ? 0 : 1;
       }
 
@@ -1163,7 +1185,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
    * A change set's outcome; non-zero unless it is approved or done. `asked` is the id the command
    * acted on, for answers that carry none (approve and reject answer {status} only).
    */
-  function report(answer: Json, asked?: string): number {
+  function report(origin: string, answer: Json, asked?: string): number {
     const id = typeof answer.id === "string" && answer.id ? answer.id : asked;
     const r: Json = id === undefined ? answer : { ...answer, id };
     const findings = (r.findings as { message: string }[] | undefined) ?? [];
@@ -1173,7 +1195,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     for (const f of findings) lines.push(`  ${f.message}`);
     if (r.status === "approved")
       lines.push(id ? `Next: enid preview ${id}, then enid publish ${id}.` : "Next: enid preview <id>, then enid publish <id>.");
-    if (r.status === "awaiting_approval") lines.push(`Someone who may publish it must approve it: enid approve ${id ?? "<id>"}.`);
+    if (r.status === "awaiting_approval")
+      lines.push(`Someone who may publish it must approve it, at ${approvalPage(r, origin)}, or with enid approve ${id ?? "<id>"}.`);
     print(lines.join("\n"), r);
     return r.status === "invalid" || r.status === "conflict" ? 1 : 0;
   }

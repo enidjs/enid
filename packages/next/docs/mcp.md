@@ -28,7 +28,7 @@ Mint the token with `enid token --dev-user owner` on a dev site, or `POST /_enid
 |---|---|---|
 | `enid.history` | `limit?` | Versions, newest first |
 | `enid.check` | `version?` | Validates a version against this deployment |
-| `enid.propose` | `intent`, `ops`, `base?` | Proposes a change set ([operations](pages-and-operations.md)) |
+| `enid.propose` | `intent`, `ops`, `base?` | Proposes a change set ([operations](pages-and-operations.md)); `approvalUrl` in the result is the page where a person reads and publishes it |
 | `enid.preview` | `changeSet` | Commits it to an unpublished version; returns the preview path |
 | `enid.publish` | `changeSet`, `env?` | Publishes an approved change set |
 | `enid.rollback` | `version`, `env?` | Points the environment at an earlier version |
@@ -43,7 +43,7 @@ A refusal (missing scope, frozen project, invalid proposal) is a tool result wit
 1. `enid.check` or `enid.history` to see what is live.
 2. `enid.propose` with a clear intent and the smallest set of operations. If the result is `invalid`, fix what the findings say and propose again.
 3. `enid.preview` when a person should look first.
-4. `enid.publish` when the change is `approved`. If it is `awaiting_approval`, a person with publish rights approves it.
+4. `enid.publish` when the change is `approved`. If it is `awaiting_approval`, give the person `approvalUrl` from the proposal: signed in, they read every value it changes there, and publish it. A change that needs a recent sign-in (`step_up_required`) is published there too; a token cannot.
 5. If something is wrong after publishing, `enid.rollback` to the previous version.
 
 ## Public tools

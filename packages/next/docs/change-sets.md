@@ -32,7 +32,7 @@ It is made against a **base version**, the version it changes. `enid push`, `eni
 1. **Validate.** The operations are applied to a copy of the base version, and the result is checked: every node's data fits its type, every component exists in this deployment, every prop and slot fits the component's schema, and every size is within its limit. If anything fails, the change set is `invalid`, and its **findings** say what is wrong and what to change. Quality checks (a title too long for search results, an image without alt text) add **warnings**, which do not make it invalid.
 2. **Classify.** `classify()` works out how far the change reaches and its risk class from the operations and the types of the nodes they touch. Callers never supply these. See [Permissions](permissions.md#what-a-change-touches).
 3. **Decide.** `decide()` asks whether the proposer may publish this change. If so, it is `approved`; if a person must agree first, `awaiting_approval`; if the proposer may not make it at all, the proposal is refused.
-4. **Approve or reject.** Someone who may publish it approves (`enid approve`) or rejects it (`enid reject`).
+4. **Approve or reject.** Someone who may publish it approves (`enid approve`) or rejects it (`enid reject`), or does either at `/_enid/approvals`, where **Approve and publish** does this step and the last in one press.
 5. **Preview** (optional). `enid preview` commits it to a version no environment points at, and prints a link.
 6. **Publish.** `enid publish` checks permission again, with the publisher's grants as they are now, then makes the new version and moves the environment to it.
 
@@ -42,7 +42,7 @@ It is made against a **base version**, the version it changes. `enid push`, `eni
 |---|---|
 | `invalid` | Validation failed. Read the findings, fix the operations, and propose again. |
 | `awaiting_approval` | Valid, and waiting for a person who may publish it. The bracketed reason says why, such as `editor_needs_admin`. |
-| `approved` | Valid and approved. Anyone who may publish it can publish it. |
+| `approved` | Valid and approved, and not live. Anyone who may publish it can publish it: `enid publish`, or "Approved, not live yet" on `/_enid/approvals`. |
 | `rejected` | A person rejected it. |
 | `published` | It is part of a published version. |
 | `conflict` | Something published since its base version changed the same thing. Propose it again against the current version. |
