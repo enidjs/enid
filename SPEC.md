@@ -151,6 +151,7 @@ Mounted by the adapter under one prefix:
 | `POST /_enid/forms/:id` | Form submission | Visitors |
 | `/_enid/api/graph/*` | `GET nodes[?type=&version=]` (query), `GET node?id=` (inspect), `GET diff?from=&to=` (the operations between two versions) | Owner session or scoped token |
 | `/_enid/api/change-sets/*` | `POST` (propose; validated on proposal), `GET <id>`, `POST <id>/approve \| reject \| preview \| publish`. Preview commits an unpublished version; publish checks the caller may publish, then decides again for the change's principal | Owner session or scoped token |
+| `/_enid/approvals`, `/_enid/approvals/<id>` | What waits for a person, and one change with every value it changes; buttons to approve and publish, approve, publish, preview, and reject | People, by session only |
 | `POST /_enid/api/rollback` | Roll back to a version; refused if the version fails the check | Owner session or scoped token |
 | `GET /_enid/api/check` | Check a version against this deployment's components (drift); `enid check --json` | Owner session or scoped token |
 | `GET, POST /_enid/api/freeze` | Read or flip the kill switch; unfreezing needs step-up; `enid freeze \| unfreeze` | Owner session or scoped token |
@@ -332,7 +333,7 @@ The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names
 - **Outside callers** (external agents, linked apps) never publish. Their writes create records or proposals that need approval.
 - **A publish names its change.** `decide()` refuses a publish that comes with no classification to everyone but the system.
 - **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
-- **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, why, and a before/after preview. Only urgent items interrupt.
+- **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, value by value, old and new, why, and a preview. One press approves and publishes, each step decided with the person's live session; what is approved and not published stays listed until someone publishes it. Only urgent items interrupt.
 
 ---
 

@@ -4,7 +4,7 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
+Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
 
 ### Publishing
 
@@ -40,6 +40,14 @@ Publishing that is all or nothing, changes that never undo each other's work, a 
 - **The hourly check reports dropped WAL.** When pgBackRest has dropped WAL (archive queue past its limit), the check fails and names the moment, until a backup finishes after it: point-in-time restore has a gap until then.
 - **The drill says when it cannot check the audit chain.** Without `ENID_AUDIT_VERIFY=image:<site image>` it checks with this repository's code through pnpm; on a machine without pnpm it now says so before restoring anything.
 - **`run-postgres` and `pg_hba.conf`:** the sites server's PostgreSQL as it runs (the host network, listening on 127.0.0.1 and docker0, `pg_hba.conf` outside the data directory, `max_connections=150`), in the repository. The server-loss runbook uses them, so a rebuilt server matches the old one.
+
+### Approvals
+
+- **Approve and publish in one press.** `/_enid/approvals` puts a change live with one button, through the same service and `decide()` as before. A change that needs a recent sign-in sends the person to it and brings them back to the change. "Approve" alone is still there. The page says what happened: published, a conflict, no longer valid, busy, frozen, or waiting again.
+- **"Approved, not live yet".** What is approved and not published is listed with a Publish button, 20 at a time.
+- **Every value, old and new.** Each change shows the old and new value of each field and prop, and what is added, removed or moved, in words. Each has a page of its own, `/_enid/approvals/<id>`. Values are shown as text only: invisible and look-alike characters are named. A long text shows every part that changed; a long change is read page by page, with its buttons on the last. A value shaped like a secret is not shown, and a change that would publish one can only be rejected or previewed there.
+- **Links to that page.** `enid propose`, the operator API and the `enid.propose` tool answer with its full address (`approvalUrl`), and so does a publish refused for want of a recent sign-in. The address is the site's own (`baseUrl`, else `ENID_RESOURCE`).
+- **The approvals page is styled behind Enid's proxy.** Its styles carry the proxy's nonce.
 
 ### Hosting
 

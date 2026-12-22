@@ -26,16 +26,16 @@ Nobody else can change it. Every change to the site is a change set: it is check
 
 Until it arrives, change the site in either of these ways:
 
-- **Ask for it.** Open `/_enid/approvals` on your site, signed in. Where the site has the Site Manager, the page has a box to describe a change: untick "Dry run" (with it ticked, the Site Manager only shows what it would propose), then ask. It proposes the change as a change set, which appears on the same page with buttons to preview, approve, or reject it.
+- **Ask for it.** Open `/_enid/approvals` on your site, signed in. Where the site has the Site Manager, the page has a box to describe a change: untick "Dry run" (with it ticked, the Site Manager only shows what it would propose), then ask. It proposes the change as a change set, which appears on the same page with its old and new words, and buttons to publish, preview, or reject it.
 - **With the CLI.** A developer can pull the site as files, edit them, and push them back. See [Deploy with the CLI](deploy-with-the-cli.md).
 
 ## 4. Preview, approve, publish
 
 Every proposed change has a preview: the site as it will be, which only signed-in people can open. Look at it before you approve.
 
-Approving and publishing are two steps. Approving says the change may go live; publishing puts it live, and visitors see it on their next page load, with no build and no deploy. A change publishes on its own only where the site's policy allows.
+On `/_enid/approvals`, **Approve and publish** puts the change live in one press: visitors see it on their next page load, with no build and no deploy. Some changes, such as a calculator's prices, ask you to sign in again first, and bring you back.
 
-**Coming: a Publish button in the editor.** Until then, a developer runs `enid publish <change set id>`, or support publishes it for you. See [CLI](cli.md).
+**Approve** alone says the change may go live, and leaves it under "Approved, not live yet" until someone presses **Publish** there. A developer can do the same with `enid publish <change set id>`. See [CLI](cli.md).
 
 ## 5. Add your own domain
 
