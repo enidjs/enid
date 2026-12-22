@@ -13,6 +13,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -46,6 +47,8 @@ export interface Io {
   /** Opens a link in the browser (enid login, enid deploy). Default: the platform's opener. */
   open?: (url: string) => void;
   sleep?: (ms: number) => Promise<void>;
+  /** Whether a program answers on this port of this machine (enid dev). Default: it tries to connect. */
+  portTaken?: (port: number) => Promise<boolean>;
 }
 
 const USAGE = `Usage: enid <command> [options]
@@ -366,7 +369,12 @@ function client(io: Io, urlFlag: string | undefined, signedIn?: { origin: string
     }
     if (res.ok || res.status === 409 || res.status === 422) return { ...parsed, httpStatus: res.status };
     const reason = typeof parsed.reason === "string" ? ` (${parsed.reason})` : "";
-    const hint = res.status === 401 ? (signedIn ? " Run the command again; if it persists, enid login." : " Mint a new token and set ENID_TOKEN.") : "";
+    const hint =
+      res.status === 401
+        ? signedIn
+          ? " Run the command again; if it persists, enid login."
+          : " Mint a new token and set ENID_TOKEN."
+        : "";
     throw new Exit(1, `${typeof parsed.error === "string" ? parsed.error : `HTTP ${res.status}`}${reason}${hint}`);
   }
   return { call, origin, token };
@@ -379,6 +387,57 @@ const q = (params: Record<string, string | string[] | undefined>) => {
   const str = s.toString();
   return str ? `?${str}` : "";
 };
+
+/** The port next dev will use, by its own rules, and whether the developer chose it. Not a port number: next dev refuses it. */
+function devPort(args: readonly string[], env: Io["env"]): { port: number; chosen: boolean } {
+  let text = env.PORT;
+  args.forEach((a, i) => {
+    if (a === "-p" || a === "--port") text = args[i + 1];
+    else if (a.startsWith("--port=")) text = a.slice("--port=".length);
+    else if (/^-p./.test(a)) text = a.slice(2);
+  });
+  return { port: text === undefined ? 3000 : Number(text), chosen: text !== undefined };
+}
+
+/** Whether a program answers on this port at 127.0.0.1 or [::1], the two addresses localhost can mean. */
+async function portTaken(port: number): Promise<boolean> {
+  const answers = (host: string) =>
+    new Promise<boolean>((done) => {
+      const socket = connect({ host, port });
+      const end = (answered: boolean) => {
+        socket.destroy();
+        done(answered);
+      };
+      // A listening port of this machine accepts at once; some systems take seconds to say that none is.
+      socket.setTimeout(500, () => end(false));
+      socket.once("connect", () => end(true));
+      socket.once("error", () => end(false));
+    });
+  return (await Promise.all(["127.0.0.1", "::1"].map(answers))).includes(true);
+}
+
+/**
+ * The port arguments to add for next dev when it listens at localhost only, or the reason not to
+ * start. Some systems let it take 127.0.0.1 on a port that another program holds on all addresses
+ * or on [::1], and a browser that opens localhost may then reach the other program.
+ */
+async function freePort(args: readonly string[], io: Io): Promise<{ args: string[] } | { error: string }> {
+  const { port, chosen } = devPort(args, io.env);
+  const taken = io.portTaken ?? portTaken;
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !(await taken(port))) return { args: [] };
+  if (chosen)
+    return {
+      error: `Port ${port} is in use by another program. Stop that program, or choose another port: npx enid dev -- -p ${port < 65535 ? port + 1 : 3000}`,
+    };
+  for (let p = port + 1; p <= port + 10; p++)
+    if (!(await taken(p))) {
+      io.out(`Port ${port} is in use by another program. This site will be at http://localhost:${p}`);
+      return { args: ["-p", String(p)] };
+    }
+  return {
+    error: `Ports ${port} to ${port + 10} are in use by other programs. Stop one of them, or choose another port: npx enid dev -- -p 4000`,
+  };
+}
 
 export async function main(argv: readonly string[], io: Io): Promise<number> {
   const dashdash = argv.indexOf("--");
@@ -712,6 +771,21 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
 
     if (command === "dev") {
       const bin = resolve(io.cwd, "node_modules/.bin/next");
+      // On this machine only, unless the developer names a host: anyone who reaches a development
+      // site can sign in to it as the owner. localhost is resolved to 127.0.0.1 first, so the site
+      // answers at both names; many systems would give only [::1].
+      const named = passthrough.some((a) => a.startsWith("-H") || /^--hostname(=|$)/.test(a));
+      const port = named ? { args: [] } : await freePort(passthrough, io);
+      if ("error" in port) {
+        io.err(port.error);
+        return 1;
+      }
+      const local = named
+        ? { args: [], env: {} }
+        : {
+            args: ["-H", "localhost", ...port.args],
+            env: { NODE_OPTIONS: ["--dns-result-order=ipv4first", io.env.NODE_OPTIONS].filter(Boolean).join(" ") },
+          };
       await generate(io.cwd);
       // Regenerate when a convention folder changes; next dev picks up the new enid.gen.ts.
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -732,16 +806,6 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         }
       }
       io.out("Starting next dev. Operator MCP: <site>/_enid/mcp (Authorization: Bearer <operator token>).");
-      // On this machine only, unless the developer names a host: anyone who reaches a development
-      // site can sign in to it as the owner. localhost is resolved to 127.0.0.1 first, so the site
-      // answers at both names; many systems would give only [::1].
-      const named = passthrough.some((a) => a.startsWith("-H") || /^--hostname(=|$)/.test(a));
-      const local = named
-        ? { args: [], env: {} }
-        : {
-            args: ["-H", "localhost"],
-            env: { NODE_OPTIONS: ["--dns-result-order=ipv4first", io.env.NODE_OPTIONS].filter(Boolean).join(" ") },
-          };
       return await new Promise<number>((done) => {
         // Development mode is explicit (ENID_DEV=1): only here do the dev store and devAuth switch on by default.
         const child = spawn(bin, ["dev", ...local.args, ...passthrough], {

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createTcpServer, type AddressInfo, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { main, type Io } from "../src/main";
@@ -44,7 +44,7 @@ function site(answers: Record<string, (body: unknown) => [number, unknown]>) {
   return { calls, fetchFn };
 }
 
-async function run(argv: string[], fetchFn: typeof fetch, env: Record<string, string> = {}, cwd = process.cwd()) {
+async function run(argv: string[], fetchFn: typeof fetch, env: Record<string, string> = {}, cwd = process.cwd(), more: Partial<Io> = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const io: Io = {
@@ -53,6 +53,7 @@ async function run(argv: string[], fetchFn: typeof fetch, env: Record<string, st
     out: (l) => out.push(l),
     err: (l) => err.push(l),
     fetch: fetchFn,
+    ...more,
   };
   const code = await main(argv, io);
   return { code, out: out.join("\n"), err: err.join("\n") };
@@ -446,18 +447,23 @@ await test("approvals (M4-5): enid approvals lists what waits; enid reject needs
   assert.deepEqual(calls.at(-1)?.body, { reason: "off brand", kind: "not_now" });
 });
 
-await test("enid dev listens on this machine only, unless the developer names a host", async () => {
+/** An app folder with a stand-in for next, which writes down in started.json what it was started with. */
+async function devFolder(): Promise<string> {
   const cwd = await mkdtemp(join(tmpdir(), "enid-dev-"));
+  await mkdir(join(cwd, "node_modules/.bin"), { recursive: true });
+  await writeFile(
+    join(cwd, "node_modules/.bin/next"),
+    `#!${process.execPath}\nrequire("node:fs").writeFileSync("started.json", JSON.stringify({ args: process.argv.slice(2), dev: process.env.ENID_DEV, node: process.env.NODE_OPTIONS ?? null }));\n`,
+    { mode: 0o755 },
+  );
+  return cwd;
+}
+
+await test("enid dev listens on this machine only, unless the developer names a host", async () => {
+  const cwd = await devFolder();
   try {
-    // A stand-in for next: it writes down what it was started with.
-    await mkdir(join(cwd, "node_modules/.bin"), { recursive: true });
-    await writeFile(
-      join(cwd, "node_modules/.bin/next"),
-      `#!${process.execPath}\nrequire("node:fs").writeFileSync("started.json", JSON.stringify({ args: process.argv.slice(2), dev: process.env.ENID_DEV, node: process.env.NODE_OPTIONS ?? null }));\n`,
-      { mode: 0o755 },
-    );
     const started = async (args: string[], env: Record<string, string> = {}) => {
-      assert.equal((await run(["dev", ...args], fetch, env, cwd)).code, 0);
+      assert.equal((await run(["dev", ...args], fetch, env, cwd, { portTaken: async () => false })).code, 0);
       return JSON.parse(await readFile(join(cwd, "started.json"), "utf8")) as { args: string[]; dev: string; node: string | null };
     };
     const plain = await started([]);
@@ -468,6 +474,64 @@ await test("enid dev listens on this machine only, unless the developer names a 
       const own = await started(["--", "-p", "4000", ...named]);
       assert.deepEqual([own.args, own.node], [["dev", "-p", "4000", ...named], null], named.join(" "));
     }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+await test("enid dev does not start on a port where another program answers at localhost", async () => {
+  const cwd = await devFolder();
+  const start = async (args: string[], env: Record<string, string> = {}, more: Partial<Io> = {}) => {
+    await rm(join(cwd, "started.json"), { force: true });
+    const r = await run(["dev", ...args], fetch, env, cwd, more);
+    const text = await readFile(join(cwd, "started.json"), "utf8").catch(() => null);
+    return { ...r, args: text === null ? null : (JSON.parse(text) as { args: string[] }).args };
+  };
+  const listen = (host?: string) =>
+    new Promise<Server>((done, fail) => {
+      const s = createTcpServer();
+      s.once("error", fail);
+      s.listen({ port: 0, host }, () => done(s));
+    });
+  try {
+    // A port the developer chose is never changed: whatever address the other program listens on.
+    for (const host of [undefined, "0.0.0.0", "127.0.0.1", "::1"]) {
+      const other = await listen(host).catch((e: { code?: string }) => {
+        if (host === "::1" && /EADDRNOTAVAIL|EAFNOSUPPORT/.test(e.code ?? "")) return null; // no IPv6 here
+        throw e;
+      });
+      if (!other) continue;
+      const port = String((other.address() as AddressInfo).port);
+      try {
+        for (const [args, env] of [
+          [["--", "-p", port], {}],
+          [["--", `-p${port}`], {}],
+          [["--", "--port", port], {}],
+          [["--", `--port=${port}`], { PORT: "1" }],
+          [[], { PORT: port }],
+        ] as [string[], Record<string, string>][]) {
+          const r = await start(args, env);
+          assert.deepEqual([r.code, r.args], [1, null], `${host} ${args.join(" ")}`);
+          assert.match(r.err, new RegExp(`Port ${port} is in use.*Stop that program, or choose another port: npx enid dev -- -p `));
+        }
+        // A named host is next dev's to check, as before.
+        assert.deepEqual((await start(["--", "-p", port, "-H", "0.0.0.0"])).args, ["dev", "-p", port, "-H", "0.0.0.0"]);
+      } finally {
+        await new Promise((done) => other.close(done));
+      }
+      assert.deepEqual((await start(["--", "-p", port])).args, ["dev", "-H", "localhost", "-p", port], "free again");
+    }
+
+    // The default port moves to the next free one, and says so.
+    const moved = await start([], {}, { portTaken: async (p) => p === 3000 || p === 3001 });
+    assert.deepEqual(moved.args, ["dev", "-H", "localhost", "-p", "3002"]);
+    assert.match(moved.out, /Port 3000 is in use by another program. This site will be at http:\/\/localhost:3002/);
+    const full = await start([], {}, { portTaken: async () => true });
+    assert.deepEqual([full.code, full.args], [1, null]);
+    assert.match(full.err, /Ports 3000 to 3010 are in use/);
+    // Port 0 asks for any free port, and what is not a port is for next dev to refuse.
+    for (const p of ["0", "abc"])
+      assert.deepEqual((await start(["--", "-p", p], {}, { portTaken: async () => true })).args, ["dev", "-H", "localhost", "-p", p]);
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

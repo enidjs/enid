@@ -24,6 +24,7 @@ Every Enid error says what to change. Find yours below if the message alone is n
 | `createEnidApp has no storage` / `has no auth`, `this is not development mode` | Locally, run `npm run dev` (`enid dev`, which sets `ENID_DEV=1`) instead of `next dev`. Anywhere else, set `NODE_ENV=production` and pass `storage` and `auth`; see [Configuration](configuration.md#development). |
 | `Development sign-in answers only on this machine` | Open the site at http://localhost:3000. To sign in at another address (a phone, a tunnel), start it with `ENID_DEV_HOSTS` set to that host name; see [Who can reach a development site](configuration.md#who-can-reach-a-development-site). |
 | The development site does not answer at this computer's network address | `enid dev` listens on this machine only. Name a host to listen elsewhere: `npx enid dev -- -H 0.0.0.0`. |
+| `Port … is in use by another program` | Stop the program that uses the port, or choose another one: `npx enid dev -- -p 4001`. |
 | `This change was not saved to … its lock was taken over` | The process was stopped for 10 seconds or more (the computer slept, or a debugger held it) while others went on. Do the change again. |
 | `The dev store … has been locked for 20 s by another process` | The process it names is stuck, often stopped in a debugger. Let it go on, or stop it. |
 | `createEnidApp needs this site's public address in production` | Set `ENID_RESOURCE` to the address visitors use, e.g. `https://www.example.com`. |

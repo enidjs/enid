@@ -53,6 +53,8 @@ The dev store and development sign-in are the defaults only in development mode,
 
 `enid dev` listens on this machine only: open http://localhost:3000 (http://127.0.0.1:3000 works too). To listen elsewhere, name a host, which goes to `next dev` as it is: `npx enid dev -- -H 0.0.0.0`.
 
+When another program already answers on port 3000 of this machine, `enid dev` uses the next free port, up to 3010, and prints the address. The other `enid` commands then need it: `ENID_URL=http://localhost:3001`. When you choose the port, with `npx enid dev -- -p 4000` or `PORT=4000`, and it is taken, `enid dev` stops and says so.
+
 Development sign-in, its cookie, and everything they let you do (the editor, approvals, previews, minting tokens) answer only when the request is addressed to `localhost`, a name ending in `.localhost`, `127.0.0.1`, or `[::1]`, whatever host the site listens on. When a proxy or tunnel sends `X-Forwarded-Host`, that must be one of them too. At any other address the pages are served as to a visitor who is not signed in, and `/_enid/dev-sign-in` answers 403.
 
 To sign in from another address (a phone on your network, a tunnel), list its exact host name, without the port, in `ENID_DEV_HOSTS`, separated by commas:
