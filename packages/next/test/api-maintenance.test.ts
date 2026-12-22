@@ -405,6 +405,34 @@ await test("review of b63bf78: putting back data a tainted run wrote taints the 
   assert.equal(cs?.tainted, true, "the restored data keeps its taint");
 });
 
+await test("at L0 a regression is diagnosed once, as a case for a person: nothing is proposed, and no later run pays for it again", async () => {
+  const pinned = ["content", "structure"].flatMap((risk) => [0, 1, 2].map((rung) => `${risk}.r${rung}`));
+  const at = new Date(now).toISOString();
+  for (const cls of pinned) await store.stepClassAutonomy(P, "agent:maint", cls, { kind: "pin", start: "L1", level: "L0" }, at);
+  await publishPast(
+    "Retitle the guide",
+    [{ op: "setField", nodeId: "guide", path: ["title"], value: "A guide to water heaters" }],
+    ["guide#title"],
+  );
+  choice = await publishPast(
+    "Point the guide elsewhere",
+    [retarget("/guides/choosing-a-water-heater", "gone")],
+    ["route:/guides/choosing-a-water-heater#page"],
+  );
+  const [calls, sets] = [agentCalls(), agentSets().length];
+  await tickAt("2026-12-01T11:00:30Z");
+  await tickAt("2026-12-01T11:15:30Z");
+  const guide = await caseOf("route:/guides/choosing-a-water-heater");
+  assert.deepEqual([guide?.status, guide?.reason, guide?.changeSetId], ["needs_person", "denied:propose", null]);
+  assert.equal(guide?.diagnosis.tier, 3, "the case says which change is to blame, which is what L0 is for");
+  assert.equal(agentCalls(), calls + 1);
+  const runs = agentRuns().length;
+  assert.equal(agentRuns().at(-1)?.status, "succeeded");
+  await tickAt("2026-12-01T11:30:30Z");
+  await tickAt("2026-12-02T11:15:30Z");
+  assert.deepEqual([agentCalls(), agentRuns().length, agentSets().length], [calls + 1, runs, sets]);
+});
+
 const ORIGIN = "http://localhost:3000";
 const CSRF = "c".repeat(43);
 const params = (path: string[]) => ({ params: Promise.resolve({ path }) });

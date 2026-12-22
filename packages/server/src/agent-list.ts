@@ -189,6 +189,9 @@ export function agentListService(deps: AgentListDeps) {
           status = "needs_model";
           note = builtin?.withoutModel ?? "Runs with a model: set a model key and a budget. Until then it does nothing, and costs nothing.";
         }
+        // What a built-in agent would propose, it does not at L0.
+        if (builtin && install.autonomy === "L0" && (status === "ready" || status === "checks_only"))
+          note = "At L0 it only reads and reports, so it proposes nothing. An owner can raise its level.";
         agents.push({
           node: n.id,
           agent: install.agent,

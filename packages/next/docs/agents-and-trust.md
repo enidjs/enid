@@ -14,7 +14,7 @@ Enid is built for agents to operate. An agent changes the site through the same 
 
 - **Its grants.** For an outside agent, its token's scopes; for an installed one, the grants in its install. A capability it does not hold is refused.
 - **Its tools.** Each tool call is an action, authorized by `decide()` on every call, with the agent's grants at that moment.
-- **What it may publish.** Proposing is cheap and reviewable; publishing is the gate. An installed agent's **autonomy level** says what it may publish on its own: L0 only reads and reports, L1 proposes and every publish waits for a person, L2 may publish low-risk fixes (titles, descriptions, alt text, internal links) on pages that exist, and L3 may publish changes to existing pages that create or delete no page, route, or redirect. Data, code, security changes, deletions, and anything at rung 3 or higher always wait for a person, at every level, and so does any change with a warning.
+- **What it may publish.** Proposing is cheap and reviewable; publishing is the gate. An installed agent's **autonomy level** says what it may publish on its own: L0 only reads and reports and proposes nothing, L1 proposes and every publish waits for a person, L2 may publish low-risk fixes (titles, descriptions, alt text, internal links) on pages that exist, and L3 may publish changes to existing pages that create or delete no page, route, or redirect. Data, code, security changes, deletions, and anything at rung 3 or higher always wait for a person, at every level, and so does any change with a warning.
 - **Earned, not given.** An install's autonomy is a ceiling. Each kind of change starts at L1, rises one level after 20 of the agent's changes of that kind in a row were approved by a person and kept, and falls back to L1 at once when one is rolled back or rejected as wrong.
 
 ## Taint
@@ -26,6 +26,6 @@ A tainted run may still read and propose. What it proposes is marked tainted, an
 ## Stopping agents
 
 - `enid stop-agents` stops every agent run of the project at its next turn or tool call, and starts none, until `enid resume-agents`.
-- `enid freeze` refuses every write from everyone, people included, until it is unfrozen. See [Publish and roll back](publish-and-rollback.md#freeze).
+- `enid freeze` refuses every change to the app from everyone, people included, until it is unfrozen. See [Publish and roll back](publish-and-rollback.md#freeze).
 - Every agent change that publishes is watched for 15 minutes and rolled back on its own if it breaks a page.
 - Budgets cap what agents spend on models, per run, day, and month. See [Budgets](budgets.md).

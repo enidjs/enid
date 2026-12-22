@@ -24,6 +24,7 @@ import {
   ModelTurn,
   type AgentInstall,
   type AgentManifest,
+  type Classification,
   type Id,
   type PolicyContext,
   type PolicyContextProvider,
@@ -134,6 +135,34 @@ export interface InstallSource {
 }
 
 /**
+ * What an install holds for a change of one class, read now: its grants within the manifest, and its
+ * autonomy, with no run. runPolicy decides a run from it. A built-in agent also asks with it, before
+ * it starts a run or calls a model, whether what it would write could be proposed at all. Null when
+ * the node is not an install of this agent, at the version this deployment provides.
+ */
+export async function installContext(
+  deps: { installs: InstallSource; autonomy?: Pick<AutonomyStore, "getClassAutonomy"> },
+  projectId: Id,
+  agentNode: string,
+  agentId: string,
+  classification: Classification,
+): Promise<PolicyContext | null> {
+  const found = await deps.installs.install(projectId, agentNode);
+  if (!found || found.manifest.id !== agentId || `${found.manifest.id}@${found.manifest.version}` !== found.install.agent) return null;
+  const asked = new Set(found.manifest.capabilities);
+  // The class's level, read now; a class with no row yet is at the manifest's start.
+  const row = deps.autonomy ? await deps.autonomy.getClassAutonomy(projectId, agentNode, changeClass(classification)) : null;
+  const classLevel = row?.level ?? found.manifest.autonomy.start;
+  return {
+    actor: { type: "agent", id: agentId },
+    // memory.write only while the install keeps memory (M4-15): turning memory off takes it away at once.
+    granted: found.install.grants.filter((c) => asked.has(c) && (c !== "memory.write" || found.install.memory)),
+    // Never above the install's level or what the manifest says the agent may earn.
+    autonomy: effectiveLevel(classLevel, found.install.autonomy, found.manifest.autonomy.max),
+  };
+}
+
+/**
  * The policy provider for agent runs. An agent actor with a run id is decided from its run (which
  * must exist in this project), its install (grants intersected with its manifest), and the run's
  * taint, read now. Any other actor goes to `base`. An agent actor whose run, install, or agent id
@@ -148,23 +177,15 @@ export function runPolicy(
       if (actor.type !== "agent" || !actor.runId) return base.policyContext(projectId, actor, classification);
       const run = await deps.runs.getRun(projectId, actor.runId);
       if (!run) return null;
-      const found = await deps.installs.install(projectId, run.agentNode);
-      if (!found || found.manifest.id !== actor.id || `${found.manifest.id}@${found.manifest.version}` !== found.install.agent) return null;
-      const asked = new Set(found.manifest.capabilities);
+      const held = await installContext(deps, projectId, run.agentNode, actor.id, classification);
+      if (!held) return null;
       // A clean run from a handoff holds at most the grants the handoff names.
       const handoff = (run.trigger as { handoff?: { grants?: unknown } }).handoff;
       const capped = handoff ? new Set(Array.isArray(handoff.grants) ? (handoff.grants as string[]) : []) : null;
-      // The class's level, read now; a class with no row yet is at the manifest's start.
-      const row = deps.autonomy ? await deps.autonomy.getClassAutonomy(projectId, run.agentNode, changeClass(classification)) : null;
-      const classLevel = row?.level ?? found.manifest.autonomy.start;
       return {
+        ...held,
         actor: { type: "agent", id: actor.id, runId: run.id },
-        // memory.write only while the install keeps memory (M4-15): turning memory off takes it away at once.
-        granted: found.install.grants.filter(
-          (c) => asked.has(c) && (!capped || capped.has(c)) && (c !== "memory.write" || found.install.memory),
-        ),
-        // Never above the install's level or what the manifest says the agent may earn.
-        autonomy: effectiveLevel(classLevel, found.install.autonomy, found.manifest.autonomy.max),
+        granted: held.granted.filter((c) => !capped || capped.has(c)),
         tainted: run.tainted,
       };
     },

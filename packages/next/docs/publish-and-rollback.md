@@ -6,7 +6,7 @@ Publishing and rolling back move a pointer. Neither copies, edits, or deletes a 
 
 ## Preview
 
-`enid preview <change set>` commits a change set to a version that no environment points at, and prints a link. Only people signed in to the site can open it. Preview first when someone should look before visitors do; `enid preview --visual` also screenshots every page before and after and compares them (see [CLI](cli.md)).
+`enid preview <change set>` commits a change set to a version that no environment points at, and prints a link. Only people signed in to the site can open it. Previewing needs what proposing the change needs, and a recent sign-in for a change that waits for `step_up_to_publish`. Preview first when someone should look before visitors do; `enid preview --visual` also screenshots every page before and after and compares them (see [CLI](cli.md)).
 
 ## Publish
 
@@ -26,7 +26,7 @@ Enid also rolls back on its own in one case: an agent's change that breaks a pag
 
 ## Freeze
 
-`enid freeze` is the kill switch. While a project is frozen, every change to the app is refused, on every surface, from everyone: proposals, publishes, rollbacks, actions that change things, and agents. The site keeps serving the version it had, and visitors' form submissions still arrive, since they change no part of the app. `enid unfreeze` lifts it, and needs step-up, so a token cannot unfreeze. See [Security](security.md#freeze).
+`enid freeze` is the kill switch. While a project is frozen, every change to the app is refused, on every surface, from everyone: proposals, publishes, rollbacks, actions that change things, and agents. The site keeps serving the version it had, and visitors' form submissions still arrive and their own records still save, since they change no part of the app. An agent may still note things in its memory. `enid unfreeze` lifts it, and needs step-up, so a token cannot unfreeze. See [Security](security.md#freeze).
 
 ## Drift
 

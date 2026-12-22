@@ -1248,7 +1248,12 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     for (const f of findings) lines.push(`  ${f.message}`);
     if (r.status === "approved")
       lines.push(id ? `Next: enid preview ${id}, then enid publish ${id}.` : "Next: enid preview <id>, then enid publish <id>.");
-    if (r.status === "awaiting_approval") lines.push(`Someone who may publish it must approve it: enid approve ${id ?? "<id>"}.`);
+    if (r.status === "awaiting_approval")
+      lines.push(
+        r.reason === "step_up_to_publish"
+          ? "Nothing is live yet. An owner or admin who signed in recently approves it at <your site>/_enid/approvals. A token cannot."
+          : `Someone who may publish it must approve it: enid approve ${id ?? "<id>"}.`,
+      );
     print(lines.join("\n"), r);
     return r.status === "invalid" || r.status === "conflict" ? 1 : 0;
   }

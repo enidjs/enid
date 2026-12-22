@@ -120,11 +120,18 @@ export class ChangeSetError extends Error {
   }
 }
 
+/** What to change after a refusal that no grant and no approval would lift. */
+const FIX: Readonly<Record<string, string>> = {
+  step_up_required:
+    "Sign in again as an owner or admin, then repeat it within a few minutes. An operator token is never a recent sign-in, so do it in the browser.",
+  autonomy_observe_only: "An agent at L0 only reads and reports. An owner can raise its level.",
+};
+
 /** decide() refused. reason is decide()'s reason code. */
 export class PolicyDeniedError extends ChangeSetError {
   override name = "PolicyDeniedError";
   constructor(readonly reason: string) {
-    super("policy.denied", `Not allowed (${reason}). Ask an owner or admin for the capability, or for approval.`);
+    super("policy.denied", `Not allowed (${reason}). ${FIX[reason] ?? "Ask an owner or admin for the capability, or for approval."}`);
   }
 }
 
@@ -1590,8 +1597,9 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
 
     /**
      * Commits an open change set to an unpublished version for preview (enid preview). Needs what
-     * proposing it needs; nothing is published, and the version appears in the history with the
-     * change set's intent.
+     * proposing it needs, and the step-up itself where a proposal would wait for one: proposing only
+     * stores the change, and this makes a version of it. Nothing is published, and the version
+     * appears in the history with the change set's intent.
      */
     async preview(projectId: Id, id: Id, by: ActorRef): Promise<{ version: VersionId }> {
       const cs = await load(projectId, id);
@@ -1603,7 +1611,11 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         throw new ChangeSetError("changeset.invalid", `Change set ${id} no longer validates: ${v.findings[0]?.message ?? "invalid"}`);
       const ctx = await policy.policyContext(projectId, by, v.classification);
       const caps = [...new Set([...v.types].map((t) => CAPABILITY_BY_TYPE[t]))];
-      const write = strictest((caps.length ? caps : (["pages.write"] as Capability[])).map((cap) => decideFor(ctx, cap, v.classification)));
+      const proposing = strictest(
+        (caps.length ? caps : (["pages.write"] as Capability[])).map((cap) => decideFor(ctx, cap, v.classification)),
+      );
+      const write: PolicyDecision =
+        proposing.reason === "step_up_to_publish" ? { decision: "deny", reason: "step_up_required" } : proposing;
       if (write.decision === "deny") {
         await audit(projectId, ctx, by, "change.preview", write, { changeSetId: id });
         throw new PolicyDeniedError(write.reason);
