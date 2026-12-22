@@ -12,12 +12,16 @@
  *   it now, or when the lock comes from another machine or container. So an owner also renews its
  *   lock while it holds it, and a lock nobody renewed for 10 seconds is taken over too.
  * - An owner that was stopped that long (a laptop asleep, a debugger) and lost its lock is refused
- *   when it saves, rather than overwriting what the others saved since.
+ *   when it saves, rather than overwriting what the others saved since. It checks its lock and
+ *   renames in two system calls with nothing between them; the file system has no way to make them
+ *   one, so an owner stopped for 10 seconds exactly between the two is the one case not caught.
+ * - Calls to exclusive on one snapshotFile run one at a time, so each checks its own lock.
  *
  * Development only: the dev store refuses production.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, readFile, readlink, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { readFileSync, renameSync, rmSync } from "node:fs";
+import { link, mkdir, readFile, readlink, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { memoryIdentityStore, type MemoryIdentityState, type MemoryIdentityStore } from "@enidjs/auth";
@@ -39,6 +43,16 @@ const thisHost = () =>
   ));
 
 const readLock = (path: string): Promise<string | null> => readFile(path, "utf8").catch(orNull);
+
+/** Whether the lock has this text now. Synchronous, so a caller can act on the answer before anything else here runs. */
+function lockIs(path: string, text: string): boolean {
+  try {
+    return readFileSync(path, "utf8") === text;
+  } catch (e) {
+    if (code(e) === "ENOENT") return false;
+    throw e;
+  }
+}
 
 /** Creates the lock with its text in it, or answers false when there is one. */
 async function takeLock(path: string, text: string): Promise<boolean> {
@@ -94,9 +108,9 @@ async function clearLock(path: string, text: string, mine: string, staleMs: numb
     return;
   }
   try {
-    if ((await readLock(path)) === text && (await abandoned(path, text, staleMs))) await rm(path, { force: true });
+    if ((await abandoned(path, text, staleMs)) && lockIs(path, text)) rmSync(path, { force: true });
   } finally {
-    await rm(by, { force: true });
+    if (lockIs(by, mine)) rmSync(by, { force: true });
   }
 }
 
@@ -104,56 +118,66 @@ export function snapshotFile(file: string, { staleMs = STALE_MS }: { staleMs?: n
   const lock = `${file}.lock`;
   /** The text of the lock this holds now, or null. */
   let held: string | null = null;
+  /** Settles when the calls to exclusive so far are over. */
+  let queue: Promise<unknown> = Promise.resolve();
   return {
     load: () => readFile(file, "utf8").catch(orNull),
     async save(text) {
       await mkdir(dirname(file), { recursive: true });
       const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
       await writeFile(tmp, text);
-      if (held !== null && (await readLock(lock)) !== held) {
-        await rm(tmp, { force: true });
+      if (held !== null && !lockIs(lock, held)) {
+        rmSync(tmp, { force: true });
         throw new Error(
           `This change was not saved to ${file}: this process did not answer for ${staleMs / 1000} s (asleep, or stopped in a debugger), and its lock was taken over. Try again.`,
         );
       }
-      await rename(tmp, file);
+      renameSync(tmp, file);
     },
     async stamp() {
       const s = await stat(file).catch(orNull);
+      // The lock was lost: this may be another process's save, so it must not pass for the one read or saved here.
+      if (held !== null && !lockIs(lock, held)) return `not ours ${randomUUID()}`;
       return s ? `${s.ino}:${s.mtimeMs}:${s.size}` : null;
     },
-    async exclusive<T>(fn: () => Promise<T>): Promise<T> {
-      const mine = JSON.stringify({ id: randomUUID(), pid: process.pid, host: await thisHost() });
-      const deadline = Date.now() + WAIT_MS;
-      await mkdir(dirname(lock), { recursive: true });
-      for (;;) {
-        const other = await readLock(lock);
-        if (other === null) {
-          if (await takeLock(lock, mine)) break;
-        } else if (await abandoned(lock, other, staleMs)) {
-          await clearLock(lock, other, mine, staleMs);
-        }
-        if (Date.now() > deadline)
-          throw new Error(
-            `The dev store ${file} has been locked for ${WAIT_MS / 1000} s by another process (${other ?? "several in turn"}). If that process is stuck, stop it and try again.`,
-          );
-        await sleep(5 + Math.random() * 15);
-      }
-      held = mine;
-      const renewing = setInterval(() => {
-        const now = new Date();
-        utimes(lock, now, now).catch(() => undefined);
-      }, staleMs / 5);
-      renewing.unref();
-      try {
-        return await fn();
-      } finally {
-        clearInterval(renewing);
-        held = null;
-        if ((await readLock(lock)) === mine) await rm(lock, { force: true });
-      }
+    exclusive<T>(fn: () => Promise<T>): Promise<T> {
+      const deadline = Date.now() + WAIT_MS; // from the call, so queued calls do not wait 20 s each in turn
+      const call = queue.then(() => locked(fn, deadline));
+      queue = call.catch(() => undefined);
+      return call;
     },
   };
+
+  async function locked<T>(fn: () => Promise<T>, deadline: number): Promise<T> {
+    const mine = JSON.stringify({ id: randomUUID(), pid: process.pid, host: await thisHost() });
+    await mkdir(dirname(lock), { recursive: true });
+    for (;;) {
+      const other = await readLock(lock);
+      if (other === null) {
+        if (await takeLock(lock, mine)) break;
+      } else if (await abandoned(lock, other, staleMs)) {
+        await clearLock(lock, other, mine, staleMs);
+      }
+      if (Date.now() > deadline)
+        throw new Error(
+          `The dev store ${file} has been locked for ${WAIT_MS / 1000} s by another process (${other ?? "several in turn"}). If that process is stuck, stop it and try again.`,
+        );
+      await sleep(5 + Math.random() * 15);
+    }
+    held = mine;
+    const renewing = setInterval(() => {
+      const now = new Date();
+      utimes(lock, now, now).catch(() => undefined);
+    }, staleMs / 5);
+    renewing.unref();
+    try {
+      return await fn();
+    } finally {
+      clearInterval(renewing);
+      held = null;
+      if (lockIs(lock, mine)) rmSync(lock, { force: true });
+    }
+  }
 }
 
 const STATE_KEYS = ["accounts", "passkeys", "sessions", "emailTokens", "recoveryCodes", "challenges"] as const;

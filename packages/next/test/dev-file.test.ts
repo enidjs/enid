@@ -91,7 +91,7 @@ try {
       order.push("first out");
     });
     await new Promise((r) => setTimeout(r, 20));
-    const second = persistence.exclusive?.(async () => void order.push("second"));
+    const second = snapshotFile(file).exclusive(async () => void order.push("second"));
     await Promise.all([first, second]);
     assert.deepEqual(order, ["first in", "first out", "second"]);
     order = [];
@@ -159,6 +159,80 @@ try {
       /taken over.*Try again/s,
     );
     assert.equal(readFileSync(file, "utf8"), "theirs");
+  });
+
+  await test("calls on one snapshot file run one at a time, so each is held to its own lock", async () => {
+    const file = join(dir, "calls", "dev-store.json");
+    const disk = snapshotFile(file);
+    await disk.exclusive(() => disk.save("[]"));
+    const add = async (who: string) => JSON.stringify([...(JSON.parse((await disk.load()) ?? "[]") as string[]), who]);
+    /** Ages the lock, as when the machine slept, and gives the others time to act on it. */
+    const slept = async () => {
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(`${file}.lock`, old, old);
+      await sleep(200);
+    };
+    const adds = (who: string, meanwhile: () => Promise<void>) =>
+      disk.exclusive(async () => {
+        const mine = await add(who);
+        await meanwhile();
+        await disk.save(mine);
+      });
+    // Nobody else is there: a second call in this process waits, and does not take the first one's lock.
+    await Promise.all([adds("a", slept), adds("b", async () => undefined)]);
+    assert.equal(readFileSync(file, "utf8"), '["a","b"]');
+    // Another process takes the lock over meanwhile: the first call is refused, and the second is not.
+    const other = snapshotFile(file);
+    const [first, second] = await Promise.allSettled([
+      adds("c", async () => {
+        const theirs = other.exclusive(async () => other.save(await add("theirs")));
+        await slept();
+        await theirs;
+      }),
+      adds("d", async () => undefined),
+    ]);
+    assert.match(String(first.status === "rejected" && first.reason), /taken over.*Try again/s);
+    assert.equal(second.status, "fulfilled");
+    assert.equal(readFileSync(file, "utf8"), '["a","b","theirs","d"]');
+  });
+
+  await test("whenever a lock is taken over during a save, the later save stays and the new lock is left alone", async () => {
+    const file = join(dir, "moments", "dev-store.json");
+    const disk = snapshotFile(file);
+    const theirs = JSON.stringify({ id: "theirs", pid: process.pid, host: "another-machine" });
+    /** Takes the lock over and saves, all at one moment: the given number of event loop turns from now. */
+    const takeOver = async (turns: number) => {
+      for (let i = 0; i < turns; i++) await new Promise((r) => setImmediate(r));
+      if (!existsSync(`${file}.lock`)) return false;
+      writeFileSync(`${file}.lock`, theirs);
+      writeFileSync(file, "theirs");
+      return true;
+    };
+    for (let round = 0; round < 300; round++) {
+      let taken: Promise<boolean> | undefined;
+      const mine = disk.exclusive(async () => {
+        taken = takeOver(round % 100);
+        await disk.save("mine");
+      });
+      await mine.catch((e: Error) => assert.match(e.message, /taken over/));
+      if (!(await taken)) continue; // the call was already over
+      assert.equal(readFileSync(file, "utf8"), "theirs", `round ${round}`);
+      assert.equal(readFileSync(`${file}.lock`, "utf8"), theirs, `round ${round}`);
+      rmSync(`${file}.lock`);
+    }
+  });
+
+  await test("a process that lost its lock just after its save reads the file again next time", async () => {
+    const file = join(dir, "stamps", "dev-store.json");
+    const disk = snapshotFile(file);
+    const seen = await disk.exclusive(async () => {
+      await disk.save("mine");
+      writeFileSync(`${file}.lock`, "another process");
+      writeFileSync(file, "theirs");
+      return await disk.stamp(); // what the dev store remembers as its own save
+    });
+    rmSync(`${file}.lock`);
+    assert.notEqual(await disk.stamp(), seen, "their save shows as a change");
   });
 
   await test("loading an app takes no lock and writes nothing; its first use does", async () => {
