@@ -4,7 +4,7 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
+Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
 
 ### Publishing
 
