@@ -761,6 +761,7 @@ function seed(): MemoryStore {
     createdAt: "2026-01-01T00:00:00.000Z",
   });
   store.envs.set(`${PROJECT}:production`, "v-published");
+  store.published.add("v-published"); // set directly, so recorded as served directly too
   // Seeded directly, as if submitted: one with consent to publish, one without. "erased" has no record.
   const said = (id: string, quote: string, publish: boolean) => ({
     id,
