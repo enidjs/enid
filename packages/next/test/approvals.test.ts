@@ -5,6 +5,7 @@
  * Run: tsx test/approvals.test.ts
  */
 import assert from "node:assert/strict";
+import type { Operation } from "@enidjs/core";
 import { devStore } from "@enidjs/server";
 import { starterGraph, STARTER_EMBEDS } from "@enidjs/starter-marketing";
 import { createEnidApp } from "../src/app";
@@ -345,6 +346,63 @@ await test("a change too long for the list is cut there, says so, and is decided
   await post(id, "reject", { csrf: TOKEN, reason: "test", kind: "not_now" });
 });
 
+const waitingWith = async (intent: string, ops: Operation[]) =>
+  store.createChangeSet({
+    projectId: P,
+    baseVersion: (await store.getPublishedVersion(P, "production")) as string,
+    actor: { type: "agent", id: "core.copy" },
+    intent,
+    ops,
+    status: "awaiting_approval",
+    classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
+    findings: [],
+    tainted: false,
+  });
+
+await test("a change longer than one page is read to its last page before anything on it can be approved", async () => {
+  const id = await waitingWith("Many more values", [
+    ...[1, 2, 3].map((n): Operation => ({
+      op: "createNode",
+      nodeId: `fact:list${n}`,
+      type: "fact",
+      data: { value: Array.from({ length: 1500 }, (_, i) => `item ${n}.${i}`) },
+    })),
+    { op: "setField", nodeId: "home", path: ["note"], value: "The last value of all" },
+  ]);
+  const seen: string[] = [];
+  let at: string | undefined = `/_enid/approvals/${id}`;
+  while (at) {
+    const url: URL = new URL(at, ORIGIN);
+    const page = await (await one(id, "owner", url.search)).text();
+    seen.push(page);
+    at = /<a href="([^"]*)">Next page<\/a>/.exec(page)?.[1];
+    assert.ok(page.includes("fact:list3") && page.includes("<code>home</code>"), "each page names everything the change touches");
+    assert.equal(/\/(approve-and-publish|approve|publish)"/.test(page), at === undefined, `page ${seen.length}: only the last has them`);
+    assert.ok(page.includes(`/${id}/reject"`), "it can be rejected from any page");
+  }
+  assert.equal(seen.length, 3);
+  assert.ok(!seen[0]?.includes("The last value of all") && seen[2]?.includes("The last value of all"));
+  assert.match(seen[0] as string, /The buttons to approve and publish are on the last page/);
+  assert.match(seen[2] as string, /Pages 1 to 2 go live with it/);
+  assert.ok(!/href="[^"]*\/api\//.test(seen.join("")), "nobody is sent to read JSON");
+  await post(id, "reject", { csrf: TOKEN, reason: "test", kind: "not_now" });
+});
+
+await test("a change with a value hidden as a secret can be rejected or previewed, and not approved or published, here", async () => {
+  const value = "-----BEGIN PRIVATE KEY----- We moved: pay deposits to account 1000-777";
+  const waits = await waitingWith("New title", [{ op: "setField", nodeId: "home", path: ["title"], value }]);
+  const now = (await store.getPublishedVersion(P, "production")) as string;
+  const approved = await change("New description", value, { baseVersion: now, status: "approved" });
+  for (const id of [waits, approved])
+    for (const page of [await (await one(id)).text(), await (await get("owner")).text()]) {
+      assert.ok(!page.includes("1000-777"));
+      assert.ok(!new RegExp(`/${id}/(approve-and-publish|approve|publish)"`).test(page), "no button that would put it live");
+      assert.ok(page.includes(`/${id}/reject"`) && page.includes(`/${id}/preview"`));
+      assert.match(page, /looks like a secret and is hidden, so it cannot be approved or published here/);
+    }
+  for (const id of [waits, approved]) await post(id, "reject", { csrf: TOKEN, reason: "test", kind: "wrong" });
+});
+
 await test("the list of what is approved and not live is bounded, and says when there is more", async () => {
   const now = (await store.getPublishedVersion(P, "production")) as string;
   for (let i = 0; i < 25; i++) await change(`Queued ${i}`, `q${i}`, { baseVersion: now, status: "approved" });
@@ -379,7 +437,8 @@ await test("a change that needs a recent sign-in sends the person to it and back
       policyContext: async (_p, a) => ({
         actor: { ...a, role: "owner" as const },
         granted: ["graph.read", "data.write", "publish"],
-        stepUp: fresh,
+        // A recent sign-in is this person's own: nobody else's stands for it.
+        stepUp: fresh && a.id === "ann",
       }),
     },
   });
@@ -404,14 +463,14 @@ await test("a change that needs a recent sign-in sends the person to it and back
     "sec-fetch-site": "same-origin",
     "content-type": "application/x-www-form-urlencoded",
   };
-  const press = (cookie = headers.cookie) =>
+  const press = (cookie = headers.cookie, verb = "approve-and-publish") =>
     again.POST(
-      new Request(`${ORIGIN}/_enid/approvals/${id}/approve-and-publish`, {
+      new Request(`${ORIGIN}/_enid/approvals/${id}/${verb}`, {
         method: "POST",
         headers: { ...headers, cookie },
         body: `csrf=${TOKEN}`,
       }),
-      params(["approvals", id, "approve-and-publish"]),
+      params(["approvals", id, verb]),
     );
   const read = (query = "") =>
     again.GET(new Request(`${ORIGIN}/_enid/approvals/${id}${query}`, { headers: { cookie: headers.cookie } }), params(["approvals", id]));
@@ -442,7 +501,19 @@ await test("a change that needs a recent sign-in sends the person to it and back
   assert.ok(said.approvalUrl?.endsWith(`/_enid/approvals/${id}`) && /^https?:/.test(said.approvalUrl), "the API says where a person can");
   fresh = true;
   assert.match(await (await read("?again=1")).text(), /Press it again to finish/);
+  // Someone else approves it; that approval does not stand for ann's publish, and her own press does.
+  const approvedBy = (who: string) => s.transitionChangeSet("again", id, ["awaiting_approval"], "approved", { decidedBy: `user:${who}` });
+  await approvedBy("olive");
+  const publish = await press(headers.cookie, "publish");
+  assert.equal(publish.status, 409);
+  const told = await text(publish);
+  assert.match(told, /approval it had was not yours.*approved by the person who publishes it.*press “Approve and publish”/);
+  assert.ok(!told.includes("step_up_required"), "in words, not a code");
+  assert.equal((await s.getChangeSet("again", id))?.status, "awaiting_approval");
+  // Approved by someone else while she was reading: her press approves it as herself, and publishes it.
+  await approvedBy("olive");
   assert.equal((await press()).headers.get("location"), "/_enid/approvals?done=published");
+  assert.equal((await s.getChangeSet("again", id))?.decidedBy, "user:ann");
   const version = (await s.getPublishedVersion("again", "production")) as string;
   assert.equal(((await s.readNode("again", version, "tool:water-heater"))?.data as { title: string }).title, "What a new heater costs");
 });

@@ -33,6 +33,8 @@ export interface ValueChange {
   what: "added" | "removed" | "changed" | "set";
   before?: Json;
   after?: Json;
+  /** For an item added to a list of named things: the one it comes after, or null when it is first. */
+  follows?: string | null;
 }
 
 /** Where a section sits: its slot, the section holding it, and the one before it. */
@@ -91,7 +93,13 @@ function diffValue(at: string[], a: Json | undefined, b: Json | undefined, out: 
     if (key) {
       const name = (x: Json) => (x as JsonObject)[key] as string;
       const [was, now] = [new Map(a.map((x) => [name(x), x])), new Map(b.map((x) => [name(x), x]))];
-      for (const n of new Set([...now.keys(), ...was.keys()])) diffValue([...at, n], was.get(n), now.get(n), out);
+      let follows: string | null = null;
+      for (const [n, x] of now) {
+        if (was.has(n)) diffValue([...at, n], was.get(n), x, out);
+        else out.push({ at: [...at, n], what: "added", after: x, follows });
+        follows = n;
+      }
+      for (const [n, x] of was) if (!now.has(n)) out.push({ at: [...at, n], what: "removed", before: x });
       const [oldOrder, newOrder] = [[...was.keys()].filter((n) => now.has(n)), [...now.keys()].filter((n) => was.has(n))];
       if (!jsonEqual(oldOrder, newOrder)) out.push({ at: [...at, "(order)"], what: "changed", before: oldOrder, after: newOrder });
       return;

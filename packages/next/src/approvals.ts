@@ -15,7 +15,9 @@
  *   Editing or forgetting an entry is a form post decided by the memory service (agents.manage).
  * - Each change shows the old and new value of everything it changes (change-values.ts), read by the
  *   graph service for this person, so nobody sees a value they may not read. A change too long for
- *   the list has its buttons on its own page, /_enid/approvals/<id>, under all of its values.
+ *   the list has its buttons on its own page, /_enid/approvals/<id>, under all of its values; one too
+ *   long for a page has them on its last. A change with a value hidden as a secret has no button that
+ *   approves or publishes it: nobody is asked to put live what they were not shown.
  * - Backend writes (B1-5b) are shown in their operation's sentence, filled from the validated input
  *   by a template, escaped like the rest. Approving one sends it to the backend once; the connector
  *   service decides it (policy.manage, step-up for a delete), and the page says Enid cannot undo it.
@@ -125,14 +127,29 @@ const CLOSED: Partial<Record<ChangeSetSummary["status"], string>> = {
   invalid: "This change does not fit the site as it is, so it cannot be published. Ask for it to be proposed again.",
 };
 
-function row(item: ApprovalsItem, model: RowModel, alone = false): Html {
+/** The pages of a change too long for one, and which this is. */
+function pagesOf(id: string, page: number, pages: number): Html {
+  if (pages === 1) return html``;
+  const to = (n: number, label: string) => html`<a href="/_enid/approvals/${id}?page=${n}">${label}</a>`;
+  const others = pages === 2 ? "Page 1 goes" : `Pages 1 to ${pages - 1} go`;
+  return html`<p class="warning">
+    Page ${page} of ${pages}.
+    ${page < pages ? "The buttons to approve and publish are on the last page, after every value." : `${others} live with it too: read them before you decide.`}
+    ${page > 1 ? to(page - 1, "Previous page") : ""} ${page < pages ? to(page + 1, "Next page") : ""}
+  </p>`;
+}
+
+/** One change set; `page` when it is on a page of its own, and which of its pages to show. */
+function row(item: ApprovalsItem, model: RowModel, page?: number): Html {
   const { cs } = item;
   const id = encodeURIComponent(cs.id);
   const may = model.mayAct.has(cs.id);
   const later = model.afterSignIn.has(cs.id);
   // Someone who may only look at what a tainted run wrote does not see contact details it may have read.
   const text = { hideContacts: cs.tainted && !may && !later };
-  const shown = item.changed ? renderChanges(item.changed, { ...text, limits: alone ? VIEW_LIMITS.one : VIEW_LIMITS.list }) : null;
+  const shown = item.changed
+    ? renderChanges(item.changed, { ...text, ...(page === undefined ? { limits: VIEW_LIMITS.list } : { limits: VIEW_LIMITS.one, page }) })
+    : null;
   const token = html`<input type="hidden" name="csrf" value="${model.csrf}" />`;
   const about = html`aria-describedby="cs-${id}"`;
   const button = (verb: string, label: string, main = false) =>
@@ -157,13 +174,20 @@ function row(item: ApprovalsItem, model: RowModel, alone = false): Html {
       ? html`<p class="meta">The site is frozen: nothing can be approved or published until an owner unfreezes it (enid unfreeze).</p>`
       : !may && !later
         ? html`<p class="meta">You may look; approving needs an owner, admin, or editor allowed to publish this change.</p>`
-        : !shown || (shown.cut && !alone)
+        : !shown || (shown.cut && page === undefined)
           ? html`<p><a href="/_enid/approvals/${id}">Read the whole change to decide</a></p>`
           : html`${later ? html`<p class="meta">This one needs a recent sign-in: you are asked to sign in again, and come back here.</p>` : ""}
             ${
-              cs.status === "approved"
-                ? button("publish", "Publish", true)
-                : html`${button("approve-and-publish", "Approve and publish", true)} ${button("approve", "Approve")}`
+              shown.hidden
+                ? html`<p class="err">
+                    Part of what this change would publish looks like a secret and is hidden, so it cannot be approved or published here.
+                    Reject it, and ask for it again without that part: a site uses a secret by its name, and never holds it.
+                  </p>`
+                : shown.page < shown.pages
+                  ? ""
+                  : cs.status === "approved"
+                    ? button("publish", "Publish", true)
+                    : html`${button("approve-and-publish", "Approve and publish", true)} ${button("approve", "Approve")}`
             }
             ${button("preview", "Preview")} ${reject("wrong", "Reject as wrong")} ${reject("not_now", "Reject as not now")}`;
   return html`<section class="row">
@@ -185,12 +209,14 @@ function row(item: ApprovalsItem, model: RowModel, alone = false): Html {
             </ul>`
     }
     ${
-      shown?.cut
-        ? html`<p class="warning">
-            ${shown.cut} more ${shown.cut === 1 ? "value is" : "values are"} not shown here.
-            ${alone ? html`<a href="/_enid/api/change-sets/${id}">Read its operations in full</a>.` : html`<a href="/_enid/approvals/${id}">See the whole change</a>.`}
-          </p>`
-        : html``
+      shown && page !== undefined
+        ? pagesOf(id, shown.page, shown.pages)
+        : shown?.cut
+          ? html`<p class="warning">
+              ${shown.cut} more ${shown.cut === 1 ? "value is" : "values are"} not shown here.
+              <a href="/_enid/approvals/${id}">See the whole change</a>.
+            </p>`
+          : html``
     }
     ${
       cs.findings.items.length
@@ -409,8 +435,8 @@ export function renderApprovals(model: ApprovalsModel): string {
   return body.value;
 }
 
-/** One change set on its own page, with every value it changes. */
-export function renderApproval(item: ApprovalsItem, model: RowModel & Pick<ApprovalsModel, "who" | "notice">): string {
+/** One change set on its own page, with every value it changes, in pages when it is long. */
+export function renderApproval(item: ApprovalsItem, model: RowModel & Pick<ApprovalsModel, "who" | "notice">, page: number): string {
   return html`<!doctype html>
     <html lang="en">
       <head>
@@ -423,7 +449,7 @@ export function renderApproval(item: ApprovalsItem, model: RowModel & Pick<Appro
         <main>
           <h1>One change</h1>
           <p class="who">Signed in as ${model.who}. <a href="/_enid/approvals">All approvals</a></p>
-          ${noticeHtml(model.notice)} ${row(item, model, true)}
+          ${noticeHtml(model.notice)} ${row(item, model, page)}
         </main>
       </body>
     </html>`.value;

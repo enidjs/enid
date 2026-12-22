@@ -6,22 +6,29 @@
  *   and an image is never loaded.
  * - characters that cannot be seen, that change the reading direction, or that pass for a Latin
  *   letter are followed by their code point and what they are.
- * - long text is cut around the part that changed, with all of it in a <details>, which needs no
- *   script. A view over its limits is cut at a value, never inside one, and the caller is told how
- *   many values are missing.
- * - text shaped like a secret is never shown (the graph holds secrets by name only). Contact details
- *   are hidden on request, for someone who may look at a tainted change and not decide it. The words
- *   of a record a node names (a testimonial's) are never looked up.
+ * - long text is cut around every part that changed (text-diff.ts), with all of it in a <details>,
+ *   which needs no script. When the parts are too many for a short view, all of it is in view.
+ * - a change over a view's limits is cut between values, never inside one, and what is not on the view
+ *   is counted and named. A change's own page shows it in pages, so that every value is on one.
+ * - text shaped like a secret is never shown (the graph holds secrets by name only), and the caller is
+ *   told, for nobody should publish what they were not shown. Contact details are hidden on request,
+ *   for someone who may look at a tainted change and not decide it. The words of a record a node names
+ *   (a testimonial's) are never looked up.
+ * - every check here takes time in proportion to the text, however it was written.
  */
 import { withoutContacts, type Json, type JsonObject, type NodeType } from "@enidjs/core";
 import { isRichText, type ChangedParts, type NodeChange, type PartChange, type Place, type ValueChange } from "./change-parts";
 import { Html, html } from "./html";
+import { textEdits } from "./text-diff";
 
-/** How much one change set may show: in the list, and on its own page. */
-export const VIEW_LIMITS = { list: { lines: 60, chars: 60_000 }, one: { lines: 5_000, chars: 2_000_000 } } as const;
-/** Characters of a long text in view before it is opened, and around a change in it. */
+/** How much one change set may show: in the list, and on each page of its own. */
+export const VIEW_LIMITS = { list: { lines: 60, chars: 60_000 }, one: { lines: 2_000, chars: 500_000 } } as const;
+/** Characters of a long text in view before it is opened, around each change in it, and with all of its changes. */
 const SHORT = 400;
 const AROUND = 80;
+const CHANGED = 1200;
+/** Sections named, of those whose values are not on the view. */
+const NAMED = 200;
 
 /* ---------- text ---------- */
 
@@ -38,26 +45,41 @@ const SECRETS: readonly RegExp[] = [
   /\bxox[abeprs]-[A-Za-z0-9-]{10,}/g,
   /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
   /\bAIza[A-Za-z0-9_-]{35}/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
   /\benid_[A-Za-z0-9_-]{40,}/g,
 ];
+/** A signed token (a JWT), found from the start of the word it is in, so that each word is read once. */
+const SIGNED = /(?<![\w-])((?:(?!\beyJ)[\w-])*)(eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,})/g;
 const SECRET_NAME =
   /^(?:password|passwd|passphrase|(?:client_?)?secret|(?:secret|private|api|access)_?key|(?:access|auth|refresh|bearer)_?token)$/i;
 /** How the secret broker names a secret: such a value is a reference, and is shown. */
 const SECRET_REF = /^[a-z][a-z0-9_-]{0,63}(?:\.[a-z0-9_-]{1,64}){0,4}$/;
-const hidden = (n: number) =>
-  note(`hidden: this looks like a secret, ${n} characters. Reject this change; the site uses a secret by its name`);
+const hidden = (n: number) => note(`hidden: this looks like a secret, ${n} characters`);
 
 export interface TextOptions {
   /** Hide anything shaped like an email address or a phone number. */
   hideContacts?: boolean;
 }
+/** The text with whatever is shaped like a secret replaced by a note. */
+function withoutSecrets(text: string, name: string): string {
+  if (text && SECRET_NAME.test(name) && !SECRET_REF.test(text)) return hidden(text.length);
+  let out = text;
+  for (const pattern of SECRETS) out = out.replace(pattern, (m) => hidden(m.length));
+  return out.replace(SIGNED, (_, before: string, token: string) => before + hidden(token.length));
+}
 /** The text with what must not be shown replaced by a note. */
 function screen(text: string, options: TextOptions, name = ""): string {
-  if (text && SECRET_NAME.test(name) && !SECRET_REF.test(text)) return hidden(text.length);
-  let out = text.replace(/[\ue000\ue001]/g, (c) => `[${code(c)}]`);
-  for (const pattern of SECRETS) out = out.replace(pattern, (m) => hidden(m.length));
+  const out = withoutSecrets(
+    text.replace(/[\ue000\ue001]/g, (c) => `[${code(c)}]`),
+    name,
+  );
   return options.hideContacts ? withoutContacts(out) : out;
+}
+/** Whether any text or key in a value is one the page would hide as a secret. */
+function hidesSecret(v: Json | undefined, name: string): boolean {
+  if (typeof v === "string") return withoutSecrets(v, name) !== v;
+  if (typeof v !== "object" || v === null) return false;
+  if (Array.isArray(v)) return v.some((x) => hidesSecret(x, ""));
+  return Object.entries(v).some(([k, x]) => hidesSecret(k, "") || hidesSecret(x, k));
 }
 
 const UNSEEN = /[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
@@ -71,11 +93,17 @@ const OTHER_SCRIPTS: readonly [string, RegExp][] = [
   ["Armenian", /\p{Script=Armenian}/u],
   ["Cherokee", /\p{Script=Cherokee}/u],
   ["Coptic", /\p{Script=Coptic}/u],
+  ["Lisu", /\p{Script=Lisu}/u],
 ];
 /** Letters of other alphabets that are drawn like a Latin one. */
-const LOOKS_LATIN = new Set("аеорсухіјѕһԁԛԝӏгАВЕКМНОРСТУХІЈЅҮԌοαντυρκνιΑΒΕΖΗΙΚΜΝΟΡΤΥΧ");
-/** Letters and digits in another width or style: fullwidth, and the mathematical alphabets. */
-const STYLED = /[\uff10-\uff19\uff21-\uff3a\uff41-\uff5a\u{1d400}-\u{1d7ff}\u0251\u0261]/u;
+const LOOKS_LATIN = new Set("аеорсухіјѕһԁԛԝӏгАВЕКМНОРСТУХІЈЅҮԌοαντυρκνιΑΒΕΖΗΙΚΜΝΟΡΤΥΧօսոհՕՍᎪᏴᏟᎠᎬᏀᎻᎫᏦᏞᎷᏢᎡᏚᎢᏙᎳᏃᎩꓮꓐꓚꓓꓰꓝꓖꓧꓲꓙꓗꓡꓟꓠꓳꓑꓣꓢꓔꓴꓦꓪꓫꓬꓜ");
+/**
+ * Characters that pass for a plain letter, digit or dot: fullwidth ones, the mathematical alphabets and
+ * other letter symbols, Roman numerals, small capitals, and Latin letters drawn like another.
+ */
+const STYLED =
+  /[\uff10-\uff19\uff21-\uff3a\uff41-\uff5a\u{1d400}-\u{1d7ff}\u2100-\u214f\u2160-\u217f\u1d00-\u1d22\ua730\ua731\u0262\u026a\u0274\u0280\u028f\u0299\u029c\u029f\u0131\u017f\u0196\u01c0-\u01c3\u0251\u0261\u0269]/u;
+const STYLED_DOT = /[\u2024\ufe52\uff0e]/;
 
 const UNSEEN_NAMES: Readonly<Record<string, string>> = {
   "\u200b": "zero-width space",
@@ -109,12 +137,22 @@ function mark(text: string): Marked {
   const chars = [...text];
   const says: (string | undefined)[] = new Array<string | undefined>(chars.length);
   const unseen: boolean[] = new Array<boolean>(chars.length).fill(false);
+  if (/^[\t\n -~]*$/.test(text)) return { chars, says, unseen };
   let latin = 0;
   let other = 0;
+  /** It has letters no Latin one is drawn like, so it reads as another language. */
+  let foreign = false;
   chars.forEach((c, i) => {
-    if (c === " " || c === "\n" || c === "\t" || c === OPEN || c === CLOSE) return;
+    if ((c >= " " && c <= "~") || c === "\n" || c === "\t" || c === OPEN || c === CLOSE) {
+      if (/[A-Za-z]/.test(c)) latin++;
+      return;
+    }
     if (LATIN.test(c)) latin++;
-    else if (OTHER_SCRIPTS.some(([, re]) => re.test(c))) other++;
+    else if (OTHER_SCRIPTS.some(([, re]) => re.test(c))) {
+      other++;
+      foreign ||= !LOOKS_LATIN.has(c);
+    }
+    if (STYLED_DOT.test(c)) says[i] = `${code(c)} look-alike character`;
     if (!UNSEEN.test(c)) return;
     // Emoji are joined by, and end in, characters that belong there.
     let p = i - 1;
@@ -133,7 +171,9 @@ function mark(text: string): Marked {
     while (end < chars.length && LETTER.test(chars[end] as string)) end++;
     const word = chars.slice(i, end);
     const mixed = word.some((c) => LATIN.test(c));
-    const passes = latin > other && word.every((c) => LOOKS_LATIN.has(c) || /\p{N}/u.test(c));
+    // In a text that reads as another language, a lone letter is a word of it ("с" and "а" in Russian).
+    const passes =
+      (!foreign || latin >= other || (latin > 0 && word.length > 1)) && word.every((c) => LOOKS_LATIN.has(c) || /[\p{M}\p{N}]/u.test(c));
     word.forEach((c, k) => {
       const script = mixed || passes ? OTHER_SCRIPTS.find(([, re]) => re.test(c))?.[0] : undefined;
       if (script) says[i + k] = `${code(c)} ${script} letter`;
@@ -141,18 +181,21 @@ function mark(text: string): Marked {
     });
     i = end;
   }
-  // In an address, every character outside plain ASCII.
-  let from = 0;
-  while (from < chars.length) {
-    let end = from;
-    while (end < chars.length && !/\s/u.test(chars[end] as string)) end++;
-    if (chars.slice(from, end).join("").includes("://"))
-      for (let i = from; i < end; i++) {
-        const c = chars[i] as string;
-        if (c > "\u007f" && c !== OPEN && c !== CLOSE) says[i] ??= `${code(c)} not a plain letter`;
-      }
-    from = end + 1;
-  }
+  // In an address (a word with "://", or anything like name.tld), every character outside plain ASCII.
+  const address = (inside: (c: string, i: number) => boolean, is: RegExp) => {
+    for (let from = 0; from < chars.length; from++) {
+      let end = from;
+      while (end < chars.length && inside(chars[end] as string, end)) end++;
+      if (is.test(chars.slice(from, end).join("")))
+        for (let i = from; i < end; i++) {
+          const c = chars[i] as string;
+          if (c > "\u007f" && c !== OPEN && c !== CLOSE) says[i] ??= `${code(c)} not a plain letter`;
+        }
+      from = end;
+    }
+  };
+  address((c) => !/\s/u.test(c), /:\/\//);
+  address((c, i) => LETTER.test(c) || unseen[i] === true || /[.@_-]/.test(c), /[^.]\.[^.]{2}/u);
   return { chars, says, unseen };
 }
 
@@ -194,9 +237,9 @@ export function shownText(text: string, options: TextOptions = {}): Html {
   return range(m, 0, m.chars.length);
 }
 
-const showAll = (n: number, all: Html) =>
+const showAll = (n: number, rest: string, all: Html) =>
   html`<details>
-    <summary>Show all ${n.toLocaleString("en")} characters</summary>
+    <summary>Show all ${n.toLocaleString("en")} characters (${rest})</summary>
     <div class="val">${all}</div>
   </details>`;
 
@@ -205,31 +248,48 @@ function alone(text: string): Html {
   const m = mark(text);
   const n = m.chars.length;
   if (n <= SHORT) return range(m, 0, n);
-  return html`${range(m, 0, SHORT)}…${showAll(n, range(m, 0, n))}`;
+  return html`${range(m, 0, SHORT)}…${showAll(n, `${(n - SHORT).toLocaleString("en")} are not in view`, range(m, 0, n))}`;
 }
 
-/** An old and a new text, each with the part that differs marked. */
+/** An old and a new text, each with every part that differs marked, and in view. */
 function pair(before: string, after: string): [Html, Html] {
   const [a, b] = [mark(before), mark(after)];
-  const [la, lb] = [a.chars.length, b.chars.length];
-  let start = 0;
-  while (start < Math.min(la, lb) && a.chars[start] === b.chars[start]) start++;
-  let end = 0;
-  while (end < Math.min(la, lb) - start && a.chars[la - 1 - end] === b.chars[lb - 1 - end]) end++;
-  const one = (m: Marked, tag: "del" | "ins"): Html => {
+  const edits = textEdits(a.chars, b.chars);
+  const one = (m: Marked, tag: "del" | "ins", changed: (readonly [number, number])[]): Html => {
     const n = m.chars.length;
-    const stop = n - end;
-    const changed = (h: Html) => (h.value === "" ? h : tag === "del" ? html`<del>${h}</del>` : html`<ins>${h}</ins>`);
-    const whole = html`${range(m, 0, start)}${changed(range(m, start, stop))}${range(m, stop, n)}`;
+    /** Characters `from` to `to`, which begin and end outside any change. */
+    const marked = (from: number, to: number, inside: (readonly [number, number])[]): Html => {
+      let at = from;
+      const out = inside.map(([s, e]) => {
+        const h = range(m, s, e);
+        const piece = html`${range(m, at, s)}${s === e ? "" : tag === "del" ? html`<del>${h}</del>` : html`<ins>${h}</ins>`}`;
+        at = e;
+        return piece;
+      });
+      return html`${out}${range(m, at, to)}`;
+    };
+    const whole = marked(0, n, changed);
     if (n <= SHORT) return whole;
-    const from = Math.max(0, start - AROUND);
-    const cut = Math.min(stop, start + SHORT - 2 * AROUND);
-    const to = cut < stop ? cut : Math.min(n, stop + AROUND);
-    return html`${from > 0 ? "…" : ""}${range(m, from, start)}${changed(range(m, start, cut))}${cut < stop ? "" : range(m, stop, to)}${
-      to < n ? "…" : ""
-    }${showAll(n, whole)}`;
+    // Each change with what is around it; the ones that meet are one piece.
+    const pieces: { from: number; to: number; inside: (readonly [number, number])[] }[] = [];
+    for (const c of changed) {
+      const [from, to] = [Math.max(0, c[0] - AROUND), Math.min(n, c[1] + AROUND)];
+      const last = pieces.at(-1);
+      if (last && from <= last.to) {
+        last.to = to;
+        last.inside.push(c);
+      } else pieces.push({ from, to, inside: [c] });
+    }
+    if (pieces.reduce((sum, p) => sum + p.to - p.from, 0) > CHANGED)
+      return html`<details open>
+        <summary>All ${n.toLocaleString("en")} characters are shown, because much of it changed</summary>
+        <div class="val">${whole}</div>
+      </details>`;
+    return html`${pieces.map((p, i) => html`${i || p.from > 0 ? "…" : ""}${marked(p.from, p.to, p.inside)}`)}${
+      (pieces.at(-1)?.to ?? 0) < n ? "…" : ""
+    }${showAll(n, "the rest is unchanged", whole)}`;
   };
-  return [one(a, "del"), one(b, "ins")];
+  return [one(a, "del", edits.map((e) => e.old)), one(b, "ins", edits.map((e) => e.now))]; // prettier-ignore
 }
 
 /* ---------- values ---------- */
@@ -330,45 +390,65 @@ const typeWord = (t: NodeType | null) => (t === null ? "Part" : (TYPE_WORDS[t] ?
 
 export interface ChangesHtml {
   html: Html;
-  /** Values left out because the view reached its limits. */
+  /** Values that are not on this view, because it reached its limits. */
   cut: number;
+  /** The page shown, counted from 1, and how many there are (always 1 of 1 in the list). */
+  page: number;
+  pages: number;
+  /** Something this change would publish, on this view or not, is hidden because it looks like a secret. */
+  hidden: boolean;
 }
 
-/** Every value a change set changes, as HTML, up to `limits`. */
+/**
+ * The values a change set changes, as HTML: with `page`, that page of them, so that every value is on
+ * one; without it, the first ones, up to `limits`. What is not on the view is counted and named.
+ */
 export function renderChanges(
   changed: ChangedParts,
-  options: TextOptions & { limits: { readonly lines: number; readonly chars: number } },
+  options: TextOptions & { limits: { readonly lines: number; readonly chars: number }; page?: number },
 ): ChangesHtml {
-  const left = { ...options.limits } as { lines: number; chars: number };
-  let cut = 0;
-  /** Takes a piece's size off what is left, or counts it as cut; once one is cut, all after it are. */
-  const fits = (size: { lines: number; chars: number }): boolean => {
-    if (cut || size.lines > left.lines || size.chars > left.chars) {
-      cut++;
-      return false;
+  const { limits } = options;
+  // Which page each value is on, or 0 for one the list leaves out. A section that only moves, or holds
+  // nothing, and a node with no parts, take a line of their own.
+  const pageOf = new Map<ValueChange | PartChange | NodeChange, number>();
+  let [pages, lines, chars] = [1, 0, 0];
+  const put = (what: ValueChange | PartChange | NodeChange, size: { lines: number; chars: number }) => {
+    if (lines + size.lines > limits.lines || chars + size.chars > limits.chars) {
+      // In pages, one too large for any page has a page to itself.
+      if (lines || options.page === undefined) [pages, lines, chars] = [pages + 1, 0, 0];
     }
-    left.lines -= size.lines;
-    left.chars -= size.chars;
-    return true;
+    pageOf.set(what, options.page === undefined && pages > 1 ? 0 : pages);
+    lines += size.lines;
+    chars += size.chars;
   };
+  for (const n of changed.nodes) {
+    if (!n.parts.length) put(n, { lines: 1, chars: 0 });
+    for (const p of n.parts) {
+      if (!p.values.length) put(p, { lines: 1, chars: 0 });
+      for (const v of p.values) {
+        const [a, b] = [sizeOf(v.before), sizeOf(v.after)];
+        put(v, { lines: Math.max(1, a.lines, b.lines), chars: a.chars + b.chars + v.at.join("").length });
+      }
+    }
+  }
+  if (options.page === undefined) pages = 1;
+  const page = Math.min(Math.max(1, options.page ?? 1), pages);
+  const here = (what: ValueChange | PartChange | NodeChange) => pageOf.get(what) === page;
+
   const text = (s: string) => shownText(s, options);
   const place = (p: Place) =>
     html`${p.after === null ? "first" : html`after <code>${text(p.after)}</code>`} in
     ${text(p.slot)}${p.parent ? html` of ${text(p.parent.component)} <code>${text(p.parent.id)}</code>` : ""}`;
 
   const one = (c: ValueChange): Html => {
-    const [a, b] = [sizeOf(c.before), sizeOf(c.after)];
-    const size = { lines: Math.max(1, a.lines, b.lines), chars: a.chars + b.chars + c.at.join("").length };
-    if (!fits(size)) return html``;
     const name = c.at.length ? html`${c.at.map((k, i) => html`${i ? " › " : ""}${text(k)}`)}` : html`everything`;
-    return html`<dt>${name} <span class="what">${c.what === "set" ? "set" : c.what}</span></dt>
+    const where = c.follows === undefined ? "" : c.follows === null ? " first" : html` after ${text(c.follows)}`;
+    return html`<dt>${name} <span class="what">${c.what}${where}</span></dt>
       ${values(c, options)}`;
   };
   const part = (p: PartChange): Html => {
-    // A section that only moves, or that holds nothing, is one line of its own.
-    if (!p.values.length && !fits({ lines: 1, chars: 0 })) return html``;
-    const list = p.values.map(one).filter((h) => h.value !== "");
-    if (p.values.length && !list.length) return html``;
+    const list = p.values.filter(here).map(one);
+    if (!list.length && !here(p)) return html``;
     const body = list.length ? html`<dl>${list}</dl>` : html``;
     if (!p.section) return body;
     const did =
@@ -379,20 +459,70 @@ export function renderChanges(
       ${body}`;
   };
   const node = (n: NodeChange): Html => {
-    if (!n.parts.length && !fits({ lines: 1, chars: 0 })) return html``;
     const body = n.parts.map(part).filter((h) => h.value !== "");
-    if (n.parts.length && !body.length) return html``;
+    if (!body.length && !here(n)) return html``;
     return html`<div class="node">
       <h4>${typeWord(n.type)} <code>${text(n.id)}</code> <span class="what">${n.what}</span></h4>
       ${body}
     </div>`;
   };
 
-  const nodes = changed.nodes.map(node);
+  // What is not on this view: every node by name, and its sections by name up to NAMED of them.
+  let cut = 0;
+  let named = 0;
+  let unnamed = 0;
+  /** How many of these are not here, and where they are. */
+  const elsewhere = (of: readonly (ValueChange | PartChange | NodeChange)[]): { count: number; said: string } => {
+    const at = [...new Set(of.filter((x) => !here(x)).map((x) => pageOf.get(x) as number))];
+    const count = of.filter((x) => !here(x)).length;
+    const on = at.length > 1 ? `pages ${at[0]} to ${at.at(-1)}` : `page ${at[0]}`;
+    return { count, said: `${count === 1 ? "1 value" : `${count} values`} ${options.page === undefined ? "not shown here" : `on ${on}`}` };
+  };
+  const linesOf = (p: PartChange): (ValueChange | PartChange)[] => (p.values.length ? p.values : [p]);
+  const missing = changed.nodes.flatMap((n) => {
+    const all = elsewhere(n.parts.length ? n.parts.flatMap(linesOf) : [n]);
+    if (!all.count) return [];
+    cut += all.count;
+    const inside = n.parts.flatMap((p) => {
+      const { count, said } = elsewhere(linesOf(p));
+      if (!count || !p.section) return [];
+      if (++named > NAMED) {
+        unnamed++;
+        return [];
+      }
+      return [html`<li>Section ${text(p.section.component)} <code>${text(p.section.id)}</code> ${p.what}: ${said}</li>`];
+    });
+    return [html`<li>${typeWord(n.type)} <code>${text(n.id)}</code> ${n.what}: ${all.said}${inside.length ? html`<ul>${inside}</ul>` : ""}</li>`]; // prettier-ignore
+  });
+
+  const hidden = changed.nodes.some(
+    (n) =>
+      (n.what === "added" && hidesSecret(n.id, "")) ||
+      n.parts.some(
+        (p) =>
+          (p.what === "added" && hidesSecret(p.section?.id, "")) ||
+          hidesSecret(p.to?.slot, "") ||
+          p.values.some((v) => v.after !== undefined && (hidesSecret(v.at, "") || hidesSecret(v.after, v.at.at(-1) ?? ""))),
+      ),
+  );
+
   return {
     html: html`${changed.compared ? "" : html`<p class="warning">The old values could not be read, so only the new ones are shown.</p>`}${
-      changed.nodes.length ? nodes : html`<p class="meta">Nothing would change: every value is already what this change sets.</p>`
+      changed.nodes.length
+        ? changed.nodes.map(node)
+        : html`<p class="meta">Nothing would change: every value is already what this change sets.</p>`
+    }${
+      missing.length
+        ? html`<p class="part">Also in this change, and not on this page:</p>
+            <ul>
+              ${missing}
+            </ul>
+            ${unnamed ? html`<p class="meta">And ${unnamed.toLocaleString("en")} more sections of these.</p>` : ""}`
+        : ""
     }`,
     cut,
+    page,
+    pages,
+    hidden,
   };
 }

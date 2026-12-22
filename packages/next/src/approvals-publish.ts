@@ -24,6 +24,7 @@ interface Target {
 }
 
 const told = (id: string, status: number, text: string): Outcome => ({ status, notice: { kind: "error", text, about: id } });
+const SIGN_IN = "step_up_required";
 const LATER = "It is under “Approved, not live yet”";
 
 const invalid = (id: string, why: string | undefined): Outcome =>
@@ -49,7 +50,9 @@ function said(id: string, r: PublishResult): Outcome {
       return told(
         id,
         409,
-        `Not published: its approval no longer counts (${r.reason}), so it waits for a person again. Read it, then press “Approve and publish”.`,
+        r.reason === SIGN_IN
+          ? "Not published: the approval it had was not yours, and a change like this has to be approved by the person who publishes it. It waits for a person again: read it, then press “Approve and publish”, and it goes live."
+          : "Not published: whoever approved it may no longer approve a change like this, so it waits for a person again. Read it, then press “Approve and publish”.",
       );
     case "approved":
       return told(
@@ -72,17 +75,22 @@ export async function publishApproved({ changeSets, projectId, id, by, env }: Ta
   return said(id, await changeSets.publishAs(projectId, id, env, by));
 }
 
-/** Approve, then publish. A change someone has approved meanwhile is published as it is. */
+/**
+ * Approve, then publish. A change someone has approved meanwhile is published as it is; when that
+ * approval does not stand for this person's publish, it is approved as them, as they asked.
+ */
 export async function approveAndPublish(target: Target): Promise<Outcome> {
-  const { changeSets, projectId, id, by } = target;
-  if ((await changeSets.get(projectId, id, by)).status !== "approved") {
-    const approved = await approveOnly(target);
-    if (!("done" in approved)) return approved;
+  const { changeSets, projectId, id, by, env } = target;
+  if ((await changeSets.get(projectId, id, by)).status === "approved") {
+    const r = await changeSets.publishAs(projectId, id, env, by);
+    if (r.status !== "awaiting_approval") return said(id, r);
   }
+  const approved = await approveOnly(target);
+  if (!("done" in approved)) return approved;
   try {
     return await publishApproved(target);
   } catch (e) {
-    if (e instanceof PolicyDeniedError && e.reason !== "step_up_required")
+    if (e instanceof PolicyDeniedError && e.reason !== SIGN_IN)
       return told(
         id,
         403,

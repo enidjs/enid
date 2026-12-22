@@ -1362,7 +1362,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     return new Response(body, { status, headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
   }
 
-  /** GET /_enid/approvals/<id>: one change set, with every value it changes, for whoever may read the graph. */
+  /** GET /_enid/approvals/<id>, and ?page=<n> when it is long: one change set, with every value it changes, for whoever may read the graph. */
   async function approvalPage(request: Request, id: string, url: URL): Promise<Response> {
     const person = await approvalsPerson(request);
     if ("response" in person) return person.response;
@@ -1380,17 +1380,22 @@ export function createEnidSite(config: EnidSiteConfig) {
     const cs = summarizeChangeSet(record);
     const mayAct = await changeSets.mayDecide(config.projectId, person.by, [cs]);
     const afterSignIn = await changeSets.mayDecideAfterSignIn(config.projectId, person.by, [cs]);
-    const body = renderApproval(await approvalsItem(person.by, cs, record), {
-      who: person.who,
-      mayAct,
-      afterSignIn,
-      frozen: await frozenNow(person.by),
-      nonce: styleNonce(request),
-      csrf: token,
-      ...(url.searchParams.get("again") === "1" && mayAct.has(cs.id)
-        ? { notice: { kind: "done", text: "That button needed a recent sign-in. Press it again to finish." } }
-        : {}),
-    });
+    const page = url.searchParams.get("page") ?? "";
+    const body = renderApproval(
+      await approvalsItem(person.by, cs, record),
+      {
+        who: person.who,
+        mayAct,
+        afterSignIn,
+        frozen: await frozenNow(person.by),
+        nonce: styleNonce(request),
+        csrf: token,
+        ...(url.searchParams.get("again") === "1" && mayAct.has(cs.id)
+          ? { notice: { kind: "done", text: "That button needed a recent sign-in. Press it again to finish." } }
+          : {}),
+      },
+      /^[1-9]\d{0,5}$/.test(page) ? Number(page) : 1,
+    );
     return new Response(body, { headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
   }
 

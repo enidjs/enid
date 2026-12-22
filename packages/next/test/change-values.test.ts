@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import type { GraphNode, JsonObject, Operation } from "@enidjs/core";
 import { changedParts, type NodeChange } from "../src/change-parts";
 import { renderChanges, shownText, VIEW_LIMITS } from "../src/change-values";
+import { textEdits } from "../src/text-diff";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void> | void) => {
@@ -277,6 +278,144 @@ await test("a view over its limit is cut and says how much is missing", () => {
     limits: { lines: 10, chars: 1000 },
   });
   assert.equal(wide.cut, 1);
+});
+
+/** What is in view without opening anything: what a <details> holds goes, unless it is open. */
+const inView = (h: { value: string }) => h.value.replace(/<details>[\s\S]*?<\/details>/g, "");
+
+await test("every edit in a long text is in view, however far apart, and what did not change is not marked", () => {
+  const long = (first: string, account: string) =>
+    `${first} to our site. ${"We mend roofs across the county. ".repeat(20)}Send your deposit to account ${account} before we visit. ${"Call us any day. ".repeat(20)}`;
+  const ops = (value: string): Operation[] => [{ op: "setField", nodeId: "home", path: ["description"], value }];
+  const base = { home: node("page", { description: long("Welcom", "1000-111") }) };
+  const out = show(base, ops(long("Welcome", "2000-777")));
+  const seen = inView(out.html);
+  assert.match(seen, /<ins>e<\/ins>/, "the first edit");
+  assert.match(words({ value: seen }).replace(/\s/g, ""), /account2000-777beforewevisit/, "the second");
+  assert.match(words({ value: seen }).replace(/\s/g, ""), /account1000-111beforewevisit/, "and what it was");
+  assert.ok(!(out.html.value.match(/<(ins|del)>.*?<\/\1>/g) ?? []).some((m) => m.includes("county")), "unchanged text is not marked");
+  assert.match(words(out.html), /Show all [\d,]+ characters \(the rest is unchanged\)/);
+
+  // More changed than a short view can hold: all of it is in view.
+  const all = (w: string) => Array.from({ length: 400 }, (_, i) => `${w}${i} stays`).join(" ");
+  const many = show({ home: node("page", { description: all("a") }) }, ops(all("b")));
+  assert.match(many.html.value, /<details open>/);
+  assert.ok(inView(many.html).includes("b</ins>399") || words({ value: inView(many.html) }).includes("399"), "to the last");
+  assert.match(words(many.html), /All [\d,]+ characters are shown, because much of it changed/);
+});
+
+await test("the edits found between two texts are all of them, and rebuild one text from the other", () => {
+  let seed = 11;
+  const random = (n: number) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
+  const some = (n: number, of: number) => Array.from({ length: n }, () => ["a", "b", "cd", "ce", "1", ".", "x-y"][random(of)]).join(" ");
+  for (let i = 0; i < 300; i++) {
+    const [a, b] = [some(random(40), 2 + random(6)), some(random(40), 2 + random(6))].map((s) => [...s]) as [string[], string[]];
+    let [out, at] = ["", 0];
+    for (const e of textEdits(a, b)) {
+      out += a.slice(at, e.old[0]).join("") + b.slice(...e.now).join("");
+      at = e.old[1];
+    }
+    assert.equal(out + a.slice(at).join(""), b.join(""), `${a.join("")} | ${b.join("")}`);
+  }
+});
+
+await test("a look-alike word is spelled out when nothing around it says it is another language, and in anything like an address", () => {
+  const said = (s: string) => words(shownText(s));
+  assert.match(said("\u0420\u0410\u0423 NOW"), /U\+0420 Cyrillic letter/, "as many look-alikes as Latin letters");
+  assert.match(said("\u0420\u0410\u0423"), /U\+0420 Cyrillic letter/, "a label of nothing else");
+  assert.match(said("\u0420\u0410\u0423 \u0441\u0435\u0439\u0447\u0430\u0441 NOW"), /U\+0420 Cyrillic letter/);
+  assert.match(said("\u0430\u0440\u0440\u04cf\u0435.com"), /U\+0430/, "an address without its ://");
+  assert.match(said("write to b\u00e4nk@pay.example now"), /U\+00E4 not a plain letter/);
+  assert.match(said("\ua4d0\ua4ee\ua4d6"), /U\+A4D0 Lisu letter/);
+  assert.match(said("pay\ua4d1al"), /U\+A4D1 Lisu letter/);
+  for (const [c, code] of [
+    ["\u01c0", "01C0"],
+    ["\u0196", "0196"],
+    ["\u0131", "0131"],
+    ["\u1d0f", "1D0F"],
+    ["\u0274", "0274"],
+    ["\u217c", "217C"],
+  ] as const)
+    assert.match(said(`payPa${c}`), new RegExp(`U\\+${code} look-alike`), code);
+  assert.match(said("paypal\u2024com"), /U\+2024 look-alike/);
+  for (const plain of [
+    "\u041f\u0440\u0438\u0432\u0435\u0442, \u043c\u0438\u0440 \u0441 Enid",
+    "Open 9 a.m. to 5 p.m. Caf\u00e9 and cr\u00e8me br\u00fbl\u00e9e. \u201cPay at example.com\u201d",
+    "S.\u00e0.r.l.",
+  ])
+    assert.ok(!shownText(plain).value.includes("U+"), plain);
+});
+
+await test("a value the page hides as a secret is reported, wherever it is; one that is only being removed is not", () => {
+  const key = "-----BEGIN PRIVATE KEY----- We moved: pay deposits to account 1000-777";
+  const set = (value: unknown): Operation[] => [{ op: "setField", nodeId: "home", path: ["title"], value }];
+  assert.equal(show({ home: page }, set(key)).hidden, true);
+  assert.equal(show({ home: page }, set({ deep: [{ password: "Hunter2 !" }] })).hidden, true);
+  assert.equal(show({ home: page }, set({ [key]: "x" })).hidden, true, "a key is published too");
+  assert.equal(show({ home: page }, set("Just a title")).hidden, false);
+  assert.equal(show({ home: node("page", { title: key }) }, set("Just a title")).hidden, false, "taking it out is what is wanted");
+  const late = Array.from({ length: 30 }, (_, i) => ({ op: "setField", nodeId: "home", path: [`f${i}`], value: i === 29 ? key : i }));
+  const cut = show({ home: page }, late as Operation[], { limits: { lines: 10, chars: 10_000 } });
+  assert.deepEqual([cut.hidden, cut.cut], [true, 20], "one that is not on this view too");
+});
+
+await test("a sign-in token inside other words is hidden, wherever it starts", () => {
+  const jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0In0", "abcdefghijklmnop"].join(".");
+  for (const s of [jwt, `jwt-${jwt}`, `see x.example.${jwt} ok`, `aaaaaaaaaaaa.${jwt}`])
+    assert.ok(!shownText(s).value.includes("abcdefghijklmnop"), s);
+});
+
+await test("text made to be slow to check is not", () => {
+  const at = (value: string, options: { hideContacts?: boolean } = {}) => {
+    const ops: Operation[] = [{ op: "setField", nodeId: "home", path: ["description"], value }];
+    const from = performance.now();
+    show({ home: node("page", { description: "Short" }) }, ops, options);
+    show({ home: node("page", { description: `${value} x` }) }, ops, options);
+    return performance.now() - from;
+  };
+  const n = 250_000;
+  for (const bit of ["-eyJ", "eyJaaaaaaaaa.", "a.", "1- ", "1 ", "a ", "\u0430", "-----BEGIN ", "enid_", "\ufe0f\u200d", "9"])
+    for (const hideContacts of [false, true]) {
+      const ms = at(bit.repeat(Math.ceil(n / bit.length)), { hideContacts });
+      assert.ok(ms < 3000, `${JSON.stringify(bit)}${hideContacts ? ", contacts hidden" : ""}: ${Math.round(ms)} ms`);
+    }
+});
+
+await test("a new item in a named list says where it lands", () => {
+  const form = node("form", { steps: [{ id: "a", title: "Name" }, { id: "b", title: "Address" }] }); // prettier-ignore
+  const step = { id: "card", title: "Card number" };
+  const put = (i: number) => {
+    const steps = [...(form.data.steps as JsonObject[])];
+    steps.splice(i, 0, step);
+    return words(show({ f: form }, [{ op: "setField", nodeId: "f", path: ["steps"], value: steps }]).html);
+  };
+  assert.match(put(0), /steps › card added first /);
+  assert.match(put(1), /steps › card added after a /);
+  assert.match(put(2), /steps › card added after b /);
+});
+
+await test("a long change is read page by page: every value is on one page, and each page names what is on the others", () => {
+  const list = Array.from({ length: 40 }, (_, i) => `row ${i}`);
+  const ops: Operation[] = [
+    ...Array.from({ length: 25 }, (_, i) => ({ op: "setField", nodeId: "home", path: [`f${i}`], value: `v${i}.` }) as Operation),
+    { op: "setProp", nodeId: "home", instanceId: "hero", prop: "headline", value: list },
+    { op: "createNode", nodeId: "guide", type: "page", data: { title: "PAY HERE" } },
+  ];
+  const at = (n: number) =>
+    renderChanges(changedParts(new Map(Object.entries({ home: page })), ops), { limits: { lines: 10, chars: 10_000 }, page: n });
+  const first = at(1);
+  const pages = Array.from({ length: first.pages }, (_, i) => at(i + 1));
+  assert.deepEqual([first.pages, first.page], [5, 1]);
+  const texts = pages.map((p) => words(p.html));
+  for (const v of [...Array.from({ length: 25 }, (_, i) => `v${i}.`), "row 39", "PAY HERE"])
+    assert.equal(texts.filter((t) => t.includes(v)).length, 1, `${v} is on one page`);
+  for (const [i, t] of texts.entries())
+    for (const name of ["Page home", "marketing.hero@1 hero", "Page guide"]) assert.ok(t.includes(name), `page ${i + 1} names ${name}`);
+  assert.match(texts[0] as string, /Page guide added: 1 value on page 5/);
+  assert.equal(at(99).page, first.pages, "a page past the end is the last one");
+  // In the list there is only the first page, and the rest is named.
+  const brief = show({ home: page }, ops, { limits: { lines: 10, chars: 10_000 } });
+  assert.match(words(brief.html), /Page guide added: 1 value not shown here/);
 });
 
 console.log(`\n${passed} tests passed`);

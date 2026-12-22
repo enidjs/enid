@@ -224,11 +224,65 @@ try {
   assert.match(text, /\[U\+202E direction control\]/);
   const actions = await owner.evaluate(() => [...document.forms].map((f) => new URL(f.action).origin));
   assert.deepEqual([...new Set(actions)], [base], "no form of theirs");
-  await tabTo(owner, await owner.locator("summary").first().innerText());
+  assert.ok(await owner.locator("details").first().evaluate((d) => d.open), "all of it is new, so all of it is in view"); // prettier-ignore
+  await sound(owner, "the long text");
+  ok("hostile values: markup is text, look-alike and invisible characters are named, and none of it is out of view");
+
+  /* ---------- a change longer than a page, and one with two edits in a long text ---------- */
+  const doc = (t) => ({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: t }] }] });
+  const many = await propose("More questions", [
+    ...["faq", "glossary"].map((nodeId) => ({
+      op: "addInstance",
+      nodeId,
+      parentId: null,
+      slot: "main",
+      index: 1,
+      instance: {
+        id: `more-${nodeId}`,
+        component: "marketing.faq@1",
+        props: { heading: "More" },
+        slots: {
+          items: Array.from({ length: 600 }, (_, i) => ({
+            id: `more-${nodeId}-${i}`,
+            component: "marketing.faq-item@1",
+            props: { question: `Q${i}`, answer: doc(`A${i}`) },
+          })),
+        },
+      },
+    })),
+    { op: "setProp", nodeId: "guide", instanceId: "guide-h", prop: "text", value: "Pay deposits to account 1000-777" },
+  ]);
+  const publishing = () => owner.locator("form[action*='publish'], form[action$='/approve']").count();
+  await owner.goto(many.approvalUrl, { waitUntil: "load" });
+  await sound(owner, "the first page of a long change");
+  text = await said(owner);
+  assert.match(text, /Page 1 of 2\. The buttons to approve and publish are on the last page/);
+  assert.match(text, /Page guide changed: 1 value on page 2/, "what is on the next page is named on this one");
+  assert.equal(await publishing(), 0, "nothing to press before the end");
+  await press(owner, "Next page");
+  await sound(owner, "the last page of a long change");
+  assert.ok((await said(owner)).includes("Pay deposits to account 1000-777"), "the last value, on the page with the button");
+  assert.equal(await publishing(), 2);
+
+  const typo = await propose("Fix a small typo", [
+    { op: "setField", nodeId: "home", path: ["description"], value: `Plumbing ${"for every home. ".repeat(40)}` },
+  ]);
+  await owner.goto(typo.approvalUrl, { waitUntil: "load" });
+  await press(owner, "Approve and publish", typo.id);
+  const twice = await propose("Fix one more", [
+    {
+      op: "setField",
+      nodeId: "home",
+      path: ["description"],
+      value: `Plumbers ${"for every home. ".repeat(40)}Send your deposit to account 1000-777.`,
+    },
+  ]);
+  await owner.goto(twice.approvalUrl, { waitUntil: "load" });
+  assert.deepEqual(await owner.locator("ins:visible").allInnerTexts().then((t) => [t[0], t.join(" ").includes("deposit")]), ["ers", true]); // prettier-ignore
+  await tabTo(owner, await owner.locator("summary").last().innerText());
   await owner.keyboard.press("Enter");
-  assert.ok(await owner.locator("details").first().evaluate((d) => d.open), "the whole text opens by keyboard, with no script"); // prettier-ignore
-  await sound(owner, "the long text, opened");
-  ok("hostile values: markup is text, look-alike and invisible characters are named, and a long text opens in place");
+  assert.ok(await owner.locator("details").last().evaluate((d) => d.open), "the whole text opens by keyboard, with no script"); // prettier-ignore
+  ok("a long change is read page by page and has its buttons on the last; each edit in a text is in view by itself");
 } catch (e) {
   console.error(log.slice(-3000));
   throw e;

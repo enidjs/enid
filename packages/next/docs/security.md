@@ -102,9 +102,12 @@ A warning never stops a person. It stops an agent from publishing on its own, at
 The old and new values it shows are read through the graph service as the person looking (`graph.read`), and whoever proposed the change wrote the new ones, so:
 
 - Rich text is spelled out as text, an address is never a link, and an image is never loaded.
-- Characters that cannot be seen or that change the reading direction, letters of another alphabet inside a Latin word, and anything but plain letters in an address are followed by their code point and what they are.
-- A value shaped like a secret, or under a name like `password`, is not shown, and the page says so. Contact details in a tainted change are shown only to someone who may decide it.
-- Whatever is cut (a long text, a long change, a long list) says that it is, with the way to all of it.
+- Characters that cannot be seen or that change the reading direction, letters of another alphabet inside a Latin word, words made only of letters that look Latin, letters drawn like another one, and anything but plain letters in an address (`name.tld` too) are followed by their code point and what they are.
+- A value shaped like a secret, or under a name like `password`, is not shown, and a change that would publish one has no button to approve or publish it, only to preview and reject it.
+- Contact details in a tainted change are shown only to someone who may decide it.
+- A long text shows every part that changed, with the words around it, and says that the rest is unchanged. When too much changed for that, all of it is in view.
+- A long change is read page by page, and only the last page has the buttons to approve and publish. Each page names what is on the others.
+- Whatever else is cut (a long new text, a long list) says that it is, with the way to all of it.
 
 ## Preview
 

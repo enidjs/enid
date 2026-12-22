@@ -20,7 +20,7 @@ Backups that hold up on a real server. No migrations. The servers' database imag
 
 - **Approve and publish in one press.** `/_enid/approvals` puts a change live with one button, through the same service and `decide()` as before. A change that needs a recent sign-in sends the person to it and brings them back to the change. "Approve" alone is still there. The page says what happened: published, a conflict, no longer valid, busy, frozen, or waiting again.
 - **"Approved, not live yet".** What is approved and not published is listed with a Publish button, 20 at a time.
-- **Every value, old and new.** Each change shows the old and new value of each field and prop, and what is added, removed or moved, in words. Each has a page of its own, `/_enid/approvals/<id>`. Values are shown as text only: invisible and look-alike characters are named, and a value shaped like a secret is not shown.
+- **Every value, old and new.** Each change shows the old and new value of each field and prop, and what is added, removed or moved, in words. Each has a page of its own, `/_enid/approvals/<id>`. Values are shown as text only: invisible and look-alike characters are named. A long text shows every part that changed; a long change is read page by page, with its buttons on the last. A value shaped like a secret is not shown, and a change that would publish one can only be rejected or previewed there.
 - **Links to that page.** `enid propose`, the operator API and the `enid.propose` tool answer with its full address (`approvalUrl`), and so does a publish refused for want of a recent sign-in. The address is the site's own (`baseUrl`, else `ENID_RESOURCE`).
 - **The approvals page is styled behind Enid's proxy.** Its styles carry the proxy's nonce.
 
