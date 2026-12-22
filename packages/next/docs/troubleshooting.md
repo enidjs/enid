@@ -10,7 +10,7 @@ Every Enid error says what to change. Find yours below if the message alone is n
 | `Refusing to send a token to http://…` | Use `https:`; plain `http:` is allowed only for this machine. |
 | `Not allowed (capability_not_granted)` | Your role or token lacks the capability. Mint a token with the scope, or ask an owner. |
 | `Not allowed (step_up_required)` | Sign in again (the response's `stepUp` says where). Tokens never have step-up, so do it in the browser. |
-| `awaiting_approval (step_up_to_publish)` | Not an error: the change is stored. An owner or admin who signed in recently approves it at `/_enid/approvals`; a token cannot. |
+| `awaiting_approval (step_up_to_publish)` | Not an error: the change is stored. An owner or admin who signed in recently previews and approves it at `/_enid/approvals`; a token cannot. |
 | `Not allowed (project_frozen)` | The project is frozen. An owner unfreezes it after the incident. |
 | A change set is `awaiting_approval` | Someone who may publish it runs `enid approve <id>`. |
 | A change set is `invalid` | Read its findings; each names the node, instance, and fix. Propose again. |

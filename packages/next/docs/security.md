@@ -55,7 +55,7 @@ No role grants `records.own.read` or `records.own.write` either, and no operator
 
 ## Step-up
 
-Owners and admins must have signed in recently (step-up) to approve or publish changes at rung 3 and above, for security-class changes, and for unfreezing. A refusal says `step_up_required` and may carry `stepUp`, the address to sign in again. Proposing a change at rung 3 or above without step-up is not refused, unless it is a security change: the change set waits with the reason `step_up_to_publish`, and approving, rejecting, and publishing it need step-up. Your auth adapter decides what counts as recent.
+Owners and admins must have signed in recently (step-up) to approve or publish changes at rung 3 and above, for security-class changes, and for unfreezing. A refusal says `step_up_required` and may carry `stepUp`, the address to sign in again. Proposing a change at rung 3 or above without step-up is not refused, unless it is a security change: the change set waits with the reason `step_up_to_publish`, and previewing, approving, rejecting, and publishing it need step-up. Your auth adapter decides what counts as recent.
 
 ## Freeze
 
