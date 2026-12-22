@@ -194,6 +194,62 @@ await test("development mode turned off after start: a 404, and the screens no l
   }
 });
 
+await test("on any address but this machine, nothing of development answers: no page, no sign-in, no owner, no token", async () => {
+  const at = (host: string, forwarded?: string) => ({ host, ...(forwarded ? { "x-forwarded-host": forwarded } : {}) });
+  const call = (path: string, headers: Record<string, string>, body?: string) => {
+    const init = { headers: { cookie: `enid_dev_user=owner; __Host-enid-approvals=${TOKEN}; __Host-enid-csrf=${TOKEN}`, ...headers } };
+    const to = params(new URL(`${ORIGIN}${path}`).pathname.slice("/_enid/".length));
+    return body === undefined
+      ? app.GET(new Request(`${ORIGIN}${path}`, init), to)
+      : app.POST(new Request(`${ORIGIN}${path}`, { ...init, method: "POST", body }), to);
+  };
+  const mint = (headers: Record<string, string>) =>
+    call(
+      "/_enid/api/tokens",
+      {
+        "content-type": "application/json",
+        "x-enid-csrf": TOKEN,
+        origin: `http://${headers["x-forwarded-host"] ?? headers.host}`,
+        ...headers,
+      },
+      JSON.stringify({ scopes: ["graph.read", "publish"], label: "t" }),
+    );
+  for (const where of [
+    at("evil.example"),
+    at("192.168.1.20:3000"),
+    at("evil.example", "localhost:3000"),
+    at("localhost:3000", "evil.example"),
+  ]) {
+    const name = JSON.stringify(where);
+    const page = await call("/_enid/dev-sign-in", where);
+    assert.equal(page.status, 403, name);
+    const text = await page.text();
+    assert.match(text, /ENID_DEV_HOSTS/, "it says how to allow the address");
+    assert.doesNotMatch(text, /name="user"/, name);
+    const origin = `http://${"x-forwarded-host" in where ? where["x-forwarded-host"] : where.host}`;
+    const posted = await post(app, { csrf: TOKEN, user: "owner" }, { ...where, origin });
+    assert.equal(posted.status, 403, name);
+    assert.ok(!signsIn(posted), name);
+    assert.equal((await mint(where)).status, 401, `${name}: no token`);
+    for (const path of ["/_enid/edit", "/_enid/approvals"]) assert.equal((await call(path, where)).status, 401, `${name}: ${path}`);
+    assert.notEqual((await call(`/_enid/preview?version=${base}&path=%2F`, where)).status, 307, `${name}: no preview`);
+    assert.equal((await call("/_enid/health", where)).status, 200, "the site itself still answers");
+  }
+  for (const where of [at("localhost:3000"), at("127.0.0.1:3000"), at("[::1]:3000"), at("site.localhost:3000", "site.localhost:3000")]) {
+    assert.equal((await call("/_enid/dev-sign-in", where)).status, 200, where.host);
+    assert.equal((await call("/_enid/edit", where)).status, 200, where.host);
+    assert.equal((await mint(where)).status, 201, where.host);
+  }
+  process.env.ENID_DEV_HOSTS = "192.168.1.20";
+  try {
+    assert.equal((await call("/_enid/dev-sign-in", at("192.168.1.20:3000"))).status, 200, "allowed by name");
+    assert.equal((await mint(at("192.168.1.20:3000"))).status, 201);
+    assert.equal((await call("/_enid/dev-sign-in", at("evil.example"))).status, 403);
+  } finally {
+    delete process.env.ENID_DEV_HOSTS;
+  }
+});
+
 const offEverywhere = async (a: App, name: string) => {
   const g = await get(a, "/_enid/dev-sign-in");
   assert.equal(g.status, 404, `${name}: GET`);

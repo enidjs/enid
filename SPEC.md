@@ -456,7 +456,7 @@ my-site/
 
 | Command | Purpose |
 |---|---|
-| `enid dev` | Host dev server, inline executor, operator MCP endpoint, graph explorer |
+| `enid dev` | Host dev server, inline executor, operator MCP endpoint, graph explorer. Listens on this machine only unless a host is named; development sign-in answers only requests addressed to this machine or to a host in `ENID_DEV_HOSTS` |
 | `enid init [--with-proxy]` | Add Enid to an existing Next.js app: adds files and never overwrites one; edits only package.json, next.config, and .gitignore. The proxy (CSP on every route) is opt-in for an existing app |
 | `enid token --dev-user <id>` | Mint an operator token on a local development site (development sign-in only) |
 | `enid generate [--check]` | Write `enid.gen.ts` from the convention folders; `--check` fails CI when it is stale |
