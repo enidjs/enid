@@ -527,4 +527,28 @@ test("rebaseOperations refuses a removal when anything inside changed, and passe
   assert.deepEqual(rebased(base, after({ op: "deleteNode", nodeId: "home" }), [text]), [text]);
 });
 
+test("rebaseOperations lets a removal through when all that happened inside was another removal", () => {
+  const remove = (instanceId: string): Operation => ({ op: "removeInstance", nodeId: "home", instanceId });
+  const move = (instanceId: string, parentId: string | null, index: number): Operation => ({
+    op: "moveInstance",
+    nodeId: "home",
+    instanceId,
+    parentId,
+    slot: parentId ? "children" : "main",
+    index,
+  });
+  const box = (id: string, ...children: Instance[]) => inst(id, children.length ? { children } : undefined);
+  const main = [box("s", box("a", box("deep")), box("b"), box("c")), box("t")];
+  const base = build({ home: { type: "page", data: { slots: { main: j(main) } } } });
+  const after = (...ops: Operation[]) => ok(applyOperations(base, ops)).graph;
+  const s = [remove("s")];
+  assert.deepEqual(rebased(base, after(remove("b")), s), s, "one of several");
+  assert.deepEqual(rebased(base, after(remove("a")), s), s, "with what was nested in it");
+  assert.deepEqual(rebased(base, after(remove("a"), remove("b"), remove("c")), s), s, "all of it");
+  assert.equal(rebased(base, after(remove("b"), move("c", "s", 0)), s), "conflict s", "the rest was reordered");
+  assert.equal(rebased(base, after(remove("b"), { ...at("n", 0), parentId: "s", slot: "children" } as Operation), s), "conflict s");
+  assert.equal(rebased(base, after(move("b", null, 0)), s), "conflict s", "moved out, not removed");
+  assert.equal(rebased(base, after(move("deep", null, 0), remove("a")), s), "conflict s", "moved out of what was then removed");
+});
+
 console.log(`\n${passed} tests passed`);

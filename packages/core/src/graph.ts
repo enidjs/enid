@@ -396,8 +396,8 @@ export type RebaseResult = { ok: true; ops: Operation[] } | { ok: false; finding
  * §5.4 step 3). It decides what classify()'s conflict keys cannot see, because it depends on the
  * two trees:
  *
- * - A removal applies only if what it removes is as it was: a component edited, added, moved in,
- *   moved out, or removed inside it since `base` is a conflict, never lost with it.
+ * - A removal applies only if it loses no newer work: a component edited, added, moved in, moved
+ *   out, or reordered inside it since `base` is a conflict. One removed inside it since is not.
  * - An index was chosen between two neighbours. If the slot has changed, the operation goes between
  *   the nearest of those neighbours that are still there; when something else now stands between
  *   them, or none is left in a slot that is not empty, it is a conflict.
@@ -427,7 +427,7 @@ export function rebaseOperations(base: Graph, current: Graph, ops: readonly Oper
     };
   };
   const [was, now] = [side(base), side(current)];
-  const own = new Map<Id, { base: Map<string, Json>; current: Map<string, Json> }>();
+  const own = new Map<Id, { base: Map<string, Contents>; current: Map<string, Contents> }>();
   const contents = (id: Id) => {
     const known = own.get(id);
     if (known) return known;
@@ -449,12 +449,15 @@ export function rebaseOperations(base: Graph, current: Graph, ops: readonly Oper
     let next = op;
     if (op.op === "removeInstance") {
       const removed = locate(was.tree(op.nodeId), op.instanceId)?.inst;
+      const here = locate(now.tree(op.nodeId), op.instanceId)?.inst;
+      const inside = new Set([...walk(here && { here: [here] })].map(({ inst }) => inst.id));
       const { base: before, current: after } = contents(op.nodeId);
       // Removed by someone else already: validation says so.
       const gone = before.has(op.instanceId) && !after.has(op.instanceId);
       for (const { inst } of walk(removed && !gone ? { removed: [removed] } : undefined)) {
-        const had = before.get(inst.id);
-        if (had === undefined || jsonEqual(had, after.get(inst.id))) continue;
+        const [had, has] = [before.get(inst.id), after.get(inst.id)];
+        // Added by this change itself, removed since, or still in there with nothing new in it.
+        if (!had || !has || (inside.has(inst.id) && jsonEqual(withoutRemoved(had, after), has))) continue;
         return conflict(
           op.nodeId,
           op.instanceId,
@@ -488,15 +491,24 @@ export function rebaseOperations(base: Graph, current: Graph, ops: readonly Oper
   return { ok: true, ops: out };
 }
 
-/** Each instance of a node without what is nested in it: its component, its props, and its children's ids by slot. */
-function ownContents(node: GraphNode | undefined): Map<string, Json> {
-  const out = new Map<string, Json>();
+/** An instance without what is nested in it: its children are their ids, by slot. Empty slots are left out. */
+type Contents = { component: string; props: JsonObject; slots: Record<string, string[]> };
+
+/** The own contents of every instance of a node. */
+function ownContents(node: GraphNode | undefined): Map<string, Contents> {
+  const out = new Map<string, Contents>();
   for (const { inst } of walk(node?.data[TREE_FIELD] as unknown as Slots | undefined)) {
-    const slots: JsonObject = {};
-    for (const [slot, list] of Object.entries(inst.slots ?? {})) slots[slot] = list.map((c) => c.id);
-    out.set(inst.id, { component: inst.component, props: inst.props, slots });
+    const slots: Contents["slots"] = {};
+    for (const [slot, list] of Object.entries(inst.slots ?? {})) if (list.length) slots[slot] = list.map((c) => c.id);
+    out.set(inst.id, { component: inst.component, props: inst.props as JsonObject, slots });
   }
   return out;
+}
+
+/** What an instance held, less the children that are no longer on the node at all. */
+function withoutRemoved(had: Contents, after: ReadonlyMap<string, Contents>): Contents {
+  const left = Object.entries(had.slots).map(([slot, list]) => [slot, list.filter((id) => after.has(id))] as const);
+  return { ...had, slots: Object.fromEntries(left.filter(([, list]) => list.length)) };
 }
 
 /** The ids in one slot, without `except`; undefined when the parent is not in the tree. */
