@@ -67,17 +67,50 @@ Short names are used in code comments, reviews, and test names.
 
 ## 4. Authorization
 
-`decide(input)` returns `allow`, `deny`, or `require_approval` with a reason. The reference implementation and its tests are in `contracts.ts`.
+`decide(input)` returns `allow`, `deny`, or `require_approval` with a reason. The implementation is in `contracts.ts`. This section is its complete specification: a second version, written from this text and kept in `packages/testing/test/policy/reference.ts`, is compared with it on every combination of representative inputs (T-02). A rule that changes is changed here, there, and in the code together.
 
-Evaluation order:
+**Writes** are `pages.write`, `data.write`, `logic.write`, and `components.write` (the four **propose capabilities**: each only stores a change set for review), `modules.write`, `publish`, `rollback`, `links.manage`, `agents.manage`, `policy.manage`, and `backend.write`. Nothing else is a write: `records.create`, `records.own.write`, and `memory.write` change no part of the app, and `net.fetch` and `secrets.use` change nothing by themselves.
 
-1. Project frozen → deny every write except a system rollback.
-2. Run tainted and capability in `TAINT_REVOKED` → deny.
-3. Capability not granted → deny.
-4. A form submission (`records.create`, when granted) → allow. A visitor's own records (`records.own.read`, `records.own.write`, when granted) → allow only for a visitor and only where the collection's access rule for the operation (`recordAccess`, computed by the records service from the published graph) is `"own"`; anyone else is denied (T-44). A visitor (an app's own customer with an Enid Auth account) → deny every other capability, whatever is granted (T-41).
-5. Outside caller (external agent or linked app) → never publish; writes need approval; reads allowed within exposure.
-6. User → by role; step-up authentication required for rung 3 and above and for security-class changes; a decision that gives someone a staff role (`grantsRole`, an invite) is refused above the decider's own role. With Enid Auth, step-up is read from the live session named in the request on every decision: only a passkey ceremony within 10 minutes counts, and a revoked or expired session is refused at once (T-37).
-7. Agent → budget must be positive; proposing is allowed; publishing is decided by classification and autonomy level; rung 3 and above, code, security class, and destructive changes always need approval.
+Evaluation order; the first rule that answers decides:
+
+1. **Project frozen** → deny every write, except the system's rollback. What is not a write goes on: reads, form submissions, a visitor's own records, an agent's memory, outbound requests. Flipping the freeze switch or the stop-agents switch is itself decided as if the project were not frozen; turning either off is a security change, so it needs step-up.
+2. **Run tainted** → deny every capability in `TAINT_REVOKED` (§6), whoever runs, the system included. It also denies `backend.read`, unless the operation's input is known to carry no free text (T-48).
+3. **Change set tainted** (a tainted run or an outside caller proposed it) → deny `publish` to anyone but a person. Approving is decided as `publish`. Proposing is not affected.
+4. **System** → needs no grant. Deny `records.own.*` and `memory.write`, which are only a visitor's and only an agent's, and any decision that gives a staff role; allow everything else, `backend.write` and an unclassified `publish` included.
+5. **Capability not granted** → deny.
+6. **A decision that gives someone a staff role** (`grantsRole`, an invite) → deny a role above the decider's own (owner, admin, editor, viewer, highest first), and a value that is not one of these four. It holds for every role; only a person has a role, so anyone else gives none, and neither does a person with none.
+7. **Records and visitors.** A form submission (`records.create`) → allow. A visitor's own records (`records.own.read`, `records.own.write`) → allow only for a visitor and only where the collection's access rule for the operation (`recordAccess`, computed by the records service from the published graph) is `"own"`; anyone else is denied (T-44). A visitor (an app's own customer with an Enid Auth account) → deny every other capability, whatever is granted (T-41).
+8. **An agent's memory** (`memory.write`) → allow for an agent; deny for anyone else.
+9. **Outside caller** (external agent or linked app) → never publish: deny `publish`, `rollback`, and everything else in `TAINT_REVOKED` but `backend.write`. `backend.write` and the four propose capabilities → `require_approval`. Reads → allow, within exposure, which the public routes apply before anything is decided.
+10. **Person** → by role. What a person is granted comes from the host's `AuthAdapter`, by default their role's capabilities; the role then limits it and never adds to it.
+    - What is not a write → allow, whatever classification comes with it.
+    - A viewer, or a person with no role → deny every write. A role that is not one of the four (step 6) is no role.
+    - `publish` without a classification → deny. Any other write without one is judged as rung 0 content.
+    - An editor → deny security class, code class, and rung 6; `require_approval` for `backend.write`, anything destructive, and rung 3 and above; allow the rest.
+    - An owner or admin → allow, destructive changes included. A write at rung 3 or above, or of code or security class, needs step-up (a recent sign-in). Without it, a propose capability → `require_approval`, so the change is stored and waits; every other write, and every security-class change → deny. Approving and publishing are decided as `publish`, so a change proposed without step-up goes live only when someone with step-up approves it. A backend delete is classified at rung 3.
+    - With Enid Auth, step-up is read from the live session named in the request on every decision: only a passkey ceremony within 10 minutes counts, and a revoked or expired session is refused at once (T-37). An operator token never has step-up.
+11. **Agent** →
+    - What is not a write → allow, at every level.
+    - A budget that is given and not positive → deny. This is a second check: spending is reserved and stopped by the model gateway and the runner (T-16), which do not depend on it.
+    - `backend.write` → `require_approval` at every level, unless the owner's allowance for this agent and operation is live; an allowance never covers a delete (T-47).
+    - At L0 → deny the four propose capabilities and `publish`, whatever the change is and whatever warnings it has.
+    - The four propose capabilities → allow.
+    - `rollback`, `modules.write`, and the three `*.manage` capabilities → `require_approval`.
+    - `publish` without a classification → deny.
+    - `publish` of any class but content and structure, of anything destructive, or at rung 3 or above → `require_approval`, at every level. So does a change with a warning.
+    - Otherwise by autonomy level, L1 when none is given: L1 → `require_approval`. L2 → allow a low-risk change (`lowRisk`, computed by `classify()`) at rung 0. L3 → allow rung 0 and 1. A change that creates or deletes a page, route, or redirect (`routing`) → `require_approval` at both.
+
+`require_approval` is never a permission. The change-set service stores the change to wait for a person, and the connector service records the operation; everything else (actions, the switches, budgets, the egress guard) has no queue and treats it as a refusal. A proposal is stored when its propose capabilities are not denied, even where its proposer could never publish it. Previewing a change set commits a version that no environment points at: it needs what proposing the change needs, and is refused with `step_up_required` where proposing it would wait for step-up.
+
+Every input but the actor and the capability is computed by a service from stored state, never accepted from a caller. An absent mark (`tainted`, `changeSetTainted`, `hasWarnings`, `projectFrozen`, `stepUp`, `connectorAllowance`, `lowRisk`) means no; an absent `recordAccess` means `"none"`; an absent `connectorFreeText` means the input can carry free text.
+
+These properties hold for every input, and are tested by name on the same combinations:
+
+- Nothing ungranted is allowed or held for approval, except to the system.
+- Taint, of the run or of the change set, never permits more.
+- A freeze never permits more.
+- A lower autonomy level never permits more.
+- An unclassified publish is refused, except to the system.
 
 Where it is called: when a change set is proposed, again when it is published, and on every agent tool call. A decision is never cached across those points.
 
@@ -92,7 +125,7 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 | ID | Threat | Control | Test | M |
 |---|---|---|---|---|
 | T-01 | One tenant reads or writes another's data | R-TENANT; `org_id` and forced RLS on every table; app role has no delete privilege (I1); a row's `project_id` and `org_id` reference `projects (id, org_id)` together, so no row names another organization's project (0013) | `schema.test.mjs` I1; CI job attempts cross-tenant read and write on every table; `checkTenancy` reports a table whose `project_id` is not keyed with its `org_id` | M0 |
-| T-02 | An agent or user does more than allowed | R-DENY, R-RECHECK; capability grants are a subset of the manifest | Authorization matrix in `contracts.test.ts`; integration matrix over every route | M1 |
+| T-02 | An agent or user does more than allowed | R-DENY, R-RECHECK; capability grants are a subset of the manifest | Authorization matrix in `contracts.test.ts`; `packages/testing/test/policy.test.ts`: `decide()` against a second version written from §4, with §4's named properties, on a reduced set of inputs in every pull request and on the full set nightly (`policy-nightly.yml`); integration matrix over every route | M1 |
 | T-03 | A change set understates its own risk | R-CLASSIFY; strict schemas | `contracts.test.ts`: change set carrying `riskClass` is rejected | M1 |
 | T-04 | Concurrent edits silently overwrite each other | Base version, conflict keys, compare-and-swap publish (I3); at publish, a removal conflicts with newer work inside what it removes, and a position is found again by its neighbours or conflicts; the version, the pointer, the change set's status and the audit entry are written in one transaction, so a stopped publish is live or retryable | `contracts.test.ts` conflicts; `graph.test.ts` rebase; `schema.test.mjs` I3; concurrent-publish integration test; `packages/server/test/commute.test.ts` (two changes that both publish give the same site in either order); `packages/server/test/publish-integrity.test.ts` and `packages/postgres/test/publish.test.ts` (stopped at every step) | M1 |
 | T-19 | The audit log is altered or has gaps | Append-only, hash-chained, no update or delete grant (I2, I4); scheduled chain verification; from 0017 the hash (version 3) also covers each entry's call key, and only a version 3 entry may hold one | `schema.test.mjs` I2, I4; `packages/postgres/test/audit.test.ts` (versions 1, 2, and 3 verify; a changed or removed call key on a version 3 entry is detected; a key on a version 1 or 2 entry is refused by a constraint and reported by the verifier) | M0 |

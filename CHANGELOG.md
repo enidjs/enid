@@ -24,6 +24,17 @@ Publishing that is all or nothing, changes that never undo each other's work, an
 - **An agent's change that leaves a page with no sections, or removes most of it, waits for a person**, at every autonomy level (warnings `page.emptied` and `page.mostly_removed`; SPEC §9). A change held when it is published keeps its warnings, and moves to the version it was held against, so the approver sees and previews what it would do now.
 - **"Start again from the live site" in the site editor follows the same rules.** Sections keep their place, and changes that would remove newer work, or whose place is no longer clear, are listed for you to make again and are not proposed.
 
+Backups that hold up on a real server. No migrations. The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
+
+### Permissions
+
+- **An owner's token can propose a collection.** An owner or admin without a recent sign-in, which includes every operator token, may propose a change at rung 3 or above when they hold its capability. It is stored as `awaiting_approval` with the reason `step_up_to_publish`, and the CLI says who approves it and where. Previewing, approving, rejecting, and publishing it still need a recent sign-in, and a security change (agents, policy, links) is still refused and not stored.
+- **An agent at L0 only reads and reports.** It may not propose or upload (`autonomy_observe_only`). To let an agent propose, install it at L1. The SEO Manager starts no run and calls no model for a finding whose fix it may not propose, whether the install or that class of change is at L0; the finding stays in the daily scan. The list of agents says so. For code that calls `seoManager()` itself: it now takes `installContext`.
+- **A publish names its change.** A publish with no classification is refused to people as it is to agents. An action that requires `publish` is therefore refused to everyone: have it propose a change set (`ctx.propose`).
+- **Nobody gives a role above their own**, for every role and every kind of caller. The system does not act as a visitor or as an agent: it may not use `records.own.*` or `memory.write`. A stored role that is not owner, admin, editor, or viewer counts as no role: it writes nothing, and nobody gives it.
+- **Refusals say what to do.** `step_up_required` says to sign in again, and `autonomy_observe_only` that an owner can raise the agent's level.
+- **`SECURITY-MODEL.md` §4 is the complete specification of `decide()`.** A second version written from it is compared with `decide()` in the security tests, on 24 million inputs, and nightly on 14 billion, together with the properties §4 names.
+
 ### Backups (`ops/backup`)
 
 - **The restore drill replays WAL from a server with higher settings.** A sites server runs PostgreSQL with `max_connections=150`, which a restore does not carry, and the restored server refused to replay ("recovery aborted because of insufficient parameter settings"). `restore-drill` now starts it with `hot_standby=off`. `drill/run-local` starts its server with `max_connections=150`, so the local drill catches this.

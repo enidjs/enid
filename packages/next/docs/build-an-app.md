@@ -93,7 +93,7 @@ From files instead: `npx enid pull graph`, add `graph/page/done.json` and `graph
 
 ## 5. The owner adds a field
 
-A new field changes the collection, its schema. That is rung 3, so it needs a person who signed in recently, and a token never counts as a recent sign-in (see [Security](security.md#step-up)). The token above also has no `data.write`, the capability for collections, unless you ask for it with `--scope data.write`. An agent may propose the change; a person publishes it.
+A new field changes the collection, its schema. That is rung 3, so publishing it needs a person who signed in recently, and a token never counts as a recent sign-in (see [Security](security.md#step-up)). An agent may still propose it, if its token has `data.write`, the capability for collections, which you ask for with `--scope data.write`. The change then waits as `awaiting_approval (step_up_to_publish)` until you approve it at `/_enid/approvals`. Here the owner does it all.
 
 The change set adds a `due` date to the collection and to the edit form:
 
