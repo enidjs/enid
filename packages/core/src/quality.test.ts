@@ -14,6 +14,7 @@ import {
   QualityPolicy,
   QUALITY_DEFAULTS,
   seoLintFindings,
+  pageRemovalFindings,
 } from "./quality";
 
 let passed = 0;
@@ -212,6 +213,25 @@ test("expansion stops, and says so, past its limits: nesting deeper than MAX_EXP
 test("text in a list is read for unclear text too", () => {
   const page = { title: "Home", slots: { main: [inst("l", "text@1", { items: ["Fast", "‮tsepaehc eht"] })] } };
   assert.deepEqual(codes(page), ["text.unclear"]);
+});
+
+test("a page left empty, or without most of what it had, is reported; an edit, a move, and an addition are not", () => {
+  const box = (id: string, ...inside: unknown[]) => inst(id, "box@1", {}, inside.length ? { content: inside } : undefined);
+  const page = (...main: unknown[]) => ({ slots: { main } });
+  const found = (before: unknown, after: unknown) => pageRemovalFindings("home", before, after).map((f) => [f.level, f.code]);
+  const four = page(box("a"), box("b"), box("c"), box("d"));
+  assert.deepEqual(found(four, page()), [["warning", "page.emptied"]]);
+  assert.deepEqual(found(four, {}), [["warning", "page.emptied"]]);
+  assert.deepEqual(found(four, page(box("a"))), [["warning", "page.mostly_removed"]]);
+  assert.deepEqual(found(four, page(box("a"), box("b"))), [], "half is not most");
+  assert.deepEqual(found(four, page(box("wrap", box("a"), box("b"), box("c"), box("d")))), [], "moved, not removed");
+  assert.deepEqual(found(four, page(box("w"), box("x"), box("y"), box("z"))), [["warning", "page.mostly_removed"]], "replaced");
+  assert.deepEqual(found(page(box("wrap", box("a"), box("b"), box("c"))), page(box("wrap", box("a")))), [
+    ["warning", "page.mostly_removed"],
+  ]);
+  assert.deepEqual(found({}, page(box("a"))), []);
+  assert.deepEqual(found({}, {}), [], "it was empty already");
+  assert.match(pageRemovalFindings("home", four, page(box("a")))[0]?.message ?? "", /3 of its 4 sections/);
 });
 
 console.log(`\n${passed} tests passed`);

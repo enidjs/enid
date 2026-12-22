@@ -4,7 +4,17 @@
  */
 import assert from "node:assert/strict";
 import type { Instance, NodeType, Operation } from "./contracts";
-import { applyOperations, GRAPH_LIMITS, graphFrom, jsonEqual, type ApplyResult, type Graph, type Json, type JsonObject } from "./graph";
+import {
+  applyOperations,
+  GRAPH_LIMITS,
+  graphFrom,
+  jsonEqual,
+  rebaseOperations,
+  type ApplyResult,
+  type Graph,
+  type Json,
+  type JsonObject,
+} from "./graph";
 
 let passed = 0;
 const test = (name: string, fn: () => void) => {
@@ -458,6 +468,63 @@ test("property: random batches apply atomically, match one-at-a-time application
     );
   }
   console.log(`    applied: ${[...appliedByKind].map(([k, n]) => `${k} ${n}`).join(", ")}`);
+});
+
+/* ---------------- rebaseOperations ---------------- */
+
+const page = (...ids: string[]) =>
+  build({ home: { type: "page", data: ids.length ? { slots: { main: ids.map((id) => j(inst(id))) } } : {} } });
+const at = (id: string, index: number): Operation => ({
+  op: "addInstance",
+  nodeId: "home",
+  parentId: null,
+  slot: "main",
+  index,
+  instance: inst(id),
+});
+const rebased = (base: Graph, current: Graph, ops: Operation[]) => {
+  const r = rebaseOperations(base, current, ops);
+  return r.ok ? r.ops : `${r.finding.code} ${r.finding.instanceId}`;
+};
+
+test("rebaseOperations keeps an index beside the neighbours it was chosen between", () => {
+  const abc = page("a", "b", "c");
+  assert.deepEqual(rebased(abc, abc, [at("n", 1)]), [at("n", 1)], "nothing changed");
+  assert.deepEqual(rebased(abc, page("b", "c"), [at("n", 2)]), [at("n", 1)], "something before it is gone");
+  assert.deepEqual(rebased(abc, page("x", "a", "b", "c"), [at("n", 1)]), [at("n", 2)], "something was added before it");
+  assert.deepEqual(rebased(abc, page("a", "c"), [at("n", 1)]), [at("n", 1)], "one neighbour is gone, the next one stands in");
+  assert.deepEqual(rebased(abc, page("a", "b", "c", "x"), [at("n", 0)]), [at("n", 0)]);
+  assert.deepEqual(rebased(abc, page(), [at("n", 3)]), [at("n", 0)], "an empty list has one place");
+});
+
+test("rebaseOperations refuses a place that is no longer clear", () => {
+  const abc = page("a", "b", "c");
+  assert.equal(rebased(abc, page("a", "x", "b", "c"), [at("n", 1)]), "conflict n", "something else is there now");
+  assert.equal(rebased(abc, page("a", "b", "c", "x"), [at("n", 3)]), "conflict n", "the end moved");
+  assert.equal(rebased(abc, page("c", "b", "a"), [at("n", 1)]), "conflict n", "the neighbours changed places");
+  assert.equal(rebased(abc, page("x"), [at("n", 1)]), "conflict n", "no neighbour is left");
+});
+
+test("rebaseOperations follows a change's own earlier operations", () => {
+  const abc = page("a", "b", "c");
+  assert.deepEqual(rebased(abc, page("b", "c"), [at("n", 3), at("m", 4)]), [at("n", 2), at("m", 3)]);
+  const move: Operation = { op: "moveInstance", nodeId: "home", instanceId: "c", parentId: null, slot: "main", index: 1 };
+  assert.deepEqual(rebased(abc, page("b", "c"), [move]), [{ ...move, index: 0 }], "a move's own old place does not count");
+});
+
+test("rebaseOperations refuses a removal when anything inside changed, and passes on what no longer applies", () => {
+  const remove = (instanceId: string): Operation => ({ op: "removeInstance", nodeId: "home", instanceId });
+  const base = fixture();
+  const after = (...ops: Operation[]) => ok(applyOperations(base, ops)).graph;
+  const text: Operation = { op: "setProp", nodeId: "home", instanceId: "headline", prop: "text", value: "New" };
+  assert.equal(rebased(base, after(text), [remove("hero")]), "conflict hero");
+  assert.deepEqual(rebased(base, after(remove("cta")), [remove("hero")]), [remove("hero")]);
+  assert.deepEqual(
+    rebased(base, after(remove("hero")), [remove("hero"), at("n", 0)]),
+    [remove("hero"), at("n", 0)],
+    "validation refuses it",
+  );
+  assert.deepEqual(rebased(base, after({ op: "deleteNode", nodeId: "home" }), [text]), [text]);
 });
 
 console.log(`\n${passed} tests passed`);
