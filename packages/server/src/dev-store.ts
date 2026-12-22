@@ -1285,7 +1285,7 @@ export class DevStore
       .map((d) => structuredClone(d));
   }
 
-  async claimJobs(project: Id, query: { limit: number; leaseMs: number }) {
+  async claimJobs(project: Id, query: { limit: number; leaseMs: number; count?: boolean }) {
     const now = this.clock();
     const due = this.outbox
       .filter(
@@ -1294,10 +1294,19 @@ export class DevStore
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .slice(0, query.limit);
     for (const j of due) {
-      j.attempts++;
+      if (query.count !== false) j.attempts++;
       j.nextAttemptAt = new Date(now.getTime() + query.leaseMs).toISOString();
     }
     return structuredClone(due);
+  }
+
+  async startJob(project: Id, claimed: Pick<OutboxJob, "id" | "attempts" | "nextAttemptAt">, leaseMs: number) {
+    const j = this.claimed(project, claimed.id, claimed.attempts);
+    // Every claim and every start moves the next attempt, so it tells this claim from a later one.
+    if (!j || j.nextAttemptAt !== claimed.nextAttemptAt) return null;
+    j.attempts++;
+    j.nextAttemptAt = new Date(this.clock().getTime() + leaseMs).toISOString();
+    return structuredClone(j);
   }
 
   private claimed(project: Id, id: string, attempt: number) {

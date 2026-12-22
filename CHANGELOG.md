@@ -20,6 +20,13 @@ Backups that hold up on a real server. No migrations. The servers' database imag
 
 - **`serverChecks().restoreDrill({ verifyImage })`** runs the drill with the sites' image checking the restored audit chain. The image must be pinned by digest.
 
+### Form deliveries
+
+- **A receiver that hangs no longer costs other deliveries their attempts.** A run took up to 50 jobs at once and counted an attempt for each of them, so when the first few hung, the rest could reach the dead state without a request being sent. An attempt is now counted when its delivery starts, and each delivery gets a whole lease of its own. A job waiting behind a slow one is delayed, and is still delivered.
+- A job of a kind with no handler is dead with 0 attempts rather than 1, since nothing was tried.
+- **To check a live site:** `GET /_enid/api/outbox?status=dead`. A job whose error says "the last ones ended without a result" may never have been sent; `POST /_enid/api/outbox/<id>/retry` sends it.
+- **A custom store** needs one new method, `OutboxStore.startJob`, and `claimJobs` takes `count: false`. The PostgreSQL adapter and the development store have both.
+
 ## 0.2.2
 
 Sign-in to development pages without the browser console, a designed website as the default starter, `--site` for the site commands on a hosted site, and the first parts of connectors. 0.2.1 was prepared but never published (its npm job could not authenticate), so 0.2.2 is the first release on npm after 0.2.0 and includes its changes too. Run migrations 0026 and 0027 (both additive). Existing apps run `npx enid init` again to get 0.2.1's new files.

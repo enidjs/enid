@@ -1052,10 +1052,13 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const outboxOf = async (): Promise<OutboxStore> => {
     const s = (await raw()) as Partial<OutboxStore>;
     if (typeof s.claimJobs !== "function") throw new Error("This storage has no outbox. Use the Postgres adapter or the dev store.");
+    if (typeof s.startJob !== "function")
+      throw new Error("This storage's outbox has no startJob. Add it (see OutboxStore in @enidjs/core), or use the Postgres adapter.");
     return s as OutboxStore;
   };
   const outbox: OutboxStore = {
     claimJobs: async (project, query) => (await outboxOf()).claimJobs(project, query),
+    startJob: async (project, claimed, leaseMs) => (await outboxOf()).startJob(project, claimed, leaseMs),
     completeJob: async (project, id, attempt) => (await outboxOf()).completeJob(project, id, attempt),
     failJob: async (project, id, attempt, outcome) => (await outboxOf()).failJob(project, id, attempt, outcome),
     listJobs: async (project, query) => (await outboxOf()).listJobs(project, query),

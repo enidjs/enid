@@ -9,7 +9,9 @@
  *   ciphertext and key ids, never anything it could read.
  * - claimJobs leases due jobs with FOR UPDATE SKIP LOCKED, so concurrent workers never claim
  *   the same job, and a worker that stops mid-delivery leaves its jobs to be claimed again when
- *   the lease runs out. A completion or failure counts only for the attempt that claimed it.
+ *   the lease runs out. startJob counts an attempt as its delivery starts, in one conditional
+ *   update, so only the claim that still holds the job starts it. A completion or failure counts
+ *   only for the latest attempt.
  * - Drafts store their answers only sealed. Deleting closes a draft (no delete grant): its state
  *   and ciphertext are cleared and it is never read again.
  */
@@ -166,6 +168,12 @@ const toJob = (r: JobRow): OutboxJob => ({
   lastError: r.last_error,
   createdAt: r.created_at,
 });
+
+const leaseSeconds = (ms: number) => {
+  if (!Number.isInteger(ms) || ms < 1000 || ms > 3_600_000)
+    throw new RecordStorageError("leaseMs must be a whole number of milliseconds from 1000 to 3600000.");
+  return ms / 1000;
+};
 
 /** What a draft keeps besides its sealed answers. Never an answer. */
 type DraftState = Pick<FormDraft, "version" | "step" | "history" | "errors" | "notice" | "idempotencyKey">;
@@ -372,8 +380,7 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
     async claimJobs(projectId, query) {
       const p = project(projectId);
       const n = limit(query.limit, 100);
-      if (!Number.isInteger(query.leaseMs) || query.leaseMs < 1000 || query.leaseMs > 3_600_000)
-        throw new RecordStorageError("leaseMs must be a whole number of milliseconds from 1000 to 3600000.");
+      const lease = leaseSeconds(query.leaseMs);
       const rows = await run(
         async (tx) =>
           (
@@ -385,14 +392,34 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
                   limit $2
                   for update skip locked
                )
-               update outbox o set attempts = o.attempts + 1, next_attempt_at = now() + make_interval(secs => $3::double precision)
+               update outbox o set attempts = o.attempts + $4::int, next_attempt_at = now() + make_interval(secs => $3::double precision)
                  from due where o.id = due.id
                returning ${jobColumns("o")}`,
-              [p, n, query.leaseMs / 1000],
+              [p, n, lease, query.count === false ? 0 : 1],
             )
           ).rows,
       );
       return rows.map(toJob).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    },
+
+    async startJob(projectId, claimed, leaseMs) {
+      const p = project(projectId);
+      const lease = leaseSeconds(leaseMs);
+      if (!UUID.test(claimed.id)) return null;
+      // Every claim and every start moves next_attempt_at, so it tells this claim from a later one.
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<JobRow & Record<string, unknown>>(
+              `update outbox o set attempts = o.attempts + 1, next_attempt_at = now() + make_interval(secs => $5::double precision)
+                where o.id = $1 and o.project_id = $2 and o.attempts = $3 and ${iso("o.next_attempt_at")} = $4
+                  and o.status in ('pending', 'failed')
+               returning ${jobColumns("o")}`,
+              [claimed.id, p, claimed.attempts, claimed.nextAttemptAt, lease],
+            )
+          ).rows[0],
+      );
+      return row ? toJob(row) : null;
     },
 
     async completeJob(projectId, id, attempt) {

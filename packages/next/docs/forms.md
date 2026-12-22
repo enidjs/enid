@@ -171,6 +171,7 @@ export const enid = createEnidApp({
 
 - Each record gets one job per matching kind, written in the same transaction as the record: a record is never stored without its jobs.
 - Jobs run right after the submission is answered. A failed one is retried with growing delays (30 seconds, then 1, 2, 4 minutes, up to an hour). After 8 attempts it is **dead**: it stays in the outbox until someone retries it.
+- An attempt is counted when its delivery starts. Jobs are delivered one at a time, so a receiver that hangs delays the jobs behind it, but it never uses up their attempts: a job is only dead after its own deliveries failed, or when its kind has no handler.
 - A job is delivered at least once. If the process stops in the middle of a delivery, the job is delivered again later, so pass `idempotencyKey` (the job's id) on to the receiver, which can then drop a repeat.
 - A delivery has 30 seconds; after that `signal` is aborted and the attempt counts as failed.
 - Call other services with the `fetch` the handler is given: it goes only to the hosts in `egress.allow`, and sends secrets by id. `webhook(url)` is a ready-made handler. See [Outbound requests](configuration.md#outbound-requests).

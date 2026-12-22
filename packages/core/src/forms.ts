@@ -632,9 +632,11 @@ export interface RecordStore {
 /**
  * The transactional outbox (BUILD_PLAN M3-3; invariant I6). A record's delivery jobs are written
  * in the same transaction as the record, then delivered at least once by a worker that leases
- * them: claiming a job counts the attempt and moves its next attempt past the lease, so a worker
- * that stops mid-delivery leaves the job to be claimed again once the lease runs out. The job id
- * is the idempotency key a delivery passes on, so a receiver can drop a repeat.
+ * them: claiming a job moves its next attempt past the lease, so a worker that stops mid-delivery
+ * leaves the job to be claimed again once the lease runs out. The worker claims a batch without
+ * counting (count: false), and startJob counts each attempt as its delivery starts, so a job that
+ * waited behind a slow one has used none. The job id is the idempotency key a delivery passes on,
+ * so a receiver can drop a repeat.
  */
 export type JobStatus = "pending" | "sent" | "failed" | "dead";
 
@@ -645,7 +647,7 @@ export interface OutboxJob {
   kind: string;
   payload: Record<string, string>;
   status: JobStatus;
-  /** Attempts claimed so far, including one in progress. */
+  /** Attempts counted so far (at the start of a delivery, or by a counted claim), including one in progress. */
   attempts: number;
   nextAttemptAt: string;
   lastError: string | null;
@@ -661,11 +663,19 @@ export interface OutboxStore {
   enqueue(projectId: Id, kind: string, payload: Record<string, string>): Promise<string>;
   /**
    * Leases up to limit due jobs (pending or failed, next attempt at or before the store's clock),
-   * oldest first. Each claimed job has attempts + 1 and its next attempt at now + leaseMs.
+   * oldest first. Each claimed job has its next attempt at now + leaseMs, and attempts + 1 unless
+   * count is false: then its attempts stay as they were until startJob.
    * Concurrent claims never return the same job.
    */
-  claimJobs(projectId: Id, query: { limit: number; leaseMs: number }): Promise<OutboxJob[]>;
-  /** Marks a job sent. False if the claim is stale: another claim counted an attempt since. */
+  claimJobs(projectId: Id, query: { limit: number; leaseMs: number; count?: boolean }): Promise<OutboxJob[]>;
+  /**
+   * Starts a delivery of a job claimed with count: false: attempts + 1, and a new lease of leaseMs
+   * from now, in one step. Returns the job as started, or null if the claim is stale (another claim
+   * took the job since, or it was finished): then it must not be delivered. One claim starts a job
+   * at most once.
+   */
+  startJob(projectId: Id, claimed: Pick<OutboxJob, "id" | "attempts" | "nextAttemptAt">, leaseMs: number): Promise<OutboxJob | null>;
+  /** Marks a job sent. False if the claim is stale: another attempt was counted since. */
   completeJob(projectId: Id, id: string, attempt: number): Promise<boolean>;
   /** Records a failed attempt: failed, due again at nextAttemptAt, or dead. False if the claim is stale. */
   failJob(projectId: Id, id: string, attempt: number, outcome: { dead: boolean; nextAttemptAt: Date; error: string }): Promise<boolean>;
