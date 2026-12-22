@@ -157,6 +157,18 @@ await test("review of 31e1b6e: an urgent notice's intent is marked when tainted,
   assert.equal(withoutContacts(`Call (0113) 496 0000 or ${PHONE}`), "Call [removed] or [removed]");
 });
 
+await test("taking contacts out of a long text takes time in proportion to it, and still finds every one", async () => {
+  for (const bit of ["a.", "a", "1- ", "1 ", "a@", "9"]) {
+    const long = bit.repeat(Math.ceil(250_000 / bit.length));
+    const from = performance.now();
+    const out = withoutContacts(`${long} ${EMAIL} ${long} (0113) 496 0000`);
+    const ms = performance.now() - from;
+    assert.ok(ms < 2000, `${JSON.stringify(bit)}: ${Math.round(ms)} ms`);
+    assert.ok(!out.includes(EMAIL) && !out.includes("496 0000"), bit);
+  }
+  assert.equal(withoutContacts("a@b@c.example, <x.y+z@d.example> (e@f.example)"), "a@[removed] <[removed]> ([removed])");
+});
+
 await test("review of 31e1b6e: a busy day's digest is cut to fit one outbox job, and says how many more there are", async () => {
   const w = await world("2026-11-29T23:00:00Z");
   for (let i = 0; i < 60; i++) await w.open(`${"A long intent about the roofing page. ".repeat(12)}${i}`);
