@@ -4,13 +4,21 @@
  *
  * - save writes a temporary file and renames it over the snapshot, so a reader never sees half.
  * - stamp is the file's inode, mtime, and size: each save is a new file, so any change shows.
- * - exclusive holds `<file>.lock` (created with O_EXCL) while one operation reloads, runs, and
- *   saves, so no process overwrites another's change. A lock older than 10 seconds is left by a
- *   process that stopped, and is taken over.
+ * - exclusive holds `<file>.lock` while one operation reloads, runs, and saves, so no process
+ *   overwrites another's change. The lock names its owner (a process, on a machine) and appears
+ *   with that already in it (a hard link), so it is never empty, whenever its owner stops.
+ * - A lock whose owner is gone from this machine is taken over at once: next dev loads the app in
+ *   short-lived workers and stops them at any moment. A pid proves nothing when another process has
+ *   it now, or when the lock comes from another machine or container. So an owner also renews its
+ *   lock while it holds it, and a lock nobody renewed for 10 seconds is taken over too.
+ * - An owner that was stopped that long (a laptop asleep, a debugger) and lost its lock is refused
+ *   when it saves, rather than overwriting what the others saved since.
  *
  * Development only: the dev store refuses production.
  */
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, mkdir, readFile, readlink, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { dirname } from "node:path";
 import { memoryIdentityStore, type MemoryIdentityState, type MemoryIdentityStore } from "@enidjs/auth";
 import type { IdentityStore } from "@enidjs/identity";
@@ -20,54 +28,129 @@ const STALE_MS = 10_000;
 const WAIT_MS = 20_000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const code = (e: unknown) => (e as { code?: string }).code;
+const orNull = (e: unknown) => (code(e) === "ENOENT" ? null : Promise.reject(e));
 
-export function snapshotFile(file: string): Required<DevStorePersistence> {
+let here: Promise<string> | undefined;
+/** Where a pid means the same process: this machine and, on Linux, this container's process ids. */
+const thisHost = () =>
+  (here ??= readlink("/proc/self/ns/pid").then(
+    (ns) => `${hostname()} ${ns}`,
+    () => hostname(),
+  ));
+
+const readLock = (path: string): Promise<string | null> => readFile(path, "utf8").catch(orNull);
+
+/** Creates the lock with its text in it, or answers false when there is one. */
+async function takeLock(path: string, text: string): Promise<boolean> {
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, text);
+    await link(tmp, path).catch((e: unknown) =>
+      // A file system without hard links: created, then written.
+      code(e) === "EEXIST" ? Promise.reject(e) : writeFile(path, text, { flag: "wx" }),
+    );
+    return true;
+  } catch (e) {
+    if (code(e) === "EEXIST") return false;
+    throw e;
+  } finally {
+    await rm(tmp, { force: true });
+  }
+}
+
+/** The owner a lock names, or null for one this version did not write: then only its age counts. */
+function ownerOf(text: string): { pid?: unknown; host?: unknown } | null {
+  try {
+    return JSON.parse(text) as { pid?: unknown; host?: unknown } | null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a lock's owner has left it: gone from this machine, or not renewing it. */
+async function abandoned(path: string, text: string, staleMs: number): Promise<boolean> {
+  const owner = ownerOf(text);
+  if (typeof owner?.pid === "number" && owner.pid > 0 && owner.host === (await thisHost())) {
+    try {
+      process.kill(owner.pid, 0); // sends nothing: it asks whether the process exists
+    } catch (e) {
+      if (code(e) === "ESRCH") return true;
+    }
+  }
+  const held = await stat(path).catch(orNull);
+  return held !== null && Date.now() - held.mtimeMs > staleMs;
+}
+
+/**
+ * Removes an abandoned lock. Only the holder of a second lock, named for the first one's text, may:
+ * without it, two processes that both saw the abandoned lock could each remove what is there, and
+ * the later one would remove the lock the other had just taken.
+ */
+async function clearLock(path: string, text: string, mine: string, staleMs: number): Promise<void> {
+  const by = `${path}.${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
+  if (!(await takeLock(by, mine))) {
+    const other = await readLock(by);
+    if (other !== null && (await abandoned(by, other, staleMs))) await clearLock(by, other, mine, staleMs);
+    return;
+  }
+  try {
+    if ((await readLock(path)) === text && (await abandoned(path, text, staleMs))) await rm(path, { force: true });
+  } finally {
+    await rm(by, { force: true });
+  }
+}
+
+export function snapshotFile(file: string, { staleMs = STALE_MS }: { staleMs?: number } = {}): Required<DevStorePersistence> {
   const lock = `${file}.lock`;
+  /** The text of the lock this holds now, or null. */
+  let held: string | null = null;
   return {
-    load: () => readFile(file, "utf8").catch((e: unknown) => (code(e) === "ENOENT" ? null : Promise.reject(e))),
+    load: () => readFile(file, "utf8").catch(orNull),
     async save(text) {
       await mkdir(dirname(file), { recursive: true });
       const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
       await writeFile(tmp, text);
+      if (held !== null && (await readLock(lock)) !== held) {
+        await rm(tmp, { force: true });
+        throw new Error(
+          `This change was not saved to ${file}: this process did not answer for ${staleMs / 1000} s (asleep, or stopped in a debugger), and its lock was taken over. Try again.`,
+        );
+      }
       await rename(tmp, file);
     },
     async stamp() {
-      const s = await stat(file).catch((e: unknown) => (code(e) === "ENOENT" ? null : Promise.reject(e)));
+      const s = await stat(file).catch(orNull);
       return s ? `${s.ino}:${s.mtimeMs}:${s.size}` : null;
     },
     async exclusive<T>(fn: () => Promise<T>): Promise<T> {
+      const mine = JSON.stringify({ id: randomUUID(), pid: process.pid, host: await thisHost() });
       const deadline = Date.now() + WAIT_MS;
+      await mkdir(dirname(lock), { recursive: true });
       for (;;) {
-        try {
-          const handle = await open(lock, "wx");
-          await handle.writeFile(String(process.pid));
-          await handle.close();
-          break;
-        } catch (e) {
-          if (code(e) === "ENOENT") {
-            await mkdir(dirname(lock), { recursive: true });
-            continue;
-          }
-          if (code(e) !== "EEXIST") throw e;
-          const held = await stat(lock).catch(() => null);
-          if (held && Date.now() - held.mtimeMs > STALE_MS) {
-            await rm(lock, { force: true });
-            continue;
-          }
-          if (Date.now() > deadline)
-            throw new Error(
-              `The dev store ${file} has been locked for ${WAIT_MS / 1000} s by another process. If no next dev is running, delete ${lock}.`,
-              {
-                cause: e,
-              },
-            );
-          await sleep(5 + Math.random() * 15);
+        const other = await readLock(lock);
+        if (other === null) {
+          if (await takeLock(lock, mine)) break;
+        } else if (await abandoned(lock, other, staleMs)) {
+          await clearLock(lock, other, mine, staleMs);
         }
+        if (Date.now() > deadline)
+          throw new Error(
+            `The dev store ${file} has been locked for ${WAIT_MS / 1000} s by another process (${other ?? "several in turn"}). If that process is stuck, stop it and try again.`,
+          );
+        await sleep(5 + Math.random() * 15);
       }
+      held = mine;
+      const renewing = setInterval(() => {
+        const now = new Date();
+        utimes(lock, now, now).catch(() => undefined);
+      }, staleMs / 5);
+      renewing.unref();
       try {
         return await fn();
       } finally {
-        await rm(lock, { force: true });
+        clearInterval(renewing);
+        held = null;
+        if ((await readLock(lock)) === mine) await rm(lock, { force: true });
       }
     },
   };
@@ -122,14 +205,16 @@ export function devIdentityFile(file: string): IdentityStore {
         mem = memoryIdentityStore(text ? { state: readIdentityState(text, file) } : {});
         seen = now;
       }
-      const store = mem as unknown as Record<PropertyKey, unknown>;
-      const fn = store[prop];
+      const store = mem;
+      const fn = (store as unknown as Record<PropertyKey, unknown>)[prop];
       if (typeof fn !== "function") throw new Error(`Enid Auth's store has no ${String(prop)}.`);
-      const before = JSON.stringify(mem.state());
-      const out: unknown = await (fn as (...a: unknown[]) => unknown).apply(mem, args);
-      const after = JSON.stringify(mem.state());
+      const before = JSON.stringify(store.state());
+      const out: unknown = await (fn as (...a: unknown[]) => unknown).apply(store, args);
+      const after = JSON.stringify(store.state());
       if (after !== before) {
+        mem = undefined; // if the save fails, the next call reads the file again
         await disk.save(after);
+        mem = store;
         seen = await disk.stamp();
       }
       return out;
