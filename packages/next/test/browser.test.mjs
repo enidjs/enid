@@ -27,11 +27,17 @@ const { fetch, performance, setTimeout } = globalThis; // Node 24 web globals
 const cwd = fileURLToPath(new URL("..", import.meta.url));
 const port = 40000 + Math.floor(Math.random() * 10000);
 const base = `http://127.0.0.1:${port}`;
-const server = spawn("node_modules/.bin/next", ["start", "test/app", "-p", String(port), "-H", "127.0.0.1"], {
-  cwd,
-  env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1", ENID_RESOURCE: base },
-  stdio: ["ignore", "pipe", "pipe"],
-});
+// The checks in the browser leave this process's connections idle for about as long as Next.js keeps
+// one (5 s); a request sent as it closes would be reset. So it keeps them for the whole run.
+const server = spawn(
+  "node_modules/.bin/next",
+  ["start", "test/app", "-p", String(port), "-H", "127.0.0.1", "--keepAliveTimeout", "120000"],
+  {
+    cwd,
+    env: { ...process.env, NEXT_TELEMETRY_DISABLED: "1", ENID_RESOURCE: base },
+    stdio: ["ignore", "pipe", "pipe"],
+  },
+);
 let log = "";
 server.stdout.on("data", (d) => (log += d));
 server.stderr.on("data", (d) => (log += d));
