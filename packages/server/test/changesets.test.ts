@@ -373,7 +373,7 @@ await test("publish gives up after three lost swaps and leaves the change set ap
     const copy = `${current}+`;
     const v = w.store.versions.get(current);
     assert.ok(v);
-    w.store.versions.set(copy, { ...v, changeSetId: null, seq: 1e9 + w.store.versions.size });
+    w.store.versions.set(copy, { ...v, parent: current, changeSetId: null, seq: 1e9 + w.store.versions.size });
     w.store.envs.set(`${P}:production`, copy);
   };
   assert.deepEqual(await w.svc.publish(P, r.id, "production"), { status: "approved", busy: true });

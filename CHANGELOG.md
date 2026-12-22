@@ -4,7 +4,23 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Backups that hold up on a real server, and a development site that starts fast and stays on your machine. No migrations. The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
+Publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
+
+### Publishing
+
+- **A publish is one step.** Writing the version, moving the environment to it, marking the change set `published` and writing the audit entry happen in one database transaction. A server that stops at any point leaves the change live and published, or still `approved` and ready to publish again.
+- **A preview is not a publish.** It leaves its change set as it was, no other change conflicts with it, and it never affects which versions you can roll back to.
+- **What was live is recorded** (migration 0028: a table only the database writes, `published_versions`). Rolling back goes only to a version in it. The migration adds what an existing database shows was live: what the environments serve, what the audit log and the watches name, and every version those were made on.
+- **Change sets that an earlier release left `published` though they never went live** are not changed, because a server still on the earlier release may be publishing one while the migration runs. They conflict with nothing and are not rollback targets, and publishing one says there is no record of it being live, and what to do.
+- **A change set's `resultVersion` is the version that was live**, read from that record. A preview never takes its place, so the editor's list of published versions and a rollback find the right one.
+- **A change that was rolled back conflicts with nothing** made on the version before it.
+
+### Changes that overlap
+
+- **Removing something conflicts with newer work inside it.** Anything edited, added, moved in, moved out or reordered inside it since the change was made is kept, and the removal has to be proposed again. If things inside it were only removed, there is nothing to lose and no conflict.
+- **Additions and moves keep their place.** A position is found again by the components it was between. When that is not clear, the change is a conflict. The change set stores the operations as they were published.
+- **An agent's change that leaves a page with no sections, or removes most of it, waits for a person**, at every autonomy level (warnings `page.emptied` and `page.mostly_removed`; SPEC §9). A change held when it is published keeps its warnings, and moves to the version it was held against, so the approver sees and previews what it would do now.
+- **"Start again from the live site" in the site editor follows the same rules.** Sections keep their place, and changes that would remove newer work, or whose place is no longer clear, are listed for you to make again and are not proposed.
 
 ### Backups (`ops/backup`)
 
@@ -25,6 +41,11 @@ Backups that hold up on a real server, and a development site that starts fast a
 - **A new app starts fast on the newest Next.js.** On Next.js 16.5, pages of a site in development could take about 10 seconds: Next.js loads the app in short-lived workers too, and one that stopped while it held the dev store's lock left everyone waiting for it. A lock whose process is gone is now taken over at once, and loading the app takes no lock at all: the dev store opens with the first request. A process keeps its lock for as long as it works under it, and one that finds its lock taken over when it saves, after 10 seconds or more stopped (a laptop asleep, a debugger), is refused instead of overwriting newer changes. The package test loads a page 20 times on the newest Next.js in range and fails if one takes over 2 seconds.
 - **`enid dev` listens on this machine only.** To listen on your network, name a host: `npx enid dev -- -H 0.0.0.0`. When another program answers on port 3000, it uses the next free port and prints the address; when you chose the port (`-p`, `PORT`) and it is taken, it stops and says so.
 - **Development sign-in answers only at this machine's own addresses**: `localhost`, `*.localhost`, `127.0.0.1`, and `[::1]`. This covers the sign-in page, its cookie, and all it allows, in `createEnidApp` and in `devAuth` used directly. To sign in from a phone or through a tunnel, list the host name in `ENID_DEV_HOSTS`.
+
+### Upgrading
+
+- Run migration 0028. It only adds. On a site with a long audit log, see "Migrations that are heavy on a large database" in the `@enidjs/postgres` README.
+- A custom store: add `ChangeSetStore.publishChange`, which publishes in one step; `StorageAdapter.commit` no longer writes to the change set; `changeSetsSince` takes the current version as its third argument; `wasPublished` answers from a record of pointer moves; a change set's `resultVersion` is read from the same record; and `transitionChangeSet` stores `ops` when the update has them.
 
 ## 0.2.2
 

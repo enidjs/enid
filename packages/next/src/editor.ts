@@ -19,6 +19,7 @@ import {
   isComposite,
   jsonEqual,
   MAX_BLOB_BYTES,
+  rebaseOperations,
   REDIRECT_PREFIX,
   resolveTheme,
   type ActorRef,
@@ -137,6 +138,8 @@ interface Extra {
   status?: number;
   /** A draft whose publish hit a conflict: it is closed now, and can be proposed again against the live site. */
   conflict?: ChangeSetRecord | undefined;
+  /** It cannot be proposed again as it is (the notice says why): it is listed, without the button. */
+  stuck?: boolean;
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:\-/]{0,127}$/;
@@ -859,10 +862,14 @@ ${val("description", p.description)}</textarea>
               <ul>
                 ${extra.conflict.ops.map((op) => html`<li>${describeOp(op)}</li>`)}
               </ul>
-              <form method="post" action="/_enid/edit/restart">
-                ${controls(ctx.csrf, d?.id ?? null)}${hidden("from", extra.conflict.id)}
-                <button type="submit" class="primary" autofocus>Start again from the live site</button>
-              </form>
+              ${
+                extra.stuck
+                  ? html``
+                  : html`<form method="post" action="/_enid/edit/restart">
+                      ${controls(ctx.csrf, d?.id ?? null)}${hidden("from", extra.conflict.id)}
+                      <button type="submit" class="primary" autofocus>Start again from the live site</button>
+                    </form>`
+              }
             </div>`
           : html``
       }
@@ -1563,7 +1570,22 @@ ${val("description", p.description)}</textarea>
           !old.intent.startsWith(DRAFT_PREFIX)
         )
           return publishScreen(ctx, url, { status: 404, notice: { kind: "error", text: "There are no changes of yours to start again." } });
-        const r = await save(ctx, old.ops, "proposed again against the live site", ctx.site.base);
+        // Carried to the live version as a publish would be. Proposed there as they are, the
+        // operations would remove work published since, or land in another place, with no conflict.
+        const { nodes } = await (deps.graph as GraphService).nodes(projectId, ctx.by, { version: old.baseVersion });
+        const made: Graph = new Map(nodes.map((n) => [n.id, { type: n.type, data: n.data }]));
+        const carried = rebaseOperations(made, ctx.site.graph, old.ops);
+        if (!carried.ok)
+          return publishScreen(ctx, url, {
+            status: 409,
+            notice: {
+              kind: "error",
+              text: `These changes cannot start again as they are. ${carried.finding.message} Nothing was changed: make the changes you still want again, on the pages as they are now.`,
+            },
+            conflict: old,
+            stuck: true,
+          });
+        const r = await save(ctx, carried.ops, "proposed again against the live site", ctx.site.base);
         if (r.kind === "saved") return redirect(`/_enid/edit/publish?done=${r.status === "approved" ? "restarted" : "waiting"}`);
         return afterSave(r, "/_enid/edit/publish", (extra) => publishScreen(ctx, url, { ...extra, conflict: old ?? undefined }));
       }

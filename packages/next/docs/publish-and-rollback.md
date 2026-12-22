@@ -13,14 +13,14 @@ Publishing and rolling back move a pointer. Neither copies, edits, or deletes a 
 `enid publish <change set>` (or the `enid.publish` tool, or the site editor's button):
 
 1. checks permission again, with the publisher's grants as they are now, not as they were at proposal;
-2. rebases the change set onto the current version if others were published since its base, or marks it `conflict` if they changed the same thing;
-3. makes the new version and moves the environment to it, with a compare-and-swap, so two publishes at once cannot overwrite each other.
+2. rebases the change set onto the current version if others were published since its base, or marks it `conflict` if they changed the same thing (see [When two changes meet](change-sets.md#when-two-changes-meet));
+3. makes the new version, moves the environment to it and marks the change set `published`, in one step, with a compare-and-swap, so two publishes at once cannot overwrite each other. If the server stops before that step finishes, nothing has changed and you can publish again.
 
 `--env staging` publishes to staging instead of production.
 
 ## Roll back
 
-`enid rollback <version>` points the environment at an earlier version, in one step. Nothing is lost: the newer versions stay in `enid history`, and you can publish forward again. Rolling back needs the `rollback` capability, which owners and admins hold and editors do not.
+`enid rollback <version>` points the environment at an earlier version, in one step. It goes only to a version that was live before, never to a preview. Nothing is lost: the newer versions stay in `enid history`, and you can publish forward again. Rolling back needs the `rollback` capability, which owners and admins hold and editors do not.
 
 Enid also rolls back on its own in one case: an agent's change that breaks a page within 15 minutes of publishing is rolled back to the version before it. A person's publish is never rolled back automatically; you are told instead.
 

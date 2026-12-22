@@ -38,11 +38,14 @@ durable store is still to come.
   the write capability of every node type touched. The result is `invalid` (with findings),
   `approved` (the author may publish it), or `awaiting_approval`. A denial stores nothing.
 - `approve(projectId, id, by)` and `reject(...)` need `decide()` to allow `by` to publish.
-- `publish(projectId, id, env)` follows SPEC §5.4. It claims the change set first, so two runners
-  cannot publish it twice. Then it rebases onto what is live, or returns `conflict` when a change
-  published since the base touched the same thing; validates again; asks `decide()` again with the
-  approver's (or author's) current grants; commits; and moves the environment pointer with a
-  compare-and-swap, retrying up to three times.
+- `publish(projectId, id, env)` follows SPEC §5.4. It rebases onto what is live, or returns
+  `conflict` when a change published since the base touched the same thing, when a removal would
+  take newer work with it, or when a position is no longer clear; validates again; and asks
+  `decide()` again with the approver's (or author's) current grants. Then the store's
+  `publishChange` commits the version, moves the environment pointer with a compare-and-swap,
+  marks the change set published and audits it, all in one step, retrying up to three times when
+  the pointer moved. Until that step the change set stays `approved`, so a process that stops
+  leaves it retryable, and two runners cannot publish it twice.
 
 Grants are fetched from the `PolicyContextProvider` for every decision, never cached. Every
 decision, denials included, writes an audit entry.

@@ -123,7 +123,7 @@ async function begin(session: MigrationSession, t: { lock: MigrationTimeout; sta
   await session.exec(`begin; set local lock_timeout = ${t.lock.ms}; set local statement_timeout = ${t.statement.ms}`);
 }
 
-/** Why a statement was cancelled by one of the run's timeouts, with what to do, or undefined. */
+/** Why a statement was cancelled by one of the run's timeouts, or by a deadlock, with what to do, or undefined. */
 function timeoutAdvice(cause: unknown, t: { lock: MigrationTimeout; statement: MigrationTimeout }): string | undefined {
   const code = (cause as { code?: unknown } | null)?.code;
   const message = cause instanceof Error ? cause.message : String(cause);
@@ -140,6 +140,12 @@ function timeoutAdvice(cause: unknown, t: { lock: MigrationTimeout; statement: M
       `One statement ran longer than statement_timeout (${t.statement.label}), usually because a table it rewrites, scans, or indexes is large. ` +
       `Run it in a quiet window with a larger limit: ${STATEMENT_TIMEOUT_ENV} or the statementTimeout option, e.g. 2h (0 means no limit). ` +
       `packages/postgres/README.md lists the migrations that are heavy on a large database.`
+    );
+  }
+  if (code === "40P01") {
+    return (
+      `It and another session each held a lock the other needed, so PostgreSQL ended one of them. ` +
+      `Nothing in the file needs fixing: run it again, when the database is quieter if it happens twice.`
     );
   }
   return undefined;
