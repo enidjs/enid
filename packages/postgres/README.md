@@ -49,7 +49,8 @@ for the first.
 
 When a limit is reached, the migration is rolled back, is not recorded, and the error says which
 limit and what to do: run it again when the database is quieter, or raise the limit. Prefer
-retrying to a much longer `lock_timeout`: while a migration waits, writers queue behind it.
+retrying to a much longer `lock_timeout`: while a migration waits, writers queue behind it. A
+deadlock with another session is rolled back the same way: run it again.
 
 ### Migrations that are heavy on a large database
 
@@ -103,7 +104,8 @@ method runs in its own `withTenant` transaction, so another tenant's projects ar
   to `base` that a rollback has undone. Previews are on neither way.
 - `wasPublished(projectId, version)` reads `published_versions` (`0028`), which a trigger on
   `environments` fills each time a pointer moves. `enid_app` can read it and not write it. It is
-  append-only.
+  append-only. A change set's `resultVersion` is read from it too, not from
+  `change_sets.result_version_id`, which an earlier release also sets for previews.
 - `trySpend(projectId, scope, amount)` charges today's and this month's budgets for the scope
   (UTC) together or not at all. No budget means no spend.
 

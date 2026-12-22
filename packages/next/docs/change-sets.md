@@ -53,7 +53,7 @@ Change sets are made against a base version, and the site may move on before one
 
 Two cases depend on what the page looks like now:
 
-- **Removing something that has newer work inside it** is a conflict. If you remove a section while someone else edits, adds or moves something inside it, their work is not removed with it. Look at the section, and propose the removal again if you still want it.
+- **Removing something that has newer work inside it** is a conflict. If you remove a section while someone else edits, adds or moves something inside it, their work is not removed with it. Look at the section, and propose the removal again if you still want it. If all they did was remove something inside it, there is no conflict.
 - **Adding or moving to a position** keeps its place by its neighbours, not by its number. If you add a component between the hero and the call to action, and the hero is removed first, yours still lands just before the call to action. If something else was put in the same place, or its neighbours are gone, it is a conflict rather than a guess.
 
 ## Changes from untrusted sources

@@ -14,7 +14,7 @@ Every Enid error says what to change. Find yours below if the message alone is n
 | A change set is `awaiting_approval` | Someone who may publish it runs `enid approve <id>`. |
 | A change set is `invalid` | Read its findings; each names the node, instance, and fix. Propose again. |
 | `conflict` on publish | Something else changed the same part first. Pull again, redo the edit, push again. |
-| `… is marked published, but it was never live` | An earlier release stopped while publishing it. The site was not changed. Propose the same operations again, and publish that. |
+| `… is marked published, but there is no record that it was ever live` | An earlier release stopped while publishing it, or is still publishing it during an upgrade. Wait a minute, then check the site. Propose the same operations again only if the change is not there. |
 | `… which is not registered` | The page uses a component this deployment does not have. Add it in `components/`, or use one it lists. |
 | `does not validate against this deployment` | The version uses components or agents the code no longer provides (drift). Deploy code that provides them, or roll back to a version that passes `enid check`. |
 | `enid.gen.ts is out of date` | Run `npx enid generate`, then commit. |

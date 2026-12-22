@@ -1289,15 +1289,12 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
   /** Why a change set that is not approved cannot be published, and what to do. */
   async function notApproved(projectId: Id, id: Id): Promise<ChangeSetError> {
     const cs = await load(projectId, id);
-    // Left by a release that marked a change set published before its version was live.
-    const neverLive =
-      cs.status === "published" &&
-      deps.history !== undefined &&
-      !(cs.resultVersion && (await deps.history.wasPublished(projectId, cs.resultVersion)));
+    // A release that marked a change set published before its version was live stopped in between,
+    // or is still running beside this one, during an upgrade, and about to put it live.
     return new ChangeSetError(
       "changeset.state",
-      neverLive
-        ? `Change set ${id} is marked published, but it was never live: publishing it stopped part way. Propose the same operations again, and publish that.`
+      cs.status === "published" && !cs.resultVersion
+        ? `Change set ${id} is marked published, but there is no record that it was ever live. If an upgrade is in progress, it may still be on its way: wait a minute, then check the site. Propose the same operations again only if the change is not there.`
         : `Change set ${id} is ${cs.status}; only an approved change set can be published.`,
     );
   }
@@ -1372,7 +1369,17 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const d = decideFor(ctx, "publish", v.classification, cs.tainted, [...v.warnings, ...carried(cs)]);
       if (d.decision !== "allow") {
         const frozen = d.reason === "project_frozen"; // it stays approved, for when the project is not
-        if (!frozen) await settle("awaiting_approval", { classification: stored(v.classification) });
+        // Whoever approves it sees why it was held, and approves and previews it as it was held:
+        // on the version that is live, with its operations as they apply there.
+        const why = [...v.warnings, ...carried(cs)];
+        if (!frozen)
+          await settle("awaiting_approval", {
+            baseVersion: current,
+            ops,
+            classification: stored(v.classification),
+            findings: why,
+            checks: checksOf(why),
+          });
         await audit(projectId, ctx, principal, "change.publish", d, { changeSetId: id });
         if (frozen) throw new PolicyDeniedError(d.reason);
         return { status: "awaiting_approval", reason: d.reason };

@@ -232,7 +232,7 @@ await test("a change that was published and rolled back conflicts with nothing i
   assert.equal((await w.svc.publish(P, onUndone.id, "production")).status, "conflict");
 });
 
-await test("a change set marked published that was never live says so and how to go on, and is no rollback target", async () => {
+await test("a change set marked published with no record of being live says so and how to go on, and is no rollback target", async () => {
   const w = await world();
   // As an earlier release left it when it stopped between committing and moving the pointer.
   const stuck = await w.propose([setTitle("Stuck")]);
@@ -241,11 +241,31 @@ await test("a change set marked published that was never live says so and how to
   assert.equal(await w.store.wasPublished(P, never), false);
   await assert.rejects(
     w.svc.publish(P, stuck.id, "production"),
-    (e: Error) => e instanceof ChangeSetError && /was never live.*Propose the same operations again/.test(e.message),
+    (e: Error) =>
+      e instanceof ChangeSetError &&
+      /no record that it was ever live.*upgrade is in progress.*same operations again only if the change is not there/.test(e.message),
   );
+  assert.equal((await w.store.getChangeSet(P, stuck.id))?.resultVersion, null, "it went live as no version");
   const again = await w.propose([setTitle("Stuck")]);
   await w.ship([setLabel("cta", "Go")]);
   assert.equal((await w.svc.publish(P, again.id, "production")).status, "published", "and it conflicts with nothing");
+});
+
+await test("a change set whose result a preview replaced is still known by the version that was live", async () => {
+  const w = await world();
+  const change = await w.propose([setTitle("Real")]);
+  const r = await w.svc.publish(P, change.id, "production");
+  assert.ok(r.status === "published");
+  // As an earlier release left it: a preview that finished after the publish took its place.
+  const preview = await w.store.commit(P, w.v1, change.id, [setTitle("Real")]);
+  Object.assign(w.store.sets.get(change.id) as object, { resultVersion: preview });
+  assert.equal((await w.store.getChangeSet(P, change.id))?.resultVersion, r.version);
+  await assert.rejects(
+    w.svc.publish(P, change.id, "production"),
+    (e: Error) => e instanceof ChangeSetError && /is published; only an approved change set/.test(e.message),
+  );
+  await w.versions.rollback(P, "production", w.v1, owner);
+  assert.equal(await statusOf(w.store, change.id), "rolled_back");
 });
 
 await test("a snapshot saved before publishes were recorded still knows what was live", async () => {
@@ -275,7 +295,6 @@ for (const [what, ops] of [
   ["an addition", [add("new", 1, "section")]],
   ["a section moved in", [move("cta", 0, "section")]],
   ["one moved out", [move("text", 0)]],
-  ["a removal", [remove("image")]],
 ] as const)
   await test(`removing a section conflicts with ${what} inside it, published since`, async () => {
     const w = await world();
@@ -294,6 +313,14 @@ await test("removing a section does not conflict with work elsewhere, or with th
   await w.ship([setLabel("hero", "Newer"), add("new", 3)]);
   assert.equal((await w.svc.publish(P, removal.id, "production")).status, "published");
   assert.equal(ids(main(w)), "hero,cta,new");
+});
+
+await test("removing a section does not conflict with an earlier removal inside it: nothing would be lost", async () => {
+  const w = await world();
+  const removal = await w.propose([remove("section")]);
+  await w.ship([remove("image")]);
+  assert.equal((await w.svc.publish(P, removal.id, "production")).status, "published");
+  assert.equal(ids(main(w)), "hero,cta");
 });
 
 /* ---------- positions ---------- */
@@ -371,6 +398,39 @@ await test("the pieces inside one wrapping section count, and the check runs aga
   const r = await w.svc.publish(P, one.id, "production");
   assert.equal(r.status, "awaiting_approval", "on the page as it is now, it would remove all that is left");
   assert.equal(await statusOf(w.store, one.id), "awaiting_approval");
+});
+
+await test("a change held at publish keeps why, and shows the approver the page as it would be left", async () => {
+  const w = await world(undefined, [box("a"), box("b"), box("c")]);
+  const last = await w.propose([add("n", 2), remove("n"), remove("c")], agent);
+  assert.equal(last.status, "approved");
+  await w.ship([remove("a")]);
+  const live = await w.ship([remove("b")]);
+  assert.equal((await w.svc.publish(P, last.id, "production")).status, "awaiting_approval");
+  const [listed] = (await w.svc.list(P, owner)).items;
+  assert.deepEqual(
+    listed?.findings.items.map((f) => f.code).filter((c) => c.startsWith("page.")),
+    ["page.emptied"],
+  );
+  const cs = await w.store.getChangeSet(P, last.id);
+  assert.equal(cs?.baseVersion, live, "it stands on the version it was held against");
+  assert.deepEqual(cs?.ops[0], add("n", 0), "with its operations as they apply there");
+  const { version } = await w.svc.preview(P, last.id, owner);
+  const shown = (await w.store.readNode(P, version, "home"))?.data as { slots?: { main?: Instance[] } };
+  assert.deepEqual(shown.slots?.main ?? [], [], "a preview shows the empty page");
+  assert.equal((await w.svc.approve(P, last.id, owner)).status, "approved");
+  assert.equal((await w.svc.publish(P, last.id, "production")).status, "published", "a person may do it");
+});
+
+await test("a change held at publish keeps the model review's warning too", async () => {
+  const w = await world(undefined, [box("a"), box("b")]);
+  const change = await w.propose([remove("b")], agent);
+  const reviewed = { level: "warning", step: "model_review", code: "review.tone", message: "Check the tone." } as const;
+  await w.store.transitionChangeSet(P, change.id, ["approved"], "approved", { findings: [reviewed] });
+  await w.ship([remove("a")]);
+  assert.equal((await w.svc.publish(P, change.id, "production")).status, "awaiting_approval");
+  const codes = (await w.store.getChangeSet(P, change.id))?.findings.map((f) => f.code) ?? [];
+  assert.ok(codes.includes("review.tone") && codes.includes("page.emptied"), codes.join());
 });
 
 console.log(`\n${passed} checks passed`);

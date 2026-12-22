@@ -61,6 +61,10 @@ export interface ChangeSetRecord {
   status: ChangeSetStatus;
   classification: StoredClassification;
   findings: Finding[];
+  /**
+   * The version it went live as, by the store's record of what environments served (wasPublished),
+   * whatever was last written on the change set. Null when that record has none.
+   */
   resultVersion: VersionId | null;
   /** The approver or rejecter, as "type:id". */
   decidedBy: string | null;
@@ -115,6 +119,8 @@ export interface NewChangeSet {
 
 export interface ChangeSetUpdate {
   baseVersion?: VersionId;
+  /** The operations as they apply to baseVersion (rebaseOperations): never other operations. */
+  ops?: Operation[];
   classification?: StoredClassification;
   findings?: Finding[];
   resultVersion?: VersionId;

@@ -205,8 +205,15 @@ interface ChangeSetRow {
   created_iso: string;
 }
 
+/**
+ * The version a change set went live as, from 0028's record. The column of that name is right for
+ * what this release publishes; an earlier one, which may still run during an upgrade, sets it before
+ * the version is live and again for every preview.
+ */
+const WENT_LIVE_AS = `(select p.version_id::text from published_versions p where p.change_set_id = change_sets.id
+  order by p.version_id is distinct from change_sets.result_version_id, p.id limit 1)`;
 const CHANGE_SET_COLUMNS = `id::text, project_id::text, base_version_id::text, actor_type, actor_id, actor_token_id::text, intent, ops, status, rung,
-  risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text, tainted, actor_run_id::text,
+  risk_class, destructive, touched, findings, ${WENT_LIVE_AS} as result_version_id, decided_by, created_at::text, tainted, actor_run_id::text,
   rejection_reason, rejection_kind, low_risk, evidence, checks, cost_usd::text, outcome,
   to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_iso`;
 
@@ -691,8 +698,12 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
                select s.side, v.id, v.parent_id, v.change_set_id, v.created_at
                  from (values (1, $2::uuid), (2, $3::uuid)) as s(side, id) join versions v on v.id = s.id
              union all
+               -- One look-up by id for each step (offset 0 keeps it one): the planner cannot tell how
+               -- long the line is, and would sometimes read the whole table at every step.
                select l.side, v.id, v.parent_id, v.change_set_id, v.created_at
-                 from line l join versions v on v.id = l.parent_id
+                 from line l cross join lateral (
+                   select p.id, p.parent_id, p.change_set_id, p.created_at from versions p where p.id = l.parent_id offset 0
+                 ) v
            )
            select cs.id::text as id, cs.touched
              from (select change_set_id, min(created_at) as first_at
@@ -1723,7 +1734,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
                   rejection_kind = coalesce($14::text, rejection_kind),
                   checks = coalesce($15::jsonb, checks),
                   outcome = coalesce(outcome, $16::jsonb),
-                  low_risk = case when $6::smallint is null then low_risk else coalesce($17::boolean, false) end
+                  low_risk = case when $6::smallint is null then low_risk else coalesce($17::boolean, false) end,
+                  ops = coalesce($18::jsonb, ops)
             where id = $1 and project_id = $2 and status = any($3::text[])`,
           [
             id,
@@ -1743,6 +1755,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
             update.checks === undefined ? null : JSON.stringify(update.checks),
             update.outcome === undefined ? null : JSON.stringify(update.outcome),
             c ? c.lowRisk === true : null,
+            update.ops === undefined ? null : JSON.stringify(update.ops),
           ],
         ),
       );

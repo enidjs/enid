@@ -6,6 +6,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import pg from "pg";
 import type { Operation } from "@enidjs/core";
 import { connectAsApp, loadMigrations, migrate, postgresAdapter, type Storage } from "../src/index";
 import { openTestDb } from "./harness.mjs";
@@ -70,21 +71,28 @@ await migrate(session, shipped.slice(0, 27));
   const preview = (await commit(v2, "awaiting_approval")).v;
   // Marked published and committed; its process stopped before the pointer moved.
   const stuck = await commit(v2, "published");
+  // Live, and then previewed by a release that wrote the preview over the version it went live as.
+  const overwritten = await commit(v2, "published");
+  await point(overwritten.v);
+  await point(v2);
+  const over = await version(v2, overwritten.cs);
+  await db.query(`update change_sets set result_version_id = $1 where id = $2`, [over, overwritten.cs]);
   // Published, then rolled back: only the audit log still names it.
   const undone = (await commit(v2, "rolled_back")).v;
   await point(undone);
   await point(v2);
   const login = await connectAsApp({ ...(await db.createLogin("in role enid_app")), max: 2 });
   const store = postgresAdapter(login, org);
-  await store.appendAudit({
-    at: new Date().toISOString(),
-    projectId: project,
-    actor: { type: "user", id: "u" },
-    action: "change.publish",
-    decision: "allow",
-    reason: "granted",
-    versionId: undone,
-  });
+  for (const versionId of [undone, overwritten.v])
+    await store.appendAudit({
+      at: new Date().toISOString(),
+      projectId: project,
+      actor: { type: "user", id: "u" },
+      action: "change.publish",
+      decision: "allow",
+      reason: "granted",
+      versionId,
+    });
 
   // Tried as a migration role that row-level security holds, and as a superuser; each undone after.
   const file = shipped[27];
@@ -110,16 +118,69 @@ await migrate(session, shipped.slice(0, 27));
     }
   };
   for (const asOwner of [true, false])
-    assert.deepEqual(await attempt(asOwner), { unforced: [], recorded: [v0, v1, v2, undone].sort() }, `asOwner: ${asOwner}`);
+    assert.deepEqual(await attempt(asOwner), { unforced: [], recorded: [v0, v1, v2, undone, overwritten.v].sort() }, `asOwner: ${asOwner}`);
+
+  // As a role that row-level security holds, beside a session that has read each table and goes on
+  // to write to it: the migration waits its turn, and neither is ended as a deadlock.
+  const tables = (await rows<{ t: string }>(`select quote_ident(tablename) as t from pg_tables where schemaname = 'public'`)).map(
+    (r) => r.t,
+  );
+  const role = await db.createLogin();
+  const migrator = new pg.Client(role);
+  await migrator.connect();
+  const name = (await migrator.query<{ name: string }>(`select quote_ident(current_user) as name`)).rows[0]?.name;
+  const mine = (await first<{ me: string }>(`select quote_ident(current_user) as me`)).me;
+  await db.exec(`grant all on schema public, enid to ${name}`);
+  for (const t of tables) await db.exec(`alter table public.${t} owner to ${name}`);
+  const site = new pg.Client(db.adminConfig);
+  await site.connect();
+  for (const [table, write] of [
+    ["environments", `update environments set published_at = now()`],
+    ["versions", `insert into versions (org_id, project_id, manifest) values ('${org}', '${project}', '{}')`],
+    ["watches", `update watches set checks_done = checks_done`],
+    ["audit_log", `insert into audit_log (org_id, actor_type, actor_id, action, decision) values ('${org}', 'user', 'u', 'x', 'allow')`],
+  ] as const) {
+    await site.query(`begin; set local lock_timeout = '5s'; select count(*) from ${table}`);
+    await migrator.query(`begin; set local lock_timeout = '10s'`);
+    const migrated: Promise<string> = migrator.query(file.sql).then(
+      () => "applied",
+      (e: unknown) => (e as Error).message,
+    );
+    const waiting = async () =>
+      (await rows(`select 1 from pg_stat_activity where usename = $1 and wait_event_type = 'Lock'`, [name])).length;
+    for (let i = 0; i < 500 && !(await waiting()); i++) await new Promise((done) => setTimeout(done, 10));
+    const wrote: string = await site.query(write).then(
+      () => "written",
+      (e: unknown) => (e as Error).message,
+    );
+    await site.query(`rollback`);
+    assert.deepEqual([wrote, await migrated], ["written", "applied"], table);
+    await migrator.query(`rollback`);
+  }
+  for (const t of tables) await db.exec(`alter table public.${t} owner to ${mine}`);
+  await db.exec(`drop owned by ${name}`);
+  await site.end();
+  await migrator.end();
 
   const before = await rows(`select id, status, result_version_id from change_sets order by id`);
   assert.deepEqual((await migrate(session, shipped)).applied, [file.file]);
   assert.deepEqual(await rows(`select id, status, result_version_id from change_sets order by id`), before);
-  for (const v of [v0, v1, v2, undone]) assert.equal(await store.wasPublished(project, v), true);
-  for (const v of [preview, stuck.v]) assert.equal(await store.wasPublished(project, v), false);
-  await assert.rejects(publisher(store).publish(project, stuck.cs, "production"), /was never live.*Propose the same operations again/);
+  for (const v of [v0, v1, v2, undone, overwritten.v]) assert.equal(await store.wasPublished(project, v), true);
+  for (const v of [preview, stuck.v, over]) assert.equal(await store.wasPublished(project, v), false);
+  await assert.rejects(
+    publisher(store).publish(project, stuck.cs, "production"),
+    /no record that it was ever live.*upgrade is in progress/,
+  );
+  assert.equal((await store.getChangeSet(project, stuck.cs))?.resultVersion, null);
+  // What it went live as is read from the record, so it is right whatever an earlier release writes over it, or when.
+  assert.equal((await store.getChangeSet(project, overwritten.cs))?.resultVersion, overwritten.v);
+  await assert.rejects(publisher(store).publish(project, overwritten.cs, "production"), /is published; only an approved change set/);
+  await point(overwritten.v);
+  await versions(store).rollback(project, "production", v2, owner);
+  assert.equal((await store.getChangeSet(project, overwritten.cs))?.status, "rolled_back");
   await login.close();
   ok("0028 records what an existing database can show was live, for either kind of migration role, and changes no change set");
+  ok("0028 waits for a site that is reading and writing, without a deadlock, and a change set's version is read from the record");
 }
 
 /* ---------- a site on the current schema ---------- */
@@ -324,6 +385,46 @@ try {
     );
     assert.deepEqual((await store.getChangeSet(P, between))?.ops, [add("between", 1)], "stored as it was published");
     ok("an addition lands beside its neighbour, and a removal never takes newer work with it");
+  }
+
+  /* ---------- held at publish ---------- */
+  {
+    const cs = await propose([setTitle("Held")]);
+    const { version } = await live();
+    const ops = [setTitle("Held, as it applies now")];
+    assert.equal(await store.transitionChangeSet(P, cs, ["approved"], "awaiting_approval", { baseVersion: version, ops }), true);
+    const held = await store.getChangeSet(P, cs);
+    assert.deepEqual([held?.status, held?.baseVersion, held?.ops], ["awaiting_approval", version, ops]);
+    assert.equal(await store.transitionChangeSet(P, cs, ["awaiting_approval"], "rejected"), true);
+    assert.deepEqual((await store.getChangeSet(P, cs))?.ops, ops, "left as they are by an update without them");
+    ok("a change held at publish is stored with its operations as they apply to the version it was held against");
+  }
+
+  /* ---------- a long history ---------- */
+  {
+    // 3000 versions between the two, each found by its id: never the whole table once for each.
+    const L = await id(`insert into projects (org_id, slug, name) values ($1, 'long', 'Long') returning id`, [A]);
+    await db.query(
+      `insert into versions (id, org_id, project_id, parent_id, manifest)
+       select md5('v' || n)::uuid, $1, $2, case when n > 0 then md5('v' || (n - 1))::uuid end, '{}' from generate_series(0, 3000) n`,
+      [A, L],
+    );
+    await db.exec(`analyze versions`);
+    const at = async (n: number) => (await first<{ v: string }>(`select md5('v' || $1::int)::uuid::text as v`, [n])).v;
+    let read = 0;
+    const counting: Storage = {
+      close: async () => undefined,
+      withTenant: (org, fn) =>
+        storage.withTenant(org, async (tx) => {
+          const r = await fn(tx);
+          const n = await tx.query<{ n: number }>(`select seq_tup_read::int as n from pg_stat_xact_user_tables where relname = 'versions'`);
+          read += n.rows[0]?.n ?? 0;
+          return r;
+        }),
+    };
+    assert.deepEqual(await postgresAdapter(counting, A).changeSetsSince(L, await at(0), await at(3000)), []);
+    assert.ok(read < 20_000, `it read ${read} rows of versions in sequence`);
+    ok("changeSetsSince reads each version between the two once, however long the history is");
   }
 
   /* ---------- the record itself ---------- */

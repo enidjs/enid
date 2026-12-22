@@ -1019,7 +1019,15 @@ export class DevStore
 
   async getChangeSet(project: Id, id: Id) {
     const cs = this.sets.get(id);
-    return cs && cs.projectId === project ? structuredClone(cs) : null;
+    return cs && cs.projectId === project ? this.recorded(cs) : null;
+  }
+
+  /** A copy with resultVersion as `published` has it: an earlier release's snapshot may name a preview. */
+  private recorded(cs: ChangeSetRecord): ChangeSetRecord {
+    let v = cs.resultVersion ?? null;
+    if (v !== null && !this.published.has(v))
+      v = [...this.versions].find(([id, { changeSetId }]) => changeSetId === cs.id && this.published.has(id))?.[0] ?? null;
+    return { ...structuredClone(cs), resultVersion: v };
   }
 
   async transitionChangeSet(project: Id, id: Id, from: readonly ChangeSetStatus[], to: ChangeSetStatus, update: ChangeSetUpdate = {}) {
@@ -1046,7 +1054,7 @@ export class DevStore
       .filter((cs) => cs.projectId === project && cs.actor.type === "agent" && cs.createdAt >= since)
       .sort((a, b) => (a.createdAt === b.createdAt ? (a.id < b.id ? -1 : 1) : a.createdAt < b.createdAt ? -1 : 1))
       .slice(0, Math.min(Math.max(Math.trunc(limit), 1), 500))
-      .map((cs) => structuredClone(cs));
+      .map((cs) => this.recorded(cs));
   }
 
   async createWatch(w: NewWatch) {

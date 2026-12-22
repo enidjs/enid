@@ -13,10 +13,23 @@
 --   is written only after a pointer moved names them: an environment, an allowed publish or rollback
 --   in the audit log, or a watch. A publish has always been made on the version then live, so every
 --   version such a version was made on was live too.
+-- - Each row names the change set its version came from, so what a change set went live as is read
+--   here too. change_sets.result_version_id is not proof: an image before this one sets it before the
+--   version is live, and again for every preview.
 -- - No change set is changed. One left "published" by a publish that stopped before its pointer moved
 --   has no version here, so it is no rollback target and conflicts with nothing. It is not set back to
 --   "approved": an image before this one may be in the middle of that very publish while this runs.
---   Publishing it says it was never live, and to propose the same operations again.
+--   Publishing it says there is no record of it being live, and what to do.
+
+-- A migration role that is not a superuser is held to row-level security on its own tables, and would
+-- see no rows below. That is lifted further down, only for such a role, which locks each table against
+-- everything. So those locks are taken here, before any weaker one: taken later, they would wait for a
+-- session that is itself waiting for this one. A table comes before the ones its foreign keys name.
+do $$ begin
+  if row_security_active('public.environments'::regclass) then
+    lock table public.watches, public.environments, public.audit_log, public.versions in access exclusive mode;
+  end if;
+end $$;
 
 create table published_versions (
   id          bigint generated always as identity primary key,
@@ -24,11 +37,13 @@ create table published_versions (
   project_id  uuid not null,
   env         text check (env in ('production', 'staging')),  -- null: served before this table existed
   version_id  uuid not null,
+  change_set_id uuid,  -- versions.change_set_id, which never changes; null for a project's first version
   at          timestamptz not null default now(),
   foreign key (project_id, org_id) references projects (id, org_id),
   foreign key (version_id, project_id) references versions (id, project_id)
 );
 create index published_versions_version on published_versions (project_id, version_id);
+create index published_versions_change_set on published_versions (change_set_id);
 
 alter table published_versions enable row level security;
 alter table published_versions force row level security;
@@ -48,8 +63,9 @@ begin
       return null;
     end if;
   end if;
-  insert into public.published_versions (org_id, project_id, env, version_id)
-  values (new.org_id, new.project_id, new.name, new.published_version_id);
+  insert into public.published_versions (org_id, project_id, env, version_id, change_set_id)
+  values (new.org_id, new.project_id, new.name, new.published_version_id,
+          (select v.change_set_id from public.versions v where v.id = new.published_version_id));
   return null;
 end $$;
 revoke all on function enid.record_published_version() from public;
@@ -63,8 +79,7 @@ declare
   t text;
   guarded text[] := '{}';
 begin
-  -- A migration role that is not a superuser is held to row-level security on its own tables, and
-  -- would see no rows. Lifted for this one statement, and only for such a role: it locks each table.
+  -- Lifted for this one statement, and only for a role that is held to it (the locks are taken above).
   foreach t in array array['environments', 'versions', 'audit_log', 'watches', 'published_versions'] loop
     if row_security_active(('public.' || t)::regclass) then
       execute format('alter table public.%I no force row level security', t);
@@ -72,7 +87,7 @@ begin
     end if;
   end loop;
 
-  insert into public.published_versions (org_id, project_id, version_id)
+  insert into public.published_versions (org_id, project_id, version_id, change_set_id)
   with recursive served(id, project_id) as (
     (
       select published_version_id, project_id from public.environments where published_version_id is not null
@@ -89,7 +104,7 @@ begin
       from served s join public.versions v on v.id = s.id and v.project_id = s.project_id
      where v.parent_id is not null
   )
-  select v.org_id, v.project_id, v.id
+  select v.org_id, v.project_id, v.id, v.change_set_id
     from served s join public.versions v on v.id = s.id and v.project_id = s.project_id
    order by v.created_at, v.id;
 
