@@ -164,6 +164,7 @@ await test("R0-4: an owner's token proposes a collection; it waits, and only a r
   const r = await call("enid.propose", { intent: "Keep leads", ops: [collection] });
   assert.deepEqual([r.status, r.reason], ["awaiting_approval", "step_up_to_publish"]);
   const id = String(r.id);
+  const commits = w.store.commits;
   assert.deepEqual([w.store.audit.at(-1)?.action, w.store.audit.at(-1)?.decision], ["change.propose", "require_approval"]);
   assert.deepEqual(w.store.sets.get(id)?.actor, token, "it is stored as the token's");
 
@@ -178,15 +179,22 @@ await test("R0-4: an owner's token proposes a collection; it waits, and only a r
     ["the token", token],
     ["an admin whose sign-in is old", stale],
   ] as const) {
+    await assert.rejects(w.changes.preview(P, id, ref), denied("step_up_required"), `${who} previewing`);
     await assert.rejects(w.changes.approve(P, id, ref), denied("step_up_required"), `${who} approving`);
     await assert.rejects(w.changes.publishAs(P, id, "production", ref), denied("step_up_required"), `${who} publishing`);
     await assert.rejects(w.changes.reject(P, id, ref, { reason: "no", kind: "not_now" }), denied("step_up_required"), `${who} rejecting`);
     assert.equal((await w.changes.mayDecide(P, ref, (await w.changes.list(P, ref)).items)).size, 0, `${who} is offered no decision`);
   }
   await assert.rejects(w.changes.approve(P, id, editor), denied("editor_needs_admin"));
+  await assert.rejects(call("enid.preview", { changeSet: id }), denied("step_up_required"));
   await assert.rejects(call("enid.publish", { changeSet: id }), denied("step_up_required"));
   await assert.rejects(w.changes.publish(P, id, "production"), /only an approved change set can be published/);
   assert.equal(await live(), w.v0, "nothing was published");
+  assert.equal(w.store.commits, commits, "and no version was made of it");
+  assert.deepEqual(
+    w.store.audit.filter((e) => e.action === "change.preview").map((e) => [e.decision, e.reason]),
+    Array(3).fill(["deny", "step_up_required"]),
+  );
 
   // A recent sign-in approves it; the token still cannot publish it, and the owner can.
   assert.deepEqual(await w.changes.approve(P, id, w.owner), { status: "approved" });

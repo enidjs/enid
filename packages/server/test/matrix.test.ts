@@ -469,8 +469,8 @@ for (const role of ["owner", "admin", "editor", "viewer"] as const)
   }
 }
 // R0-4: proposing and publishing are separate rows, from a table written by hand, not from decide().
-// For each caller and class of change: what proposing gives, then whether that caller may approve
-// the change while it waits, and publish it once someone who may has approved it.
+// For each caller and class of change: what proposing gives, then whether that caller may preview
+// the change and approve it while it waits, and publish it once someone who may has approved it.
 {
   dir.frozen = false;
   dir.add({ type: "user", id: "stale" }, { role: "owner", granted: [...ROLE_CAPABILITIES.owner] }); // an owner whose sign-in is old
@@ -499,79 +499,79 @@ for (const role of ["owner", "admin", "editor", "viewer"] as const)
       { op: "createNode", nodeId: `agent:a${k}`, type: "agent", data: { agent: "seo@1.0.0", grants: ["graph.read"], autonomy: "L1" } },
     ],
   };
-  type Row = [propose: string, approve: "yes" | "no", publish: "yes" | "no"];
+  type Row = [propose: string, preview: "yes" | "no", approve: "yes" | "no", publish: "yes" | "no"];
   const wait = (reason: string): string => `awaiting_approval:${reason}`;
   const table: [who: string, ref: ActorRef, rows: Record<"content" | "data" | "mixed", Row>][] = [
     [
       "an owner who signed in recently",
       u("owner"),
       {
-        content: ["approved:role_owner", "yes", "yes"],
-        data: ["approved:role_owner", "yes", "yes"],
-        mixed: ["approved:role_owner", "yes", "yes"],
+        content: ["approved:role_owner", "yes", "yes", "yes"],
+        data: ["approved:role_owner", "yes", "yes", "yes"],
+        mixed: ["approved:role_owner", "yes", "yes", "yes"],
       },
     ],
     [
       "an owner whose sign-in is old",
       u("stale"),
       {
-        content: ["approved:role_owner", "yes", "yes"],
-        data: [wait("step_up_to_publish"), "no", "no"],
-        mixed: ["denied:step_up_required", "no", "no"],
+        content: ["approved:role_owner", "yes", "yes", "yes"],
+        data: [wait("step_up_to_publish"), "no", "no", "no"],
+        mixed: ["denied:step_up_required", "no", "no", "no"],
       },
     ],
     [
       "the owner's token",
       ownerToken,
       {
-        content: ["approved:role_owner", "yes", "yes"],
-        data: [wait("step_up_to_publish"), "no", "no"],
-        mixed: ["denied:step_up_required", "no", "no"],
+        content: ["approved:role_owner", "yes", "yes", "yes"],
+        data: [wait("step_up_to_publish"), "no", "no", "no"],
+        mixed: ["denied:step_up_required", "no", "no", "no"],
       },
     ],
     [
       "an editor",
       u("editor"),
       {
-        content: ["approved:role_editor", "yes", "yes"],
-        data: [wait("editor_needs_admin"), "no", "no"],
-        mixed: ["denied:role_editor", "no", "no"],
+        content: ["approved:role_editor", "yes", "yes", "yes"],
+        data: [wait("editor_needs_admin"), "yes", "no", "no"],
+        mixed: ["denied:role_editor", "no", "no", "no"],
       },
     ],
     [
       "a viewer",
       u("viewer"),
       {
-        content: ["denied:capability_not_granted", "no", "no"],
-        data: ["denied:capability_not_granted", "no", "no"],
-        mixed: ["denied:capability_not_granted", "no", "no"],
+        content: ["denied:capability_not_granted", "no", "no", "no"],
+        data: ["denied:capability_not_granted", "no", "no", "no"],
+        mixed: ["denied:capability_not_granted", "no", "no", "no"],
       },
     ],
     [
       "an agent at L0",
       a("agent.data.l0"),
       {
-        content: ["denied:autonomy_observe_only", "no", "no"],
-        data: ["denied:autonomy_observe_only", "no", "no"],
-        mixed: ["denied:autonomy_observe_only", "no", "no"],
+        content: ["denied:autonomy_observe_only", "no", "no", "no"],
+        data: ["denied:autonomy_observe_only", "no", "no", "no"],
+        mixed: ["denied:autonomy_observe_only", "no", "no", "no"],
       },
     ],
     [
       "an agent with no level",
       a("agent.none"),
       {
-        content: [wait("autonomy_propose"), "no", "no"],
-        data: [wait("never_automatic"), "no", "no"],
-        mixed: ["denied:capability_not_granted", "no", "no"],
+        content: [wait("autonomy_propose"), "yes", "no", "no"],
+        data: [wait("never_automatic"), "yes", "no", "no"],
+        mixed: ["denied:capability_not_granted", "no", "no", "no"],
       },
     ],
     [
       "an agent at L3",
       a("agent.data.l3"),
       {
-        content: ["approved:autonomy_content", "yes", "yes"],
-        data: [wait("never_automatic"), "no", "no"],
-        mixed: ["denied:capability_not_granted", "no", "no"],
+        content: ["approved:autonomy_content", "yes", "yes", "yes"],
+        data: [wait("never_automatic"), "yes", "no", "no"],
+        mixed: ["denied:capability_not_granted", "no", "no", "no"],
       },
     ],
   ];
@@ -600,20 +600,21 @@ for (const role of ["owner", "admin", "editor", "viewer"] as const)
     });
   };
   for (const [who, ref, rows] of table)
-    for (const [kind, [propose, approve, publish]] of Object.entries(rows)) {
+    for (const [kind, [propose, preview, approve, publish]] of Object.entries(rows)) {
       const before = await live();
       const got = await svc.propose({ projectId: P, intent: kind, ops: (changesOf[kind] as (k: number) => Operation[])(++k) }, ref).then(
         (r) => `${r.status}:${r.reason}`,
         (e) => (e instanceof PolicyDeniedError ? `denied:${e.reason}` : Promise.reject(e)),
       );
       assert.equal(got, propose, `${who} proposing ${kind}`);
+      assert.equal(await may(svc.preview(P, await waiting(kind), ref)), preview, `${who} previewing ${kind}`);
       assert.equal(await may(svc.approve(P, await waiting(kind), ref)), approve, `${who} approving ${kind}`);
       const id = await waiting(kind);
-      assert.equal(await live(), before, `${who}: proposing and approving ${kind} publishes nothing`);
+      assert.equal(await live(), before, `${who}: proposing, previewing, and approving ${kind} publishes nothing`);
       assert.deepEqual(await svc.approve(P, id, u("owner")), { status: "approved" });
       assert.equal(await may(svc.publishAs(P, id, "production", ref)), publish, `${who} publishing ${kind}`);
       assert.equal((await live()) !== before, publish === "yes", `${who}: the live version moves only if they may publish ${kind}`);
-      cells += 3;
+      cells += 4;
     }
 }
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);
