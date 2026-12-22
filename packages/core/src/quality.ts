@@ -11,6 +11,7 @@
  * - Leftover template artifacts: placeholder words, template braces, links to example domains.
  * - The page budget: images, embeds, and component tree depth, against `policy:quality`.
  * - SEO lint: the daily scanner's title and description rules, and duplicates across the site.
+ * - Removals (SPEC §9): a change that leaves a page with no sections, or takes most of it away.
  *
  * Composites are checked as they render: each composite instance is replaced by its tree, its props
  * bound and its outlets filled with the caller's children in place (expandComposites), so the
@@ -415,4 +416,56 @@ export function seoLintFindings(nodeId: Id, data: unknown, others: readonly { id
       out.push(warn(nodeId, "seo.duplicate_description", `"${nodeId}" shares its description with "${o.id}". Give each page its own.`));
   }
   return out;
+}
+
+/**
+ * A change that empties a page or removes most of it (SPEC §9), as a warning: a person is told, and
+ * an agent's change waits for one. `before` and `after` are the page's data. Sections are the
+ * components at the top of the page; pieces are the components with nothing nested in them, so the
+ * content of one wrapping section counts too. A component moved within the page is not removed.
+ */
+export function pageRemovalFindings(nodeId: Id, before: unknown, after: unknown): Finding[] {
+  const had = pageParts(before);
+  if (!had.sections.length) return [];
+  const has = pageParts(after);
+  if (!has.sections.length)
+    return [
+      {
+        level: "warning",
+        step: "policy",
+        code: "page.emptied",
+        nodeId,
+        message: `This leaves page "${nodeId}" with no sections. Keep at least one, or have a person approve an empty page.`,
+      },
+    ];
+  const gone = (list: readonly string[]) => list.filter((id) => !has.all.has(id)).length;
+  const [sections, pieces] = [gone(had.sections), gone(had.pieces)];
+  if (sections * 2 <= had.sections.length && pieces * 2 <= had.pieces.length) return [];
+  return [
+    {
+      level: "warning",
+      step: "policy",
+      code: "page.mostly_removed",
+      nodeId,
+      message: `This removes most of page "${nodeId}": ${sections} of its ${had.sections.length} sections and ${pieces} of the ${had.pieces.length} pieces in them. Remove less, or have a person approve it.`,
+    },
+  ];
+}
+
+/** The ids of a page's sections, of its pieces, and of every component on it. */
+function pageParts(data: unknown): { sections: string[]; pieces: string[]; all: Set<string> } {
+  const [sections, pieces, all] = [[] as string[], [] as string[], new Set<string>()];
+  const visit = (slots: unknown, top: boolean) => {
+    let nested = false;
+    for (const list of Object.values((slots ?? {}) as Record<string, readonly { id: string; slots?: unknown }[]>))
+      for (const inst of list) {
+        nested = true;
+        all.add(inst.id);
+        if (top) sections.push(inst.id);
+        if (!visit(inst.slots, false)) pieces.push(inst.id);
+      }
+    return nested;
+  };
+  visit((data as { slots?: unknown } | null)?.slots, true);
+  return { sections, pieces, all };
 }

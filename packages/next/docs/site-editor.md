@@ -30,7 +30,7 @@ Each person has one draft: an open change set of theirs whose intent starts with
 
 Each form carries the draft's id. A form from an older tab, after a save in another tab, is refused, and so is the second of two saves sent at once from the same draft: reload the page and make the change again.
 
-Preview shows the site with the draft applied, in this browser only, until you choose "leave the preview" on the Publish screen. If someone else published first, Publish says so and offers to start the draft again from the live site with the same changes.
+Preview shows the site with the draft applied, in this browser only, until you choose "leave the preview" on the Publish screen. If someone else published first, Publish says so and offers to start the draft again from the live site with the same changes. Added and moved sections keep their place beside their neighbours. If a change would remove work published since, or its place is no longer clear, the editor says which one, proposes nothing, and lists your changes so you can make them again.
 
 ## Page templates
 
