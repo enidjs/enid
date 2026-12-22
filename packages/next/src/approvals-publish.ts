@@ -34,6 +34,13 @@ const invalid = (id: string, why: string | undefined): Outcome =>
     `Not published: this change no longer fits the site as it is now${why ? ` (${why})` : ""}. Ask for it to be proposed again.`,
   );
 
+const held = (id: string): Outcome =>
+  told(
+    id,
+    409,
+    "Not published: the site has changed since this was approved, and a check now warns about what it would do. Read what it says below, then press “Approve and publish” if you still want it.",
+  );
+
 function said(id: string, r: PublishResult): Outcome {
   switch (r.status) {
     case "published":
@@ -47,6 +54,7 @@ function said(id: string, r: PublishResult): Outcome {
     case "invalid":
       return invalid(id, r.findings[0]?.message);
     case "awaiting_approval":
+      if (r.reason === "warnings") return held(id);
       return told(
         id,
         409,
@@ -77,13 +85,19 @@ export async function publishApproved({ changeSets, projectId, id, by, env }: Ta
 
 /**
  * Approve, then publish. A change someone has approved meanwhile is published as it is; when that
- * approval does not stand for this person's publish, it is approved as them, as they asked.
+ * approval does not stand for this person's publish, it is approved as them, as they asked. One held
+ * because a check now warns about it is shown to them again instead.
  */
 export async function approveAndPublish(target: Target): Promise<Outcome> {
   const { changeSets, projectId, id, by, env } = target;
-  if ((await changeSets.get(projectId, id, by)).status === "approved") {
+  const read = await changeSets.get(projectId, id, by);
+  if (read.status === "approved") {
     const r = await changeSets.publishAs(projectId, id, env, by);
-    if (r.status !== "awaiting_approval") return said(id, r);
+    // Only an approval that was not theirs is made good by this press. A change held for what it
+    // would do to the site as it is now has something new to read first.
+    if (r.status !== "awaiting_approval" || r.reason !== SIGN_IN) return said(id, r);
+    const known = new Set(read.findings.map((f) => f.code));
+    if ((await changeSets.get(projectId, id, by)).findings.some((f) => !known.has(f.code))) return held(id);
   }
   const approved = await approveOnly(target);
   if (!("done" in approved)) return approved;

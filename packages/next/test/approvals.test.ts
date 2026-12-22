@@ -308,6 +308,37 @@ await test("a conflict, a change that no longer fits, and one already published 
   assert.equal(again.status, 409);
 });
 
+await test("a change held because of what it would do to the site now is shown again, never published by the same press", async () => {
+  // Approved when the page had more on it; as the page is now, it would leave nothing.
+  const now = (await store.getPublishedVersion(P, "production")) as string;
+  const home = (await store.readNode(P, now, "home"))?.data as { slots: Record<string, { id: string }[]> };
+  const approved = async () => {
+    const id = await store.createChangeSet({
+      projectId: P,
+      baseVersion: now,
+      actor: { type: "agent", id: "core.copy" },
+      intent: "Tidy the home page",
+      ops: Object.values(home.slots).flatMap((s) => s.map((i) => ({ op: "removeInstance" as const, nodeId: "home", instanceId: i.id }))),
+      status: "awaiting_approval",
+      classification: { rung: 1, riskClass: "structure", destructive: false, touched: ["home"] },
+      findings: [],
+      tainted: false,
+    });
+    await store.transitionChangeSet(P, id, ["awaiting_approval"], "approved");
+    return id;
+  };
+  for (const verb of ["approve-and-publish", "publish"]) {
+    const id = await approved();
+    const r = await post(id, verb, { csrf: TOKEN });
+    assert.equal(r.status, 409, verb);
+    assert.match(await text(r), /Not published: .*Read (it|what)/, verb);
+    assert.equal(await store.getPublishedVersion(P, "production"), now, `${verb}: the page is as it was`);
+    assert.equal((await store.getChangeSet(P, id))?.status, "awaiting_approval");
+    assert.match(await text(await one(id)), /page\.emptied/, "its page says what it would do");
+    await post(id, "reject", { csrf: TOKEN, reason: "test", kind: "not_now" });
+  }
+});
+
 await test("a frozen site: nothing is approved, and the page says why there are no buttons", async () => {
   const id = await change("While frozen", "No.", { baseVersion: (await store.getPublishedVersion(P, "production")) as string });
   await store.setFrozen(P, true);
