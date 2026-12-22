@@ -391,7 +391,8 @@ export const describeOp = (op: Operation): string => {
       return `Change "${(op as { nodeId?: string }).nodeId ?? "?"}"`;
   }
 };
-const summarize = (cs: ChangeSetRecord): ChangeSetSummary => ({
+/** A change set as the approvals list shows it. */
+export const summarizeChangeSet = (cs: ChangeSetRecord): ChangeSetSummary => ({
   id: cs.id,
   intent: cs.intent,
   status: cs.status,
@@ -1277,6 +1278,20 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     });
   }
 
+  /** The listed change sets whose publish decision for this caller, from their stored classification, is `as`. */
+  async function listedAs(projectId: Id, by: ActorRef, items: readonly ChangeSetSummary[], as: (d: PolicyDecision) => boolean) {
+    const out = new Set<Id>();
+    for (const item of items) {
+      const c: Classification = { ...item.classification, routing: false };
+      const ctx = await policy.policyContext(projectId, by, c);
+      const warnings: Finding[] = item.findings.items
+        .filter((f) => f.level === "warning")
+        .map((f) => ({ level: "warning", step: "quality", code: f.code, message: f.message }));
+      if (as(decideFor(ctx, "publish", c, item.tainted, warnings))) out.add(item.id);
+    }
+    return out;
+  }
+
   async function load(projectId: Id, id: Id) {
     const cs = await changeSets.getChangeSet(projectId, id);
     if (!cs) throw new ChangeSetError("changeset.missing", `Change set ${id} is not in project ${projectId}. Check the id.`);
@@ -1714,7 +1729,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         if (e instanceof Error && /cursor/.test(e.message)) throw new ChangeSetError("changeset.list", e.message);
         throw e;
       }
-      return { items: page.items.map(summarize), next: page.next };
+      return { items: page.items.map(summarizeChangeSet), next: page.next };
     },
 
     /**
@@ -1723,16 +1738,12 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
      * only: every action is decided again when it is taken.
      */
     async mayDecide(projectId: Id, by: ActorRef, items: readonly ChangeSetSummary[]): Promise<Set<Id>> {
-      const out = new Set<Id>();
-      for (const item of items) {
-        const c: Classification = { ...item.classification, routing: false };
-        const ctx = await policy.policyContext(projectId, by, c);
-        const warnings: Finding[] = item.findings.items
-          .filter((f) => f.level === "warning")
-          .map((f) => ({ level: "warning", step: "quality", code: f.code, message: f.message }));
-        if (decideFor(ctx, "publish", c, item.tainted, warnings).decision === "allow") out.add(item.id);
-      }
-      return out;
+      return listedAs(projectId, by, items, (d) => d.decision === "allow");
+    },
+
+    /** The listed change sets decide() refuses this caller only for want of a recent sign-in, decided as mayDecide does. */
+    async mayDecideAfterSignIn(projectId: Id, by: ActorRef, items: readonly ChangeSetSummary[]): Promise<Set<Id>> {
+      return listedAs(projectId, by, items, (d) => d.reason === "step_up_required");
     },
 
     async reject(projectId: Id, id: Id, by: ActorRef, input: RejectInput): Promise<{ status: ChangeSetStatus }> {

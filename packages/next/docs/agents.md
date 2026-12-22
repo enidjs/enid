@@ -164,7 +164,13 @@ Each change set keeps its history: what prompted it (`evidence`: a monitor run, 
 
 ## Approvals and the daily digest
 
-What waits for a person is listed at `/_enid/approvals`, a page for anyone signed in who may read the site (each change shows its buttons only to someone `decide()` lets approve it), at `GET /_enid/api/change-sets?status=awaiting_approval`, and by `enid approvals`. Each row shows what changes, the intent, who proposed it, whether a tainted run proposed it, and its findings, with buttons to approve, to reject as wrong, to reject as not now, and to preview. The buttons go through the same service and `decide()` as the API. A rejection keeps its reason and its kind: only "wrong" counts against the agent.
+What waits for a person is listed at `/_enid/approvals`, a page for anyone signed in who may read the site (each change shows its buttons only to someone `decide()` lets approve it), at `GET /_enid/api/change-sets?status=awaiting_approval`, and by `enid approvals`. Each row on the page shows the intent, who proposed it, whether a tainted run proposed it, its findings, and the old and new value of everything it changes, with a button to approve and publish it in one press, and others to only approve it, to preview it, to reject it as wrong, and to reject it as not now. The buttons go through the same service and `decide()` as the API, and each result is said as it is: published, a conflict, no longer valid, busy, or refused because the site is frozen.
+
+- **Every change has its own page,** `/_enid/approvals/<change set id>`, with all of its values, in pages when there are many: the buttons to approve and publish are on the last one. `enid propose`, the operator API, and the `enid.propose` tool answer with its full address, so whoever proposed a change can hand it to the person who decides. A change too long for the list is decided there.
+- **An approved change stays in sight.** "Approved, not live yet" lists what is approved and not published, 20 at a time, with a Publish button. Nothing publishes it by itself.
+- **A change that needs a recent sign-in** (rung 3 and above, and security changes) sends the person to sign in and back to the change, where they press the button again.
+
+A rejection keeps its reason and its kind: only "wrong" counts against the agent.
 
 Every day at 08:00 in the site's time zone (`createEnidApp({ timeZone })`, default UTC), a digest is built and stored: what waits, and the urgent notices since the last one. Read it at `GET /_enid/api/digests`. It is sent as an outbox job of kind `enid.digest`, and three urgent things go out at once as `enid.urgent`: a security change waiting, a run stopped by its budget, and (with the watch) an automatic rollback. Handle them like any delivery, with no collections:
 

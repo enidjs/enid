@@ -9,10 +9,12 @@ Every Enid error says what to change. Find yours below if the message alone is n
 | `The token is for another project` / `another deployment` | Mint one on the site you are calling; tokens are bound to one project and one address (`ENID_RESOURCE`). |
 | `Refusing to send a token to http://…` | Use `https:`; plain `http:` is allowed only for this machine. |
 | `Not allowed (capability_not_granted)` | Your role or token lacks the capability. Mint a token with the scope, or ask an owner. |
-| `Not allowed (step_up_required)` | Sign in again (the response's `stepUp` says where). Tokens never have step-up, so do it in the browser. |
+| `Not allowed (step_up_required)` | Sign in again (the response's `stepUp` says where). Tokens never have step-up, so do it in the browser: for a change set, at `/_enid/approvals/<id>`. |
 | `awaiting_approval (step_up_to_publish)` | Not an error: the change is stored. An owner or admin who signed in recently previews and approves it at `/_enid/approvals`; a token cannot. |
 | `Not allowed (project_frozen)` | The project is frozen. An owner unfreezes it after the incident. |
-| A change set is `awaiting_approval` | Someone who may publish it runs `enid approve <id>`. |
+| A change set is `awaiting_approval` | Someone who may publish it opens `/_enid/approvals/<id>`, or runs `enid approve <id>` and `enid publish <id>`. |
+| A change on `/_enid/approvals` has no button to approve it | Read to its last page: the buttons are there. If a value is hidden because it looks like a secret, reject the change and propose it again without that value. |
+| A change set is `approved`, and the site has not changed | Approving does not publish. Press **Publish** under "Approved, not live yet" on `/_enid/approvals`, or run `enid publish <id>`. |
 | A change set is `invalid` | Read its findings; each names the node, instance, and fix. Propose again. |
 | `conflict` on publish | Something else changed the same part first. Pull again, redo the edit, push again. |
 | `… is marked published, but there is no record that it was ever live` | An earlier release stopped while publishing it, or is still publishing it during an upgrade. Wait a minute, then check the site. Propose the same operations again only if the change is not there. |

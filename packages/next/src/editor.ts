@@ -143,7 +143,7 @@ interface Extra {
 }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:\-/]{0,127}$/;
-const NONCE = /^[A-Za-z0-9+/]{22,}={0,2}$/;
+export const NONCE = /^[A-Za-z0-9+/]{22,}={0,2}$/;
 const SLOT_ORDER = ["header", "main", "footer"];
 const SLOT_LABELS: Readonly<Record<string, string>> = { header: "Header", main: "Main content", footer: "Footer" };
 const SUMMARY_PROPS = ["headline", "heading", "title", "label", "question", "name", "text"];
