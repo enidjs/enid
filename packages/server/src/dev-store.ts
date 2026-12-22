@@ -1291,7 +1291,7 @@ export class DevStore
       .filter(
         (j) => j.projectId === project && (j.status === "pending" || j.status === "failed") && Date.parse(j.nextAttemptAt) <= now.getTime(),
       )
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .sort((a, b) => Number(a.attempts > 0) - Number(b.attempts > 0) || a.createdAt.localeCompare(b.createdAt))
       .slice(0, query.limit);
     for (const j of due) {
       if (query.count !== false) j.attempts++;

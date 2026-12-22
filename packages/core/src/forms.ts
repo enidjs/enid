@@ -663,8 +663,9 @@ export interface OutboxStore {
   enqueue(projectId: Id, kind: string, payload: Record<string, string>): Promise<string>;
   /**
    * Leases up to limit due jobs (pending or failed, next attempt at or before the store's clock),
-   * oldest first. Each claimed job has its next attempt at now + leaseMs, and attempts + 1 unless
-   * count is false: then its attempts stay as they were until startJob.
+   * jobs with no attempt before retries, each oldest first. Each claimed job has its next attempt at
+   * now + leaseMs, and attempts + 1 unless count is false: then its attempts stay as they were
+   * until startJob.
    * Concurrent claims never return the same job.
    */
   claimJobs(projectId: Id, query: { limit: number; leaseMs: number; count?: boolean }): Promise<OutboxJob[]>;

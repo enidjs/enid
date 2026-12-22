@@ -12,6 +12,8 @@
  * - An attempt is counted when its delivery starts (OutboxStore.startJob), which also gives that
  *   delivery a whole lease of its own. A job that waited in the batch behind a slow or hanging
  *   receiver until the lease ran out has used no attempt, so it is never dead without being tried.
+ * - Jobs never tried go before retries, so a receiver that hangs does not hold new deliveries up
+ *   again each time its own are retried.
  * - A job may therefore be delivered more than once. Every delivery carries the job id as its
  *   idempotency key: pass it on (an Idempotency-Key header, a unique column) so the receiver
  *   drops a repeat. A late finish from a stopped worker's claim is ignored.

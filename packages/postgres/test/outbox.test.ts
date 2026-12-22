@@ -198,7 +198,41 @@ try {
   await assert.rejects(store.startJob(hangingProject, two, 10), /leaseMs/);
   assert.equal(await store.completeJob(hangingProject, two.id, 1), true);
   console.log("ok  a job is started by one claim only, across racing workers, projects and organizations (PostgreSQL)");
-  console.log("\n3 checks passed");
+
+  // Jobs never tried are claimed before retries, each oldest first.
+  const orderIds: string[] = [];
+  for (const key of ["lead-key-order-00001", "lead-key-order-00002", "lead-key-order-00003", "lead-key-order-00004"]) {
+    await new Promise((r) => setTimeout(r, 5)); // so no two have the same creation time
+    const record = await lead(key, "notify");
+    orderIds.push(
+      (
+        await first<{ id: string }>(`select id::text as id from outbox where project_id = $1 and record_id = $2`, [
+          hangingProject,
+          record.id,
+        ])
+      ).id,
+    );
+  }
+  const [oldest, second, third, newest] = orderIds;
+  for (const j of await store.claimJobs(hangingProject, { limit: 2, leaseMs: 60_000, count: false })) {
+    const s = await store.startJob(hangingProject, j, 60_000);
+    assert.ok(s);
+    await store.failJob(hangingProject, s.id, s.attempts, { dead: false, nextAttemptAt: new Date(Date.now() - 60_000), error: "503" });
+  }
+  const next1 = await store.claimJobs(hangingProject, { limit: 1, leaseMs: 60_000, count: false });
+  assert.deepEqual(
+    next1.map((j) => j.id),
+    [third],
+    "a full batch takes the untried job first",
+  );
+  const rest = await store.claimJobs(hangingProject, { limit: 5, leaseMs: 60_000, count: false });
+  assert.deepEqual(
+    rest.map((j) => j.id),
+    [newest, oldest, second],
+    "then the retries, and the batch comes back in that order",
+  );
+  console.log("ok  jobs never tried are claimed before retries, each oldest first (PostgreSQL)");
+  console.log("\n4 checks passed");
 } finally {
   rmSync(dir, { recursive: true, force: true });
   await storage.close();

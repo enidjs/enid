@@ -381,6 +381,7 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
       const p = project(projectId);
       const n = limit(query.limit, 100);
       const lease = leaseSeconds(query.leaseMs);
+      const counted = query.count === false ? 0 : 1;
       const rows = await run(
         async (tx) =>
           (
@@ -388,18 +389,20 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
               `with due as (
                  select id from outbox
                   where project_id = $1 and status in ('pending', 'failed') and next_attempt_at <= now()
-                  order by created_at, id
+                  order by (attempts > 0), created_at, id
                   limit $2
                   for update skip locked
                )
                update outbox o set attempts = o.attempts + $4::int, next_attempt_at = now() + make_interval(secs => $3::double precision)
                  from due where o.id = due.id
                returning ${jobColumns("o")}`,
-              [p, n, lease, query.count === false ? 0 : 1],
+              [p, n, lease, counted],
             )
           ).rows,
       );
-      return rows.map(toJob).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+      // An update returns its rows in no set order: put them back in the order they were claimed.
+      const retry = (j: OutboxJob) => Number(j.attempts > counted);
+      return rows.map(toJob).sort((a, b) => retry(a) - retry(b) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     },
 
     async startJob(projectId, claimed, leaseMs) {

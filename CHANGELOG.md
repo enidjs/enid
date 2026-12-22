@@ -23,9 +23,10 @@ Backups that hold up on a real server. No migrations. The servers' database imag
 ### Form deliveries
 
 - **A receiver that hangs no longer costs other deliveries their attempts.** A run took up to 50 jobs at once and counted an attempt for each of them, so when the first few hung, the rest could reach the dead state without a request being sent. An attempt is now counted when its delivery starts, and each delivery gets a whole lease of its own. A job waiting behind a slow one is delayed, and is still delivered.
+- **Jobs never tried go before retries.** Jobs were taken oldest first, so a hanging receiver's retries went ahead of newer deliveries every time they came due. A new delivery now waits for the run in progress and for untried ones older than it, not for retries.
 - A job of a kind with no handler is dead with 0 attempts rather than 1, since nothing was tried.
 - **To check a live site:** `GET /_enid/api/outbox?status=dead`. A job whose error says "the last ones ended without a result" may never have been sent; `POST /_enid/api/outbox/<id>/retry` sends it.
-- **A custom store** needs one new method, `OutboxStore.startJob`, and `claimJobs` takes `count: false`. The PostgreSQL adapter and the development store have both.
+- **A custom store** needs one new method, `OutboxStore.startJob`, and `claimJobs` takes `count: false` and returns jobs with no attempt first. The PostgreSQL adapter and the development store have both.
 
 ## 0.2.2
 

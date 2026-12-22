@@ -219,31 +219,60 @@ await test("T-14: a receiver that hangs does not use up the attempts of jobs tha
 
 await test("T-14: workers that keep stopping use up only the attempts of the delivery they were in", async () => {
   const w = await world();
-  await w.add("key-stopper-0000000000", ["crm"]);
-  for (let i = 0; i < 4; i++) await w.add(`key-behind-0000000000${i}`, ["notify"]);
-  const job = (i: number) => w.store.outbox[i] as (typeof w.store.outbox)[number];
+  for (let i = 0; i < 5; i++) await w.add(`key-stopper-000000000${i}`);
+  const attempts = () => w.store.outbox.map((j) => j.attempts);
   const releases: (() => void)[] = [];
   const stopped: Promise<unknown>[] = [];
-  for (let n = 1; n <= 3; n++) {
+  for (const expected of [
+    [1, 0, 0, 0, 0],
+    [1, 1, 0, 0, 0],
+    [1, 1, 1, 0, 0],
+  ]) {
     let reached: () => void = () => undefined;
     const inside = new Promise<void>((r) => (reached = r));
     // A worker that stops inside its first delivery: nothing is heard from it until the end of the test.
     const held = new Promise<void>((r) => releases.push(r));
-    const worker = w.worker({ crm: () => (reached(), held), notify: async () => assert.fail("not reached") }, { maxAttempts: 3 });
-    stopped.push(worker.runDue(P));
+    stopped.push(w.worker({ notify: () => (reached(), held) }, { maxAttempts: 1 }).runDue(P));
     await inside;
-    assert.deepEqual([job(0).attempts, job(1).attempts, job(4).attempts], [n, 0, 0]);
+    assert.deepEqual(attempts(), expected, "each stop costs one job one attempt, and the next worker goes on to an untried job");
     w.clock.t += 300_001;
   }
-  const r = await w
-    .worker({ crm: async () => assert.fail("a fourth attempt"), notify: async () => undefined }, { maxAttempts: 3 })
-    .runDue(P);
-  assert.deepEqual(r, { sent: 4, failed: 0, dead: 1, stale: 0 });
-  assert.match(job(0).lastError ?? "", /Stopped after 3 attempts; the last ones ended without a result/);
+  const last = w.worker({ notify: async () => undefined }, { maxAttempts: 1 });
+  assert.deepEqual(await last.runDue(P), { sent: 2, failed: 0, dead: 3, stale: 0 });
+  const statuses = () => w.store.outbox.map((j) => j.status);
+  assert.deepEqual(statuses(), ["dead", "dead", "dead", "sent", "sent"], "dead only where a delivery was started");
+  assert.match(w.store.outbox[0]?.lastError ?? "", /Stopped after 1 attempts; the last ones ended without a result/);
   for (const release of releases) release();
   const none = { sent: 0, failed: 0, dead: 0, stale: 5 };
   assert.deepEqual(await Promise.all(stopped), [none, none, none], "their late finishes change nothing");
-  assert.equal(job(0).status, "dead");
+  assert.deepEqual(statuses(), ["dead", "dead", "dead", "sent", "sent"]);
+});
+
+await test("jobs never tried go before retries, so a hanging receiver holds new deliveries up once, not on every retry", async () => {
+  const w = await world();
+  // Two hanging deliveries fill a run's lease, and are due again at once, ahead of newer jobs by age.
+  for (let i = 0; i < 2; i++) await w.add(`key-hanging-100000000${i}`, ["crm"]);
+  for (let i = 0; i < 5; i++) {
+    w.clock.t += 1;
+    await w.add(`key-waiting-100000000${i}`, ["notify"]);
+  }
+  const order: string[] = [];
+  const worker = w.worker(
+    {
+      crm: (d) =>
+        new Promise((resolve) => {
+          order.push("crm");
+          d.signal.addEventListener("abort", () => ((w.clock.t += 20), resolve()));
+        }),
+      notify: async (d) => void order.push(d.idempotencyKey),
+    },
+    { timeoutMs: 20, leaseMs: 40, backoff: () => 0 },
+  );
+  assert.deepEqual(await worker.runDue(P), { sent: 0, failed: 2, dead: 0, stale: 5 });
+  w.clock.t += 40;
+  assert.equal((await worker.runDue(P)).sent, 5, "the next run delivers every waiting job");
+  const waiting = w.store.outbox.filter((j) => j.kind === "notify").map((j) => j.id);
+  assert.deepEqual(order, ["crm", "crm", ...waiting, "crm", "crm"], "oldest first, then the retries");
 });
 
 await test("a job is started by one claim only, and the start renews its lease", async () => {
