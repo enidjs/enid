@@ -6,6 +6,7 @@
  * Run: tsx test/policy.test.ts
  */
 import assert from "node:assert/strict";
+import { isDeepStrictEqual } from "node:util";
 import { ActorType, AutonomyLevel, CAPABILITIES, decide, RiskClass, Role, type PolicyInput } from "@enidjs/core";
 import { reference } from "./policy/reference";
 import { compare, FULL, PROPERTIES, REDUCED, report, sizeOf, type Decide, type Values } from "./policy/space";
@@ -44,6 +45,33 @@ test("the sets hold every actor, role, capability, autonomy level, and risk clas
     );
   }
   for (const v of [FULL, REDUCED.callers]) has(v.grantsRole, Role.options, "the role given");
+});
+
+test("the full set holds every value the reduced sets do, so the nightly run misses nothing they notice", () => {
+  for (const [name, reduced] of Object.entries(REDUCED))
+    for (const [field, values] of Object.entries(reduced))
+      for (const v of values as readonly unknown[])
+        assert.ok(
+          (FULL[field as keyof Values] as readonly unknown[]).some((x) => isDeepStrictEqual(x, v)),
+          `${name}: ${field} has ${String(v)}, which FULL lacks. Add it to FULL in test/policy/space.ts.`,
+        );
+});
+
+test("both the full set and a reduced one notice a budget rule that lets an edge value through", () => {
+  const agent = FULL.actor.filter((a) => a.type === "agent");
+  const lets = (through: (budget: number) => boolean): Decide => {
+    return (i) => decide(i.budgetRemainingUsd !== undefined && through(i.budgetRemainingUsd) ? { ...i, budgetRemainingUsd: 1 } : i);
+  };
+  for (const [what, mutant] of [
+    ["NaN", lets(Number.isNaN)],
+    ["zero", lets((b) => b === 0)],
+    ["below zero", lets((b) => b < 0)],
+  ] as const)
+    for (const budgetRemainingUsd of [FULL.budgetRemainingUsd, REDUCED.callers.budgetRemainingUsd])
+      assert.ok(
+        compare(mutant, reference, { ...REDUCED.callers, actor: agent, budgetRemainingUsd }).differences.length > 0,
+        `missed: ${what}`,
+      );
 });
 
 for (const [name, values] of Object.entries(REDUCED)) {
@@ -89,6 +117,11 @@ test("the comparison notices each rule breaking, and the properties notice their
     ["step-up is assumed", (i) => decide({ ...i, stepUp: true })],
     ["L0 is L1", (i) => decide({ ...i, autonomy: i.autonomy === "L0" ? "L1" : i.autonomy })],
     ["a role above one's own", (i) => decide({ ...i, grantsRole: undefined })],
+    [
+      "a role that is not one of the four writes",
+      (i) =>
+        decide(i.actor.type === "user" && (i.actor.role as string) === "superadmin" ? { ...i, actor: { ...i.actor, role: "admin" } } : i),
+    ],
     ["a spent budget", (i) => decide({ ...i, budgetRemainingUsd: undefined })],
     [
       "a refused proposal is held",

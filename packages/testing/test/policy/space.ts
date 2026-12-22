@@ -18,8 +18,11 @@ export type Values = {
   readonly granted: readonly boolean[];
 };
 
+/** A role the type forbids, as a stored string or an adapter could still hand one over. */
+const NOT_A_ROLE = "superadmin" as Role;
+
 const actors: PolicyInput["actor"][] = [
-  ...(["owner", "admin", "editor", "viewer", undefined] as (Role | undefined)[]).map((role) => ({
+  ...(["owner", "admin", "editor", "viewer", undefined, NOT_A_ROLE] as (Role | undefined)[]).map((role) => ({
     type: "user" as const,
     id: "u",
     ...(role ? { role } : {}),
@@ -37,7 +40,7 @@ const classification = (
   rung: Classification["rung"],
   riskClass: Classification["riskClass"],
   marks: Partial<Pick<Classification, "destructive" | "routing" | "lowRisk">> = {},
-): Classification => ({ rung, riskClass, destructive: false, routing: false, touched: [], ...marks });
+): Classification => ({ rung, riskClass, destructive: false, routing: false, lowRisk: false, touched: [], ...marks });
 
 const both = [false, true] as const;
 
@@ -49,7 +52,7 @@ for (const rung of RUNGS)
       for (const routing of both)
         for (const lowRisk of both) everyClassification.push(classification(rung, riskClass, { destructive, routing, lowRisk }));
 
-/** The full set: 6.4 billion inputs. It runs nightly, split over workers (policy-full.ts). */
+/** The full set: 14 billion inputs, every value of the reduced sets among them. It runs nightly, split over workers (policy-full.ts). */
 export const FULL: Values = {
   actor: actors,
   capability: CAPABILITIES,
@@ -59,8 +62,8 @@ export const FULL: Values = {
   hasWarnings: both,
   tainted: both,
   changeSetTainted: both,
-  budgetRemainingUsd: [undefined, 0, 1],
-  grantsRole: [undefined, "viewer", "editor", "admin", "owner"],
+  budgetRemainingUsd: [undefined, -1, Number.NaN, 0, 0.01],
+  grantsRole: [undefined, "viewer", "editor", "admin", "owner", NOT_A_ROLE],
   recordAccess: [undefined, "none", "own"],
   connectorFreeText: [undefined, false, true],
   connectorAllowance: both,
@@ -69,7 +72,7 @@ export const FULL: Values = {
 };
 
 /**
- * The reduced sets, for every pull request: 18 million inputs, the same ones every time. `changes`
+ * The reduced sets, for every pull request: 24 million inputs, the same ones every time. `changes`
  * takes every classification with what decides a proposal or a publish; `callers` takes the other
  * inputs, with the classifications the rules tell apart.
  */
@@ -93,7 +96,6 @@ export const REDUCED: Readonly<Record<"changes" | "callers", Values>> = {
     ],
     autonomy: [undefined, "L0", "L3"],
     hasWarnings: [false],
-    budgetRemainingUsd: [undefined, -1, Number.NaN, 0.01],
     recordAccess: [undefined, "own"],
     connectorFreeText: [undefined, false],
     connectorAllowance: [true],

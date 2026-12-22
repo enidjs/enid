@@ -1,6 +1,6 @@
 /**
  * decide() against the reference (policy/reference.ts) and the named properties on the full set of
- * inputs (policy/space.ts), split over worker processes. It takes about an hour of processor time,
+ * inputs (policy/space.ts), split over worker processes. It takes about two hours of processor time,
  * so it runs nightly (.github/workflows/policy-nightly.yml), and by hand before a change to
  * decide() is merged. policy.test.ts runs a reduced set in every pull request.
  * Run: tsx test/policy-full.ts [--workers <n>]

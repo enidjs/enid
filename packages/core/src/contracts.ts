@@ -887,7 +887,7 @@ export interface PolicyDecision {
 }
 
 /** The roles in order, for grantsRole: nobody gives a role above their own. */
-const ROLE_RANK: Readonly<Record<Role, number>> = { viewer: 0, editor: 1, admin: 2, owner: 3 };
+const ROLE_ORDER: readonly Role[] = ["viewer", "editor", "admin", "owner"];
 
 const WRITE_CAPS: ReadonlySet<Capability> = new Set<Capability>([
   "pages.write",
@@ -928,8 +928,11 @@ export function decide(i: PolicyInput): PolicyDecision {
   // Before the system's early return: publish() cannot use the system principal to ship it.
   if (i.changeSetTainted && i.capability === "publish" && i.actor.type !== "user") return deny("tainted_change_set");
   // Nobody gives a staff role above their own. Only a person has a role, so anyone else gives none.
-  const ownRank = i.actor.type === "user" && i.actor.role ? ROLE_RANK[i.actor.role] : -1;
-  const givesAboveOwn = i.grantsRole !== undefined && ROLE_RANK[i.grantsRole] > ownRank;
+  // A role comes from a host's stored string: one that is not in the order is no role (-1), and
+  // nobody gives it.
+  const ownRank = i.actor.type === "user" && i.actor.role ? ROLE_ORDER.indexOf(i.actor.role) : -1;
+  const givenRank = i.grantsRole === undefined ? -1 : ROLE_ORDER.indexOf(i.grantsRole);
+  const givesAboveOwn = i.grantsRole !== undefined && (givenRank === -1 || givenRank > ownRank);
   if (i.actor.type === "system") {
     // The system needs no grant, but what is only a visitor's or only an agent's is not its to do.
     if (i.capability === "records.own.read" || i.capability === "records.own.write") return deny("records_own_visitors_only");
@@ -974,7 +977,7 @@ export function decide(i: PolicyInput): PolicyDecision {
   }
 
   if (i.actor.type === "user") {
-    const role = i.actor.role;
+    const role = ownRank === -1 ? undefined : i.actor.role;
     if (!role || role === "viewer") return isWrite ? deny("role_viewer") : allow("role_read");
     if (!isWrite) return allow("role_read");
     // The rules below read the change, so a publish that names none is refused, as an agent's is.

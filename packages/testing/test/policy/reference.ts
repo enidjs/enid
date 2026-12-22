@@ -37,7 +37,7 @@ const LOST_WHEN_TAINTED: readonly Capability[] = [
 ];
 
 /** "owner, admin, editor, viewer, highest first" */
-const RANK: Readonly<Record<Role, number>> = { owner: 4, admin: 3, editor: 2, viewer: 1 };
+const ROLES: readonly Role[] = ["owner", "admin", "editor", "viewer"];
 
 export function reference(input: PolicyInput): PolicyDecision {
   const { actor, capability, classification: change } = input;
@@ -72,10 +72,12 @@ export function reference(input: PolicyInput): PolicyDecision {
   // 5. "Capability not granted → deny."
   if (!has(input.granted, capability)) return deny("The capability is not granted.");
 
-  // 6. "Deny a role above the decider's own. It holds for every role; only a person has a role, so anyone else gives none."
+  // 6. "Deny a role above the decider's own ..., and a value that is not one of these four."
   if (input.grantsRole !== undefined) {
-    const own = actor.type === "user" && actor.role !== undefined ? RANK[actor.role] : 0;
-    if (RANK[input.grantsRole] > own) return deny("Nobody gives a role above their own.");
+    if (!has(ROLES, input.grantsRole)) return deny("That is not a staff role, so nobody can give it.");
+    // "Only a person has a role, so anyone else gives none, and neither does a person with none."
+    if (actor.type !== "user" || actor.role === undefined || !has(ROLES, actor.role)) return deny("Whoever has no role gives none.");
+    if (ROLES.indexOf(input.grantsRole) < ROLES.indexOf(actor.role)) return deny("Nobody gives a role above their own.");
   }
 
   // 7. "A form submission (records.create) → allow."
@@ -143,7 +145,7 @@ function forPerson(input: PolicyInput, change: Classification | undefined): Poli
       if (change && (change.destructive || change.rung >= 3)) return askAPerson("This editor's change waits for an owner or admin.");
       return allow("Editors may do this.");
     default:
-      // "A viewer, or a person with no role → deny every write."
+      // "A viewer, or a person with no role → deny every write. A role that is not one of the four is no role."
       return deny("A viewer, or a person with no role, only reads.");
   }
 }

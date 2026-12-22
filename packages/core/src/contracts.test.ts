@@ -926,6 +926,24 @@ test("grantsRole: the ceiling holds for every role, and whoever has no role give
       );
 });
 
+test("a role that is not one of the four is no role: it writes nothing, and nobody gives it", () => {
+  const change: Classification = { ...data, rung: 1, riskClass: "content" };
+  for (const role of ["superadmin", "Editor", "Owner", "", "constructor", "__proto__"] as unknown as Role[]) {
+    const actor = { type: "user" as const, id: "u", role };
+    for (const capability of ["pages.write", "publish", "rollback", "policy.manage", "backend.write"] as const)
+      assert.deepEqual(
+        decide({ actor, granted: [capability], capability, classification: change, stepUp: true }),
+        { decision: "deny", reason: "role_viewer" },
+        `${role} ${capability}`,
+      );
+    assert.equal(decide({ actor, granted: ["graph.read"], capability: "graph.read" }).decision, "allow");
+    // Neither side of the ceiling: it gives no role, and an owner does not give it.
+    const invite = { granted: ["policy.manage"] as const, capability: "policy.manage" as const, stepUp: true };
+    assert.equal(decide({ ...invite, actor, grantsRole: "viewer" }).reason, "role_above_own", role);
+    assert.equal(decide({ ...invite, actor: { ...actor, role: "owner" }, grantsRole: role }).reason, "role_above_own", role);
+  }
+});
+
 test("the system acts without a grant, but never as a visitor or an agent", () => {
   const d = (capability: Capability) =>
     decide({ actor: { type: "system", id: "s" }, granted: [...CAPABILITIES], capability, recordAccess: "own" });
