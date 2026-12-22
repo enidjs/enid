@@ -227,7 +227,7 @@ const NO_CLASSIFICATION: Classification = { rung: 0, riskClass: "content", destr
 /** A refusal as a fix instruction: what to change depends on why decide() refused. */
 function refusalMessage(reason: string, requires: Capability): string {
   if (reason === "unclassified_publish")
-    return `Not allowed (unclassified_publish). An action that requires "publish" is decided with no change to classify, so an agent is always refused it. Have the action propose a change set (ctx.propose) and publish it through the change-set service, which classifies it.`;
+    return `Not allowed (unclassified_publish). An action that requires "publish" is decided with no change to classify, so it is always refused. Have the action propose a change set (ctx.propose) and publish it through the change-set service, which classifies it.`;
   if (reason === "tainted_run")
     return `Not allowed (tainted_run). This run read untrusted content, so it may not use "${requires}". A person, or a run that has not read it, can.`;
   return `Not allowed (${reason}). Ask an owner or admin for the "${requires}" capability.`;

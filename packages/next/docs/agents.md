@@ -50,10 +50,10 @@ An install is an `agent` node in the graph, made by a change set like any other:
 
 Every change an agent proposes is validated like a person's (structure, then quality, then policy). What it may publish on its own depends on its autonomy level, and on what validation found:
 
-- **L0** reads and reports. **L1** proposes; every publish waits.
+- **L0** reads and reports. It proposes nothing, so no kind of change can earn it a higher level: an owner raises it, in its install or by pinning a class. **L1** proposes; every publish waits.
 - **L2** publishes low-risk fixes on its own, on a page that already exists: the page's title or description (and its `seo.title`, `seo.description`, `seo.imageAlt`), or an instance's `alt` or `caption` prop or internal `href` (a path on this site, never `//` or `/\`). `classify()` decides what is low risk; nothing an agent sends can say so. A composite's own props are not covered yet (the starter hero's `imageAlt` is a prop of `marketing.hero@1`, not `alt`): an agent's change to one waits at L2.
 - **L3** publishes changes to existing pages and sections that create or delete no page, route, or redirect.
-- **Never on its own, at any level:** data, code, security changes (agents, policy, links), deletions, and rung 3 and above.
+- **Never on its own, at any level:** data, code, security changes (agents, policy, links), deletions, rollbacks, and rung 3 and above.
 - **A warning holds it.** Any warning that the change adds (any change to what a page shows while the content policy names a term, by default; see [the agent text backstop](facts.md#the-agent-text-backstop); a leftover `TODO`, an image with no alt text, a title that is too long, a bidi control, a word in two scripts, or text that only reads as a term the content policy refuses, unless it is written in the site's `ownLetters`; see [Facts](facts.md#the-content-policy)) makes it wait for a person, at every level. A person's change is never held by a warning. A problem the page already had is not reported again: findings are counted by check, place (the instance, or a composite's part), and words, so the change is held for each one more it makes.
 
 ## The built-in agents

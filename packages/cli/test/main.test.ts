@@ -261,6 +261,23 @@ await test("publish, freeze, rollback, and propose report outcomes and exit code
   }
 });
 
+await test("propose: a change that needs a recent sign-in to publish is waiting, and the CLI says who approves it and where", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "enid-cli-"));
+  try {
+    const { fetchFn } = site({
+      "POST /_enid/api/change-sets": () => [201, { id: "cs5", status: "awaiting_approval", findings: [], reason: "step_up_to_publish" }],
+    });
+    await writeFile(join(dir, "ops.json"), JSON.stringify([{ op: "deleteNode", nodeId: "x" }]));
+    const r = await run(["propose", "ops.json", "--intent", "remove x"], fetchFn, {}, dir);
+    assert.equal(r.code, 0);
+    assert.match(r.out, /Change set cs5: awaiting_approval \(step_up_to_publish\)/);
+    assert.match(r.out, /owner or admin who signed in recently approves it at .*\/_enid\/approvals\. A token cannot\./);
+    assert.doesNotMatch(r.out, /enid approve/, "it offers no command that would be refused");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 await test("approve and reject name the change set they acted on, though the site answers {status} only", async () => {
   const { fetchFn, calls } = site({
     "POST /_enid/api/change-sets/cs7/approve": () => [200, { status: "approved" }],

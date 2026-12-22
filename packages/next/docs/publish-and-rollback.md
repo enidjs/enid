@@ -26,7 +26,7 @@ Enid also rolls back on its own in one case: an agent's change that breaks a pag
 
 ## Freeze
 
-`enid freeze` is the kill switch. While a project is frozen, every change to the app is refused, on every surface, from everyone: proposals, publishes, rollbacks, actions that change things, and agents. The site keeps serving the version it had, and visitors' form submissions still arrive, since they change no part of the app. `enid unfreeze` lifts it, and needs step-up, so a token cannot unfreeze. See [Security](security.md#freeze).
+`enid freeze` is the kill switch. While a project is frozen, every change to the app is refused, on every surface, from everyone: proposals, publishes, rollbacks, actions that change things, and agents. The site keeps serving the version it had, and visitors' form submissions still arrive and their own records still save, since they change no part of the app. An agent may still note things in its memory. `enid unfreeze` lifts it, and needs step-up, so a token cannot unfreeze. See [Security](security.md#freeze).
 
 ## Drift
 

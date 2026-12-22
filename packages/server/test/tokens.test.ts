@@ -10,6 +10,7 @@ import {
   changeSetService,
   freezeService,
   memoryIdempotencyStore,
+  operatorTools,
   PolicyDeniedError,
   TokenError,
   tokenScoped,
@@ -137,6 +138,71 @@ await test("a token narrows its user's current grants to its scopes, with no ste
   // The user's grants shrink: the token shrinks with them.
   w.dir.add({ type: "user", id: "owner" }, { role: "owner", granted: [], stepUp: true });
   await assert.rejects(w.versions.history(P, read), denied("capability_not_granted"));
+});
+
+await test("R0-4: an owner's token proposes a collection; it waits, and only a recent sign-in approves and publishes it", async () => {
+  const w = world();
+  const grants = ["graph.read", "pages.write", "data.write", "publish", "agents.manage"] as const;
+  w.dir.add({ type: "user", id: "owner" }, { role: "owner", granted: [...grants], stepUp: true });
+  const stale = w.dir.add({ type: "user", id: "stale" }, { role: "admin", granted: [...grants] });
+  const editor = w.dir.add({ type: "user", id: "editor" }, { role: "editor", granted: ["graph.read", "data.write", "publish"] });
+  const token = via(await w.tokens.mint(P, w.owner, { scopes: [...grants] }));
+  const live = () => w.store.getPublishedVersion(P, "production");
+  const collection = {
+    op: "createNode" as const,
+    nodeId: "leads",
+    type: "collection" as const,
+    data: { name: "leads", fields: { name: { type: "text", label: "Name" } } },
+  };
+
+  // Through the operator MCP, as a coding agent holding the token proposes it.
+  const tools = operatorTools({ projectId: P, env: "production", changeSets: w.changes });
+  const call = async (name: string, args: Record<string, unknown>) => {
+    const r = await tools.find((t) => t.name === name)?.call(args, token);
+    return r?.structuredContent as Record<string, unknown>;
+  };
+  const r = await call("enid.propose", { intent: "Keep leads", ops: [collection] });
+  assert.deepEqual([r.status, r.reason], ["awaiting_approval", "step_up_to_publish"]);
+  const id = String(r.id);
+  assert.deepEqual([w.store.audit.at(-1)?.action, w.store.audit.at(-1)?.decision], ["change.propose", "require_approval"]);
+  assert.deepEqual(w.store.sets.get(id)?.actor, token, "it is stored as the token's");
+
+  await assert.rejects(
+    w.changes.approve(P, id, token),
+    /Sign in again.*An operator token is never a recent sign-in/s,
+    "the refusal says what to do",
+  );
+
+  // Nothing with less than a recent sign-in takes it further, by any path.
+  for (const [who, ref] of [
+    ["the token", token],
+    ["an admin whose sign-in is old", stale],
+  ] as const) {
+    await assert.rejects(w.changes.approve(P, id, ref), denied("step_up_required"), `${who} approving`);
+    await assert.rejects(w.changes.publishAs(P, id, "production", ref), denied("step_up_required"), `${who} publishing`);
+    await assert.rejects(w.changes.reject(P, id, ref, { reason: "no", kind: "not_now" }), denied("step_up_required"), `${who} rejecting`);
+    assert.equal((await w.changes.mayDecide(P, ref, (await w.changes.list(P, ref)).items)).size, 0, `${who} is offered no decision`);
+  }
+  await assert.rejects(w.changes.approve(P, id, editor), denied("editor_needs_admin"));
+  await assert.rejects(call("enid.publish", { changeSet: id }), denied("step_up_required"));
+  await assert.rejects(w.changes.publish(P, id, "production"), /only an approved change set can be published/);
+  assert.equal(await live(), w.v0, "nothing was published");
+
+  // A recent sign-in approves it; the token still cannot publish it, and the owner can.
+  assert.deepEqual(await w.changes.approve(P, id, w.owner), { status: "approved" });
+  await assert.rejects(w.changes.publishAs(P, id, "production", token), denied("step_up_required"));
+  assert.equal(await live(), w.v0);
+  assert.equal((await w.changes.publishAs(P, id, "production", w.owner)).status, "published");
+
+  // A change that also installs an agent is a security change: refused, and nothing is stored.
+  const stored = w.store.sets.size;
+  const agent = { agent: "seo@1.0.0", grants: ["graph.read"], autonomy: "L1" };
+  const mixed = [
+    { ...collection, nodeId: "more", data: { ...collection.data, name: "more" } },
+    { op: "createNode" as const, nodeId: "agent:seo", type: "agent" as const, data: agent },
+  ];
+  await assert.rejects(w.changes.propose({ projectId: P, intent: "mixed", ops: mixed }, token), denied("step_up_required"));
+  assert.equal(w.store.sets.size, stored);
 });
 
 await test("a change set proposed through a token stops when the token is revoked", async () => {

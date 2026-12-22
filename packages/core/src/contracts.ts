@@ -828,7 +828,8 @@ export interface PolicyInput {
   /** Capabilities granted to this actor for this project. */
   granted: readonly Capability[];
   capability: Capability;
-  classification?: Classification; // present for publish decisions
+  /** What the change is (classify()). A publish without one is refused to everyone but the system. */
+  classification?: Classification;
   autonomy?: AutonomyLevel; // agents: level for this change class
   /**
    * The change set has warnings from its validation (M4-4). Computed by the change-set service from
@@ -844,10 +845,16 @@ export interface PolicyInput {
    * may approve or publish it; independent of `tainted`, which is about the deciding run.
    */
   changeSetTainted?: boolean;
+  /**
+   * An agent's remaining budget, where the policy provider knows it: at 0 or below, its writes are
+   * refused. Absent, this rule does not apply: spending is reserved by the model gateway and the
+   * runner on every call (T-16), whatever decide() is told.
+   */
   budgetRemainingUsd?: number;
   /**
    * The staff role this decision would give someone (an invite, Enid Auth). A person may give a
-   * role no higher than their own: owner > admin > editor > viewer.
+   * role no higher than their own: owner > admin > editor > viewer. Only a person has a role, so
+   * anyone else gives none.
    */
   grantsRole?: Role;
   /**
@@ -896,9 +903,16 @@ const WRITE_CAPS: ReadonlySet<Capability> = new Set<Capability>([
   "backend.write",
 ]);
 
+/** The writes that only store a change set for review. Approving and publishing one is decided as "publish". */
+const PROPOSE_CAPS: ReadonlySet<Capability> = new Set<Capability>(["pages.write", "data.write", "logic.write", "components.write"]);
+
 /**
  * Default policy. Deny by default; every allow has a stated reason.
  * This runs in code, outside any model, before and during execution.
+ *
+ * SECURITY-MODEL.md §4 is its specification, rule by rule in this order. A second version written
+ * from that text (packages/testing/test/policy) is compared with this one on every combination of
+ * representative inputs, so a rule changed here is changed there and in the text too.
  */
 export function decide(i: PolicyInput): PolicyDecision {
   const deny = (reason: string): PolicyDecision => ({ decision: "deny", reason });
@@ -913,8 +927,17 @@ export function decide(i: PolicyInput): PolicyDecision {
   if (i.tainted && i.capability === "backend.read" && i.connectorFreeText !== false) return deny("tainted_free_text_read");
   // Before the system's early return: publish() cannot use the system principal to ship it.
   if (i.changeSetTainted && i.capability === "publish" && i.actor.type !== "user") return deny("tainted_change_set");
-  if (i.actor.type === "system") return allow("system");
+  // Nobody gives a staff role above their own. Only a person has a role, so anyone else gives none.
+  const ownRank = i.actor.type === "user" && i.actor.role ? ROLE_RANK[i.actor.role] : -1;
+  const givesAboveOwn = i.grantsRole !== undefined && ROLE_RANK[i.grantsRole] > ownRank;
+  if (i.actor.type === "system") {
+    // The system needs no grant, but what is only a visitor's or only an agent's is not its to do.
+    if (i.capability === "records.own.read" || i.capability === "records.own.write") return deny("records_own_visitors_only");
+    if (i.capability === "memory.write") return deny("memory_agents_only");
+    return givesAboveOwn ? deny("role_above_own") : allow("system");
+  }
   if (!i.granted.includes(i.capability)) return deny("capability_not_granted");
+  if (givesAboveOwn) return deny("role_above_own");
 
   // A form submission (M3-2): one record, through a published form, for whoever it is granted to.
   // It changes no part of the app, so a freeze does not stop leads; it grants nothing else.
@@ -954,50 +977,53 @@ export function decide(i: PolicyInput): PolicyDecision {
     const role = i.actor.role;
     if (!role || role === "viewer") return isWrite ? deny("role_viewer") : allow("role_read");
     if (!isWrite) return allow("role_read");
+    // The rules below read the change, so a publish that names none is refused, as an agent's is.
+    if (i.capability === "publish" && !c) return deny("unclassified_publish");
     const rung = c?.rung ?? 0;
     const sensitive = c?.riskClass === "security" || c?.riskClass === "code" || rung >= 3;
     if (role === "editor") {
-      if (c?.riskClass === "security" || rung === 6) return deny("role_editor");
+      if (c?.riskClass === "security" || c?.riskClass === "code" || rung === 6) return deny("role_editor");
       // A connector write needs an owner or admin (Track B1, D4).
       if (i.capability === "backend.write") return approval("editor_needs_admin");
       if (rung >= 3 || c?.destructive) return approval("editor_needs_admin");
       return allow("role_editor");
     }
-    if (sensitive && !i.stepUp) return deny("step_up_required");
-    if (i.grantsRole !== undefined && ROLE_RANK[i.grantsRole] > ROLE_RANK[role]) return deny("role_above_own");
+    if (sensitive && !i.stepUp) {
+      // Proposing only stores the change for review, so it is held rather than refused: whoever
+      // approves or publishes it is decided as "publish", which still needs the step-up. A
+      // security-class change is not even stored without it.
+      if (PROPOSE_CAPS.has(i.capability) && c?.riskClass !== "security") return approval("step_up_to_publish");
+      return deny("step_up_required");
+    }
     return allow(`role_${role}`);
   }
 
   // Agents.
   if (!isWrite) return allow("agent_read");
-  if (i.budgetRemainingUsd !== undefined && i.budgetRemainingUsd <= 0) return deny("budget_exhausted");
+  if (i.budgetRemainingUsd !== undefined && !(i.budgetRemainingUsd > 0)) return deny("budget_exhausted");
   // A connector write is a pending operation for a person to approve (Track B1, D4), unless the
   // owner let this agent run this operation without asking. Never a delete: deletes always wait.
   // A tainted run was refused above (TAINT_REVOKED).
   if (i.capability === "backend.write")
     return i.connectorAllowance === true && c?.destructive !== true ? allow("backend_allowance") : approval("backend_write_pending");
-  if (i.capability !== "publish") {
-    // Proposing is cheap and reviewable; publishing is the gate.
-    if (
-      i.capability === "pages.write" ||
-      i.capability === "data.write" ||
-      i.capability === "logic.write" ||
-      i.capability === "components.write"
-    )
-      return allow("agent_propose");
-    return approval("agent_privileged");
-  }
+  const proposes = PROPOSE_CAPS.has(i.capability);
+  const level = i.autonomy ?? "L1";
+  // L0 reads and reports. Decided before what the change holds, so a warning never turns it into a wait.
+  if (level === "L0" && (proposes || i.capability === "publish")) return deny("autonomy_observe_only");
+  // Proposing is cheap and reviewable; publishing is the gate.
+  if (proposes) return allow("agent_propose");
+  if (i.capability !== "publish") return approval("agent_privileged");
   if (!c) return deny("unclassified_publish");
-  if (c.riskClass === "security" || c.riskClass === "code" || c.riskClass === "data" || c.destructive || c.rung >= 3)
-    return approval("never_automatic");
+  // Only content and structure are ever automatic, below rung 3, and never a deletion.
+  if ((c.riskClass !== "content" && c.riskClass !== "structure") || c.destructive || c.rung >= 3) return approval("never_automatic");
   if (i.hasWarnings) return approval("warnings");
-  switch (i.autonomy ?? "L1") {
-    case "L0":
+  switch (level) {
+    case "L0": // refused above
       return deny("autonomy_observe_only");
     case "L1":
       return approval("autonomy_propose");
     case "L2":
-      return c.rung === 0 && c.lowRisk === true ? allow("autonomy_low_risk") : approval("autonomy_l2_limit");
+      return c.rung === 0 && c.lowRisk === true && !c.routing ? allow("autonomy_low_risk") : approval("autonomy_l2_limit");
     case "L3":
       return c.rung <= 1 && !c.routing ? allow("autonomy_content") : approval("autonomy_l3_limit");
   }

@@ -28,7 +28,7 @@ Mint the token with `enid token --dev-user owner` on a dev site, or `POST /_enid
 |---|---|---|
 | `enid.history` | `limit?` | Versions, newest first |
 | `enid.check` | `version?` | Validates a version against this deployment |
-| `enid.propose` | `intent`, `ops`, `base?` | Proposes a change set ([operations](pages-and-operations.md)) |
+| `enid.propose` | `intent`, `ops`, `base?` | Proposes a change set ([operations](pages-and-operations.md)). One at rung 3 or above, such as a new collection, waits for a person who signed in recently |
 | `enid.preview` | `changeSet` | Commits it to an unpublished version; returns the preview path |
 | `enid.publish` | `changeSet`, `env?` | Publishes an approved change set |
 | `enid.rollback` | `version`, `env?` | Points the environment at an earlier version |

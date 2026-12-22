@@ -16,7 +16,9 @@ A **capability** is one kind of thing a caller may do, such as `pages.write` (pr
 | editor | graph.read, pages.write, data.write, components.write, publish, analytics.read, leads.read |
 | viewer | graph.read, analytics.read |
 
-A capability is necessary but not enough: `decide()` also looks at what the change touches. An editor holds `publish`, yet a destructive change or one at rung 3 or higher waits for an owner or admin, and an editor may never make security changes or code changes (rung 6). Owners and admins need **step-up**, a recent sign-in, for rung 3 and higher and for security changes.
+A capability is necessary but not enough: `decide()` also looks at what the change touches. An editor holds `publish`, yet a destructive change or one at rung 3 or higher waits for an owner or admin, and an editor may never make security changes or code changes (rung 6). Owners and admins need **step-up**, a recent sign-in, to approve or publish a change at rung 3 or higher and for security changes.
+
+Proposing and publishing are decided apart. An owner or admin without step-up, and so an owner's token, may still propose a change at rung 3 or higher when they hold its capability: it is stored as `awaiting_approval (step_up_to_publish)`, and an owner or admin who signed in recently approves it on the approvals page. A security change is refused without step-up, and nothing is stored.
 
 ## What a change touches
 
@@ -66,10 +68,13 @@ The reason is what you see in brackets in the CLI, as in `awaiting_approval (edi
 |---|---|
 | `capability_not_granted` | The caller, or their token, does not hold the capability. |
 | `editor_needs_admin` | An editor's change is destructive or reaches rung 3; an owner or admin must approve it. |
-| `step_up_required` | An owner or admin must sign in again before this change. Tokens never count as step-up. |
+| `step_up_to_publish` | The proposal is stored and waits. An owner or admin who signed in recently approves and publishes it; a token cannot. |
+| `step_up_required` | An owner or admin must sign in again before this. Tokens never count as step-up. |
 | `project_frozen` | The project is frozen, so every write is refused. See [Publish and roll back](publish-and-rollback.md#freeze). |
 | `tainted_run` | The run has read untrusted content, so it lost `publish` and the other capabilities in the taint list. See [Agents and trust](agents-and-trust.md#taint). |
 | `autonomy_propose` | An agent at autonomy level L1 proposes, and a person publishes. |
+| `autonomy_observe_only` | An agent at autonomy level L0 only reads and reports: it may not propose. An owner can raise its level. |
+| `unclassified_publish` | A publish that names no change is refused to everyone. An action that requires `publish` meets this: have it propose a change set instead ([Actions](actions.md)). |
 
 ## Tokens
 

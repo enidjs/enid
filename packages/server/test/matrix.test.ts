@@ -468,5 +468,153 @@ for (const role of ["owner", "admin", "editor", "viewer"] as const)
     if (withoutWarnings === "allow") cells++;
   }
 }
+// R0-4: proposing and publishing are separate rows, from a table written by hand, not from decide().
+// For each caller and class of change: what proposing gives, then whether that caller may approve
+// the change while it waits, and publish it once someone who may has approved it.
+{
+  dir.frozen = false;
+  dir.add({ type: "user", id: "stale" }, { role: "owner", granted: [...ROLE_CAPABILITIES.owner] }); // an owner whose sign-in is old
+  dir.add({ type: "agent", id: "agent.data.l0" }, { granted: ["pages.write", "data.write", "publish"], autonomy: "L0" });
+  dir.add({ type: "agent", id: "agent.data.l3" }, { granted: ["pages.write", "data.write", "publish"], autonomy: "L3" });
+  dir.add({ type: "agent", id: "agent.none" }, { granted: ["pages.write", "data.write", "publish"] });
+  const scoped = tokenScoped(dir, store);
+  const svc = changeSetService({ storage: store, changeSets: store, control: store, policy: scoped, registry: createRegistry([]) });
+  const minted = await tokenService({
+    tokens: store,
+    policy: scoped,
+    control: store,
+    audience: "https://site.example",
+    audit: async () => undefined,
+  }).mint(P, { type: "user", id: "owner" }, { scopes: ["graph.read", "pages.write", "data.write", "publish", "agents.manage"] });
+  const ownerToken: ActorRef = { type: "user", id: "owner", token: minted.info.id };
+  const u = (id: string): ActorRef => ({ type: "user", id });
+  const a = (id: string): ActorRef => ({ type: "agent", id });
+
+  const fields = { name: { type: "text", label: "Name" } };
+  const changesOf: Record<string, (k: number) => Operation[]> = {
+    content: (k) => [{ op: "setField", nodeId: "pg", path: ["title"], value: `t${k}` }],
+    data: (k) => [{ op: "createNode", nodeId: `c${k}`, type: "collection", data: { name: `c${k}`, fields } }],
+    mixed: (k) => [
+      { op: "createNode", nodeId: `c${k}`, type: "collection", data: { name: `c${k}`, fields } },
+      { op: "createNode", nodeId: `agent:a${k}`, type: "agent", data: { agent: "seo@1.0.0", grants: ["graph.read"], autonomy: "L1" } },
+    ],
+  };
+  type Row = [propose: string, approve: "yes" | "no", publish: "yes" | "no"];
+  const wait = (reason: string): string => `awaiting_approval:${reason}`;
+  const table: [who: string, ref: ActorRef, rows: Record<"content" | "data" | "mixed", Row>][] = [
+    [
+      "an owner who signed in recently",
+      u("owner"),
+      {
+        content: ["approved:role_owner", "yes", "yes"],
+        data: ["approved:role_owner", "yes", "yes"],
+        mixed: ["approved:role_owner", "yes", "yes"],
+      },
+    ],
+    [
+      "an owner whose sign-in is old",
+      u("stale"),
+      {
+        content: ["approved:role_owner", "yes", "yes"],
+        data: [wait("step_up_to_publish"), "no", "no"],
+        mixed: ["denied:step_up_required", "no", "no"],
+      },
+    ],
+    [
+      "the owner's token",
+      ownerToken,
+      {
+        content: ["approved:role_owner", "yes", "yes"],
+        data: [wait("step_up_to_publish"), "no", "no"],
+        mixed: ["denied:step_up_required", "no", "no"],
+      },
+    ],
+    [
+      "an editor",
+      u("editor"),
+      {
+        content: ["approved:role_editor", "yes", "yes"],
+        data: [wait("editor_needs_admin"), "no", "no"],
+        mixed: ["denied:role_editor", "no", "no"],
+      },
+    ],
+    [
+      "a viewer",
+      u("viewer"),
+      {
+        content: ["denied:capability_not_granted", "no", "no"],
+        data: ["denied:capability_not_granted", "no", "no"],
+        mixed: ["denied:capability_not_granted", "no", "no"],
+      },
+    ],
+    [
+      "an agent at L0",
+      a("agent.data.l0"),
+      {
+        content: ["denied:autonomy_observe_only", "no", "no"],
+        data: ["denied:autonomy_observe_only", "no", "no"],
+        mixed: ["denied:autonomy_observe_only", "no", "no"],
+      },
+    ],
+    [
+      "an agent with no level",
+      a("agent.none"),
+      {
+        content: [wait("autonomy_propose"), "no", "no"],
+        data: [wait("never_automatic"), "no", "no"],
+        mixed: ["denied:capability_not_granted", "no", "no"],
+      },
+    ],
+    [
+      "an agent at L3",
+      a("agent.data.l3"),
+      {
+        content: ["approved:autonomy_content", "yes", "yes"],
+        data: [wait("never_automatic"), "no", "no"],
+        mixed: ["denied:capability_not_granted", "no", "no"],
+      },
+    ],
+  ];
+  await assert.rejects(
+    svc.propose({ projectId: P, intent: "x", ops: (changesOf.content as (k: number) => Operation[])(0) }, a("agent.data.l0")),
+    /only reads and reports.*An owner can raise its level/s,
+    "the refusal says what to change",
+  );
+  const live = () => store.getPublishedVersion(P, "production");
+  const may = (p: Promise<unknown>) => refused(p).then((ok) => (ok ? "yes" : "no"));
+  let k = 0;
+  /** A change of this class as if an editor had proposed it: waiting, whoever could approve it. */
+  const waiting = async (kind: string) => {
+    const ops = (changesOf[kind] as (k: number) => Operation[])(++k);
+    const c = classify(ops, (id) => (id === "pg" ? "page" : undefined));
+    return store.createChangeSet({
+      projectId: P,
+      baseVersion: (await live()) as string,
+      actor: u("editor"),
+      intent: kind,
+      ops,
+      status: "awaiting_approval",
+      classification: { rung: c.rung, riskClass: c.riskClass, destructive: c.destructive, touched: c.touched },
+      findings: [],
+      tainted: false,
+    });
+  };
+  for (const [who, ref, rows] of table)
+    for (const [kind, [propose, approve, publish]] of Object.entries(rows)) {
+      const before = await live();
+      const got = await svc.propose({ projectId: P, intent: kind, ops: (changesOf[kind] as (k: number) => Operation[])(++k) }, ref).then(
+        (r) => `${r.status}:${r.reason}`,
+        (e) => (e instanceof PolicyDeniedError ? `denied:${e.reason}` : Promise.reject(e)),
+      );
+      assert.equal(got, propose, `${who} proposing ${kind}`);
+      assert.equal(await may(svc.approve(P, await waiting(kind), ref)), approve, `${who} approving ${kind}`);
+      const id = await waiting(kind);
+      assert.equal(await live(), before, `${who}: proposing and approving ${kind} publishes nothing`);
+      assert.deepEqual(await svc.approve(P, id, u("owner")), { status: "approved" });
+      assert.equal(await may(svc.publishAs(P, id, "production", ref)), publish, `${who} publishing ${kind}`);
+      assert.equal((await live()) !== before, publish === "yes", `${who}: the live version moves only if they may publish ${kind}`);
+      cells += 3;
+    }
+}
 console.log(`ok  A1.4 ${cells} cells: every operation, for every actor, frozen and not, matches decide()`);
 console.log(`\n1 tests passed`);

@@ -1,0 +1,38 @@
+name: policy-nightly
+
+# T-02: decide() against the reference written from SECURITY-MODEL.md section 4, and the named
+# properties, on the full set of representative inputs (packages/testing/test/policy). It takes about
+# an hour of processor time, so it runs nightly and on demand; ci.yml runs a reduced set on every push.
+# It needs no secret and calls nothing outside the runner.
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: policy-nightly
+  cancel-in-progress: false
+
+# T-26: every action is pinned to a commit SHA, as in ci.yml (tools/supply-chain.test.mjs checks this).
+
+jobs:
+  compare:
+    name: decide() against the reference, every input
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # One worker for each of the runner's processors.
+      - run: pnpm --filter @enidjs/testing test:policy-full

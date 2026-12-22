@@ -304,17 +304,17 @@ Rungs 0–5 are data and use §5.4. Rung 6 never runs in the host process. Rung 
 
 ## 9. Policy and Autonomy
 
-All authorization goes through `decide()` (reference implementation and tests in `contracts.ts`).
+All authorization goes through `decide()` (reference implementation and tests in `contracts.ts`). `SECURITY-MODEL.md` §4 is its complete specification, rule by rule, and a second version written from that text is compared with it in CI. This section is the outline.
 
-- **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication for rung 3 and above and for security-class changes.
-- **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own.
+- **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication (a recent sign-in) to publish or approve rung 3 and above, code, and security-class changes. Without it they may still propose one that is not security class: it is stored and waits (`step_up_to_publish`). A security-class change is not stored without it. An operator token never has step-up.
+- **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own, whatever their role, and only a person gives one.
 - **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted, and their own records (`records.own.read`, `records.own.write`) only where the collection's `access` rule for that operation is `"own"`; it refuses every other capability, whatever is granted. No role or token holds `records.own.*`, and `decide()` refuses it to anyone but a visitor. The records service names the visitor as the owner in every query, so another visitor's record is never read, changed, or archived.
 - **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
 - **Autonomy levels** per agent and per change class:
 
 | Level | Name | The agent may |
 |---|---|---|
-| L0 | Reader | Read and report |
+| L0 | Reader | Read and report. It proposes nothing |
 | L1 | Proofreader | Create change sets; every publish needs approval. **Default on a new site** |
 | L2 | Copy Editor | Auto-publish low-risk rung 0 changes: metadata, alt text, broken-link and internal-link fixes |
 | L3 | Editor | Auto-publish rung 0–1 changes that do not create or delete pages |
@@ -324,7 +324,8 @@ The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names
 - **Never automatic at any level:** rung 3 and above, code, security-class nodes (agents, policy, links), and anything destructive.
 - **Promotion** is per site and per change class after 20 consecutive proposals approved without edits. **Demotion** is immediate on a rollback or a rejection marked wrong. An owner can pin a level.
 - **Outside callers** (external agents, linked apps) never publish. Their writes create records or proposals that need approval.
-- **A frozen project** refuses every write except a system rollback. Freezing is the kill switch.
+- **A publish names its change.** `decide()` refuses a publish that comes with no classification to everyone but the system.
+- **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
 - **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, why, and a before/after preview. Only urgent items interrupt.
 
 ---

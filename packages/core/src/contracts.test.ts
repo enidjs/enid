@@ -629,7 +629,10 @@ test("connector allowances (Track B1-5): one agent, one write, never a delete, n
     "require_approval",
     "external_backend_write",
   ]);
-  assert.deepEqual(d({ type: "app", id: "app", tier: "linked" }, { connectorAllowance: true }), ["require_approval", "external_backend_write"]);
+  assert.deepEqual(d({ type: "app", id: "app", tier: "linked" }, { connectorAllowance: true }), [
+    "require_approval",
+    "external_backend_write",
+  ]);
   assert.deepEqual(d({ type: "user", id: "u", role: "editor" }, { connectorAllowance: true }), ["require_approval", "editor_needs_admin"]);
   // It gives no other capability.
   for (const capability of ["backend.read", "publish", "data.write", "policy.manage"] as const)
@@ -823,6 +826,127 @@ test("frozen project blocks every write except a system rollback", () => {
     "allow",
   );
   assert.equal(decide({ actor: owner, granted: ["graph.read"], capability: "graph.read", projectFrozen: true }).decision, "allow");
+});
+
+/* ---------------- proposing and publishing are decided apart (SECURITY-MODEL §4) ---------------- */
+
+const PROPOSES = ["pages.write", "data.write", "logic.write", "components.write"] as const;
+
+test("an owner or admin without step-up may propose what needs step-up to publish: it waits, and publishing it is still refused", () => {
+  const composite: Classification = { rung: 5, riskClass: "logic", destructive: false, routing: false, touched: [] };
+  for (const role of ["owner", "admin"] as const) {
+    const actor = { type: "user" as const, id: "u", role };
+    const d = (capability: Capability, classification: Classification, extra: Partial<Parameters<typeof decide>[0]> = {}) => {
+      const r = decide({ actor, granted: [capability], capability, classification, ...extra });
+      return [r.decision, r.reason];
+    };
+    for (const capability of PROPOSES) {
+      for (const c of [data, composite, { ...data, destructive: true }]) {
+        assert.deepEqual(d(capability, c), ["require_approval", "step_up_to_publish"], `${role} ${capability} at rung ${c.rung}`);
+        assert.deepEqual(d(capability, c, { stepUp: true }), ["allow", `role_${role}`]);
+      }
+      // What needs no step-up to publish is allowed as before.
+      assert.deepEqual(d(capability, content), ["allow", `role_${role}`]);
+      // A security-class change is refused, not held, whatever capability it is decided for.
+      assert.deepEqual(d(capability, security), ["deny", "step_up_required"]);
+      // The rules before it still come first.
+      assert.equal(decide({ actor, granted: [], capability, classification: data }).reason, "capability_not_granted");
+      assert.equal(d(capability, data, { projectFrozen: true })[1], "project_frozen");
+    }
+    // Everything else at rung 3 and above still needs the step-up itself: approving is decided as publish.
+    for (const capability of [
+      "publish",
+      "rollback",
+      "modules.write",
+      "agents.manage",
+      "links.manage",
+      "policy.manage",
+      "backend.write",
+    ] as const)
+      assert.deepEqual(d(capability, data), ["deny", "step_up_required"], `${role} ${capability}`);
+  }
+  // It is an owner's or admin's only: an editor's waits as it did, and a viewer proposes nothing.
+  const as = (role: Role) =>
+    decide({ actor: { type: "user", id: "u", role }, granted: ["data.write"], capability: "data.write", classification: data }).reason;
+  assert.equal(as("editor"), "editor_needs_admin");
+  assert.equal(as("viewer"), "role_viewer");
+});
+
+test("an agent at L0 proposes nothing and publishes nothing, whatever the change and its warnings", () => {
+  for (const capability of [...PROPOSES, "publish"] as const)
+    for (const classification of [content, { ...content, lowRisk: true }, newPage, data, code, security, destructive])
+      for (const hasWarnings of [false, true])
+        assert.deepEqual(
+          decide({ actor: agent, granted: [capability], capability, classification, autonomy: "L0", hasWarnings }),
+          { decision: "deny", reason: "autonomy_observe_only" },
+          `${capability} ${classification.riskClass}`,
+        );
+  // It still reads, and keeps its memory; from L1, and with no level given, it proposes.
+  const at = (capability: Capability, autonomy?: "L0" | "L1") =>
+    decide({ actor: agent, granted: [capability], capability, autonomy }).decision;
+  assert.equal(at("graph.read", "L0"), "allow");
+  assert.equal(at("memory.write", "L0"), "allow");
+  for (const capability of PROPOSES) {
+    assert.equal(at(capability, "L1"), "allow");
+    assert.equal(at(capability), "allow");
+  }
+});
+
+test("a publish without a classification is refused to everyone but the system", () => {
+  for (const role of ["owner", "admin", "editor", "viewer"] as const)
+    for (const stepUp of [false, true]) {
+      const d = decide({ actor: { type: "user", id: "u", role }, granted: ["publish"], capability: "publish", stepUp });
+      assert.equal(d.decision, "deny", role);
+      if (role !== "viewer") assert.equal(d.reason, "unclassified_publish", role);
+    }
+  assert.equal(decide({ actor: { type: "system", id: "watch" }, granted: [], capability: "publish" }).decision, "allow");
+});
+
+test("grantsRole: the ceiling holds for every role, and whoever has no role gives none", () => {
+  const ranks = ["viewer", "editor", "admin", "owner"] as const;
+  for (const role of ranks)
+    for (const grantsRole of ranks) {
+      const d = decide({ actor: { type: "user", id: "u", role }, granted: ["policy.manage"], capability: "policy.manage", grantsRole });
+      if (ranks.indexOf(grantsRole) > ranks.indexOf(role))
+        assert.deepEqual([d.decision, d.reason], ["deny", "role_above_own"], `${role} giving ${grantsRole}`);
+      else assert.notEqual(d.reason, "role_above_own", `${role} giving ${grantsRole}`);
+    }
+  for (const actor of [
+    { type: "user" as const, id: "u" },
+    { type: "agent" as const, id: "a" },
+    { type: "external-agent" as const, id: "x" },
+    { type: "app" as const, id: "p" },
+    { type: "system" as const, id: "s" },
+  ])
+    for (const grantsRole of ranks)
+      assert.deepEqual(
+        decide({ actor, granted: [...CAPABILITIES], capability: "policy.manage", grantsRole, stepUp: true }),
+        { decision: "deny", reason: "role_above_own" },
+        `${actor.type} giving ${grantsRole}`,
+      );
+});
+
+test("the system acts without a grant, but never as a visitor or an agent", () => {
+  const d = (capability: Capability) =>
+    decide({ actor: { type: "system", id: "s" }, granted: [...CAPABILITIES], capability, recordAccess: "own" });
+  for (const capability of ["records.own.read", "records.own.write"] as const)
+    assert.deepEqual(d(capability), { decision: "deny", reason: "records_own_visitors_only" });
+  assert.deepEqual(d("memory.write"), { decision: "deny", reason: "memory_agents_only" });
+});
+
+test("a classification whose parts disagree is judged by its strictest part", () => {
+  // classify() makes none of these; a decision never depends on that.
+  const editor = { type: "user" as const, id: "e", role: "editor" as const };
+  assert.equal(
+    decide({ actor: editor, granted: ["publish"], capability: "publish", classification: { ...content, riskClass: "code" } }).reason,
+    "role_editor",
+  );
+  assert.equal(pub({ ...content, riskClass: "logic" }, "L3"), "require_approval");
+  assert.equal(pub({ ...content, lowRisk: true, routing: true }, "L2"), "require_approval");
+});
+
+test("a budget that is not a number is not a positive one", () => {
+  assert.equal(pub(content, "L3", { budgetRemainingUsd: Number.NaN }), "deny");
 });
 
 test("ModelGateway (M4-1): turns are strict, and every tool result says whether it is untrusted", () => {
