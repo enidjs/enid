@@ -13,8 +13,9 @@
  * commit(projectId, base, changeSetId, ops) applies the operations to the base version with the
  * graph engine (core/graph.ts), writes a revision for each node that actually changed, and
  * writes a new version whose manifest shares every unchanged revision. It requires the change
- * set's row (every write is a change set, AGENTS.md rule 2) and records the new version and the
- * inverse operations on it. It does not publish.
+ * set's row (every write is a change set, AGENTS.md rule 2) and leaves it as it was: the version is
+ * a preview. publishChange does the same write, moves the environment, and marks the change set
+ * published with its version and inverse operations, in one transaction.
  */
 import type { IdentityStore } from "@enidjs/identity";
 import { postgresIdentityStore } from "./identity";
@@ -32,6 +33,7 @@ import {
   type Id,
   type JsonObject,
   type NodeType,
+  type Operation,
   type ChangeSetRecord,
   type ChangeSetStatus,
   type RejectionKind,
@@ -55,6 +57,8 @@ import {
   encodeCursor,
   type ChangeSetStore,
   type ChangeSetUpdate,
+  type ChangePublish,
+  type ChangePublishResult,
   FINAL_RUN_STATUSES,
   MAX_CHECKPOINT_BYTES,
   type NewRun,
@@ -201,8 +205,15 @@ interface ChangeSetRow {
   created_iso: string;
 }
 
+/**
+ * The version a change set went live as, from 0028's record. The column of that name is right for
+ * what this release publishes; an earlier one, which may still run during an upgrade, sets it before
+ * the version is live and again for every preview.
+ */
+const WENT_LIVE_AS = `(select p.version_id::text from published_versions p where p.change_set_id = change_sets.id
+  order by p.version_id is distinct from change_sets.result_version_id, p.id limit 1)`;
 const CHANGE_SET_COLUMNS = `id::text, project_id::text, base_version_id::text, actor_type, actor_id, actor_token_id::text, intent, ops, status, rung,
-  risk_class, destructive, touched, findings, result_version_id::text, decided_by, created_at::text, tainted, actor_run_id::text,
+  risk_class, destructive, touched, findings, ${WENT_LIVE_AS} as result_version_id, decided_by, created_at::text, tainted, actor_run_id::text,
   rejection_reason, rejection_kind, low_risk, evidence, checks, cost_usd::text, outcome,
   to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_iso`;
 
@@ -412,6 +423,85 @@ async function openPeriods(
   );
 }
 
+/**
+ * Applies the operations to the base version and writes the revisions that changed and the new
+ * version, inside the caller's transaction. Ids are checked UUIDs. Changes no other row.
+ */
+async function writeVersion(
+  tx: Tx,
+  project: string,
+  base: string,
+  changeSet: string,
+  ops: readonly Operation[],
+): Promise<{ id: string; inverse: Operation[] }> {
+  const manifest = await manifestOf(tx, project, base);
+  const recorded = (
+    await tx.query<{ tainted: boolean }>(`select tainted from change_sets where id = $1 and project_id = $2`, [changeSet, project])
+  ).rows;
+  // The revisions take the change set's mark (M4-2): read here, never passed in.
+  const tainted = recorded[0]?.tainted === true;
+  if (!recorded.length)
+    throw new StorageError(`Change set ${changeSet} is not in project ${project}. Record the change set before committing it.`);
+
+  // Load only the nodes the operations name; the engine needs nothing else.
+  const named = [...new Set(ops.map((op) => (op as { nodeId?: unknown }).nodeId).filter((id): id is string => typeof id === "string"))];
+  const revIds = named.map((id) => manifest[id]).filter((id): id is string => id !== undefined);
+  const before = new Map<Id, GraphNode>();
+  const wasTainted = new Set<Id>();
+  if (revIds.length) {
+    const rows = await tx.query<{ node_id: string; type: NodeType; data: JsonObject; tainted: boolean }>(
+      `select node_id, type, data, tainted from node_revs where id = any($1::uuid[])`,
+      [revIds],
+    );
+    for (const r of rows.rows) {
+      before.set(r.node_id, { type: r.type, data: r.data });
+      if (r.tainted) wasTainted.add(r.node_id);
+    }
+  }
+  const result = applyOperations(before as Graph, ops);
+  if (!result.ok) throw new CommitRefusedError(result.finding);
+
+  const next: Manifest = { ...manifest };
+  const changed: { node_id: string; type: NodeType; data: JsonObject; tainted: boolean }[] = [];
+  for (const id of named) {
+    const was = before.get(id);
+    const now = result.graph.get(id);
+    if (!now) Reflect.deleteProperty(next, id);
+    else if (!was || was.type !== now.type || !jsonEqual(was.data, now.data))
+      // A changed node keeps its old mark: a clean edit of one field leaves the rest of the text
+      // as it was. Only a node created anew (or deleted and created again) starts clean.
+      changed.push({ node_id: id, type: now.type, data: now.data, tainted: tainted || (was !== undefined && wasTainted.has(id)) });
+  }
+  const total = Object.keys(next).length + changed.filter((c) => !(c.node_id in next)).length;
+  if (total > GRAPH_LIMITS.maxNodes) {
+    throw new CommitRefusedError({
+      level: "error",
+      step: "structural",
+      code: "limit.nodes",
+      message: `The graph would have ${total} nodes; the limit is ${GRAPH_LIMITS.maxNodes}. Remove unused nodes first.`,
+    });
+  }
+
+  if (changed.length) {
+    const revs = await tx.query<{ node_id: string; id: string }>(
+      `insert into node_revs (org_id, project_id, node_id, type, data, change_set_id, tainted)
+       select $1, $2, x.node_id, x.type, x.data, $3, x.tainted
+         from jsonb_to_recordset($4::jsonb) as x(node_id text, type text, data jsonb, tainted boolean)
+       returning node_id, id::text as id`,
+      [tx.orgId, project, changeSet, JSON.stringify(changed)],
+    );
+    for (const r of revs.rows) next[r.node_id] = r.id;
+  }
+  const version = (
+    await tx.query<{ id: string }>(
+      `insert into versions (org_id, project_id, parent_id, change_set_id, manifest) values ($1, $2, $3, $4, $5) returning id::text as id`,
+      [tx.orgId, project, base, changeSet, JSON.stringify(next)],
+    )
+  ).rows[0];
+  if (!version) throw new StorageError("The new version was not written.");
+  return { id: version.id, inverse: result.inverse };
+}
+
 export interface PostgresStorageAdapter
   extends
     StorageAdapter,
@@ -521,81 +611,64 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       const project = uuid("projectId", projectId);
       const baseId = uuid("base", base);
       const changeSet = uuid("changeSetId", changeSetId);
-      return run(async (tx) => {
-        const manifest = await manifestOf(tx, project, baseId);
-        const recorded = (
-          await tx.query<{ tainted: boolean }>(`select tainted from change_sets where id = $1 and project_id = $2`, [changeSet, project])
-        ).rows;
-        // The revisions take the change set's mark (M4-2): read here, never passed in.
-        const tainted = recorded[0]?.tainted === true;
-        if (!recorded.length)
-          throw new StorageError(`Change set ${changeSet} is not in project ${project}. Record the change set before committing it.`);
+      return run(async (tx) => (await writeVersion(tx, project, baseId, changeSet, ops)).id);
+    },
 
-        // Load only the nodes the operations name; the engine needs nothing else.
-        const named = [
-          ...new Set(ops.map((op) => (op as { nodeId?: unknown }).nodeId).filter((id): id is string => typeof id === "string")),
-        ];
-        const revIds = named.map((id) => manifest[id]).filter((id): id is string => id !== undefined);
-        const before = new Map<Id, GraphNode>();
-        const wasTainted = new Set<Id>();
-        if (revIds.length) {
-          const rows = await tx.query<{ node_id: string; type: NodeType; data: JsonObject; tainted: boolean }>(
-            `select node_id, type, data, tainted from node_revs where id = any($1::uuid[])`,
-            [revIds],
+    async publishChange(p: ChangePublish): Promise<ChangePublishResult> {
+      const project = uuid("projectId", p.projectId);
+      const changeSet = uuid("changeSetId", p.changeSetId);
+      const base = uuid("base", p.base);
+      const name = environment(p.env);
+      const moved = new Error("the environment moved");
+      try {
+        return await run(async (tx) => {
+          // Both rows are locked first, the change set before the environment: a second publish of
+          // this change set, or another one's to this environment, waits here and then sees this one's.
+          const cs = (
+            await tx.query<{ status: string }>(`select status from change_sets where id = $1 and project_id = $2 for update`, [
+              changeSet,
+              project,
+            ])
+          ).rows[0];
+          if (cs?.status !== "approved") return { status: "not_approved" };
+          const env = (
+            await tx.query<{ id: string; v: string | null }>(
+              `select id, published_version_id::text as v from environments where project_id = $1 and name = $2 for update`,
+              [project, name],
+            )
+          ).rows[0];
+          if (!env) throw new StorageError(`Project ${project} has no ${name} environment. Run bootstrap for the project first.`);
+          if (env.v !== base) return { status: "moved" };
+          const version = await writeVersion(tx, project, base, changeSet, p.ops);
+          const r = (await tx.query<{ ok: boolean }>(`select enid.publish($1, $2, $3) as ok`, [env.id, version.id, base])).rows[0];
+          if (r?.ok !== true) throw moved; // frozen: undoes the version just written
+          await tx.query(
+            `update change_sets
+                set status = 'published', result_version_id = $2, base_version_id = $3, ops = $4, inverse_ops = $5,
+                    rung = $6, risk_class = $7, destructive = $8, touched = $9, low_risk = $10, checks = $11
+              where id = $1`,
+            [
+              changeSet,
+              version.id,
+              base,
+              JSON.stringify(p.ops),
+              JSON.stringify(version.inverse),
+              p.classification.rung,
+              p.classification.riskClass,
+              p.classification.destructive,
+              p.classification.touched,
+              p.classification.lowRisk === true,
+              JSON.stringify(p.checks),
+            ],
           );
-          for (const r of rows.rows) {
-            before.set(r.node_id, { type: r.type, data: r.data });
-            if (r.tainted) wasTainted.add(r.node_id);
-          }
-        }
-        const result = applyOperations(before as Graph, ops);
-        if (!result.ok) throw new CommitRefusedError(result.finding);
-
-        const next: Manifest = { ...manifest };
-        const changed: { node_id: string; type: NodeType; data: JsonObject; tainted: boolean }[] = [];
-        for (const id of named) {
-          const was = before.get(id);
-          const now = result.graph.get(id);
-          if (!now) Reflect.deleteProperty(next, id);
-          else if (!was || was.type !== now.type || !jsonEqual(was.data, now.data))
-            // A changed node keeps its old mark: a clean edit of one field leaves the rest of the text
-            // as it was. Only a node created anew (or deleted and created again) starts clean.
-            changed.push({ node_id: id, type: now.type, data: now.data, tainted: tainted || (was !== undefined && wasTainted.has(id)) });
-        }
-        const total = Object.keys(next).length + changed.filter((c) => !(c.node_id in next)).length;
-        if (total > GRAPH_LIMITS.maxNodes) {
-          throw new CommitRefusedError({
-            level: "error",
-            step: "structural",
-            code: "limit.nodes",
-            message: `The graph would have ${total} nodes; the limit is ${GRAPH_LIMITS.maxNodes}. Remove unused nodes first.`,
-          });
-        }
-
-        if (changed.length) {
-          const revs = await tx.query<{ node_id: string; id: string }>(
-            `insert into node_revs (org_id, project_id, node_id, type, data, change_set_id, tainted)
-             select $1, $2, x.node_id, x.type, x.data, $3, x.tainted
-               from jsonb_to_recordset($4::jsonb) as x(node_id text, type text, data jsonb, tainted boolean)
-             returning node_id, id::text as id`,
-            [tx.orgId, project, changeSet, JSON.stringify(changed)],
-          );
-          for (const r of revs.rows) next[r.node_id] = r.id;
-        }
-        const version = (
-          await tx.query<{ id: string }>(
-            `insert into versions (org_id, project_id, parent_id, change_set_id, manifest) values ($1, $2, $3, $4, $5) returning id::text as id`,
-            [tx.orgId, project, baseId, changeSet, JSON.stringify(next)],
-          )
-        ).rows[0];
-        if (!version) throw new StorageError("The new version was not written.");
-        await tx.query(`update change_sets set result_version_id = $1, inverse_ops = $2 where id = $3`, [
-          version.id,
-          JSON.stringify(result.inverse),
-          changeSet,
-        ]);
-        return version.id;
-      });
+          // Last: it holds the organization's audit lock until the commit.
+          await appendAudit(tx, { ...p.audit, versionId: version.id });
+          return { status: "published", version: version.id };
+        });
+      } catch (e) {
+        if (e === moved) return { status: "moved" };
+        throw e;
+      }
     },
 
     async publish(projectId, env, next, expectedCurrent) {
@@ -612,23 +685,34 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       });
     },
 
-    async changeSetsSince(projectId, base) {
+    async changeSetsSince(projectId, base, current) {
       const project = uuid("projectId", projectId);
       const baseId = uuid("base", base);
+      const currentId = uuid("current", current);
       return run(async (tx) => {
-        await manifestOf(tx, project, baseId);
-        // Every change set with a version committed after base, published or not. This can only
-        // over-report (an extra conflict), never miss one. Callers drop their own change set id.
+        for (const v of [baseId, currentId]) await manifestOf(tx, project, v);
+        // Each version's line back to the project's first; what is on one line and not the other is
+        // what changed between them. Previews hang off a line and are never on it.
         const rows = await tx.query<{ id: string; touched: string[] }>(
-          `select cs.id::text as id, cs.touched
-             from change_sets cs
-             join (select change_set_id, min(created_at) as first_at
-                     from versions
-                    where project_id = $1 and id <> $2 and change_set_id is not null
-                      and created_at >= (select created_at from versions where id = $2)
-                    group by change_set_id) v on v.change_set_id = cs.id
-            order by v.first_at, cs.id`,
-          [project, baseId],
+          `with recursive line(side, id, parent_id, change_set_id, created_at) as (
+               select s.side, v.id, v.parent_id, v.change_set_id, v.created_at
+                 from (values (1, $2::uuid), (2, $3::uuid)) as s(side, id) join versions v on v.id = s.id
+             union all
+               -- One look-up by id for each step (offset 0 keeps it one): the planner cannot tell how
+               -- long the line is, and would sometimes read the whole table at every step.
+               select l.side, v.id, v.parent_id, v.change_set_id, v.created_at
+                 from line l cross join lateral (
+                   select p.id, p.parent_id, p.change_set_id, p.created_at from versions p where p.id = l.parent_id offset 0
+                 ) v
+           )
+           select cs.id::text as id, cs.touched
+             from (select change_set_id, min(created_at) as first_at
+                     from (select id, change_set_id, created_at from line group by id, change_set_id, created_at having count(*) = 1) one_side
+                    where change_set_id is not null
+                    group by change_set_id) c
+             join change_sets cs on cs.id = c.change_set_id and cs.project_id = $1
+            order by c.first_at, cs.id`,
+          [project, baseId, currentId],
         );
         return rows.rows;
       });
@@ -1526,10 +1610,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       const row = (
         await run((tx) =>
           tx.query<{ ok: boolean }>(
-            `select v.change_set_id is null
-                    or exists (select 1 from change_sets c
-                                where c.id = v.change_set_id and c.status in ('published', 'rolled_back') and c.result_version_id = v.id) as ok
-               from versions v where v.id = $1 and v.project_id = $2`,
+            // 0028's record of every pointer move, which only the database writes.
+            `select exists (select 1 from published_versions where version_id = $1 and project_id = $2) as ok`,
             [version, project],
           ),
         )
@@ -1652,7 +1734,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
                   rejection_kind = coalesce($14::text, rejection_kind),
                   checks = coalesce($15::jsonb, checks),
                   outcome = coalesce(outcome, $16::jsonb),
-                  low_risk = case when $6::smallint is null then low_risk else coalesce($17::boolean, false) end
+                  low_risk = case when $6::smallint is null then low_risk else coalesce($17::boolean, false) end,
+                  ops = coalesce($18::jsonb, ops)
             where id = $1 and project_id = $2 and status = any($3::text[])`,
           [
             id,
@@ -1672,6 +1755,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
             update.checks === undefined ? null : JSON.stringify(update.checks),
             update.outcome === undefined ? null : JSON.stringify(update.outcome),
             c ? c.lowRisk === true : null,
+            update.ops === undefined ? null : JSON.stringify(update.ops),
           ],
         ),
       );

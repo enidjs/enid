@@ -389,6 +389,149 @@ export function applyOperations(graph: Graph, ops: readonly unknown[]): ApplyRes
   return { ok: true, graph: out, inverse: deepFreeze(inverses.reverse().flat()) };
 }
 
+export type RebaseResult = { ok: true; ops: Operation[] } | { ok: false; finding: Finding };
+
+/**
+ * Carries operations made on `base` over to `current`, the version now live, for publish (SPEC
+ * §5.4 step 3). It decides what classify()'s conflict keys cannot see, because it depends on the
+ * two trees:
+ *
+ * - A removal applies only if it loses no newer work: a component edited, added, moved in, moved
+ *   out, or reordered inside it since `base` is a conflict. One removed inside it since is not.
+ * - An index was chosen between two neighbours. If the slot has changed, the operation goes between
+ *   the nearest of those neighbours that are still there; when something else now stands between
+ *   them, or none is left in a slot that is not empty, it is a conflict.
+ *
+ * The same operations are followed on both trees, so neighbours the change itself adds, moves, or
+ * removes are found too. Only nodes whose tree differs are read. An operation that no longer
+ * applies at all is returned as it is: validation refuses it and says why.
+ */
+export function rebaseOperations(base: Graph, current: Graph, ops: readonly Operation[]): RebaseResult {
+  const differs = new Set<Id>();
+  for (const { nodeId } of ops) {
+    const [b, c] = [base.get(nodeId), current.get(nodeId)];
+    if (b && c && TREE_TYPES.has(b.type) && b.type === c.type && !jsonEqual(b.data[TREE_FIELD], c.data[TREE_FIELD])) differs.add(nodeId);
+  }
+  if (!differs.size) return { ok: true, ops: [...ops] };
+
+  const side = (graph: Graph) => {
+    const working = new Map<Id, Working | null>();
+    for (const id of differs) {
+      const n = graph.get(id) as GraphNode;
+      working.set(id, { type: n.type, data: cloneJson(n.data) });
+    }
+    const get: Get = (id) => working.get(id) ?? null;
+    return {
+      apply: (op: Operation) => applyOne(op, get, working),
+      tree: (id: Id) => get(id)?.data[TREE_FIELD] as unknown as Slots | undefined,
+    };
+  };
+  const [was, now] = [side(base), side(current)];
+  const own = new Map<Id, { base: Map<string, Contents>; current: Map<string, Contents> }>();
+  const contents = (id: Id) => {
+    const known = own.get(id);
+    if (known) return known;
+    const made = { base: ownContents(base.get(id)), current: ownContents(current.get(id)) };
+    own.set(id, made);
+    return made;
+  };
+  const conflict = (nodeId: Id, instanceId: string, message: string): RebaseResult => ({
+    ok: false,
+    finding: { level: "error", step: "structural", code: "conflict", nodeId, instanceId, message },
+  });
+
+  const out: Operation[] = [];
+  for (const [i, op] of ops.entries()) {
+    if (!differs.has(op.nodeId)) {
+      out.push(op);
+      continue;
+    }
+    let next = op;
+    if (op.op === "removeInstance") {
+      const removed = locate(was.tree(op.nodeId), op.instanceId)?.inst;
+      const here = locate(now.tree(op.nodeId), op.instanceId)?.inst;
+      const inside = new Set([...walk(here && { here: [here] })].map(({ inst }) => inst.id));
+      const { base: before, current: after } = contents(op.nodeId);
+      // Removed by someone else already: validation says so.
+      const gone = before.has(op.instanceId) && !after.has(op.instanceId);
+      for (const { inst } of walk(removed && !gone ? { removed: [removed] } : undefined)) {
+        const [had, has] = [before.get(inst.id), after.get(inst.id)];
+        // Added by this change itself, removed since, or still in there with nothing new in it.
+        if (!had || !has || (inside.has(inst.id) && jsonEqual(withoutRemoved(had, after), has))) continue;
+        return conflict(
+          op.nodeId,
+          op.instanceId,
+          `This removes "${op.instanceId}" from "${op.nodeId}", but "${inst.id}" in it was changed, moved, or given new content after this change was made, and removing it would lose that. Look at "${op.nodeId}" as it is now, then propose the removal again if it is still wanted.`,
+        );
+      }
+    } else if (op.op === "addInstance" || op.op === "moveInstance") {
+      const moving = op.op === "moveInstance" ? op.instanceId : undefined;
+      const chosen = childIds(was.tree(op.nodeId), op.parentId, op.slot, moving);
+      const live = childIds(now.tree(op.nodeId), op.parentId, op.slot, moving);
+      const index = chosen && live ? sameGap(chosen, op.index, live) : op.index;
+      if (index === null) {
+        const id = moving ?? (op as { instance: Instance }).instance.id;
+        return conflict(
+          op.nodeId,
+          id,
+          `This puts "${id}" at position ${op.index} of "${op.slot}" on "${op.nodeId}", but the list around that position has changed since, so where it belongs is no longer clear. Look at "${op.nodeId}" as it is now, then propose it again at the right position.`,
+        );
+      }
+      if (index !== op.index) next = { ...op, index };
+    }
+    try {
+      was.apply(op);
+      now.apply(next);
+    } catch (e) {
+      if (!(e instanceof GraphError)) throw e;
+      return { ok: true, ops: [...out, ...ops.slice(i)] };
+    }
+    out.push(next);
+  }
+  return { ok: true, ops: out };
+}
+
+/** An instance without what is nested in it: its children are their ids, by slot. Empty slots are left out. */
+type Contents = { component: string; props: JsonObject; slots: Record<string, string[]> };
+
+/** The own contents of every instance of a node. */
+function ownContents(node: GraphNode | undefined): Map<string, Contents> {
+  const out = new Map<string, Contents>();
+  for (const { inst } of walk(node?.data[TREE_FIELD] as unknown as Slots | undefined)) {
+    const slots: Contents["slots"] = {};
+    for (const [slot, list] of Object.entries(inst.slots ?? {})) if (list.length) slots[slot] = list.map((c) => c.id);
+    out.set(inst.id, { component: inst.component, props: inst.props as JsonObject, slots });
+  }
+  return out;
+}
+
+/** What an instance held, less the children that are no longer on the node at all. */
+function withoutRemoved(had: Contents, after: ReadonlyMap<string, Contents>): Contents {
+  const left = Object.entries(had.slots).map(([slot, list]) => [slot, list.filter((id) => after.has(id))] as const);
+  return { ...had, slots: Object.fromEntries(left.filter(([, list]) => list.length)) };
+}
+
+/** The ids in one slot, without `except`; undefined when the parent is not in the tree. */
+function childIds(slots: Slots | undefined, parentId: string | null, slot: string, except: string | undefined): string[] | undefined {
+  const parent = parentId === null ? { slots } : locate(slots, parentId)?.inst;
+  return parent && (parent.slots?.[slot] ?? []).map((i) => i.id).filter((id) => id !== except);
+}
+
+/**
+ * Where `index` of `chosen` is in `live`: between the nearest neighbours on each side that are still
+ * there (the end of the list stands in for a side with none), or null when they no longer touch.
+ */
+function sameGap(chosen: readonly string[], index: number, live: readonly string[]): number | null {
+  const left = chosen
+    .slice(0, index)
+    .reverse()
+    .find((id) => live.includes(id));
+  const right = chosen.slice(index).find((id) => live.includes(id));
+  const after = left === undefined ? 0 : live.indexOf(left) + 1;
+  const before = right === undefined ? live.length : live.indexOf(right);
+  return after === before ? after : null;
+}
+
 /** Builds a graph from plain nodes, checking each one the way createNode would. */
 export function graphFrom(nodes: Readonly<Record<Id, { type: NodeType; data: JsonObject }>>): GraphResult {
   const ops = Object.entries(nodes).map(([nodeId, n]) => ({ op: "createNode", nodeId, type: n.type, data: n.data }));

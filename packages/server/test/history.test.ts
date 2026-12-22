@@ -34,14 +34,16 @@ async function world() {
         ...(base === v0 ? { type: "page", data: { title } } : { path: ["title"], value: title }),
       } as never,
     ]);
-    if (published) Object.assign(store.sets.get(id) as object, { resultVersion: v });
+    if (published) {
+      Object.assign(store.sets.get(id) as object, { resultVersion: v });
+      assert.ok(await store.publish(P, "production", v, base));
+    }
     return v;
   };
   const v1 = await commit(v0, "cs1", "One", "first page");
   const v2 = await commit(v1, "cs2", "Two", "new headline");
   // A preview: committed for a change set that waits for approval, never published.
   const preview = await commit(v2, "cs-preview", "Unapproved", "waiting", false);
-  store.envs.set(`${P}:production`, v2);
   const registry = createRegistry([box]);
   const svc = versionService({ storage: store, history: store, policy: dir, registry });
   return { store, dir, svc, owner, editor, system, v0, v1, v2, preview, registry };
@@ -128,6 +130,8 @@ async function drifted(w: Awaited<ReturnType<typeof world>>) {
   const v = await w.store.commit(P, w.v2, "cs3", [{ op: "createNode", nodeId: "promo", type: "page", data: { slots: { main } } } as never]);
   // It was published once (on a host that had carousel@1), so it may be rolled back to.
   Object.assign(w.store.sets.get("cs3") as object, { status: "published", resultVersion: v });
+  assert.ok(await w.store.publish(P, "production", v, w.v2));
+  assert.ok(await w.store.publish(P, "production", w.v2, v));
   return v;
 }
 

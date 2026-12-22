@@ -262,6 +262,23 @@ await test("publish, freeze, rollback, and propose report outcomes and exit code
   }
 });
 
+await test("propose: a change that needs a recent sign-in to publish is waiting, and the CLI says who approves it and where", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "enid-cli-"));
+  try {
+    const { fetchFn } = site({
+      "POST /_enid/api/change-sets": () => [201, { id: "cs5", status: "awaiting_approval", findings: [], reason: "step_up_to_publish" }],
+    });
+    await writeFile(join(dir, "ops.json"), JSON.stringify([{ op: "deleteNode", nodeId: "x" }]));
+    const r = await run(["propose", "ops.json", "--intent", "remove x"], fetchFn, {}, dir);
+    assert.equal(r.code, 0);
+    assert.match(r.out, /Change set cs5: awaiting_approval \(step_up_to_publish\)/);
+    assert.match(r.out, /owner or admin who signed in recently approves it at .*\/_enid\/approvals\. A token cannot\./);
+    assert.doesNotMatch(r.out, /enid approve/, "it offers no command that would be refused");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 await test("approve and reject name the change set they acted on, though the site answers {status} only", async () => {
   const { fetchFn, calls } = site({
     "POST /_enid/api/change-sets/cs7/approve": () => [200, { status: "approved" }],
@@ -280,6 +297,52 @@ await test("approve and reject name the change set they acted on, though the sit
   const json = await run(["approve", "cs7", "--json"], fetchFn);
   const parsed = JSON.parse(json.out) as { id: string; status: string };
   assert.deepEqual([parsed.id, parsed.status], ["cs7", "approved"], "--json carries the id too");
+});
+
+await test("a change that needs a person: propose, approve and publish print the link to its approvals page", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "enid-cli-"));
+  try {
+    const stepUp = { error: "Not allowed (step_up_required).", reason: "step_up_required" };
+    const link = "https://www.site.example/_enid/approvals/cs1";
+    const { fetchFn } = site({
+      "POST /_enid/api/change-sets/cs1/publish": () => [403, { ...stepUp, approvalUrl: link }],
+      "POST /_enid/api/change-sets/cs2/publish": () => [403, stepUp],
+      "POST /_enid/api/change-sets/cs2/approve": () => [403, stepUp],
+      "POST /_enid/api/change-sets/cs3/publish": () => [403, { ...stepUp, approvalUrl: "javascript:alert(1)\u001b[2J" }],
+      "POST /_enid/api/change-sets/cs4/publish": () => [
+        409,
+        { status: "awaiting_approval", reason: "step_up_required", approvalUrl: link },
+      ],
+      "POST /_enid/api/change-sets": () => [
+        201,
+        { id: "cs1", status: "awaiting_approval", reason: "data", findings: [], approvalUrl: link },
+      ],
+    });
+    const refused = await run(["publish", "cs1"], fetchFn);
+    assert.equal(refused.code, 1);
+    assert.ok(refused.err.includes(link) && /step_up_required/.test(refused.err), refused.err);
+    for (const verb of ["publish", "approve"]) {
+      const older = await run([verb, "cs2"], fetchFn);
+      assert.ok(older.err.includes("https://site.example/_enid/approvals"), "a site that sends no link: its approvals page");
+    }
+    const odd = await run(["publish", "cs3"], fetchFn);
+    assert.ok(
+      odd.err.includes("https://site.example/_enid/approvals") && !odd.err.includes("javascript") && !odd.err.includes("\u001b"),
+      "only a web address is printed",
+    );
+    const held = await run(["publish", "cs4"], fetchFn);
+    assert.deepEqual([held.code, held.out.includes(link)], [1, true]);
+    await writeFile(join(dir, "ops.json"), JSON.stringify([{ op: "deleteNode", nodeId: "x" }]));
+    const proposed = await run(["propose", "ops.json", "--intent", "remove x"], fetchFn, {}, dir);
+    assert.ok(proposed.out.includes(link), proposed.out);
+    const json = JSON.parse((await run(["propose", "ops.json", "--intent", "remove x", "--json"], fetchFn, {}, dir)).out) as Record<
+      string,
+      unknown
+    >;
+    assert.equal(json.approvalUrl, link);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 await test("enid eval: an agent's golden tasks on a scratch site; 0 when all pass, 1 on a regression, 2 on usage", async () => {

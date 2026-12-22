@@ -19,8 +19,9 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
-    "test": "tsx test/eval.test.ts && tsx test/injection.test.ts && tsx test/injection-openai.test.ts && tsx test/mutation.test.ts",
-    "test:security": "tsx test/injection.test.ts && tsx test/injection-openai.test.ts && tsx test/mutation.test.ts"
+    "test": "tsx test/eval.test.ts && tsx test/policy.test.ts && tsx test/injection.test.ts && tsx test/injection-openai.test.ts && tsx test/mutation.test.ts",
+    "test:security": "tsx test/policy.test.ts && tsx test/injection.test.ts && tsx test/injection-openai.test.ts && tsx test/mutation.test.ts",
+    "test:policy-full": "tsx test/policy-full.ts"
   },
   "dependencies": {
     "@enidjs/agents": "workspace:*",

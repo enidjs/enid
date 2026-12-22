@@ -4,7 +4,32 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Backups that hold up on a real server, and a development site that starts fast and stays on your machine. No migrations. The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
+Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, form deliveries that a slow receiver cannot use up, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
+
+### Publishing
+
+- **A publish is one step.** Writing the version, moving the environment to it, marking the change set `published` and writing the audit entry happen in one database transaction. A server that stops at any point leaves the change live and published, or still `approved` and ready to publish again.
+- **A preview is not a publish.** It leaves its change set as it was, no other change conflicts with it, and it never affects which versions you can roll back to.
+- **What was live is recorded** (migration 0028: a table only the database writes, `published_versions`). Rolling back goes only to a version in it. The migration adds what an existing database shows was live: what the environments serve, what the audit log and the watches name, and every version those were made on.
+- **Change sets that an earlier release left `published` though they never went live** are not changed, because a server still on the earlier release may be publishing one while the migration runs. They conflict with nothing and are not rollback targets, and publishing one says there is no record of it being live, and what to do.
+- **A change set's `resultVersion` is the version that was live**, read from that record. A preview never takes its place, so the editor's list of published versions and a rollback find the right one.
+- **A change that was rolled back conflicts with nothing** made on the version before it.
+
+### Changes that overlap
+
+- **Removing something conflicts with newer work inside it.** Anything edited, added, moved in, moved out or reordered inside it since the change was made is kept, and the removal has to be proposed again. If things inside it were only removed, there is nothing to lose and no conflict.
+- **Additions and moves keep their place.** A position is found again by the components it was between. When that is not clear, the change is a conflict. The change set stores the operations as they were published.
+- **An agent's change that leaves a page with no sections, or removes most of it, waits for a person**, at every autonomy level (warnings `page.emptied` and `page.mostly_removed`; SPEC §9). A change held when it is published keeps its warnings, and moves to the version it was held against, so the approver sees and previews what it would do now.
+- **"Start again from the live site" in the site editor follows the same rules.** Sections keep their place, and changes that would remove newer work, or whose place is no longer clear, are listed for you to make again and are not proposed.
+
+### Permissions
+
+- **An owner's token can propose a collection.** An owner or admin without a recent sign-in, which includes every operator token, may propose a change at rung 3 or above when they hold its capability. It is stored as `awaiting_approval` with the reason `step_up_to_publish`, and the CLI says who approves it and where. Previewing, approving, rejecting, and publishing it still need a recent sign-in, and a security change (agents, policy, links) is still refused and not stored.
+- **An agent at L0 only reads and reports.** It may not propose or upload (`autonomy_observe_only`). To let an agent propose, install it at L1. The SEO Manager starts no run and calls no model for a finding whose fix it may not propose, whether the install or that class of change is at L0; the finding stays in the daily scan. The list of agents says so. For code that calls `seoManager()` itself: it now takes `installContext`.
+- **A publish names its change.** A publish with no classification is refused to people as it is to agents. An action that requires `publish` is therefore refused to everyone: have it propose a change set (`ctx.propose`).
+- **Nobody gives a role above their own**, for every role and every kind of caller. The system does not act as a visitor or as an agent: it may not use `records.own.*` or `memory.write`. A stored role that is not owner, admin, editor, or viewer counts as no role: it writes nothing, and nobody gives it.
+- **Refusals say what to do.** `step_up_required` says to sign in again, and `autonomy_observe_only` that an owner can raise the agent's level.
+- **`SECURITY-MODEL.md` §4 is the complete specification of `decide()`.** A second version written from it is compared with `decide()` in the security tests, on 24 million inputs, and nightly on 14 billion, together with the properties §4 names.
 
 ### Backups (`ops/backup`)
 
@@ -15,6 +40,14 @@ Backups that hold up on a real server, and a development site that starts fast a
 - **The hourly check reports dropped WAL.** When pgBackRest has dropped WAL (archive queue past its limit), the check fails and names the moment, until a backup finishes after it: point-in-time restore has a gap until then.
 - **The drill says when it cannot check the audit chain.** Without `ENID_AUDIT_VERIFY=image:<site image>` it checks with this repository's code through pnpm; on a machine without pnpm it now says so before restoring anything.
 - **`run-postgres` and `pg_hba.conf`:** the sites server's PostgreSQL as it runs (the host network, listening on 127.0.0.1 and docker0, `pg_hba.conf` outside the data directory, `max_connections=150`), in the repository. The server-loss runbook uses them, so a rebuilt server matches the old one.
+
+### Approvals
+
+- **Approve and publish in one press.** `/_enid/approvals` puts a change live with one button, through the same service and `decide()` as before. A change that needs a recent sign-in sends the person to it and brings them back to the change. "Approve" alone is still there. The page says what happened: published, a conflict, no longer valid, busy, frozen, or waiting again.
+- **"Approved, not live yet".** What is approved and not published is listed with a Publish button, 20 at a time.
+- **Every value, old and new.** Each change shows the old and new value of each field and prop, and what is added, removed or moved, in words. Each has a page of its own, `/_enid/approvals/<id>`. Values are shown as text only: invisible and look-alike characters are named. A long text shows every part that changed; a long change is read page by page, with its buttons on the last. A value shaped like a secret is not shown, and a change that would publish one can only be rejected or previewed there.
+- **Links to that page.** `enid propose`, the operator API and the `enid.propose` tool answer with its full address (`approvalUrl`), and so does a publish refused for want of a recent sign-in. The address is the site's own (`baseUrl`, else `ENID_RESOURCE`).
+- **The approvals page is styled behind Enid's proxy.** Its styles carry the proxy's nonce.
 
 ### Hosting
 
@@ -33,6 +66,11 @@ Backups that hold up on a real server, and a development site that starts fast a
 - **A new app starts fast on the newest Next.js.** On Next.js 16.5, pages of a site in development could take about 10 seconds: Next.js loads the app in short-lived workers too, and one that stopped while it held the dev store's lock left everyone waiting for it. A lock whose process is gone is now taken over at once, and loading the app takes no lock at all: the dev store opens with the first request. A process keeps its lock for as long as it works under it, and one that finds its lock taken over when it saves, after 10 seconds or more stopped (a laptop asleep, a debugger), is refused instead of overwriting newer changes. The package test loads a page 20 times on the newest Next.js in range and fails if one takes over 2 seconds.
 - **`enid dev` listens on this machine only.** To listen on your network, name a host: `npx enid dev -- -H 0.0.0.0`. When another program answers on port 3000, it uses the next free port and prints the address; when you chose the port (`-p`, `PORT`) and it is taken, it stops and says so.
 - **Development sign-in answers only at this machine's own addresses**: `localhost`, `*.localhost`, `127.0.0.1`, and `[::1]`. This covers the sign-in page, its cookie, and all it allows, in `createEnidApp` and in `devAuth` used directly. To sign in from a phone or through a tunnel, list the host name in `ENID_DEV_HOSTS`.
+
+### Upgrading
+
+- Run migration 0028. It only adds. On a site with a long audit log, see "Migrations that are heavy on a large database" in the `@enidjs/postgres` README.
+- A custom store: add `ChangeSetStore.publishChange`, which publishes in one step; `StorageAdapter.commit` no longer writes to the change set; `changeSetsSince` takes the current version as its third argument; `wasPublished` answers from a record of pointer moves; a change set's `resultVersion` is read from the same record; and `transitionChangeSet` stores `ops` when the update has them.
 
 ## 0.2.2
 

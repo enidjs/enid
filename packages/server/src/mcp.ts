@@ -310,6 +310,8 @@ export interface OperatorToolsDeps {
   freeze?: FreezeService;
   runner?: ActionRunner;
   changeSets?: ChangeSetService;
+  /** Where a signed-in person reads and decides a change set, as an absolute address, when the site's own is known. */
+  approvalUrl?: (changeSetId: Id) => string | undefined;
 }
 
 /** The operator endpoint's tools: the platform's own operations and every action. */
@@ -317,6 +319,10 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
   const tools: McpTool[] = [];
   const P = deps.projectId;
   const { versions, freeze, runner } = deps;
+  const linkTo = (changeSetId: Id): { approvalUrl?: string } => {
+    const approvalUrl = deps.approvalUrl?.(changeSetId);
+    return approvalUrl ? { approvalUrl } : {};
+  };
   if (versions) {
     tools.push(
       {
@@ -399,7 +405,7 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
         name: "enid.propose",
         title: "Propose a change",
         description:
-          "Propose a change set: an intent and a list of graph operations (createNode, deleteNode, setField, addInstance, removeInstance, moveInstance, setProp). It is validated, classified, and authorized; the result says whether it is approved, awaiting approval, or invalid.",
+          "Propose a change set: an intent and a list of graph operations (createNode, deleteNode, setField, addInstance, removeInstance, moveInstance, setProp). It is validated, classified, and authorized; the result says whether it is approved, awaiting approval, or invalid. approvalUrl, when present, is the page where a signed-in person reads every value it changes and publishes it: give it to them.",
         inputSchema: {
           type: "object",
           properties: { intent: { type: "string", minLength: 1, maxLength: 500 }, ops: { type: "array", minItems: 1 }, base: id },
@@ -412,7 +418,7 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
             { projectId: P, intent: args.intent, ops: args.ops, ...(args.base ? { base: args.base } : {}) },
             caller,
           );
-          return r.status === "invalid" ? { ...ok({ ...r }), isError: true } : ok({ ...r });
+          return r.status === "invalid" ? { ...ok({ ...r }), isError: true } : ok({ ...r, ...linkTo(r.id) });
         },
       },
       {
@@ -440,8 +446,18 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
         async call(args, caller) {
           const env = args.env ?? deps.env;
           if (env !== "production" && env !== "staging") return toolError('env must be "production" or "staging".');
-          const r = await changeSets.publishAs(P, String(args.changeSet), env, caller);
-          return r.status === "published" ? ok({ ...r }) : { ...ok({ ...r }), isError: true };
+          const changeSet = String(args.changeSet);
+          const { approvalUrl } = linkTo(changeSet);
+          try {
+            const r = await changeSets.publishAs(P, changeSet, env, caller);
+            if (r.status === "published") return ok({ ...r });
+            return { ...ok({ ...r, ...(r.status === "awaiting_approval" ? linkTo(changeSet) : {}) }), isError: true };
+          } catch (e) {
+            // A token never carries a recent sign-in: a person has to publish this one.
+            if (e instanceof PolicyDeniedError && e.reason === "step_up_required" && approvalUrl)
+              return toolError(`${e.message} (reason: ${e.reason}) A signed-in person can publish it at ${approvalUrl}`);
+            throw e;
+          }
         },
       },
     );

@@ -122,6 +122,11 @@ for (const [code, message, pattern] of [
     "canceling statement due to statement timeout",
     /^migrations\/0001_slow\.sql was cancelled and rolled back: .*statement_timeout \(15min\).*quiet window.*ENID_MIGRATE_STATEMENT_TIMEOUT or the statementTimeout option.*README\.md lists the migrations that are heavy/s,
   ],
+  [
+    "40P01",
+    "deadlock detected",
+    /^migrations\/0001_slow\.sql was cancelled and rolled back: deadlock detected\. It was not recorded and changed nothing\. It and another session each held a lock the other needed.*Nothing in the file needs fixing: run it again/s,
+  ],
 ] as const) {
   const log: string[] = [];
   const fake: MigrationSession = {
@@ -143,7 +148,9 @@ for (const [code, message, pattern] of [
   assert.deepEqual(log.slice(at + 1), ["rollback", "select pg_advisory_unlock($1, $2)"]);
   assert.ok(!log.some((s) => s.startsWith("insert into")));
 }
-ok("a lock or statement timeout is reported with what to do, after a rollback, without recording the file, and the lock is released");
+ok(
+  "a lock timeout, a statement timeout, or a deadlock is reported with what to do, after a rollback, without recording the file, and the lock is released",
+);
 
 /* ---------- on a database ---------- */
 const db = await openTestDb();

@@ -171,6 +171,10 @@ await test("decide() refuses callers without the capability; the refusal is audi
   const unclassified = await pub.call("site.go-live", {}, agent, key(7));
   assert.ok(!unclassified.ok && unclassified.status === 403 && unclassified.reason === "unclassified_publish");
   assert.match(unclassified.error, /Have the action propose a change set \(ctx\.propose\)/);
+  // A person is refused it too, however recent their sign-in: nobody publishes a change that is not named.
+  const boss = dir.add({ type: "user", id: "boss" }, { role: "owner", granted: ["publish"], stepUp: true });
+  const byPerson = await pub.call("site.go-live", {}, boss, key(8));
+  assert.ok(!byPerson.ok && byPerson.status === 403 && byPerson.reason === "unclassified_publish");
   const stranger = await runner.call("leads.refer", lead, { type: "user", id: "stranger" }, key(6));
   assert.ok(!stranger.ok && stranger.reason === "unknown_actor");
   assert.equal(runs, 0);

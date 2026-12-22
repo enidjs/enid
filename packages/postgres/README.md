@@ -49,7 +49,8 @@ for the first.
 
 When a limit is reached, the migration is rolled back, is not recorded, and the error says which
 limit and what to do: run it again when the database is quieter, or raise the limit. Prefer
-retrying to a much longer `lock_timeout`: while a migration waits, writers queue behind it.
+retrying to a much longer `lock_timeout`: while a migration waits, writers queue behind it. A
+deadlock with another session is rolled back the same way: run it again.
 
 ### Migrations that are heavy on a large database
 
@@ -72,6 +73,7 @@ copy of the database first.
 | `0019_rejections_digests` | Adds two columns with `CHECK`s and a third `CHECK` to `change_sets`; each is validated against every row. |
 | `0020_watches` | `unique (id, project_id)` on `change_sets` and on `versions` builds two indexes without `CONCURRENTLY`, blocking writes to both. |
 | `0021_autonomy_history` | Adds four columns with `CHECK`s to `change_sets`; each is validated against every row under `ACCESS EXCLUSIVE`. |
+| `0028_published_versions` | Reads all of `audit_log` once, and the versions back from each one that was live, to record what was published before it. No environment's pointer can move until it commits. A migration role that is not a superuser also takes `ACCESS EXCLUSIVE` on `environments`, `versions`, `audit_log` and `watches` for that time. |
 
 `0017_audit_call_key` and `0018_audit_call_key_validate` set their own `lock_timeout = '5s'`,
 which overrides `ENID_MIGRATE_LOCK_TIMEOUT` inside them: if one gives up on a lock, retry when
@@ -88,15 +90,22 @@ method runs in its own `withTenant` transaction, so another tenant's projects ar
 - `bootstrap(projectId)` creates a project's empty first version and points `staging` and
   `production` at it. It runs once.
 - `commit(projectId, base, changeSetId, ops)` applies the operations to the base version with
-  core's graph engine. It writes a revision only for nodes that changed, shares the rest, and
-  records the new version and the inverse operations on the change set, whose row must exist.
-  A refused commit throws `CommitRefusedError` with the engine's finding and writes nothing.
-  It does not publish.
+  core's graph engine. It writes a revision only for nodes that changed and shares the rest. The
+  change set's row must exist, and is left as it was: the version is a preview. A refused commit
+  throws `CommitRefusedError` with the engine's finding and writes nothing.
+- `publishChange(change)` puts an approved change set live in one transaction: the same write as
+  `commit`, the pointer move, the change set's status, version and inverse operations, and the
+  audit entry. It answers `moved` (the environment no longer serves `base`, or the project is
+  frozen) or `not_approved`, having written nothing.
 - `publish(projectId, env, next, expected)` is a compare-and-swap (`enid.publish`), refused on a
   frozen project or a version from another project. Rollback is the same call.
-- `changeSetsSince(projectId, base)` lists every change set with a version committed after the
-  base, published or not, with its conflict keys. It can over-report, never miss one; callers
-  drop their own change set.
+- `changeSetsSince(projectId, base, current)` lists the change sets that make the two versions
+  differ, with their conflict keys: those published on the way to `current`, and those on the way
+  to `base` that a rollback has undone. Previews are on neither way.
+- `wasPublished(projectId, version)` reads `published_versions` (`0028`), which a trigger on
+  `environments` fills each time a pointer moves. `enid_app` can read it and not write it. It is
+  append-only. A change set's `resultVersion` is read from it too, not from
+  `change_sets.result_version_id`, which an earlier release also sets for previews.
 - `trySpend(projectId, scope, amount)` charges today's and this month's budgets for the scope
   (UTC) together or not at all. No budget means no spend.
 

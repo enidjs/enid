@@ -99,9 +99,12 @@ export interface Digest {
   backendMore?: number;
 }
 
-const EMAIL = /[^\s@<>()[\]]+@[^\s@<>()[\]]+\.[^\s@<>()[\]]{2,}/g;
-// A run of digits, spaces, and phone punctuation, standing alone (not inside an id).
-const PHONE = /(?<![\w.:/(-])(?:\+|\()?\d[\d\s().-]{5,}\d(?![\w:/-])/g;
+// From the start of a word only, so that a long text is read once. The same addresses are found.
+const EMAIL = /(?<![^\s@<>()[\]])[^\s@<>()[\]]+@[^\s@<>()[\]]+\.[^\s@<>()[\]]{2,}/g;
+// A run of digits, spaces, and phone punctuation, standing alone (not inside an id). A longer run is
+// removed in pieces (one with 200 digits and no space is no phone number), so that the time taken stays
+// in proportion to the text.
+const PHONE = /(?<![\w.:/(-])(?:\+|\()?\d[\d\s().-]{5,200}\d(?![\w:/-])/g;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 /**
  * Free text with anything shaped like an email address or a phone number (seven digits or more)

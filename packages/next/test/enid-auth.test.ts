@@ -100,6 +100,58 @@ await test("the approvals page knows the owner by the session; a later unfreeze 
   assert.equal((await post("api/freeze", { frozen: false })).status, 200);
 });
 
+await test("Approve and publish on a rung 3 change: a stale session is sent to the passkey sign-in and back to the change, then publishes", async () => {
+  const id = await store.createChangeSet({
+    projectId: "p",
+    baseVersion: (await store.getPublishedVersion("p", "production")) as string,
+    actor: { type: "agent", id: "someone" },
+    intent: "A collection of ideas",
+    ops: [
+      {
+        op: "createNode",
+        nodeId: "collection:ideas",
+        type: "collection",
+        data: { name: "ideas", fields: { name: { type: "text", label: "Name" } } },
+      },
+    ],
+    status: "awaiting_approval",
+    classification: { rung: 3, riskClass: "data", destructive: false, touched: ["collection:ideas"] },
+    findings: [],
+    tainted: false,
+  });
+  t += 11 * 60_000;
+  const press = async () => {
+    const html = await (await get(`approvals/${id}`)).text();
+    assert.match(html, /Approve and publish<\/button>/);
+    const csrf = /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    return remember(
+      await app.POST(
+        new Request(`${ORIGIN}/_enid/approvals/${id}/approve-and-publish`, {
+          method: "POST",
+          headers: { ...headers(), "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ csrf }).toString(),
+        }),
+        params(`approvals/${id}/approve-and-publish`),
+      ),
+    );
+  };
+  const stale = await press();
+  assert.equal(stale.status, 303);
+  const next = `/_enid/approvals/${id}?again=1`;
+  assert.equal(stale.headers.get("location"), `/_enid/sign-in?step-up=1&next=${encodeURIComponent(next)}`);
+  assert.equal((await store.getChangeSet("p", id))?.status, "awaiting_approval", "nothing was done on the way");
+  const options = (await (await post("auth/passkey/sign-in/options")).json()) as { publicKey: { challenge: string } };
+  const passkey = (globalThis as { passkey?: Parameters<Authenticator["get"]>[0] }).passkey as Parameters<Authenticator["get"]>[0];
+  const signed = await post("auth/passkey/sign-in/verify", {
+    credential: await authenticator.get(passkey, options.publicKey.challenge),
+    next,
+  });
+  assert.equal(((await signed.json()) as { next: string }).next, next, "the sign-in leads back to the change");
+  assert.match(await (await get(next.slice("/_enid/".length))).text(), /Press it again to finish/);
+  assert.equal((await press()).headers.get("location"), "/_enid/approvals?done=published");
+  assert.equal((await store.getChangeSet("p", id))?.status, "published");
+});
+
 await test("the site editor knows the owner by the session: a step-up change publishes from /_enid/edit just after a passkey sign-in, and not once it is stale", async () => {
   const passkeySignIn = async () => {
     const options = (await (await post("auth/passkey/sign-in/options")).json()) as { publicKey: { challenge: string } };

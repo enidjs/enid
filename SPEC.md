@@ -151,6 +151,7 @@ Mounted by the adapter under one prefix:
 | `POST /_enid/forms/:id` | Form submission | Visitors |
 | `/_enid/api/graph/*` | `GET nodes[?type=&version=]` (query), `GET node?id=` (inspect), `GET diff?from=&to=` (the operations between two versions) | Owner session or scoped token |
 | `/_enid/api/change-sets/*` | `POST` (propose; validated on proposal), `GET <id>`, `POST <id>/approve \| reject \| preview \| publish`. Preview commits an unpublished version; publish checks the caller may publish, then decides again for the change's principal | Owner session or scoped token |
+| `/_enid/approvals`, `/_enid/approvals/<id>` | What waits for a person, and one change with every value it changes; buttons to approve and publish, approve, publish, preview, and reject | People, by session only |
 | `POST /_enid/api/rollback` | Roll back to a version; refused if the version fails the check | Owner session or scoped token |
 | `GET /_enid/api/check` | Check a version against this deployment's components (drift); `enid check --json` | Owner session or scoped token |
 | `GET, POST /_enid/api/freeze` | Read or flip the kill switch; unfreezing needs step-up; `enid freeze \| unfreeze` | Owner session or scoped token |
@@ -194,7 +195,7 @@ The graph is a set of typed nodes. A **version** is an immutable manifest mappin
 - A page's component tree lives inside the page node's data. Each instance has a stable id, a `component@version` reference, props, and named slots.
 - Secrets never appear in the graph. Nodes reference them by id.
 - Operations: `inspect`, `query`, `diff`, `propose`, `validate`, `preview`, `publish`, `rollback`.
-- Storage: `node_revs`, `versions`, `environments` in `schema.sql`. Revisions and versions are append-only at the database level.
+- Storage: `node_revs`, `versions`, `environments` in `schema.sql`, and `published_versions` (migration 0028), the record of what each environment has served. Revisions, versions and that record are append-only at the database level.
 - Environments: `staging` and `production`. A preview is a version rendered at an authenticated URL, not a deployment. Promotion between environments is a change set.
 
 **Git and the graph.** Code (coded components, actions, agents) lives in git. The graph is the source of truth for the app's content, structure, design, data shape, and declarative logic. `enid pull` writes a snapshot to files; `enid push` turns file edits into a change set through the normal pipeline. The host declares which component and action versions it provides, and a graph that references something missing fails validation, not rendering.
@@ -232,13 +233,18 @@ Budget for steps 1–3 on rungs 0–2: under 5 seconds at p95.
 
 1. Load the change set; require status `approved`.
 2. Call `decide()` again with the actor's current grants. Authorization is checked at proposal *and* at publish.
-3. If the base version is no longer the published one, collect the change sets published since. If `conflicts()` is true for any, set status `conflict` and return it to the author. Otherwise rebase and re-validate.
-4. `commit`: write node revisions and a new immutable version.
-5. `publish`: compare-and-swap the environment pointer. On failure, retry from step 3, at most three times.
-6. Purge cache tags for the affected nodes; warm critical routes.
-7. Write the audit entry. For agent-authored changes, start the post-publish watch.
+3. If the base version is no longer the published one, collect the change sets that make the two differ: those published since, and those a rollback has undone. If `conflicts()` is true for any, set status `conflict` and return it to the author. Otherwise rebase onto the published version and re-validate. The rebase (`rebaseOperations`) compares the two trees:
+   - **A removal** is a conflict if anything inside what it removes was edited, added, moved in, moved out, or reordered since the base. Newer work is never lost with it. Something removed inside it since is no conflict: nothing would be lost.
+   - **An index** (an added or moved component) stands for a place between two neighbours. If the list has changed, the component goes between the nearest of those neighbours still there. If something else now stands between them, or none is left in a list that is not empty, it is a conflict, never a guess. The operations are stored as they were published.
+4. In one database transaction (`publishChange`): write node revisions and a new immutable version, compare-and-swap the environment pointer, set status `published` with that version and the inverse operations, and write the audit entry. Until it commits, the change set is `approved` and nothing is written, so a process that stops at any point leaves the change live and published, or approved and ready to publish again. If the pointer has moved, retry from step 3, at most three times.
+5. Purge cache tags for the affected nodes; warm critical routes.
+6. For agent-authored changes, start the post-publish watch.
 
-**Rollback** is the same pointer move to an earlier version, followed by a purge.
+**A preview is not a publish.** `commit` writes a version no environment serves. It changes nothing on its change set, no other change conflicts with it, and a rollback cannot go to it.
+
+**What was live** is a record of its own: the database adds a row for every move of an environment's pointer (`published_versions`), and nothing else can add one. A change set's status is not proof. The version a change set went live as is read from this record too.
+
+**Rollback** is the same pointer move, to a version that record names, followed by a purge.
 
 **Post-publish watch.** For 15 minutes after an agent-authored publish, automated checks watch error rate, form-submission success, and the performance budget. A breach rolls back automatically, demotes that change class for the agent, and notifies the owner.
 
@@ -304,17 +310,17 @@ Rungs 0–5 are data and use §5.4. Rung 6 never runs in the host process. Rung 
 
 ## 9. Policy and Autonomy
 
-All authorization goes through `decide()` (reference implementation and tests in `contracts.ts`).
+All authorization goes through `decide()` (reference implementation and tests in `contracts.ts`). `SECURITY-MODEL.md` §4 is its complete specification, rule by rule, and a second version written from that text is compared with it in CI. This section is the outline.
 
-- **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication for rung 3 and above and for security-class changes.
-- **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own.
+- **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication (a recent sign-in) to publish or approve rung 3 and above, code, and security-class changes. Without it they may still propose one that is not security class: it is stored and waits (`step_up_to_publish`), and previewing it needs step-up as publishing it does. A security-class change is not stored without it. An operator token never has step-up.
+- **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own, whatever their role, and only a person gives one. A role that is not one of the four is no role: it writes nothing, and nobody gives it.
 - **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted, and their own records (`records.own.read`, `records.own.write`) only where the collection's `access` rule for that operation is `"own"`; it refuses every other capability, whatever is granted. No role or token holds `records.own.*`, and `decide()` refuses it to anyone but a visitor. The records service names the visitor as the owner in every query, so another visitor's record is never read, changed, or archived.
 - **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
 - **Autonomy levels** per agent and per change class:
 
 | Level | Name | The agent may |
 |---|---|---|
-| L0 | Reader | Read and report |
+| L0 | Reader | Read and report. It proposes nothing |
 | L1 | Proofreader | Create change sets; every publish needs approval. **Default on a new site** |
 | L2 | Copy Editor | Auto-publish low-risk rung 0 changes: metadata, alt text, broken-link and internal-link fixes |
 | L3 | Editor | Auto-publish rung 0–1 changes that do not create or delete pages |
@@ -322,10 +328,12 @@ All authorization goes through `decide()` (reference implementation and tests in
 The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names are what owners see.
 
 - **Never automatic at any level:** rung 3 and above, code, security-class nodes (agents, policy, links), and anything destructive.
+- **Removing most of a page** waits for a person at every level, though a removal alone is not destructive. An agent's change is held when it leaves a page with no sections, or when more than half of the page's sections, or more than half of its pieces, are gone from the page. A section is a component at the top of the page; a piece is a component with nothing nested in it, so the content of one wrapping section counts. A component moved within the page is not gone, and one put in its place does not make up for it. The change is measured against the version it would be published on, at proposal and again at publish. One held at publish is stored as it was held: on the version then live, with its operations as they apply there and its warnings, so the approver sees them and previews the page as it would be left. It is a validation warning (`page.emptied`, `page.mostly_removed`), so a person sees it and is not held by it. Several small removals, each under half, are not added up; the one that would leave nothing is held.
 - **Promotion** is per site and per change class after 20 consecutive proposals approved without edits. **Demotion** is immediate on a rollback or a rejection marked wrong. An owner can pin a level.
 - **Outside callers** (external agents, linked apps) never publish. Their writes create records or proposals that need approval.
-- **A frozen project** refuses every write except a system rollback. Freezing is the kill switch.
-- **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, why, and a before/after preview. Only urgent items interrupt.
+- **A publish names its change.** `decide()` refuses a publish that comes with no classification to everyone but the system.
+- **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
+- **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, value by value, old and new, why, and a preview. One press approves and publishes, each step decided with the person's live session; what is approved and not published stays listed until someone publishes it. Only urgent items interrupt.
 
 ---
 
@@ -486,7 +494,7 @@ my-site/
 | | Invariant |
 |---|---|
 | I1 | Every table carries `org_id` and has row-level security. The app role has no delete privilege |
-| I2 | Node revisions, versions, the audit log, and the cost ledger are append-only |
+| I2 | Node revisions, versions, the record of published versions (migration 0028), the audit log, and the cost ledger are append-only |
 | I3 | Publishing is a compare-and-swap on one pointer, refused on a frozen project |
 | I4 | The audit log is hash-chained per organization |
 | I5 | A budget cannot be overspent. The app role cannot open a budget period with a limit of its own or write a budget's limit; a limit changes only with an audit entry, in the same transaction, naming the person who set it (migration 0008) |

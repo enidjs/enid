@@ -54,7 +54,7 @@ ENID_TOKEN=$EDITOR_TOKEN npx enid propose editor-delete.json
 
 ```text
 Change set c4d4c714-8731-4cf8-a46f-17432ed2904e: awaiting_approval (editor_needs_admin)
-Someone who may publish it must approve it: enid approve <id>.
+Someone who may publish it must approve it, at http://localhost:3000/_enid/approvals/<id>, or with enid approve <id>.
 ```
 
 If the editor tries to publish it anyway, it is refused:
@@ -134,12 +134,12 @@ npx enid reject c4d4c714-8731-4cf8-a46f-17432ed2904e --not-now --reason "Keep th
 
 `--not-now` means the change is fine but not wanted now. `--wrong` means it was a mistake; for an agent's change, that also lowers what the agent may publish on its own.
 
-You can do the same in the browser at `/_enid/approvals`, signed in as the owner (in development, choose `owner` at `/_enid/dev-sign-in`: see [the quickstart](quickstart.md#4-change-the-site-from-files)).
+You can do the same in the browser at `/_enid/approvals`, signed in as the owner (in development, choose `owner` at `/_enid/dev-sign-in`: see [the quickstart](quickstart.md#4-change-the-site-from-files)). The page shows the old and new value of everything a change touches. **Approve and publish** puts the change live in one press; **Approve** alone leaves it under "Approved, not live yet", with a **Publish** button, until someone publishes it.
 
 ## What you learned
 
 - Every proposal is decided by `decide()`, from who proposes it and what it touches. Small content changes by an editor go through; destructive ones wait for an owner or admin; a viewer cannot write.
 - A token narrows its user's grants. An agent's token without `publish` keeps a person in the loop for every change.
-- `enid approvals`, `approve`, `reject`, and `publish` are how a person decides.
+- `/_enid/approvals` in the browser, or `enid approvals`, `approve`, `reject`, and `publish`, are how a person decides.
 
 Next: [How Enid works](concepts.md), for the ideas behind all of this.

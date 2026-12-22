@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { devStore } from "@enidjs/server";
 import { starterGraph, STARTER_EMBEDS } from "@enidjs/starter-marketing";
-import type { ChangeSetRecord, Instance, Operation } from "@enidjs/core";
+import { classify, type ChangeSetRecord, type Instance, type Operation } from "@enidjs/core";
 import { createEnidApp } from "../src/app";
 
 let passed = 0;
@@ -509,6 +509,106 @@ await test("a conflict on publish offers to start again from the live site", asy
   assert.equal(d.baseVersion, await live());
   assert.equal((await post("publish", {})).status, 303);
   assert.equal(findInst((await readPage("home")).slots.main ?? [], "hero")?.props.headline, "Owner's headline");
+});
+
+/* A page whose first section, "svc", holds "svc-intro". */
+const SERVICE = "service-water-heaters";
+const topOf = async () => ((await readPage(SERVICE)).slots.main ?? []).map((i) => i.id);
+const place = (id: string, index: number): Operation => ({
+  op: "addInstance",
+  nodeId: SERVICE,
+  parentId: null,
+  slot: "main",
+  index,
+  instance: { id, component: "text@1", props: { text: id, as: "h2" } },
+});
+const intro = (value: string): Operation => ({ op: "setProp", nodeId: SERVICE, instanceId: "svc-intro", prop: "text", value });
+/** An approved change set made on the live version, as `who` left it. */
+const made = async (who: string, intent: string, ops: Operation[]) => ({
+  projectId: P,
+  base: await live(),
+  ops,
+  classification: classify(ops, () => "page"),
+  changeSetId: await store.createChangeSet({
+    projectId: P,
+    baseVersion: await live(),
+    actor: { type: "user", id: who },
+    intent,
+    ops,
+    status: "approved",
+    classification: classify(ops, () => "page"),
+    findings: [],
+    tainted: false,
+  }),
+});
+/** Published by someone else while a draft is open. */
+const meanwhile = async (...ops: Operation[]) => {
+  const change = await made("editor", "meanwhile", ops);
+  const r = await store.publishChange({
+    ...change,
+    env: "production",
+    checks: { findings: {} },
+    audit: {
+      at: new Date().toISOString(),
+      projectId: P,
+      actor: { type: "user", id: "editor" },
+      action: "change.publish",
+      decision: "allow",
+      reason: "granted",
+      changeSetId: change.changeSetId,
+    },
+  });
+  assert.equal(r.status, "published");
+};
+/** Publishes the draft, which must conflict; returns the closed change set's id. */
+const conflicted = async () => {
+  const r = await post("publish", {});
+  assert.equal(r.status, 409);
+  return /name="from" value="([^"]+)"/.exec(await r.text())?.[1] as string;
+};
+
+await test("starting again never removes work published inside the section meanwhile", async () => {
+  assert.equal((await post("section-remove", { page: SERVICE, id: "svc" })).status, 303);
+  await meanwhile(intro("Newer words"));
+  const r = await post("restart", { from: await conflicted() });
+  assert.equal(r.status, 409);
+  const body = await r.text();
+  assert.match(body, /&quot;svc-intro&quot; in it was changed/);
+  assert.match(body, /Remove instance &quot;svc&quot;/, "what was not published is still listed");
+  assert.doesNotMatch(body, /Start again from the live site/, "pressing it again would not help");
+  assert.equal(await draft(), null, "nothing was proposed");
+  assert.equal(findInst((await readPage(SERVICE)).slots.main ?? [], "svc-intro")?.props.text, "Newer words");
+});
+
+await test("starting again puts an added section beside the neighbours it was added between", async () => {
+  const [first, ...rest] = await topOf();
+  const mine = await made("owner", "Site editor: add a heading", [place("mine", 1), intro("Mine")]);
+  await meanwhile(intro("Theirs"), place("theirs", 0));
+  assert.equal(await conflicted(), mine.changeSetId);
+  const r = await post("restart", { from: mine.changeSetId });
+  assert.equal(r.status, 303, await r.clone().text());
+  assert.equal((await post("publish", {})).status, 303);
+  assert.deepEqual(await topOf(), ["theirs", first, "mine", ...rest]);
+  assert.equal(findInst((await readPage(SERVICE)).slots.main ?? [], "svc-intro")?.props.text, "Mine", "as the person chose");
+});
+
+await test("the published versions listed are the ones that were live, whatever their change sets say", async () => {
+  // As an earlier release left them: one previewed after it was published, one that never got to be live.
+  const overwritten = (await store.versionEntry(P, await live()))?.changeSetId as string;
+  const wasLive = await live();
+  await meanwhile(intro("Later"));
+  const preview = await store.commit(P, wasLive, overwritten, []);
+  Object.assign(store.sets.get(overwritten) as object, { resultVersion: preview });
+  const stuck = await made("editor", "never live", [intro("Never")]);
+  const never = await store.commit(P, stuck.base, stuck.changeSetId, stuck.ops);
+  await store.transitionChangeSet(P, stuck.changeSetId, ["approved"], "published", { resultVersion: never });
+  const body = (await page("/_enid/edit/publish")).body;
+  const offered = [...body.matchAll(/action=rollback&amp;version=([^"&]+)/g)].map((m) => decodeURIComponent(m[1] as string));
+  assert.deepEqual(
+    [wasLive, preview, never].map((v) => offered.includes(v)),
+    [true, false, false],
+    offered.join(),
+  );
 });
 
 await test("an editor's page deletion waits for approval; their next edit starts a new draft", async () => {

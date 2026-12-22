@@ -11,6 +11,8 @@
  *   proposal written from the page's own text. The page's text goes to the model as data; the
  *   answer is parsed strictly ({"text": "..."}) and checked for length. An image on a page with no
  *   text around it is reported, not guessed.
+ * - A finding whose fix this install may not propose (it is at L0, or the class of change is, or it
+ *   has no pages.write) is reported and nothing more: decide() is asked before a run or a model call.
  * - Proposals go through the change-set service as the SEO Manager's run, so decide(), validation,
  *   model review, and the watch apply as to any agent. A day with no new finding starts no run and
  *   spends no tokens (A3.3).
@@ -23,12 +25,15 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
+  classify,
+  decide,
   eventRunKey,
   seoOf,
   visibleText,
   withoutContacts,
   type ActorRef,
   type ChangeSetStore,
+  type Classification,
   type GraphScanner,
   type Id,
   type AgentEvent,
@@ -37,6 +42,7 @@ import {
   type ModelBudget,
   type ModelGateway,
   type Operation,
+  type PolicyContext,
   type AgentSwitch,
   type ProjectControl,
   type RunStore,
@@ -166,6 +172,11 @@ export interface SeoManagerDeps {
   runs: Pick<RunStore, "createRun" | "acquireLease" | "finishRun" | "taintRun">;
   /** The stop-agents switch: a stopped project's SEO Manager does nothing. */
   agentSwitch: Pick<AgentSwitch, "agentsStopped">;
+  /**
+   * What the install holds for a change of this class now (installContext in runs.ts), to ask decide()
+   * before a run or a model call. propose() decides again, as the run.
+   */
+  installContext: (agentNode: string, c: Classification) => Promise<PolicyContext | null>;
   /** The freeze: a frozen project's SEO Manager proposes nothing (and spends nothing). */
   control: Pick<ProjectControl, "isFrozen">;
   gateway: ModelGateway | null;
@@ -189,9 +200,41 @@ export function seoTopics(rule: SeoRule): string[] {
 export interface SeoManagerResult {
   findings: number;
   proposed: number;
-  /** Findings it did not propose: already proposed once, or nothing safe to write (an image with no text around it). */
-  skipped: { key: string; why: "proposed_before" | "owner_declined" | "no_text" | "no_model" | "unreadable" | "failed" }[];
+  /**
+   * Findings it did not propose: already proposed once, not this install's to propose ("not_allowed"),
+   * or nothing safe to write (an image with no text around it).
+   */
+  skipped: { key: string; why: "proposed_before" | "owner_declined" | "not_allowed" | "no_text" | "no_model" | "unreadable" | "failed" }[];
   runId: Id | null;
+}
+
+/** The change a finding asks for, with the text written for it (link.broken needs none), and its intent. */
+function fixFor(f: SeoFinding, page: JsonObject, paths: readonly string[], text: string): { ops: Operation[]; intent: string } {
+  const instanceId = f.field.split(".")[0] as string;
+  if (f.rule === "link.broken") {
+    const to = closestPath(f.href ?? "", paths);
+    const shown = (f.href ?? "").slice(0, 200);
+    return to
+      ? {
+          ops: [{ op: "setProp", nodeId: f.node, instanceId, prop: "href", value: to }],
+          intent: `Point the broken link to ${shown} at ${to}.`,
+        }
+      : { ops: [{ op: "removeInstance", nodeId: f.node, instanceId }], intent: `Remove the link to ${shown}, which leads nowhere.` };
+  }
+  if (f.rule === "alt.empty")
+    return {
+      ops: [{ op: "setProp", nodeId: f.node, instanceId, prop: "alt", value: text }],
+      intent: "Give the image alt text from the page's own words.",
+    };
+  const field = f.field === "seo.title" ? "title" : "description";
+  const seo = (page as { seo?: unknown }).seo;
+  return {
+    ops:
+      seo && typeof seo === "object" && !Array.isArray(seo)
+        ? [{ op: "setField", nodeId: f.node, path: ["seo", field], value: text }]
+        : [{ op: "setField", nodeId: f.node, path: ["seo"], value: { [field]: text } }],
+    intent: `Write the page's search ${field} from its own words (${f.rule}).`,
+  };
 }
 
 export function seoManager(deps: SeoManagerDeps) {
@@ -255,7 +298,23 @@ export function seoManager(deps: SeoManagerDeps) {
       // What needs a model, with none configured, or an image on a page with no words: reported,
       // and no run is started for it.
       const pagesById = new Map(nodes.filter((n) => n.type === "page").map((n) => [n.id, n.data]));
-      const writable = fresh.filter((f) => {
+      // Param routes (Track A2) are patterns for visitors' own records, not pages to tune.
+      const paths = nodes
+        .filter((n) => n.type === "route")
+        .map((r) => r.id.slice("route:".length) || "/")
+        .filter((p) => !isParamRoute(p));
+      // What this install may not propose is not written: asked of decide() for the change itself,
+      // whose class does not depend on the words, so before a run is started or a model is paid.
+      const mine: SeoFinding[] = [];
+      for (const f of fresh) {
+        const page = pagesById.get(f.node);
+        if (!page) continue;
+        const c = classify(fixFor(f, page, paths, "").ops, () => "page");
+        const ctx = await deps.installContext(install.id, c);
+        if (ctx && decide({ ...ctx, capability: "pages.write", classification: c }).decision !== "deny") mine.push(f);
+        else result.skipped.push({ key: f.key, why: "not_allowed" });
+      }
+      const writable = mine.filter((f) => {
         if (f.rule === "link.broken") return true;
         const page = pagesById.get(f.node);
         const words = page ? visibleText(page).texts.some((t) => withoutContacts(t).trim()) : false;
@@ -285,11 +344,6 @@ export function seoManager(deps: SeoManagerDeps) {
         return result;
       const by: ActorRef = { type: "agent", id: SEO_MANAGER.id, runId };
       const pages = pagesById;
-      // Param routes (Track A2) are patterns for visitors' own records, not pages to tune.
-      const paths = nodes
-        .filter((n) => n.type === "route")
-        .map((r) => r.id.slice("route:".length) || "/")
-        .filter((p) => !isParamRoute(p));
       let cost = 0;
       let tainted = false;
       // A page a tainted change set wrote taints the run, so its proposals are marked.
@@ -343,39 +397,17 @@ export function seoManager(deps: SeoManagerDeps) {
           if (!page) continue;
           try {
             await readPage(f.node);
-            let ops: Operation[] | null = null;
-            let intent = "";
-            if (f.rule === "link.broken") {
-              const [instanceId] = f.field.split(".");
-              const to = closestPath(f.href ?? "", paths);
-              ops = to
-                ? [{ op: "setProp", nodeId: f.node, instanceId: instanceId as string, prop: "href", value: to }]
-                : [{ op: "removeInstance", nodeId: f.node, instanceId: instanceId as string }];
-              const shown = (f.href ?? "").slice(0, 200);
-              intent = to ? `Point the broken link to ${shown} at ${to}.` : `Remove the link to ${shown}, which leads nowhere.`;
-            } else if (f.rule === "alt.empty") {
-              const text = await write(f, "image alt text", page);
+            let text: string | null = "";
+            if (f.rule !== "link.broken") {
+              const alt = f.rule === "alt.empty";
+              const kind = alt ? "image alt text" : `${f.field === "seo.title" ? "title" : "description"} for search results`;
+              text = await write(f, kind, page);
               if (!text) {
-                result.skipped.push({ key: f.key, why: deps.gateway ? "no_text" : "no_model" });
+                result.skipped.push({ key: f.key, why: !deps.gateway ? "no_model" : alt ? "no_text" : "unreadable" });
                 continue;
               }
-              const [instanceId] = f.field.split(".");
-              ops = [{ op: "setProp", nodeId: f.node, instanceId: instanceId as string, prop: "alt", value: text }];
-              intent = "Give the image alt text from the page's own words.";
-            } else {
-              const field = f.field === "seo.title" ? "title" : "description";
-              const text = await write(f, `${field} for search results`, page);
-              if (!text) {
-                result.skipped.push({ key: f.key, why: deps.gateway ? "unreadable" : "no_model" });
-                continue;
-              }
-              const seo = (page as { seo?: unknown }).seo;
-              ops =
-                seo && typeof seo === "object" && !Array.isArray(seo)
-                  ? [{ op: "setField", nodeId: f.node, path: ["seo", field], value: text }]
-                  : [{ op: "setField", nodeId: f.node, path: ["seo"], value: { [field]: text } }];
-              intent = `Write the page's search ${field} from its own words (${f.rule}).`;
             }
+            const { ops, intent } = fixFor(f, page, paths, text);
             await deps.changeSets.propose({ projectId: P, intent, ops, evidence: [{ kind: "scanner_finding", key: f.key }] }, by);
             result.proposed++;
           } catch {
