@@ -4,9 +4,7 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Backups that hold up on a real server, and a development site that starts fast and stays on your machine. No migrations. The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
-
-Publishing that is all or nothing, changes that never undo each other's work, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
+Publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
 
 ### Publishing
 
