@@ -376,8 +376,15 @@ await test("text made to be slow to check is not", () => {
   const n = 250_000;
   for (const bit of ["-eyJ", "eyJaaaaaaaaa.", "a.", "1- ", "1 ", "a ", "\u0430", "-----BEGIN ", "enid_", "\ufe0f\u200d", "9"])
     for (const hideContacts of [false, true]) {
-      const ms = at(bit.repeat(Math.ceil(n / bit.length)), { hideContacts });
-      assert.ok(ms < 3000, `${JSON.stringify(bit)}${hideContacts ? ", contacts hidden" : ""}: ${Math.round(ms)} ms`);
+      const time = (length: number) => at(bit.repeat(Math.ceil(length / bit.length)), { hideContacts });
+      const ms = time(n);
+      if (ms < 1000) continue;
+      // A busy machine is slow at any length, so what is held then is how the time grows: four times
+      // the text takes about four times as long, where a pattern that backtracks takes sixteen.
+      const best = (length: number) => Math.min(time(length), time(length), time(length));
+      const [quarter, whole] = [best(n / 4), Math.min(ms, best(n))];
+      const what = `${JSON.stringify(bit)}${hideContacts ? ", contacts hidden" : ""}`;
+      assert.ok(whole < 8 * quarter, `${what}: ${Math.round(quarter)} ms, and ${Math.round(whole)} ms for four times the text`);
     }
 });
 
