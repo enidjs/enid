@@ -129,7 +129,7 @@ npx enid publish e7b1122e-0c19-419e-875b-6cd86aa41bdb
 
 `preview` prints a link to an unpublished version, which only someone signed in may open. Open it: in development you land on the development sign-in page, which lists three users, `owner`, `editor`, and `viewer`. Choose `owner`, and you are sent back to the preview. You can open that page yourself at http://localhost:3000/_enid/dev-sign-in to switch users or sign out.
 
-Signing in there also lets you into the site editor at `/_enid/edit` and the approvals page at `/_enid/approvals`, which also lists the agents and what each can do now. Choose `editor` or `viewer` to see the site as them. The page exists only in development (`npm run dev`, which sets `ENID_DEV=1`); a deployed site answers 404 there.
+Signing in there also lets you into the site editor at `/_enid/edit` and the approvals page at `/_enid/approvals`, which also lists the agents and what each can do now. Choose `editor` or `viewer` to see the site as them. The page exists only in development (`npm run dev`, which sets `ENID_DEV=1`), and only at this machine's own addresses, such as `localhost` ([how to allow another](configuration.md#who-can-reach-a-development-site)); a deployed site answers 404 there.
 
 `publish` prints `Published: version 5338f136-… is live.` Reload http://localhost:3000: the headline has changed.
 

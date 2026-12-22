@@ -3,9 +3,11 @@
  *
  * devAuth({ users }) is an AuthAdapter and a PolicyContextProvider for local development and
  * tests: a user is chosen by the enid_dev_user cookie, and each role gets default capabilities.
- * It refuses to start when NODE_ENV is "production", and createEnidApp uses it by default only in
- * development mode (ENID_DEV=1, which enid dev sets). Real deployments map their own session to
- * an Actor with an AuthAdapter of their own (SPEC §12, D9).
+ * The cookie is no proof of anything, so it counts only on a request addressed to this machine
+ * (devHostAllowed): not from another machine by its address, nor from a page elsewhere whose name
+ * was pointed here. It refuses to start when NODE_ENV is "production", and createEnidApp uses it
+ * by default only in development mode (ENID_DEV=1, which enid dev sets). Real deployments map
+ * their own session to an Actor with an AuthAdapter of their own (SPEC §12, D9).
  */
 import {
   CAPABILITIES,
@@ -32,6 +34,49 @@ export const DEV_MODE_ENV = "ENID_DEV";
  */
 export function devModeOn(env: Record<string, string | undefined> = processEnv()): boolean {
   return env[DEV_MODE_ENV] === "1" && env.NODE_ENV !== "production";
+}
+/** The variable that names other addresses development sign-in may answer on: exact host names, comma separated. */
+export const DEV_HOSTS_ENV = "ENID_DEV_HOSTS";
+
+const HOST_NAME = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|\[[0-9a-f:.]+\])$/;
+
+/** ENID_DEV_HOSTS, checked: exact host names, with no port, scheme, or wildcard. */
+function devHosts(env: Record<string, string | undefined>): string[] {
+  const hosts = (env[DEV_HOSTS_ENV] ?? "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  const bad = hosts.find((h) => !HOST_NAME.test(h));
+  if (bad !== undefined)
+    throw new Error(
+      `${DEV_HOSTS_ENV} has "${bad}". List exact host names, separated by commas, with no scheme, port, or wildcard, e.g. ${DEV_HOSTS_ENV}=192.168.1.20,dev.example.com.`,
+    );
+  return hosts;
+}
+
+/**
+ * Whether a request is addressed to this machine (localhost, *.localhost, 127.0.0.1, or [::1]) or
+ * to a host ENID_DEV_HOSTS names: the only requests development sign-in answers. Host and, when a
+ * proxy sent it, every X-Forwarded-Host must be one. A request with no Host is judged by its own
+ * URL when it was made in this process; from a server it names no address, and is refused.
+ */
+export function devHostAllowed(request: RequestHeaders, env: Record<string, string | undefined> = processEnv()): boolean {
+  const listed = devHosts(env);
+  const allowed = (value: string): boolean => {
+    const name = value
+      .trim()
+      .toLowerCase()
+      .replace(/:\d{1,5}$/, "");
+    if (!HOST_NAME.test(name)) return false;
+    return ["localhost", "127.0.0.1", "[::1]", ...listed].includes(name) || name.endsWith(".localhost");
+  };
+  const host = request.headers.get("host");
+  const forwarded = request.headers.get("x-forwarded-host");
+  if (host === null) {
+    const url = (request as { url?: string }).url;
+    return forwarded === null && url !== undefined && allowed(new URL(url).host);
+  }
+  return allowed(host) && (forwarded === null || forwarded.split(",").every(allowed));
 }
 const processEnv = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
 
@@ -89,6 +134,7 @@ export function devAuth(options: {
       "devAuth is for development only and refuses to run in production. Provide an AuthAdapter backed by your real sign-in.",
     );
   }
+  devHosts(processEnv()); // a mistake in ENID_DEV_HOSTS is told at start
   const users = new Map<string, DevUser>();
   for (const u of options.users) {
     if (!Id.safeParse(u.id).success) throw new Error(`Dev user id "${u.id}" is not a valid id. Use letters, digits, and . _ : - /.`);
@@ -98,6 +144,7 @@ export function devAuth(options: {
 
   return {
     async authenticate(request: RequestHeaders): Promise<Session | null> {
+      if (!devHostAllowed(request)) return null;
       const id = readCookie(request, DEV_USER_COOKIE);
       const user = id ? users.get(id) : undefined;
       if (!user) return null;

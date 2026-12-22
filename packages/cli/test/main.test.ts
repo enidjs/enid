@@ -446,4 +446,31 @@ await test("approvals (M4-5): enid approvals lists what waits; enid reject needs
   assert.deepEqual(calls.at(-1)?.body, { reason: "off brand", kind: "not_now" });
 });
 
+await test("enid dev listens on this machine only, unless the developer names a host", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "enid-dev-"));
+  try {
+    // A stand-in for next: it writes down what it was started with.
+    await mkdir(join(cwd, "node_modules/.bin"), { recursive: true });
+    await writeFile(
+      join(cwd, "node_modules/.bin/next"),
+      `#!${process.execPath}\nrequire("node:fs").writeFileSync("started.json", JSON.stringify({ args: process.argv.slice(2), dev: process.env.ENID_DEV, node: process.env.NODE_OPTIONS ?? null }));\n`,
+      { mode: 0o755 },
+    );
+    const started = async (args: string[], env: Record<string, string> = {}) => {
+      assert.equal((await run(["dev", ...args], fetch, env, cwd)).code, 0);
+      return JSON.parse(await readFile(join(cwd, "started.json"), "utf8")) as { args: string[]; dev: string; node: string | null };
+    };
+    const plain = await started([]);
+    assert.deepEqual(plain, { args: ["dev", "-H", "localhost"], dev: "1", node: "--dns-result-order=ipv4first" });
+    assert.deepEqual((await started(["--", "-p", "4000"])).args, ["dev", "-H", "localhost", "-p", "4000"]);
+    assert.equal((await started([], { NODE_OPTIONS: "--no-warnings" })).node, "--dns-result-order=ipv4first --no-warnings");
+    for (const named of [["-H", "0.0.0.0"], ["-H0.0.0.0"], ["--hostname", "0.0.0.0"], ["--hostname=0.0.0.0"]]) {
+      const own = await started(["--", "-p", "4000", ...named]);
+      assert.deepEqual([own.args, own.node], [["dev", "-p", "4000", ...named], null], named.join(" "));
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 console.log(`\n${passed} tests passed`);

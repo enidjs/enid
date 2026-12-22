@@ -4,7 +4,7 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Backups that hold up on a real server. No migrations. The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
+Backups that hold up on a real server, and a development site that starts fast and stays on your machine. No migrations. The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
 
 ### Backups (`ops/backup`)
 
@@ -19,6 +19,12 @@ Backups that hold up on a real server. No migrations. The servers' database imag
 ### Hosting
 
 - **`serverChecks().restoreDrill({ verifyImage })`** runs the drill with the sites' image checking the restored audit chain. The image must be pinned by digest.
+
+### Development
+
+- **A new app starts fast on the newest Next.js.** On Next.js 16.5, pages of a site in development could take about 10 seconds: Next.js loads the app in short-lived workers too, and one that stopped while it held the dev store's lock left everyone waiting for it. A lock whose process is gone is now taken over at once, and loading the app takes no lock at all: the dev store opens with the first request. A process keeps its lock for as long as it works under it, and one that lost it while it was stopped (a laptop asleep, a debugger) is refused when it saves instead of overwriting newer changes. The package test loads a page 20 times on the newest Next.js in range and fails if one takes over 2 seconds.
+- **`enid dev` listens on this machine only.** To listen on your network, name a host: `npx enid dev -- -H 0.0.0.0`.
+- **Development sign-in answers only at this machine's own addresses**: `localhost`, `*.localhost`, `127.0.0.1`, and `[::1]`. This covers the sign-in page, its cookie, and all it allows, in `createEnidApp` and in `devAuth` used directly. To sign in from a phone or through a tunnel, list the host name in `ENID_DEV_HOSTS`.
 
 ## 0.2.2
 

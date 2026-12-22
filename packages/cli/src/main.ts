@@ -105,7 +105,8 @@ Develop
   eval [agent] --model <name> [--budget <usd>] run the golden tasks and the injection corpus on one of
                                                enid/models.ts's models (both tiers), live, and print
                                                the pass rates: is this model good enough?
-  dev [-- <next dev options>]                  generate, then run next dev (regenerating on changes)
+  dev [-- <next dev options>]                  generate, then run next dev (regenerating on changes), on
+                                               this machine only unless you name a host (-- -H <host>)
 
 Operate
   worker [--every <seconds>] [--once]          run due work (deliveries, schedules) by calling the
@@ -731,12 +732,22 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         }
       }
       io.out("Starting next dev. Operator MCP: <site>/_enid/mcp (Authorization: Bearer <operator token>).");
+      // On this machine only, unless the developer names a host: anyone who reaches a development
+      // site can sign in to it as the owner. localhost is resolved to 127.0.0.1 first, so the site
+      // answers at both names; many systems would give only [::1].
+      const named = passthrough.some((a) => a.startsWith("-H") || /^--hostname(=|$)/.test(a));
+      const local = named
+        ? { args: [], env: {} }
+        : {
+            args: ["-H", "localhost"],
+            env: { NODE_OPTIONS: ["--dns-result-order=ipv4first", io.env.NODE_OPTIONS].filter(Boolean).join(" ") },
+          };
       return await new Promise<number>((done) => {
         // Development mode is explicit (ENID_DEV=1): only here do the dev store and devAuth switch on by default.
-        const child = spawn(bin, ["dev", ...passthrough], {
+        const child = spawn(bin, ["dev", ...local.args, ...passthrough], {
           cwd: io.cwd,
           stdio: "inherit",
-          env: { ...io.env, ENID_DEV: "1" } as NodeJS.ProcessEnv,
+          env: { ...io.env, ...local.env, ENID_DEV: "1" } as NodeJS.ProcessEnv,
         });
         child.on("error", (e) => {
           io.err(`Could not start next dev (${e.message}). Run enid dev from the app's directory, with next installed.`);

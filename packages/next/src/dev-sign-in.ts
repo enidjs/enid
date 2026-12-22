@@ -7,6 +7,8 @@
  * - It exists only in development. createEnidApp turns it on only when its own devAuth is the
  *   sign-in and development mode is on (ENID_DEV=1, never NODE_ENV=production), and every request
  *   checks development mode again: anywhere else both methods answer 404, as for no route at all.
+ * - It answers only a request addressed to this machine, or to a host ENID_DEV_HOSTS names
+ *   (devHostAllowed, which devAuth asks too, so the cookie counts nowhere else).
  * - The page has no script: the response's Content-Security-Policy is the approvals page's
  *   (default-src 'none', form-action 'self', no framing, no caching).
  * - The buttons are plain form posts carrying the per-session form token in a hidden field, checked
@@ -16,7 +18,7 @@
  *   elsewhere (no open redirect).
  * - Every value on the page is escaped (html`` and esc() from the approvals page).
  */
-import { checkFormToken, DEV_USER_COOKIE, devModeOn, readCookie } from "@enidjs/server";
+import { checkFormToken, DEV_HOSTS_ENV, DEV_USER_COOKIE, devHostAllowed, devModeOn, readCookie } from "@enidjs/server";
 import { APPROVALS_HEADERS, html, Html } from "./approvals";
 
 export const DEV_SIGN_IN_PATH = "/_enid/dev-sign-in";
@@ -114,8 +116,8 @@ export function renderDevSignIn(model: {
         <main>
           <h1>Sign in for development</h1>
           <p class="note">
-            This page exists only in development (ENID_DEV=1). Anyone who can reach this server can sign in here as the owner, so never run
-            development mode where others can reach it.
+            This page exists only in development (ENID_DEV=1), on this machine's own addresses and any that ENID_DEV_HOSTS names. Anyone who
+            can reach it can sign in as the owner, so never run development mode where others can reach it.
           </p>
           ${model.notice ? html`<p role="status"><strong>${model.notice}</strong></p>` : none}
           <form method="post" action="${DEV_SIGN_IN_PATH}">
@@ -161,6 +163,32 @@ const notHere = () =>
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
   });
 
+const otherAddress = () =>
+  new Response(
+    html`<!doctype html>
+      <html lang="en">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width,initial-scale=1" />
+          <title>Sign in for development</title>
+          <style>
+            ${new Html(STYLE)}
+          </style>
+        </head>
+        <body>
+          <main>
+            <h1>Sign in for development</h1>
+            <p>Development sign-in answers only on this machine. Open the site at its localhost address and sign in there.</p>
+            <p>
+              To sign in at another address, start the site with ${DEV_HOSTS_ENV} set to that host name, e.g. ${DEV_HOSTS_ENV}=192.168.1.20.
+              Anyone who can reach the site there can then sign in as its owner.
+            </p>
+          </main>
+        </body>
+      </html>`.value,
+    { status: 403, headers: APPROVALS_HEADERS },
+  );
+
 /** The cookie that signs a browser in as a dev user: HttpOnly, and sent on top-level navigations (Lax). */
 const userCookie = (id: string) => `${DEV_USER_COOKIE}=${encodeURIComponent(id)}; Path=/; HttpOnly; SameSite=Lax`;
 const signedOutCookie = `${DEV_USER_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
@@ -190,6 +218,7 @@ export function devSignInRoutes(deps: DevSignInDeps) {
     get(request: Request, url: URL): Response {
       const users = usersNow();
       if (!users) return notHere();
+      if (!devHostAllowed(request)) return otherAddress();
       const next = safeNext(url.searchParams.get("next"));
       return show(request, users, next === DEV_SIGN_IN_PATH ? null : next);
     },
@@ -198,6 +227,7 @@ export function devSignInRoutes(deps: DevSignInDeps) {
     async post(request: Request): Promise<Response> {
       const users = usersNow();
       if (!users) return notHere();
+      if (!devHostAllowed(request)) return otherAddress();
       const raw = await deps.readCapped(request, 4096);
       if (!raw) return show(request, users, null, 413, "That form is too large. Use the buttons on this page.");
       const form = new URLSearchParams(new TextDecoder().decode(raw));

@@ -61,6 +61,10 @@ Owners and admins must have signed in recently (step-up) for changes at rung 3 a
 
 `enid freeze` (or `POST /_enid/api/freeze` with `{"frozen": true}`) makes the project refuse every write, on every surface, at once; the site keeps serving. Freezing needs `policy.manage` and no step-up, so it is fast in an emergency. Unfreezing needs step-up.
 
+## Development
+
+Development sign-in lets whoever opens it be the owner, so `enid dev` listens on this machine only, and the sign-in page and its cookie count only on a request addressed to this machine or to a host named in `ENID_DEV_HOSTS`. See [Who can reach a development site](configuration.md#who-can-reach-a-development-site).
+
 ## Cross-site requests
 
 Every `POST` under `/_enid` from a browser must come from the site's own pages: `Sec-Fetch-Site` must be `same-origin` when sent, `Origin` must be the site, and a request that carries cookies must echo the per-session token from the `__Host-enid-csrf` cookie in the `X-Enid-CSRF` header. Requests without browser markers (the CLI, MCP clients) carry no cookies and authenticate with tokens instead. If other origins of yours call these routes from a browser, list them in `allowedOrigins`.
