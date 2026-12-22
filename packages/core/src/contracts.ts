@@ -504,13 +504,19 @@ export interface StorageAdapter {
   /** tainted: the node's revision came from a tainted change set (M4-2), so reading it taints a run. */
   readNode(projectId: Id, version: VersionId, nodeId: Id): Promise<{ type: NodeType; data: unknown; tainted: boolean } | null>;
   /**
-   * Writes node revisions and a new immutable version. Does not publish. The revisions carry the
-   * change set's taint mark (read from the stored change set, never passed in).
+   * Writes node revisions and a new immutable version, for a preview. It publishes nothing and
+   * changes nothing on the change set: ChangeSetStore.publishChange is what puts a change set live.
+   * The revisions carry the change set's taint mark (read from the stored change set, never passed in).
    */
   commit(projectId: Id, base: VersionId, changeSetId: Id, ops: Operation[]): Promise<VersionId>;
   /** Compare-and-swap. Returns false if the pointer moved or the project is frozen. */
   publish(projectId: Id, env: string, next: VersionId, expectedCurrent: VersionId | null): Promise<boolean>;
-  changeSetsSince(projectId: Id, base: VersionId): Promise<{ id: Id; touched: string[] }[]>;
+  /**
+   * The change sets that make `current` differ from `base`, oldest first, with their conflict keys:
+   * those published on the way from the versions' last common ancestor to `current`, and those on
+   * the way to `base` that a rollback has undone. A preview is on neither way, so it never counts.
+   */
+  changeSetsSince(projectId: Id, base: VersionId, current: VersionId): Promise<{ id: Id; touched: string[] }[]>;
   appendAudit(event: AuditEvent): Promise<void>;
   /** Atomic. Returns false when the spend would exceed the hard cap. */
   trySpend(projectId: Id, scope: string, amountUsd: number): Promise<boolean>;

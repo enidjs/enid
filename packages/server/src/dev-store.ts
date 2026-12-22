@@ -19,6 +19,8 @@ import {
   type ChangeSetStore,
   type ChangeSetUpdate,
   type ChangeSetPage,
+  type ChangePublish,
+  type ChangePublishResult,
   type Digest,
   applyAutonomy,
   type AutonomyEvent,
@@ -179,6 +181,8 @@ export class DevStore
 {
   readonly versions = new Map<VersionId, Version>();
   readonly envs = new Map<string, VersionId>();
+  /** Every version an environment has served, as 0028 keeps it: added to when a pointer moves, and never otherwise. */
+  readonly published = new Set<VersionId>();
   readonly sets = new Map<Id, ChangeSetRecord>();
   readonly audit: AuditEvent[] = [];
   /** Cost entries, each with when it was recorded (the weekly report reads them by week). */
@@ -247,6 +251,7 @@ export class DevStore
     this.versions.set(id, { project, graph: new Map(), changeSetId: null, seq: this.seq++, createdAt: this.clock().toISOString() });
     this.envs.set(`${project}:production`, id);
     this.envs.set(`${project}:staging`, id);
+    this.published.add(id);
     this.changed();
     return id;
   }
@@ -350,6 +355,12 @@ export class DevStore
   }
 
   async commit(project: Id, base: VersionId, changeSetId: Id, ops: Operation[]) {
+    const id = this.addVersion(project, base, changeSetId, ops);
+    this.changed();
+    return id;
+  }
+
+  private addVersion(project: Id, base: VersionId, changeSetId: Id, ops: Operation[]): VersionId {
     const cs = this.sets.get(changeSetId);
     if (!cs) throw new Error(`Change set ${changeSetId} is not recorded.`);
     const from = this.version(project, base);
@@ -379,8 +390,28 @@ export class DevStore
       tainted: [...marked].sort(),
     });
     this.commits++;
-    this.changed();
     return id;
+  }
+
+  async publishChange(p: ChangePublish): Promise<ChangePublishResult> {
+    await this.beforePublish?.();
+    // No await from here on: nothing else runs, and no snapshot is saved, between the steps.
+    const cs = this.sets.get(p.changeSetId);
+    if (!cs || cs.projectId !== p.projectId || cs.status !== "approved") return { status: "not_approved" };
+    const key = `${p.projectId}:${p.env}`;
+    if (this.frozen.has(p.projectId) || this.envs.get(key) !== p.base) return { status: "moved" };
+    const audit = AuditEvent.parse(p.audit);
+    const version = this.addVersion(p.projectId, p.base, p.changeSetId, p.ops);
+    this.envs.set(key, version);
+    this.published.add(version);
+    Object.assign(cs, structuredClone({ ops: p.ops, classification: p.classification, checks: p.checks }), {
+      status: "published",
+      baseVersion: p.base,
+      resultVersion: version,
+    });
+    this.keepAudit({ ...audit, versionId: version });
+    this.changed();
+    return { status: "published", version };
   }
 
   async publish(project: Id, env: string, next: VersionId, expected: VersionId | null) {
@@ -389,23 +420,42 @@ export class DevStore
     if (this.frozen.has(project) || this.versions.get(next)?.project !== project) return false;
     if ((this.envs.get(key) ?? null) !== expected) return false;
     this.envs.set(key, next);
+    this.published.add(next);
     this.changed();
     return true;
   }
 
-  async changeSetsSince(project: Id, base: VersionId) {
-    const from = this.version(project, base).seq;
-    const ids = [...this.versions.values()]
-      .filter((v) => v.project === project && v.seq > from && v.changeSetId)
+  /** A version and every version before it, back to the project's first. */
+  private line(id: VersionId): Map<VersionId, Version> {
+    const out = new Map<VersionId, Version>();
+    for (let at: VersionId | null = id; at && !out.has(at);) {
+      const v = this.versions.get(at);
+      if (!v) break;
+      out.set(at, v);
+      at = v.parent ?? null;
+    }
+    return out;
+  }
+
+  async changeSetsSince(project: Id, base: VersionId, current: VersionId) {
+    this.version(project, base);
+    this.version(project, current);
+    const [from, to] = [this.line(base), this.line(current)];
+    const ids = [...[...from].filter(([id]) => !to.has(id)), ...[...to].filter(([id]) => !from.has(id))]
+      .map(([, v]) => v)
       .sort((a, b) => a.seq - b.seq)
-      .map((v) => v.changeSetId as Id);
+      .flatMap((v) => (v.changeSetId ? [v.changeSetId] : []));
     return [...new Set(ids)].map((id) => ({ id, touched: this.sets.get(id)?.classification.touched ?? [] }));
   }
 
   async appendAudit(event: AuditEvent) {
-    this.audit.push(AuditEvent.parse(event));
-    if (this.audit.length > AUDIT_KEPT) this.audit.splice(0, this.audit.length - AUDIT_KEPT);
+    this.keepAudit(AuditEvent.parse(event));
     this.changed();
+  }
+
+  private keepAudit(event: AuditEvent) {
+    this.audit.push(event);
+    if (this.audit.length > AUDIT_KEPT) this.audit.splice(0, this.audit.length - AUDIT_KEPT);
   }
 
   /** One scope, as the StorageAdapter contract has it: no budget means no spend. */
@@ -822,13 +872,19 @@ export class DevStore
   async remember(project: Id, e: NewMemory): Promise<MemoryWrite> {
     const problems = memoryProblems(e.kind, e.data, e.note);
     if (problems.length) throw new Error(`The memory entry was not written. ${problems.join(" ")}`);
-    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(e.agentNode)) throw new Error(`"${e.agentNode.slice(0, 80)}" is not an agent node id.`);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(e.agentNode))
+      throw new Error(`"${e.agentNode.slice(0, 80)}" is not an agent node id.`);
     const data = parseMemoryData(e.kind, e.data) as Record<string, unknown>;
     const live = this.liveMemory(project, e.agentNode);
     let replace: (MemoryEntry & { forgotten: boolean }) | null = null;
     const copy = (m: MemoryEntry) => ({ ...m, data: structuredClone(m.data) });
     if (e.kind === "fact") {
-      const old = live.find((m) => m.kind === "fact" && (m.data as { subject: string }).subject === data.subject && (m.data as { predicate: string }).predicate === data.predicate);
+      const old = live.find(
+        (m) =>
+          m.kind === "fact" &&
+          (m.data as { subject: string }).subject === data.subject &&
+          (m.data as { predicate: string }).predicate === data.predicate,
+      );
       if (old) {
         const same = JSON.stringify((old.data as { value: unknown }).value) === JSON.stringify(data.value) && old.note === (e.note ?? null);
         // As in Postgres: a repeat keeps the old entry's taint, and a tainted write never closes a clean fact.
@@ -884,8 +940,14 @@ export class DevStore
   }
 
   async recall(project: Id, agentNode: string, query: MemoryQuery = {}): Promise<MemoryEntry[]> {
-    const words = (query.text ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-    const limit = Number.isInteger(query.limit) && (query.limit as number) >= 1 ? Math.min(query.limit as number, MEMORY_LIMITS.read) : MEMORY_LIMITS.read;
+    const words = (query.text ?? "")
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(Boolean);
+    const limit =
+      Number.isInteger(query.limit) && (query.limit as number) >= 1
+        ? Math.min(query.limit as number, MEMORY_LIMITS.read)
+        : MEMORY_LIMITS.read;
     return this.liveMemory(project, agentNode)
       .filter((m) => !query.kinds?.length || query.kinds.includes(m.kind))
       .filter((m) => {
@@ -1428,11 +1490,7 @@ export class DevStore
   }
 
   async wasPublished(project: Id, version: VersionId) {
-    const v = this.versions.get(version);
-    if (!v || v.project !== project) return false;
-    if (!v.changeSetId) return true;
-    const cs = this.sets.get(v.changeSetId);
-    return !!cs && (cs.status === "published" || cs.status === "rolled_back") && cs.resultVersion === version;
+    return this.versions.get(version)?.project === project && this.published.has(version);
   }
 
   async versionEntry(project: Id, version: VersionId) {
@@ -1475,6 +1533,7 @@ export class DevStore
       seq: this.seq,
       versions: [...this.versions].map(([id, v]) => [id, { ...v, graph: [...v.graph] }]),
       envs: [...this.envs],
+      published: [...this.published],
       sets: [...this.sets],
       audit: this.audit,
       costs: this.costs,
@@ -1497,6 +1556,21 @@ export class DevStore
     });
   }
 
+  /**
+   * What a snapshot saved before `published` was kept shows was served, by the rule 0028 uses: what
+   * the environments serve, what the audit and the watches name, and every version those were made on.
+   */
+  private servedBefore(audit: readonly AuditEvent[]): Set<VersionId> {
+    const named = [
+      ...this.envs.values(),
+      ...audit.flatMap((e) =>
+        e.decision === "allow" && e.versionId && (e.action === "change.publish" || e.action === "version.rollback") ? [e.versionId] : [],
+      ),
+      ...[...this.watches.values()].flatMap((w) => [w.version, w.previousVersion]),
+    ];
+    return new Set(named.flatMap((v) => [...this.line(v).keys()]));
+  }
+
   /** Replaces everything with a snapshot written by snapshot(). */
   restore(text: string): void {
     const s = JSON.parse(text) as {
@@ -1504,6 +1578,7 @@ export class DevStore
       seq: number;
       versions: [VersionId, Omit<Version, "graph"> & { graph: [Id, GraphNode][] }][];
       envs: [string, VersionId][];
+      published?: VersionId[];
       sets: [Id, ChangeSetRecord][];
       audit: AuditEvent[];
       costs?: CostEntry[];
@@ -1536,6 +1611,8 @@ export class DevStore
     for (const [k, v] of s.sets) this.sets.set(k, { ...blank, ...v });
     this.watches.clear();
     for (const [k, w] of s.watches ?? []) this.watches.set(k, w);
+    this.published.clear();
+    for (const v of s.published ?? this.servedBefore(s.audit)) this.published.add(v);
     this.classLevels.clear();
     for (const [k, r] of s.classLevels ?? []) this.classLevels.set(k, r);
     this.maintenanceCases.clear();

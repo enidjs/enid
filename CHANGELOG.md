@@ -4,7 +4,21 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Backups that hold up on a real server. No migrations. The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
+Publishing that is all or nothing, changes that never undo each other's work, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds.
+
+### Publishing
+
+- **A publish is one step.** Writing the version, moving the environment to it, marking the change set `published` and writing the audit entry happen in one database transaction. A server that stops at any point leaves the change live and published, or still `approved` and ready to publish again.
+- **A preview is not a publish.** It leaves its change set as it was, no other change conflicts with it, and it never affects which versions you can roll back to.
+- **What was live is recorded** (migration 0028: a table only the database writes, `published_versions`). Rolling back goes only to a version in it. The migration adds what an existing database shows was live: what the environments serve, what the audit log and the watches name, and every version those were made on.
+- **Change sets that an earlier release left `published` though they never went live** are not changed, because a server still on the earlier release may be publishing one while the migration runs. They conflict with nothing and are not rollback targets, and publishing one says to propose the same operations again.
+- **A change that was rolled back conflicts with nothing** made on the version before it.
+
+### Changes that overlap
+
+- **Removing something conflicts with newer work inside it.** Anything edited, added, moved in, moved out or removed inside it since the change was made is kept, and the removal has to be proposed again.
+- **Additions and moves keep their place.** A position is found again by the components it was between. When that is not clear, the change is a conflict. The change set stores the operations as they were published.
+- **An agent's change that leaves a page with no sections, or removes most of it, waits for a person**, at every autonomy level (warnings `page.emptied` and `page.mostly_removed`; SPEC §9).
 
 ### Backups (`ops/backup`)
 
@@ -19,6 +33,11 @@ Backups that hold up on a real server. No migrations. The servers' database imag
 ### Hosting
 
 - **`serverChecks().restoreDrill({ verifyImage })`** runs the drill with the sites' image checking the restored audit chain. The image must be pinned by digest.
+
+### Upgrading
+
+- Run migration 0028. It only adds. On a site with a long audit log, see "Migrations that are heavy on a large database" in the `@enidjs/postgres` README.
+- A custom store: add `ChangeSetStore.publishChange`, which publishes in one step; `StorageAdapter.commit` no longer writes to the change set; `changeSetsSince` takes the current version as its third argument; and `wasPublished` answers from a record of pointer moves.
 
 ## 0.2.2
 

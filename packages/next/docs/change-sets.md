@@ -29,12 +29,12 @@ It is made against a **base version**, the version it changes. `enid push`, `eni
 
 ![A proposed change set is validated. If it is not valid it ends as invalid, with findings that say what to fix. If it is valid, classify() and decide() make it approved, or awaiting_approval until a person approves or rejects it. An approved change set can be previewed, and is published as a new version; if someone published a change to the same thing first, it becomes a conflict instead.](diagram-change-set.svg)
 
-1. **Validate.** The operations are applied to a copy of the base version, and the result is checked: every node's data fits its type, every component exists in this deployment, every prop and slot fits the component's schema, and every size is within its limit. If anything fails, the change set is `invalid`, and its **findings** say what is wrong and what to change. Quality checks (a title too long for search results, an image without alt text) add **warnings**, which do not make it invalid.
+1. **Validate.** The operations are applied to a copy of the base version, and the result is checked: every node's data fits its type, every component exists in this deployment, every prop and slot fits the component's schema, and every size is within its limit. If anything fails, the change set is `invalid`, and its **findings** say what is wrong and what to change. Quality checks (a title too long for search results, an image without alt text) add **warnings**, which do not make it invalid. So does a change that leaves a page with no sections or removes most of it. An agent's change with a warning waits for a person.
 2. **Classify.** `classify()` works out how far the change reaches and its risk class from the operations and the types of the nodes they touch. Callers never supply these. See [Permissions](permissions.md#what-a-change-touches).
 3. **Decide.** `decide()` asks whether the proposer may publish this change. If so, it is `approved`; if a person must agree first, `awaiting_approval`; if the proposer may not make it at all, the proposal is refused.
 4. **Approve or reject.** Someone who may publish it approves (`enid approve`) or rejects it (`enid reject`).
-5. **Preview** (optional). `enid preview` commits it to a version no environment points at, and prints a link.
-6. **Publish.** `enid publish` checks permission again, with the publisher's grants as they are now, then makes the new version and moves the environment to it.
+5. **Preview** (optional). `enid preview` commits it to a version no environment points at, and prints a link. A preview changes nothing else: the change set can still be approved, rejected or published, and other changes do not conflict with it.
+6. **Publish.** `enid publish` checks permission again, with the publisher's grants as they are now, then makes the new version, moves the environment to it and marks the change set `published`, all in one step. If the server stops part way, nothing has changed and the change set is still `approved`: publish it again.
 
 ## Statuses
 
@@ -44,12 +44,17 @@ It is made against a **base version**, the version it changes. `enid push`, `eni
 | `awaiting_approval` | Valid, and waiting for a person who may publish it. The bracketed reason says why, such as `editor_needs_admin`. |
 | `approved` | Valid and approved. Anyone who may publish it can publish it. |
 | `rejected` | A person rejected it. |
-| `published` | It is part of a published version. |
-| `conflict` | Something published since its base version changed the same thing. Propose it again against the current version. |
+| `published` | It went live, as the version it names. |
+| `conflict` | Something published since its base version changed the same thing, or the place it was meant for. Read the finding, and propose it again against the current version. |
 
 ## When two changes meet
 
 Change sets are made against a base version, and the site may move on before one is published. When you publish, Enid compares what your change set touches with everything published since its base. If none of it overlaps, your change is rebased onto the current version and published. If both changed the same thing (the same prop of the same instance, the same field, the same node), it becomes a `conflict` and nothing is published: pull again, or propose again against the current version.
+
+Two cases depend on what the page looks like now:
+
+- **Removing something that has newer work inside it** is a conflict. If you remove a section while someone else edits, adds or moves something inside it, their work is not removed with it. Look at the section, and propose the removal again if you still want it.
+- **Adding or moving to a position** keeps its place by its neighbours, not by its number. If you add a component between the hero and the call to action, and the hero is removed first, yours still lands just before the call to action. If something else was put in the same place, or its neighbours are gone, it is a conflict rather than a guess.
 
 ## Changes from untrusted sources
 

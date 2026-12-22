@@ -5,6 +5,7 @@
 import type {
   Actor,
   ActorType,
+  AuditEvent,
   AutonomyLevel,
   Capability,
   ChangeSetStatus,
@@ -124,6 +125,27 @@ export interface ChangeSetUpdate {
   outcome?: Outcome;
 }
 
+/** One approved change set, going live. */
+export interface ChangePublish {
+  projectId: Id;
+  changeSetId: Id;
+  env: string;
+  /** The version env serves now, which the operations were validated against: the new version's parent. */
+  base: VersionId;
+  /** The change set's operations, as they apply to `base` (rebaseOperations). Stored with it. */
+  ops: Operation[];
+  classification: StoredClassification;
+  checks: Checks;
+  /** The decision that allowed it. The store adds the version it made. */
+  audit: Omit<AuditEvent, "versionId">;
+}
+
+/**
+ * moved: env no longer serves `base`, or the project is frozen. not_approved: the change set is no
+ * longer approved (another publish finished first, or it was rejected). Nothing was written.
+ */
+export type ChangePublishResult = { status: "published"; version: VersionId } | { status: "moved" } | { status: "not_approved" };
+
 export interface ChangeSetStore {
   createChangeSet(cs: NewChangeSet): Promise<Id>;
   getChangeSet(projectId: Id, id: Id): Promise<ChangeSetRecord | null>;
@@ -139,6 +161,13 @@ export interface ChangeSetStore {
     to: ChangeSetStatus,
     update?: ChangeSetUpdate,
   ): Promise<boolean>;
+  /**
+   * Publishes an approved change set in one step (SPEC §5.4): writes its version on `base`, moves
+   * env from `base` to it, marks the change set published as that version, and writes the audit
+   * entry. All of it happens or none of it, wherever the process stops, so a change set is never
+   * live without being published, or published without having been live.
+   */
+  publishChange(change: ChangePublish): Promise<ChangePublishResult>;
   /**
    * The project's change sets in one open status, newest first (created_at, then id), a page at a
    * time (M4-5). `cursor` is the `next` of the page before; at most 100 a page. Tenant-scoped.
@@ -220,9 +249,9 @@ export interface VersionHistory {
   /** One version of the project, or null (M4-6: a rollback walks its parents). */
   versionEntry(projectId: Id, version: VersionId): Promise<VersionEntry | null>;
   /**
-   * Whether this version was ever published: the project's first version, or the version a change
-   * set was published as. A preview of a change set awaiting approval (or one refused) never was,
-   * so a rollback cannot make it live (M4-2).
+   * Whether an environment ever served this version, from the store's own record of every pointer
+   * move, never from a change set's status. A preview never was served, so a rollback cannot make
+   * it live (M4-2).
    */
   wasPublished(projectId: Id, version: VersionId): Promise<boolean>;
 }

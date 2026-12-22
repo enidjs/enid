@@ -138,13 +138,12 @@ try {
   );
   assert.equal(m.m2.theme, m.m1.theme, "an unchanged node shares its revision");
   assert.notEqual(m.m2.home, m.m1.home);
-  const recorded = await first<{ v: string; inverse_ops: Operation[] }>(
-    `select result_version_id::text as v, inverse_ops from change_sets where id = $1`,
-    [cs2.id],
+  assert.deepEqual(
+    await first(`select status, result_version_id, inverse_ops from change_sets where id = $1`, [cs2.id]),
+    { status: "proposed", result_version_id: null, inverse_ops: null },
+    "publish.test.ts checks what publishing records",
   );
-  assert.equal(recorded.v, v2);
-  assert.deepEqual(recorded.inverse_ops, [{ op: "setField", nodeId: "home", path: ["title"], value: "Home" }]);
-  ok("commit writes a revision only for the changed node, and records the version and inverse on the change set");
+  ok("commit writes a revision only for the changed node, and leaves the change set as it was");
 
   const csNoop = await propose(v2, [{ op: "setField", nodeId: "home", path: ["title"], value: "Welcome" }]);
   await commit(v2, csNoop);
@@ -153,10 +152,10 @@ try {
     revsBefore + 1,
     "setting a field to its current value writes no revision",
   );
-  const undo = await propose(v2, recorded.inverse_ops);
+  const undo = await propose(v2, [{ op: "setField", nodeId: "home", path: ["title"], value: "Home" }]);
   const vUndo = await commit(v2, undo);
   assert.deepEqual(await store.readNode(pA, vUndo, "home"), await store.readNode(pA, v1, "home"));
-  ok("an unchanged write adds no revision, and committing the recorded inverse restores the earlier node");
+  ok("an unchanged write adds no revision, and committing the inverse restores the earlier node");
 
   /* ---------- M4-5 (0019): open change sets list newest first, a page at a time; rejections keep a kind ---------- */
   {
@@ -657,26 +656,34 @@ try {
   ok("publish is a compare-and-swap: stale expectations lose, rollback is a pointer move, one of two racers wins");
 
   /* ---------- changeSetsSince feeds conflict detection (A1.3) ---------- */
-  const since = await store.changeSetsSince(pA, v2);
-  const ids = since.map((s) => s.id);
-  for (const cs of [csNoop, undo, csX, csY]) assert.ok(ids.includes(cs.id), `${cs.id} committed after v2`);
-  assert.ok(!ids.includes(csBad.id), "a change set that never committed is not listed");
-  assert.ok(!ids.includes(cs2.id), "the change set that produced the base is not listed");
-  assert.ok(!ids.includes(cs1.id), "change sets older than the base are not listed");
-  assert.deepEqual(since.find((s) => s.id === csX.id)?.touched, csX.touched);
+  const winner = race[0] ? { v: vX, cs: csX } : { v: vY, cs: csY };
+  // csNoop, undo, and the race's loser were committed after v2 too, and never went live.
+  assert.deepEqual(await store.changeSetsSince(pA, v2, winner.v), [{ id: winner.cs.id, touched: winner.cs.touched }]);
+  assert.deepEqual(
+    (await store.changeSetsSince(pA, v1, winner.v)).map((s) => s.id),
+    [cs2.id, winner.cs.id],
+    "oldest first",
+  );
+  assert.deepEqual(
+    (await store.changeSetsSince(pA, winner.v, v1)).map((s) => s.id),
+    [cs2.id, winner.cs.id],
+    "what a rollback undid counts",
+  );
+  assert.deepEqual(await store.changeSetsSince(pA, v2, v2), []);
   // The loser of the race rebases; it conflicts with the winner only if they touched the same thing.
   assert.equal(conflicts(csY.touched, csX.touched), false, "edits to different instances do not conflict");
   const csZ = await propose(v2, [{ op: "setProp", nodeId: "home", instanceId: "hero", prop: "tone", value: "cold" }]);
   assert.equal(conflicts(csZ.touched, csX.touched), true, "edits to the same instance conflict");
-  await assert.rejects(store.changeSetsSince(pA, NO_SUCH), /is not in project/);
-  ok("changeSetsSince lists every change set committed after the base, with the keys conflicts() needs");
+  await assert.rejects(store.changeSetsSince(pA, NO_SUCH, v2), /is not in project/);
+  await assert.rejects(store.changeSetsSince(pA, v2, NO_SUCH), /is not in project/);
+  ok("changeSetsSince lists the change sets between two versions, with the keys conflicts() needs, and no previews");
 
   /* ---------- tenant isolation ---------- */
   assert.equal(await storeB.getPublishedVersion(pA, "production"), null);
   await assert.rejects(storeB.readNode(pA, v2, "home"), /is not in project/);
   await assert.rejects(storeB.commit(pA, v2, csX.id, []), /is not in project/);
   await assert.rejects(storeB.publish(pA, "production", v1, v2), /has no production environment/);
-  await assert.rejects(storeB.changeSetsSince(pA, v2), /is not in project/);
+  await assert.rejects(storeB.changeSetsSince(pA, v2, v1), /is not in project/);
   await assert.rejects(storeB.listNodes(pA, v2, ["page"]), /is not in project/);
   await assert.rejects(storeB.isFrozen(pA), /was not found/);
   await assert.rejects(storeB.setFrozen(pA, true), /was not found/);
