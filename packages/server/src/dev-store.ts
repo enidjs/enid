@@ -1600,8 +1600,9 @@ const SHARED_SYNC = new Set<PropertyKey>(["constructor", "live", "snapshot", "re
  * snapshot and saves a new one after each change (writes are serialized, latest wins).
  *
  * With persistence.exclusive and persistence.stamp, several processes can share one snapshot:
- * every operation (each method of the store, bootstrap included, which then returns a promise) runs under the
- * shared lock, reloads first if another process saved since, and saves before the lock is let go.
+ * opening the store only reads it, and every operation (each method of the store, bootstrap
+ * included, which then returns a promise) runs under the shared lock, reloads first if another
+ * process saved since, and saves before the lock is let go.
  * So no process serves a stale graph or overwrites another's change, and a scheduled slot is claimed
  * once among them. Records, outbox jobs, and form drafts are not in the snapshot: they stay in the
  * process that made them.
@@ -1635,7 +1636,7 @@ export async function devStore(options: { persistence?: DevStorePersistence; nod
   }
 
   // Shared: the snapshot on disk is the truth; this process's copy is refreshed under the lock.
-  let seen: string | null = null;
+  let seen: string | null | undefined;
   let dirty = false;
   store.onChange = () => {
     dirty = true;
@@ -1657,6 +1658,7 @@ export async function devStore(options: { persistence?: DevStorePersistence; nod
         } finally {
           if (dirty) {
             dirty = false;
+            seen = undefined; // if the save fails, the next operation reloads what is on disk
             await persistence.save(store.snapshot());
             seen = await stamp();
           }
@@ -1669,7 +1671,8 @@ export async function devStore(options: { persistence?: DevStorePersistence; nod
     );
     return next;
   };
-  await run(() => undefined); // the first load
+  // The first load takes no lock: a save replaces the file whole, and every operation refreshes again.
+  await refresh();
   return new Proxy(store, {
     get(target, prop) {
       const value: unknown = Reflect.get(target, prop, target);

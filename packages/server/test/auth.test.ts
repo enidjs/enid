@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { decide, isSteppedUp, STEP_UP_WINDOW_MS, type Classification } from "@enidjs/core";
-import { DEV_USER_COOKIE, devAuth, readCookie } from "../src/index";
+import { DEV_HOSTS_ENV, DEV_USER_COOKIE, devAuth, devHostAllowed, readCookie } from "../src/index";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void> | void) => {
@@ -12,7 +12,7 @@ const test = async (name: string, fn: () => Promise<void> | void) => {
   passed++;
   console.log(`ok  ${name}`);
 };
-const req = (cookie?: string) => new Request("https://site.example/", cookie ? { headers: { cookie } } : {});
+const req = (cookie?: string) => new Request("http://localhost:3000/", cookie ? { headers: { cookie } } : {});
 const auth = devAuth({
   users: [
     { id: "olive", role: "owner", stepUp: true },
@@ -48,6 +48,74 @@ await test("the signed-in user comes from the dev cookie; anything else is nobod
     assert.equal(await auth.authenticate(req(c)), null, String(c));
   }
   assert.equal(readCookie(req("a=1; b = two%20words"), "b"), "two words");
+});
+
+await test("the dev cookie signs in only on a request addressed to this machine", async () => {
+  const as = async (headers: Record<string, string>, url = "http://localhost:3000/") =>
+    (await auth.authenticate(new Request(url, { headers: { cookie: `${DEV_USER_COOKIE}=olive`, ...headers } })))?.actor.id ?? null;
+  for (const host of [
+    "localhost",
+    "localhost:3000",
+    "LOCALHOST:3000",
+    "app.localhost:3000",
+    "a.b.localhost",
+    "127.0.0.1",
+    "127.0.0.1:3000",
+    "[::1]",
+    "[::1]:3000",
+  ])
+    assert.equal(await as({ host }), "olive", host);
+  for (const host of [
+    "evil.example",
+    "evil.example:3000",
+    "192.168.1.20:3000",
+    "0.0.0.0:3000",
+    "127.0.0.2",
+    "localhost.evil.example",
+    "127.0.0.1.evil.example",
+    "evillocalhost",
+    ".localhost",
+    "evil.example@localhost",
+    "localhost@evil.example",
+    "localhost, evil.example",
+    "localhost:3000:80",
+    "[::2]",
+    "[::1].evil.example",
+    "::1",
+    "",
+  ])
+    assert.equal(await as({ host }), null, JSON.stringify(host));
+  // A proxy's X-Forwarded-Host is one more address the request must pass, never a way round Host.
+  assert.equal(await as({ host: "evil.example", "x-forwarded-host": "localhost:3000" }), null);
+  assert.equal(await as({ host: "localhost:3000", "x-forwarded-host": "evil.example" }), null);
+  assert.equal(await as({ host: "localhost:3000", "x-forwarded-host": "localhost:3000, evil.example" }), null);
+  assert.equal(await as({ host: "localhost:3000", "x-forwarded-host": "localhost:3000" }), "olive");
+  // With no Host (an in-process call), the request's own address; from a server, nobody.
+  assert.equal(await as({}, "http://site.example/"), null);
+  assert.equal(await as({ "x-forwarded-host": "localhost" }), null);
+  assert.equal(await auth.authenticate({ headers: new Headers({ cookie: `${DEV_USER_COOKIE}=olive` }) }), null);
+});
+
+await test(`${DEV_HOSTS_ENV} names the other addresses that may, exactly`, async () => {
+  const env = (hosts: string) => ({ [DEV_HOSTS_ENV]: hosts });
+  const on = (host: string, hosts: string, forwarded?: string) =>
+    devHostAllowed({ headers: new Headers({ host, ...(forwarded ? { "x-forwarded-host": forwarded } : {}) }) }, env(hosts));
+  assert.equal(on("dev.example.com:3000", "192.168.1.20, Dev.Example.com"), true);
+  assert.equal(on("192.168.1.20:3000", "192.168.1.20, dev.example.com"), true);
+  assert.equal(on("localhost:3000", "dev.example.com"), true, "this machine still may");
+  assert.equal(on("localhost:3000", "dev.example.com", "dev.example.com"), true, "a tunnel that rewrites Host");
+  assert.equal(on("sub.dev.example.com", "dev.example.com"), false);
+  assert.equal(on("dev.example.com", "dev.example.com", "evil.example"), false);
+  assert.equal(on("evil.example", " , "), false);
+  for (const bad of ["*", "*.example.com", "https://dev.example.com", "dev.example.com:3000", "dev.example.com/x"])
+    assert.throws(() => on("localhost", bad), /ENID_DEV_HOSTS.*host names/s, bad);
+  const saved = process.env;
+  process.env = { ...saved, [DEV_HOSTS_ENV]: "*" };
+  try {
+    assert.throws(() => devAuth({ users: [] }), /ENID_DEV_HOSTS/, "a mistake is told at start");
+  } finally {
+    process.env = saved;
+  }
 });
 
 await test("roles map to capabilities, and decide() still applies role rules and step-up", async () => {

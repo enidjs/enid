@@ -45,9 +45,25 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 
 ## Development
 
-The dev store keeps the site in memory and saves it to `.enid/dev-store.json` after each change, so restarts keep it. Delete that file to start over. `next dev` runs the app in more than one process: they share that file, one operation at a time (under `.enid/dev-store.json.lock`), so every process serves the same site and none overwrites another's change. A scheduled slot runs once among them. Form records, deliveries, and drafts are not in the file; each stays in the process that made it. Use PostgreSQL to share those too. Development sign-in has three users, chosen by the `enid_dev_user` cookie: `owner` (with step-up), `editor`, and `viewer`. Choose one at `/_enid/dev-sign-in`, a page that exists only in development with this default sign-in (anywhere else it answers 404); the site editor, the approvals page, and preview links point to it when nobody is signed in. Both refuse to run when `NODE_ENV` is `production`. With `visitors` set, visitors also sign up and sign in with Enid Auth in development, their links printed in the terminal when there is no `mailer`, and their accounts and sessions kept in `.enid/dev-store.identity.<project>.json` beside the dev store's file, shared the same way; see [Sign-in](auth.md#staff-and-visitors).
+The dev store keeps the site in memory and saves it to `.enid/dev-store.json` after each change, so restarts keep it. Delete that file to start over. `next dev` runs the app in more than one process: they share that file, one operation at a time (under `.enid/dev-store.json.lock`), so every process serves the same site and none overwrites another's change. When a process stops while it holds that lock, the others take it over at once; loading the app without serving a request takes no lock. A scheduled slot runs once among them. Form records, deliveries, and drafts are not in the file; each stays in the process that made it. Use PostgreSQL to share those too. Development sign-in has three users, chosen by the `enid_dev_user` cookie: `owner` (with step-up), `editor`, and `viewer`. Choose one at `/_enid/dev-sign-in`, a page that exists only in development with this default sign-in (anywhere else it answers 404); the site editor, the approvals page, and preview links point to it when nobody is signed in. Both refuse to run when `NODE_ENV` is `production`. With `visitors` set, visitors also sign up and sign in with Enid Auth in development, their links printed in the terminal when there is no `mailer`, and their accounts and sessions kept in `.enid/dev-store.identity.<project>.json` beside the dev store's file, shared the same way; see [Sign-in](auth.md#staff-and-visitors).
 
 The dev store and development sign-in are the defaults only in development mode, which is explicit: `ENID_DEV=1`, which `enid dev` (`npm run dev`) sets. Running `next dev` yourself, or `next start` without `NODE_ENV=production`, is not development mode, so an app with no `storage` or `auth` refuses to start and says what to set. Development sign-in lets anyone sign in as the owner, so it never switches on by accident on a machine others can reach.
+
+### Who can reach a development site
+
+`enid dev` listens on this machine only: open http://localhost:3000 (http://127.0.0.1:3000 works too). To listen elsewhere, name a host, which goes to `next dev` as it is: `npx enid dev -- -H 0.0.0.0`.
+
+When another program already answers on port 3000 of this machine, `enid dev` uses the next free port, up to 3010, and prints the address. The other `enid` commands then need it: `ENID_URL=http://localhost:3001`. When you choose the port, with `npx enid dev -- -p 4000` or `PORT=4000`, and it is taken, `enid dev` stops and says so.
+
+Development sign-in, its cookie, and everything they let you do (the editor, approvals, previews, minting tokens) answer only when the request is addressed to `localhost`, a name ending in `.localhost`, `127.0.0.1`, or `[::1]`, whatever host the site listens on. When a proxy or tunnel sends `X-Forwarded-Host`, that must be one of them too. At any other address the pages are served as to a visitor who is not signed in, and `/_enid/dev-sign-in` answers 403.
+
+To sign in from another address (a phone on your network, a tunnel), list its exact host name, without the port, in `ENID_DEV_HOSTS`, separated by commas:
+
+```bash
+ENID_DEV_HOSTS=192.168.1.20 npx enid dev -- -H 0.0.0.0
+```
+
+Everyone who can reach the site at that address can then sign in as its owner and call your actions with the keys in your environment, so do it only on a network you trust, and only while you need it. Next.js has its own list for loading its development files from another address, [`allowedDevOrigins`](https://nextjs.org/docs/app/api-reference/config/next-config-js/allowedDevOrigins) in `next.config.ts`. Naming a wider host with `-H` is a risk by itself: a program on your network (unlike a web page) can claim any address in its request, `localhost` included.
 
 ## Production
 

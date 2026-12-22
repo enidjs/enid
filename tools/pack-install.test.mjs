@@ -6,7 +6,7 @@
  *   - the create-enid-app tarball generates the app (--template minimal: the welcome page on the dev
  *     store; the default website template builds for production as the blank one does);
  *   - `next build` type-checks and builds it;
- *   - `next dev` serves it, and the installed `enid` CLI mints a token and reads the history;
+ *   - `next dev` serves it with no page load over 2 seconds, and the installed `enid` CLI mints a token and reads the history;
  *   - create-enid-app --template blank builds for production and serves the blank starter's page;
  *   - each tarball holds only what it should (no tests, no build logs).
  * It installs next, react, and the rest from the npm registry, so it needs the network.
@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const { fetch, setTimeout } = globalThis;
+const { fetch, performance, setTimeout } = globalThis;
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const keep = process.argv.includes("--keep");
 const PACKAGES = [
@@ -152,6 +152,18 @@ try {
   assert.equal(home.status, 200, log.slice(-2000));
   assert.match(await home.text(), /Welcome to your Enid site/);
   ok("next dev serves the welcome page from the installed packages");
+
+  // On the Next.js npm installs today (the newest in the app's range), no page load after the first
+  // waits for anything: next dev's own workers load the app too, and must not hold up the others.
+  const nextVersion = JSON.parse(readFileSync(join(app, "node_modules/next/package.json"), "utf8")).version;
+  const loads = [];
+  for (let i = 0; i < 20; i++) {
+    const from = performance.now();
+    assert.equal((await fetch(`${base}/`)).status, 200);
+    loads.push(Math.round(performance.now() - from));
+  }
+  assert.ok(Math.max(...loads) < 2000, `a page load took over 2 s on Next.js ${nextVersion}: ${loads.join(", ")} ms`);
+  ok(`20 page loads on Next.js ${nextVersion}, the slowest ${Math.max(...loads)} ms`);
 
   const enid = join(app, "node_modules/.bin/enid");
   const token = run(enid, ["token", "--dev-user", "owner"], app, { ENID_URL: base }).trim();

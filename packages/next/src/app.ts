@@ -535,6 +535,10 @@ function sharedDevStore(file: string): Promise<AppStorage> {
   return store;
 }
 
+/** Whether anything in this process has opened that file's dev store. */
+const devStoreOpened = (file: string): boolean =>
+  (globalThis as { __enidDevStores?: Map<string, unknown> }).__enidDevStores?.has(file) ?? false;
+
 const WELCOME: Record<Id, { type: "page" | "route"; data: JsonObject }> = {
   home: {
     type: "page",
@@ -691,12 +695,13 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const resource = (givenResource ?? `http://localhost:${env().PORT ?? "3000"}`).replace(/\/+$/, "");
 
   const given = options.storage;
+  const devStoreFile = resolve(options.devStoreFile ?? ".enid/dev-store.json");
   const openStorage = (): Promise<AppStorage> =>
     typeof given === "function"
       ? Promise.resolve().then(given) // a factory that throws is a failed attempt like one that rejects
       : given
         ? Promise.resolve(given)
-        : sharedDevStore(resolve(options.devStoreFile ?? ".enid/dev-store.json"));
+        : sharedDevStore(devStoreFile);
   // The storage, tried again after a failure (see retrying), so a database that was down when the
   // app started, or that never answered, does not leave the app broken until someone restarts it.
   const raw = retrying(
@@ -818,8 +823,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       if (identity) return identity;
       const attempt = raw().then((s) => {
         const of = (s as Partial<{ identity(projectId: string): IdentityStore }>).identity;
-        if (typeof of !== "function" && devVisitors)
-          return devIdentityFile(devIdentityPath(resolve(options.devStoreFile ?? ".enid/dev-store.json"), projectId));
+        if (typeof of !== "function" && devVisitors) return devIdentityFile(devIdentityPath(devStoreFile, projectId));
         if (typeof of !== "function")
           throw new PermanentFailure("Enid Auth needs the PostgreSQL storage (postgresAdapter from @enidjs/postgres).");
         return of.call(s, projectId);
@@ -928,9 +932,20 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     "setting up the site",
   );
   const ensureReady = (): Promise<void> => readyAttempt().then(() => undefined);
-  // The first attempt starts now; hosts and tests may await it. Unawaited, it must not crash the process.
-  const ready = ensureReady();
-  ready.catch(() => undefined);
+  // The first attempt starts now, except on the default dev store, where it starts with the first
+  // request (or the first read of `ready`): next dev also loads the app in short-lived workers that
+  // serve nothing, and they must not lock the store's file. Hosts and tests may await it.
+  // Unawaited, it must not crash the process.
+  let first: Promise<void> | undefined;
+  const ready = (): Promise<void> => {
+    if (!first) {
+      first = ensureReady();
+      first.catch(() => undefined);
+    }
+    return first;
+  };
+  const onDevFile = !options.storage;
+  if (!onDevFile) void ready();
   async function setup(s: AppStorage): Promise<void> {
     // Connectors in production keep their writes in the database: refuse to start without it.
     if (production && options.connectors?.length && typeof (s as Partial<BackendOperationStore>).insertBackendOperation !== "function")
@@ -1509,6 +1524,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     const timers = (g.__enidInline ??= new Map());
     clearInterval(timers.get(projectId));
     const timer = setInterval(() => {
+      // A process that only loaded the app (see ready) leaves scheduled work to one that serves it.
+      if (onDevFile && !devStoreOpened(devStoreFile)) return;
       tick().catch((e: unknown) => console.error(`enid: inline tick failed: ${e instanceof Error ? e.message : String(e)}`));
     }, 30_000);
     (timer as { unref?: () => void }).unref?.();
@@ -1668,7 +1685,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   }
   const app = {
     ...site,
-    ready,
+    /** Resolves once the storage is open and the site is set up. */
+    get ready() {
+      return ready();
+    },
     resource,
     projectId,
     outbox: worker,

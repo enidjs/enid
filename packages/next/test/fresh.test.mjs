@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const { fetch, setTimeout } = globalThis;
+const { fetch, performance, setTimeout } = globalThis;
 const here = fileURLToPath(new URL(".", import.meta.url));
 const pkgs = fileURLToPath(new URL("../../", import.meta.url));
 const port = 40000 + Math.floor(Math.random() * 10000);
@@ -23,6 +23,15 @@ const ok = (name) => {
   console.log(`ok  ${name}`);
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Takes the lock of the dev store's file and exits at once, still holding it. */
+const LEAVE_LOCK = `
+  import { register } from "tsx/esm/api";
+  register();
+  const [source, file] = process.argv.slice(-2);
+  const { snapshotFile } = await import(source);
+  await snapshotFile(file).exclusive(async () => process.exit(0));
+`;
 
 const app = mkdtempSync(join(here, "tmp-fresh-"));
 let server;
@@ -107,6 +116,24 @@ try {
   assert.match(homeHtml, /\/_enid\/theme\.css/, "the site's own theme, not Enid's brand");
   for (const path of ["/services", "/about", "/contact"]) assert.equal((await fetch(`${base}${path}`)).status, 200, path);
   ok("next dev serves the website starter from the dev store; no database, no sign-in setup");
+
+  /* ---------- it stays fast, whatever next dev's workers do ---------- */
+  // A process of next dev that stopped while it held the dev store's lock: nobody waits for it.
+  const lock = join(app, ".enid/dev-store.json.lock");
+  const stopped = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", LEAVE_LOCK, join(here, "../src/dev-file.ts"), join(app, ".enid/dev-store.json")],
+    { cwd: here, encoding: "utf8" },
+  );
+  assert.ok(existsSync(lock), `the stopped process left its lock: ${stopped.stderr}`);
+  const loads = [];
+  for (let i = 0; i < 20; i++) {
+    const from = performance.now();
+    assert.equal((await fetch(`${base}/`)).status, 200);
+    loads.push(Math.round(performance.now() - from));
+  }
+  assert.ok(Math.max(...loads) < 2000, `a page load took over 2 s: ${loads.join(", ")} ms`);
+  ok(`20 page loads, the slowest ${Math.max(...loads)} ms, though a process stopped with the dev store's lock`);
 
   /* ---------- a token for the agent ---------- */
   const cli = (args, extra = {}) =>
