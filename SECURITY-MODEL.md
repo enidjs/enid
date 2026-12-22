@@ -167,7 +167,7 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 | ID | Threat | Control | Test | M |
 |---|---|---|---|---|
 | T-13 | Form spam and abuse | Rate limits per address and per form; honeypot; optional challenge | Load and abuse tests | M3 |
-| T-14 | A lead is lost or duplicated | Transactional outbox (I6); idempotency keys; retries with a dead-letter state; daily synthetic submission | `schema.test.mjs` I6; kill-the-worker test | M3 |
+| T-14 | A lead is lost or duplicated | Transactional outbox (I6); idempotency keys; retries with a dead-letter state, where an attempt is counted only when its delivery starts, so a hanging receiver cannot use up another job's attempts; daily synthetic submission | `schema.test.mjs` I6; kill-the-worker test; hanging-receiver tests (`packages/server/test/outbox.test.ts`, `packages/postgres/test/outbox.test.ts`) | M3 |
 | T-15 | Personal data exposed through a dump, a log, a model, or a link | Field-level encryption of personal fields; personal data not sent to a model by default; redaction in logs; data classes on links; retention limits | Encryption tests; log scan; gateway test that personal fields are absent | M3 |
 
 ### Connectivity

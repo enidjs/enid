@@ -4,7 +4,7 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
+Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, form deliveries that a slow receiver cannot use up, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
 
 ### Publishing
 
@@ -52,6 +52,14 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 ### Hosting
 
 - **`serverChecks().restoreDrill({ verifyImage })`** runs the drill with the sites' image checking the restored audit chain. The image must be pinned by digest.
+
+### Form deliveries
+
+- **A receiver that hangs no longer costs other deliveries their attempts.** A run took up to 50 jobs at once and counted an attempt for each of them, so when the first few hung, the rest could reach the dead state without a request being sent. An attempt is now counted when its delivery starts, and each delivery gets a whole lease of its own. A job waiting behind a slow one is delayed, and is still delivered.
+- **Jobs never tried go before retries.** Jobs were taken oldest first, so a hanging receiver's retries went ahead of newer deliveries every time they came due. A new delivery now waits for the run in progress and for untried ones older than it, not for retries.
+- A job of a kind with no handler is dead with 0 attempts rather than 1, since nothing was tried.
+- **To check a live site:** `GET /_enid/api/outbox?status=dead`. A job whose error says "the last ones ended without a result" may never have been sent; `POST /_enid/api/outbox/<id>/retry` sends it.
+- **A custom store** needs one new method, `OutboxStore.startJob`, and `claimJobs` takes `count: false` and returns jobs with no attempt first. The PostgreSQL adapter and the development store have both.
 
 ### Development
 

@@ -6,9 +6,14 @@
  *
  *   deliveries: { "lead.notify": async ({ record, idempotencyKey }) => { ... } }
  *
- * - Each run leases due jobs (OutboxStore.claimJobs). A worker that stops mid-delivery (a crash,
- *   a deploy, a killed process) leaves its jobs leased; once the lease runs out another run
- *   claims them again. Nothing is lost, and the record is never written twice.
+ * - Each run leases a batch of due jobs (OutboxStore.claimJobs). A worker that stops mid-delivery
+ *   (a crash, a deploy, a killed process) leaves its jobs leased; once the lease runs out another
+ *   run claims them again. Nothing is lost, and the record is never written twice.
+ * - An attempt is counted when its delivery starts (OutboxStore.startJob), which also gives that
+ *   delivery a whole lease of its own. A job that waited in the batch behind a slow or hanging
+ *   receiver until the lease ran out has used no attempt, so it is never dead without being tried.
+ * - Jobs never tried go before retries, so a receiver that hangs does not hold new deliveries up
+ *   again each time its own are retried.
  * - A job may therefore be delivered more than once. Every delivery carries the job id as its
  *   idempotency key: pass it on (an Idempotency-Key header, a unique column) so the receiver
  *   drops a repeat. A late finish from a stopped worker's claim is ignored.
@@ -101,8 +106,8 @@ export interface RunResult {
   failed: number;
   dead: number;
   /**
-   * Claims this run no longer held: its lease ran out before a job's turn (left to whoever holds
-   * it now), or another run took the job over first (a late finish, ignored).
+   * Claims this run no longer held: its lease ran out before a job's turn (no attempt counted; the
+   * job is claimed again), or another run took the job over first (a late finish, ignored).
    */
   stale: number;
 }
@@ -183,17 +188,16 @@ export function outboxWorker(deps: OutboxWorkerDeps) {
     async runDue(projectId: Id, options: { limit?: number } = {}): Promise<RunResult> {
       const result: RunResult = { sent: 0, failed: 0, dead: 0, stale: 0 };
       const claimedAt = now().getTime();
-      const jobs = await deps.outbox.claimJobs(projectId, { limit: options.limit ?? 20, leaseMs });
+      const jobs = await deps.outbox.claimJobs(projectId, { limit: options.limit ?? 20, leaseMs, count: false });
       // Read on every run, never kept: an owner's change applies to the next attempt.
       const limits = deps.budgets && jobs.length ? await deps.budgets.budgetLimits(projectId) : [];
-      for (const job of jobs) {
-        // Deliver only while this claim's lease still covers a whole delivery; otherwise another
-        // run may hold the job by now, and delivering it here would send it twice.
-        if (now().getTime() - claimedAt + timeoutMs >= leaseMs) {
+      for (const claimed of jobs) {
+        // A run ends with its batch's lease: the jobs left are due again then, with no attempt used.
+        if (now().getTime() - claimedAt >= leaseMs) {
           result.stale++;
           continue;
         }
-        const fail = async (error: string, dead: boolean) => {
+        const fail = async (job: OutboxJob, error: string, dead: boolean) => {
           const ok = await deps.outbox.failJob(projectId, job.id, job.attempts, {
             dead,
             nextAttemptAt: new Date(now().getTime() + backoff(job.attempts)),
@@ -203,25 +207,33 @@ export function outboxWorker(deps: OutboxWorkerDeps) {
           else if (dead) result.dead++;
           else result.failed++;
         };
-        const handler = Object.hasOwn(deps.handlers, job.kind) ? deps.handlers[job.kind] : undefined;
+        const handler = Object.hasOwn(deps.handlers, claimed.kind) ? deps.handlers[claimed.kind] : undefined;
         if (!handler) {
           await fail(
-            job.recordId === null && job.kind.startsWith("enid.")
-              ? `Kept for the daily digest, not sent: the app has no "${job.kind}" handler. Add one to deliveries in createEnidApp to send these too.`
-              : `No delivery handler for kind "${job.kind}". Add one to deliveries in createEnidApp, then retry the job.`,
+            claimed,
+            claimed.recordId === null && claimed.kind.startsWith("enid.")
+              ? `Kept for the daily digest, not sent: the app has no "${claimed.kind}" handler. Add one to deliveries in createEnidApp to send these too.`
+              : `No delivery handler for kind "${claimed.kind}". Add one to deliveries in createEnidApp, then retry the job.`,
             true,
           );
           continue;
         }
-        if (job.attempts > maxAttempts) {
-          // Counted at claim: the attempts past the limit were claims whose worker stopped.
-          await fail(`Stopped after ${maxAttempts} attempts; the last ones ended without a result (the worker stopped).`, true);
+        if (claimed.attempts >= maxAttempts) {
+          // Still open after its last attempt: that delivery was started, and its worker stopped.
+          await fail(claimed, `Stopped after ${maxAttempts} attempts; the last ones ended without a result (the worker stopped).`, true);
+          continue;
+        }
+        // Counts the attempt and renews the lease, if this claim still holds the job. If not, another
+        // run has it, and delivering it here would send it twice.
+        const job = await deps.outbox.startJob(projectId, claimed, leaseMs);
+        if (!job) {
+          result.stale++;
           continue;
         }
         try {
           await deliver(projectId, job, handler, runLimitOf(limits, ["project", `delivery:${job.kind}`]));
         } catch (e) {
-          await fail(describe(e, deps.redact), job.attempts >= maxAttempts);
+          await fail(job, describe(e, deps.redact), job.attempts >= maxAttempts);
           continue;
         }
         if (await deps.outbox.completeJob(projectId, job.id, job.attempts)) result.sent++;
