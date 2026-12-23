@@ -179,6 +179,46 @@ test("one record for each combination of fields (R4): checked when proposed, com
   );
 });
 
+test("a field may name another record (R4): its collection must be one customers read; the page fills it in", () => {
+  const own = { visitor: { create: "own", read: "own" } };
+  const at = (ticket: Record<string, unknown>, tickets: Record<string, unknown> = { access: own }) =>
+    buildForms([
+      // Out of order on purpose: "a" sorts before the collection it names.
+      {
+        id: "a",
+        type: "collection",
+        data: { name: "replies", fields: { ticket: { type: "reference", label: "Ticket", ...ticket } }, access: own },
+      },
+      { id: "b", type: "collection", data: { name: "tickets", fields: { title: { type: "text", label: "T" } }, ...tickets } },
+      { id: "f", type: "form", data: { collection: "replies", steps: [{ id: "r", fields: [{ field: "ticket" }] }] } },
+    ] as never);
+  const good = at({ collection: "tickets" });
+  assert.deepEqual(good.findings, []);
+  assert.match(at({ collection: "nope" }).findings[0]?.message ?? "", /names collection "nope", which does not exist/);
+  assert.match(
+    at({ collection: "tickets" }, {}).findings[0]?.message ?? "",
+    /whose records customers cannot read\. Set its access\.visitor\.read to "own"/,
+  );
+  assert.equal(at({ collection: "tickets" }, {}).collections.has("replies"), false);
+  const id = "0F0F0F0F-1111-4111-8111-111111111111";
+  assert.deepEqual(value({ type: "reference", collection: "tickets" }, id), { ok: true, value: id.toLowerCase() });
+  for (const bad of ["1", "../x", `${id}x`]) assert.equal(value({ type: "reference", collection: "tickets" }, bad).ok, false, bad);
+  // What a page fills in must be a field its form asks for, on a customer's own record.
+  const why = (props: Record<string, unknown>) =>
+    missingForms("page", { main: [{ id: "i", component: "form@1", props: { form: "f", ...props } }] }, good.forms)
+      .map((x) => x.message)
+      .join();
+  const set = { ticket: { $param: "id" } };
+  assert.equal(why({ owner: "visitor", set }), "");
+  assert.match(why({ owner: "visitor", set: { other: { $param: "id" } } }), /sets "other", which form "f" does not ask for/);
+  assert.match(why({ set }), /works only on a customer's own record\. Add "owner": "visitor"/);
+  const ref = (collection: string) => CollectionData.parse({ name: "r", fields: { t: { type: "reference", label: "T", collection } } });
+  assert.match(
+    collectionChange(ref("tickets"), ref("orders")).join(),
+    /Pointing field "t" at "orders" would leave stored records naming records of "tickets"/,
+  );
+});
+
 test("branching: the first rule that holds wins; otherwise the next step; the last step submits", () => {
   assert.equal(nextStep(form, "a", { kind: "x" }), "c");
   assert.equal(nextStep(form, "a", { kind: "z" }), SUBMIT);
@@ -347,8 +387,9 @@ test("pages place forms by id; a form the version lacks is a finding", () => {
       { id: "box", component: "box@1", props: {}, slots: { children: [{ id: "f1", component: "form@1", props: { form: "form:quote" } }] } },
     ],
   };
-  assert.deepEqual(formRefs(slots), [{ instanceId: "f1", formId: "form:quote" }]);
-  assert.deepEqual(missingForms("home", slots, new Map([["form:quote", {}]])), []);
+  assert.deepEqual(formRefs(slots), [{ instanceId: "f1", formId: "form:quote", set: [], own: false }]);
+  const quote: FormData = { ...form, collection: "leads" };
+  assert.deepEqual(missingForms("home", slots, new Map([["form:quote", quote]])), []);
   assert.deepEqual(
     missingForms("home", slots, new Map()).map((f) => [f.nodeId, f.instanceId, f.code]),
     [["home", "f1", "form.unknown"]],

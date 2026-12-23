@@ -69,6 +69,19 @@ async function world(
         type: "collection",
         data: todos(options.access === undefined ? own : options.access, options.starts, options.diary),
       },
+      {
+        op: "createNode",
+        nodeId: "collection:replies",
+        type: "collection",
+        data: {
+          name: "replies",
+          fields: {
+            todo: { type: "reference", label: "To-do", collection: "todo-items" },
+            body: { type: "text", label: "Reply", personal: false },
+          },
+          access: { visitor: own },
+        },
+      },
       { op: "createNode", nodeId: "collection:notes", type: "collection", data: { ...todos(null), name: "notes" } },
     ] as Operation[]);
     store.envs.set(`${project}:production`, v1);
@@ -210,6 +223,40 @@ await test("security: one live record for each day and time, whoever owns the ot
   stored.data = { ...stored.data, day: "2020-01-01" };
   assert.equal((await change(w.bob, b.id, { title: "Late note", day: "2020-01-01" }))?.fields.title, "Late note");
   await assert.rejects(change(w.bob, b.id, { day: "2020-01-02" }), /in the past/);
+});
+
+await test("security: a record refers only to a live record its owner may read; every other id gets one answer", async () => {
+  const w = await world();
+  const reply = (by: ActorRef, n: number, todo: unknown) =>
+    w.svc.create(P, by, { collection: "replies", values: { todo, body: "Hi" }, idempotencyKey: key(n) });
+  const [a, a2, b] = [await make(w, w.alice, "Alice's", 1), await make(w, w.alice, "Second", 2), await make(w, w.bob, "Bob's", 3)];
+  const r = await reply(w.alice, 10, a.id.toUpperCase());
+  const under = async (id: string) =>
+    (await w.svc.list(P, w.alice, { collection: "replies", where: { todo: id } })).records.map((x) => x.id);
+  assert.deepEqual([await under(a.id), await under(a2.id)], [[r.id], []], "listed under the record it belongs to, and no other");
+  // Another customer's, a made-up id, a record of another collection, and an archived one: the same words.
+  await w.svc.archive(P, w.alice, { collection: "todo-items", id: a2.id });
+  const said = new Set<string>();
+  let n = 20;
+  for (const id of [b.id, "99999999-9999-4999-8999-999999999999", r.id, a2.id])
+    for (const tried of [reply(w.alice, n++, id), w.svc.update(P, w.alice, { collection: "replies", id: r.id, values: { todo: id } })])
+      await assert.rejects(tried, (e: unknown) => {
+        assert.ok(e instanceof AppRecordsError);
+        said.add(`${e.status} ${e.message}`);
+        return true;
+      });
+  assert.deepEqual([...said], ['400 todo: You have no such record in "todo-items". It may be archived.']);
+  await assert.rejects(reply(w.alice, 40, "not-an-id"), /Send the id of a record/);
+  assert.equal(w.store.records.filter((x) => x.collection === "replies").length, 1, "nothing else was stored");
+  // The record it belongs to is archived later: the reply can still change.
+  await w.svc.archive(P, w.alice, { collection: "todo-items", id: a.id });
+  assert.equal(
+    (await w.svc.update(P, w.alice, { collection: "replies", id: r.id, values: { todo: a.id, body: "Yo" } }))?.fields.body,
+    "Yo",
+  );
+  // Where the rule lets nobody read the other collection, no reference to it is accepted.
+  const closed = await world({ access: { create: "own" } });
+  assert.equal((await closed.svc.collection(P, "replies")) ?? null, null, "such a collection is not valid, so it is not published");
 });
 
 await test("security: a visitor cannot read, change or archive another visitor's record", async () => {

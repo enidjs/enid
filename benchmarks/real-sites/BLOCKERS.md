@@ -35,6 +35,7 @@ In the order they stop a build:
 | 2 and 3: pages open what forms sealed; lists show labels | 14 | 11 | 7 | 32 |
 | 4: only staff set a field; it starts as the collection says | 14 | 13 | 8 | 35 |
 | 6 and 7: no day that is over; one booking for each time | 14 | 16 | 8 | 38 |
+| 8: a reply belongs to a ticket | 14 | 16 | 10 | 40 |
 
 ## Smaller things that cost time
 

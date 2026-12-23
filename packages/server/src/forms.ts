@@ -371,6 +371,12 @@ export function formService(deps: FormsDeps) {
       const def = await definition(projectId, judged.version, input.formId);
       if (!def) return { status: 404, error: "This form is not on the site any more." };
       const { form, collection } = def;
+      if (form.steps.some((s) => s.fields.some((e) => collection.fields[e.field]?.type === "reference")))
+        return {
+          status: 400,
+          error:
+            'This form belongs to a customer\'s own record, so it is sent signed in. Place it with "owner": "visitor" (see Forms in the docs).',
+        };
       const at = now();
       const first = (form.steps[0] as FormData["steps"][number]).id;
       const draft: FormDraft = existing ?? {

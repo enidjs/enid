@@ -27,7 +27,7 @@ import {
 
 const h = createElement;
 
-const WhereValue = z.union([z.string().max(200), z.number().finite(), z.boolean()]);
+const WhereValue = z.union([z.string().max(200), z.number().finite(), z.boolean(), ParamBinding]);
 
 /** list@1: the visitor's own records of a collection. */
 export const list = defineComponent({
@@ -43,7 +43,10 @@ export const list = defineComponent({
     secondary: z.array(FieldBinding).max(4).optional(),
     /** Each item links here, its :id the record's id. */
     link: RecordLink.optional(),
-    /** Only records whose fields equal these values (non-personal fields only). */
+    /**
+     * Only records whose fields equal these values (non-personal fields only). { "$param": "id" } is
+     * the route's parameter: a ticket's page lists the replies whose ticket it is.
+     */
     where: z
       .record(FieldNameSchema, WhereValue)
       .refine((w) => Object.keys(w).length <= 8, "At most 8 conditions.")

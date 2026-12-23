@@ -123,7 +123,7 @@ async function staffWork(b: Builder) {
 }
 
 async function theyTalk(b: Builder) {
-  await b.attempt("A reply that belongs to a ticket", "Customers reply on their own tickets", [
+  await b.publish("Customers reply on their own tickets", [
     {
       op: "createNode",
       nodeId: "collection:replies",
@@ -145,7 +145,15 @@ async function theyTalk(b: Builder) {
       data: {
         title: "Reply",
         collection: "replies",
-        steps: [{ id: "reply", fields: [{ field: "body", required: true }] }],
+        steps: [
+          {
+            id: "reply",
+            fields: [
+              { field: "ticket", required: true },
+              { field: "body", required: true },
+            ],
+          },
+        ],
         submitLabel: "Send reply",
       },
     },

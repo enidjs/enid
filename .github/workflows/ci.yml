@@ -58,7 +58,7 @@ jobs:
       - run: pnpm --filter @enidjs/next test:app
       # Three real sites built by script and scored in Chromium, with no model (benchmarks/real-sites).
       # The number is what passes today: raise it when a gap is fixed.
-      - run: pnpm bench --at-least 38
+      - run: pnpm bench --at-least 40
       # The docs site builds from the bundled docs (M2-8).
       - run: pnpm --filter docs-site build
       # The docs eval's harness and grading, with a scripted stand-in for the model: no API cost.

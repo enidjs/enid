@@ -38,6 +38,7 @@ A `collection` node:
 | `date` | | A date, YYYY-MM-DD |
 | `boolean` | | A ticked or unticked box |
 | `enum` | `options` (each a `value` and a `label`) | One of the options |
+| `reference` | `collection` (required): the collection of the record it names | Nothing: the page fills it in. See [Records that belong to a record](#records-that-belong-to-a-record) |
 
 - `name` is where records are stored. It never changes. Field names start with a lowercase letter, then letters and digits.
 - Every field has a `label`. `retentionDays` deletes each record that many days after it arrives.
@@ -246,5 +247,24 @@ A page shows a visitor's own records with `list@1` and `record@1`, and changes t
 - **`form@1`** with `"owner": "visitor"` stores what is sent as a record the visitor owns; with `"record": { "$param": "id" }` it is filled from that record and saving changes it. Both show every field of the form on one page.
 - **`button@1`** with `"action": "archive"`, `"collection"`, `"record": { "$param": "id" }` and `"then": "/todos"` archives the record; it is shown only on the visitor's own record.
 - Signed out, each shows a notice to sign in. Everything a record holds is shown as text.
+
+#### Records that belong to a record
+
+A reply belongs to a ticket. Give `replies` a field that names the ticket:
+
+```json
+"ticket": { "type": "reference", "label": "Ticket", "collection": "tickets" }
+```
+
+The reply form asks for `ticket` like any other field, and the ticket's page, `route:/tickets/:id`, fills it in. On that page:
+
+```json
+{ "component": "list@1", "props": { "collection": "replies", "mine": true, "primary": { "$field": "body" }, "where": { "ticket": { "$param": "id" } } } }
+{ "component": "form@1", "props": { "form": "form:reply", "owner": "visitor", "set": { "ticket": { "$param": "id" } } } }
+```
+
+- A customer may name only a record of their own that is not archived. Any other id is refused, and the answer is the same whether or not such a record exists. So the collection it names needs `"read": "own"`.
+- Archiving the ticket leaves its replies as they are.
+- `set` fills in a field to save typing. It does not stop a customer sending another value; to keep a field from customers, use `"setBy": "staff"`.
 
 The forms and the button post to `/_enid/records/create`, `update`, and `archive`, plain HTML posts that need this site's origin and the visitor's session token, so another site cannot post them. The token lives in a `__Host-` cookie, which a browser keeps only over HTTPS: on plain `http://` (other than `localhost`) the cookie is dropped and every post is refused with 403, so serve record pages over HTTPS. Pages that show a visitor's records are sent `Cache-Control: private, no-store`. The same operations are actions, `records.create`, `records.update`, and `records.archive` (`POST /_enid/api/actions/<id>`), for a script on the site or an outside client signed in as the visitor; each is decided by the collection's rule.

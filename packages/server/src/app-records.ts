@@ -244,6 +244,28 @@ export function appRecordsService(deps: AppRecordsDeps) {
     return { data, personal };
   }
 
+  /**
+   * Refuses a reference to anything but a live record the caller owns and may read, decided as any
+   * read of theirs is. Another customer's record, an archived one and a made-up id get one answer,
+   * so it says nothing about which exist. A reference the record already has is not judged again.
+   */
+  async function checkReferences(
+    projectId: Id,
+    by: ActorRef,
+    collection: CollectionData,
+    sent: Record<string, FieldValue>,
+    current: Record<string, FieldValue> = {},
+  ): Promise<void> {
+    for (const [field, value] of Object.entries(sent)) {
+      const spec = collection.fields[field];
+      if (spec?.type !== "reference" || current[field] === value) continue;
+      const target = await gate(projectId, by, spec.collection, "read");
+      const r = await deps.records.getRecord(projectId, String(value));
+      if (!isOwn(r, target.collection.name, target.owner))
+        throw new AppRecordsError(400, `${field}: You have no such record in "${spec.collection}". It may be archived.`);
+    }
+  }
+
   /** A store's write, with a refusal of values another record has told as the collection's own words. */
   async function orTaken<T>(collection: CollectionData, write: () => Promise<T>): Promise<T> {
     try {
@@ -360,6 +382,7 @@ export function appRecordsService(deps: AppRecordsDeps) {
       const { collection, owner, actor, reason } = await gate(projectId, by, input.collection, "create");
       await refuseStaffFields(projectId, collection, input.values, actor, "create", `collection:${collection.name}`);
       const { data: sent, personal } = checked(collection, input.values);
+      await checkReferences(projectId, by, collection, { ...sent, ...personal });
       const data = { ...startingValues(collection), ...sent };
       // A per-visitor cap (security review of A1): the newest records this visitor made here, archived
       // too; if the cap-th newest is under an hour old, the hour is full.
@@ -424,6 +447,7 @@ export function appRecordsService(deps: AppRecordsDeps) {
         return { ...out, ...next };
       };
       const pii = await sealPersonal(projectId, collection.name, before.idempotencyKey, merge(current.personal ?? {}, personal));
+      await checkReferences(projectId, by, collection, { ...data, ...personal }, { ...before.data, ...(current.personal ?? {}) });
       const merged = merge(before.data, data);
       const held = heldValues(collection, merged);
       // Held only when this change moves it: a record stored before the rule can still change the rest.
