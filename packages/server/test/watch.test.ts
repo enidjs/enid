@@ -55,6 +55,7 @@ async function world(
   dir.add(WATCH_ACTOR, { granted: [] });
   let now = Date.parse("2026-11-30T10:00:00Z");
   const clock = () => new Date(now);
+  store.clock = clock;
   const notices: Omit<UrgentNotice, "at">[] = [];
   const rolledBack: ChangeSetRecord[] = [];
   const kept: ChangeSetRecord[] = [];
@@ -128,12 +129,12 @@ async function world(
   );
   await svc.publish(P, seed.id, "production");
   const setHero = (label: string) => [{ op: "setProp" as const, nodeId: "home", instanceId: "hero", prop: "label", value: label }];
-  /** An agent's change of the hero's label, approved by the owner and published. */
+  /** An agent's change of the hero's label, published by the owner. */
   const agentPublishes = async (label: string) => {
     const r = await svc.propose({ projectId: P, intent: `Say ${label}`, ops: setHero(label) }, agent);
     if (r.status === "awaiting_approval") await svc.approve(P, r.id, owner);
     const before = await store.getPublishedVersion(P, "production");
-    const pub = await svc.publish(P, r.id, "production");
+    const pub = await svc.publishAs(P, r.id, "production", owner);
     assert.equal(pub.status, "published");
     return { id: r.id, before: before as string, after: (pub as { version: string }).version };
   };
@@ -143,7 +144,40 @@ async function world(
     assert.equal(pub.status, "published");
     return { id: r.id, after: (pub as { version: string }).version };
   };
+  /** A box added beside the hero: another part of the page. */
+  const add = (id: string) => [
+    {
+      op: "addInstance" as const,
+      nodeId: "home",
+      parentId: null,
+      slot: "main",
+      index: 1,
+      instance: box(id, id),
+    },
+  ];
+  const adds = async (id: string, by: ActorRef) => {
+    const r = await svc.propose({ projectId: P, intent: `Add ${id}`, ops: add(id) }, by);
+    const pub = await svc.publishAs(P, r.id, "production", owner);
+    assert.equal(pub.status, "published");
+    return { id: r.id, after: (pub as { version: string }).version };
+  };
+  /** An agent's own change, which nobody approves: approved by its level, and published as the agent. */
+  const agentProposes = async (text: string, part: "title" | "hero" = "title") => {
+    const title = [{ op: "setField", nodeId: "home", path: ["title"], value: `Roof repairs, number ${text}` }];
+    const r = await svc.propose({ projectId: P, intent: `Say ${text}`, ops: part === "title" ? title : setHero(text) }, agent);
+    assert.equal(r.status, "approved", JSON.stringify(r));
+    return r.id;
+  };
+  const again = (id: string) => svc.publish(P, id, "production");
   return {
+    ownerAdds: (id: string) => adds(id, owner),
+    agentAdds: (id: string) => adds(id, agent),
+    agentProposes,
+    again,
+    agentTries: async (text: string) => {
+      const id = await agentProposes(text);
+      return { id, result: await again(id) };
+    },
     store,
     versions,
     watch,
@@ -236,19 +270,132 @@ await test("a person's change is never rolled back automatically; the owner is t
   assert.equal(watchOf(quiet, theirs.id), undefined);
 });
 
-await test("a later publish over a watched one stops its watch without a rollback, and the owner is told", async () => {
+await test("a later publish that puts a break right is never undone: the watch ends without a rollback, and the owner is told", async () => {
   const w = await world();
   const first = await w.agentPublishes("BROKEN");
   const second = await w.ownerPublishes("Fixed by the owner");
-  assert.equal(watchOf(w, first.id)?.status, "superseded");
-  assert.equal((await w.store.getChangeSet(P, first.id))?.outcome?.kind, "superseded");
+  assert.equal(watchOf(w, first.id)?.status, "watching", "it is carried forward, and says nothing yet");
+  assert.equal(w.notices.length, 0);
   w.advance(MINUTE);
   assert.equal((await w.watch.tick()).rolledBack, 0);
   assert.equal(await w.live(), second.after, "the later publish stays live");
+  assert.equal(watchOf(w, first.id)?.status, "superseded");
+  assert.equal((await w.store.getChangeSet(P, first.id))?.outcome?.kind, "superseded");
   assert.deepEqual(
     w.notices.map((n) => n.kind),
     ["watch_stopped"],
   );
+  assert.deepEqual([w.kept.length, w.demoted.map((c) => c.id)], [0, [first.id]], "it earns nothing, and its class is demoted");
+});
+
+await test("R2-2: a break from the first of two changes is found after the second; nothing is undone", async () => {
+  const w = await world();
+  const first = await w.agentPublishes("BROKEN");
+  const second = await w.ownerAdds("note");
+  w.advance(MINUTE);
+  const t = await w.watch.tick();
+  assert.deepEqual([t.breached, t.rolledBack], [1, 0]);
+  assert.equal(await w.live(), second.after, "a rollback would undo the owner's publish");
+  assert.equal(watchOf(w, first.id)?.breach?.target, "form:form:quote");
+  assert.match(
+    w.notices[0]?.summary ?? "",
+    new RegExp(`Change set ${first.id} broke form:form:quote on production. Something else was published`),
+  );
+  assert.deepEqual([w.notices.length, w.demoted.map((c) => c.id)], [1, [first.id]]);
+});
+
+await test("R2-2: a break the later publish made is reported, and is not held against the watched change", async () => {
+  const w = await world();
+  const first = await w.agentPublishes("Good words");
+  await w.ownerPublishes("BROKEN");
+  w.advance(MINUTE);
+  assert.equal((await w.watch.tick()).breached, 1);
+  assert.match(w.notices[0]?.summary ?? "", /stopped working on production after change set .* and what was published over it/);
+  assert.deepEqual([w.demoted.length, w.kept.length], [0, 0]);
+  assert.equal((await w.store.getChangeSet(P, first.id))?.status, "published");
+});
+
+await test("R2-2: carried to the end, a change is kept and counted; one whose part was changed again is not", async () => {
+  const run = async (later: (w: World) => Promise<unknown>) => {
+    const w = await world();
+    const first = await w.agentPublishes("Good words");
+    w.advance(MINUTE);
+    await w.watch.tick();
+    await later(w);
+    for (const m of [4, 10]) {
+      w.advance(m * MINUTE);
+      await w.watch.tick();
+    }
+    return { kept: w.kept.length, outcome: (await w.store.getChangeSet(P, first.id))?.outcome?.kind };
+  };
+  assert.deepEqual(await run((w) => w.ownerAdds("note")), { kept: 1, outcome: "kept" });
+  assert.deepEqual(await run((w) => w.ownerPublishes("The owner's words")), { kept: 0, outcome: "superseded" });
+});
+
+await test("R2-2: two watches at once: the later agent's change alone is rolled back, the first goes on and can still be", async () => {
+  const w = await world();
+  const first = await w.agentPublishes("Good words");
+  const second = await w.agentPublishes("BROKEN");
+  w.advance(MINUTE);
+  const t = await w.watch.tick();
+  assert.deepEqual([t.rolledBack, t.breached], [1, 0], "reported once, by the watch of the change that made it");
+  assert.equal(await w.live(), first.after);
+  assert.equal(watchOf(w, second.id)?.status, "rolled_back");
+  assert.equal(watchOf(w, first.id)?.status, "watching");
+  assert.deepEqual(
+    w.notices.map((n) => n.kind),
+    ["rollback"],
+  );
+  for (const m of [4, 10]) {
+    w.advance(m * MINUTE);
+    await w.watch.tick();
+  }
+  assert.equal(watchOf(w, first.id)?.status, "kept");
+});
+
+await test("R2-2: a person's break between two agents' changes is reported, though the last one has a watch", async () => {
+  const w = await world();
+  await w.agentPublishes("Good words");
+  await w.ownerPublishes("BROKEN");
+  await w.agentAdds("note");
+  w.advance(MINUTE);
+  const t = await w.watch.tick();
+  assert.deepEqual([t.breached, t.rolledBack, w.demoted.length], [1, 0, 0]);
+});
+
+await test("R2-2: one agent publish at a time: the next waits, approved, until the watch ends; a person's never waits", async () => {
+  const w = await world();
+  const first = await w.agentTries("one");
+  assert.equal(first.result.status, "published");
+  const second = await w.agentTries("two");
+  assert.deepEqual(second.result, { status: "approved", busy: true, watching: true });
+  assert.equal((await w.store.getChangeSet(P, second.id))?.status, "approved", "it can be tried again");
+  await w.ownerAdds("note");
+  assert.equal((await w.again(second.id)).status, "approved", "a person's publish does not end the wait");
+  for (const m of [1, 4, 10]) {
+    w.advance(m * MINUTE);
+    await w.watch.tick();
+  }
+  assert.equal((await w.again(second.id)).status, "published");
+});
+
+await test("R2-2: an agent's change that is live with no watch yet holds the next one, for 20 minutes at most", async () => {
+  const w = await world();
+  w.throwing.add("*"); // The baseline cannot be probed, so the first change's watch is never written.
+  assert.equal((await w.agentTries("one")).result.status, "published");
+  assert.equal(w.store.watches.size, 0);
+  w.throwing.clear();
+  const second = await w.agentTries("two");
+  assert.equal(second.result.status, "approved");
+  w.advance(21 * MINUTE);
+  assert.equal((await w.again(second.id)).status, "published");
+});
+
+await test("R2-2: of two agents that publish at the same moment, one is live and the other waits", async () => {
+  const w = await world();
+  const [a, b] = [await w.agentProposes("one"), await w.agentProposes("two", "hero")];
+  const r = await Promise.all([w.again(a), w.again(b)]);
+  assert.deepEqual(r.map((x) => x.status).sort(), ["approved", "published"]);
 });
 
 await test("the system rollback goes only from the watched version, to the one before it", async () => {

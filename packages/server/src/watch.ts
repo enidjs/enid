@@ -2,10 +2,16 @@
  * The post-publish watch (BUILD_PLAN M4-6; SPEC §5.4 step 7; design E9; threat T-17; acceptance
  * A4.3; security-critical).
  *
- * - published() is called after every publish. It first stops any open watch on that environment
- *   whose version is no longer live (superseded: never rolled back, and the owner is told). Then,
- *   for an agent's change (or a person's, when the owner turned that on), it runs the baseline
- *   probes on the version before the publish and writes the watch, due 1 minute later.
+ * - published() is called after every publish. An open watch goes on when the new version was made
+ *   from the one it watches (it is carried forward), and stops when it was not (superseded: never
+ *   rolled back, and the owner is told). Then, for an agent's change (or a person's, when the owner
+ *   turned that on), it runs the baseline probes on the version before the publish and writes the
+ *   watch, due 1 minute later.
+ * - A carried watch probes three versions: the live one, its own, and the one before its own. So a
+ *   break from its change is found though something was published over it, and is told apart from
+ *   a break the later publish made. It never rolls back: that would undo the later publish. What is
+ *   carried is worked out from the versions' parents at each check, never remembered.
+ * - holds() keeps a second agent's publish back while a watch is open (R2-2): one at a time.
  * - tick() (the enid.watch task, every minute) runs the probes of each due watch at 1, 5, and 15
  *   minutes, on the watched version and, at the same moment, on the version before it, and
  *   compares the two (findBreach). So the site's own state (a freeze, a missing records key) fails
@@ -24,6 +30,7 @@
  */
 import {
   checksOf,
+  conflicts,
   findBreach,
   hourOf,
   keptProbe,
@@ -40,8 +47,10 @@ import {
   type NodeType,
   type StorageAdapter,
   type UrgentNotice,
+  type VersionHistory,
   type VersionId,
   type Watch,
+  type WatchBaseline,
   type WatchCheck,
   type WatchEnv,
   type WatchStore,
@@ -52,13 +61,20 @@ import { watchTargets } from "./monitor";
 /** The in-process actor the watch rolls back as. No request authenticates as it. */
 export const WATCH_ACTOR = { type: "system" as const, id: "enid.watch" };
 
+/** The most versions looked back through for a parent. Further back, a watch is not carried. */
+const LINEAGE = 200;
+/** How long after an agent's publish another waits for it, when its watch is not written yet or never was. */
+const SETTLE_MS = 20 * 60_000;
+
 const TARGET_TYPES: readonly NodeType[] = ["page", "route", "redirect", "asset", "form", "collection", "component", "theme"];
 
 export interface WatchDeps {
   projectId: Id;
   watches: WatchStore;
   changeSets: Pick<ChangeSetStore, "getChangeSet" | "setOutcome" | "transitionChangeSet">;
-  storage: Pick<StorageAdapter, "getPublishedVersion" | "appendAudit"> & GraphScanner;
+  storage: Pick<StorageAdapter, "getPublishedVersion" | "appendAudit" | "changeSetsSince"> &
+    Pick<VersionHistory, "versionEntry"> &
+    GraphScanner;
   /** Runs the named probes against a version (watchProbe in monitor.ts). */
   probe: (version: VersionId, targets: readonly string[]) => Promise<MonitorResult[]>;
   /** Action telemetry, for the error rate. Without it, the error rate is not watched. */
@@ -78,6 +94,7 @@ export interface WatchDeps {
   now?: () => Date;
 }
 
+/** Whether software, not a person, wrote the change. */
 const isAgent = (cs: Pick<ChangeSetRecord, "actor">) =>
   cs.actor.type === "agent" || cs.actor.type === "external-agent" || cs.actor.type === "app";
 
@@ -133,9 +150,23 @@ export function watchService(deps: WatchDeps) {
     });
   }
 
-  /** A watch whose version is no longer live: stopped, never rolled back, and the owner is told. */
-  async function supersede(w: Watch, by: VersionId | null): Promise<void> {
-    if (!(await close(w, "superseded", null))) return;
+  /** Whether `version` was made from `from`, by its parents. A rollback's version is not. */
+  async function descends(version: VersionId, from: VersionId): Promise<boolean> {
+    let at: VersionId | null = version;
+    for (let i = 0; at && i < LINEAGE; i++) {
+      at = (await deps.storage.versionEntry(P, at))?.parent ?? null;
+      if (at === from) return true;
+    }
+    return false;
+  }
+
+  const demote = async (cs: ChangeSetRecord) => {
+    await deps.autonomy?.demote?.(cs).catch((err: unknown) => audit("autonomy.demote", "deny", `demote_failed: ${String(err)}`));
+  };
+
+  /** A watch whose change is no longer what is live: stopped, never rolled back, and the owner is told. */
+  async function supersede(w: Watch, by: VersionId | null, check?: WatchCheck): Promise<boolean> {
+    if (!(await close(w, "superseded", null, check))) return false;
     await deps.changeSets.setOutcome(P, w.changeSetId, { kind: "superseded", at: now().toISOString(), by });
     await audit("watch.superseded", "allow", `${w.env} moved to ${by ?? "nothing"} before the watch ended`, {
       changeSetId: w.changeSetId,
@@ -143,11 +174,12 @@ export function watchService(deps: WatchDeps) {
     });
     await tell({
       kind: "watch_stopped",
-      summary: `The watch of change set ${w.changeSetId} stopped after ${w.checksDone} of ${WATCH_MINUTES.length} checks: a later publish replaced it on ${w.env}.`,
+      summary: `The watch of change set ${w.changeSetId} stopped after ${w.checksDone + (check ? 1 : 0)} of ${WATCH_MINUTES.length} checks: a later publish replaced it on ${w.env}.`,
       changeSetId: w.changeSetId,
       watchId: w.id,
       link: "/_enid/approvals",
     });
+    return true;
   }
 
   type CheckResult = "kept" | "watching" | "rolled_back" | "breached" | "superseded" | "skipped";
@@ -171,21 +203,99 @@ export function watchService(deps: WatchDeps) {
     return "superseded";
   }
 
+  /**
+   * Whether a break the watched change did not make is the live version's own watch to report, or it
+   * already did, so the owner hears of it once. Not when it was broken before that version (then its
+   * watch takes it for the site's state), and not at the last check: then this watch says it.
+   */
+  async function othersToReport(w: Watch, live: VersionId, baseline: WatchBaseline, breach: Breach): Promise<boolean> {
+    const told = await deps.watches.breachedWatches(P, w.startedAt, 100);
+    if (told.some((x) => x.env === w.env && x.version === live && x.breach?.target === breach.target)) return true;
+    if (w.checksDone + 1 >= WATCH_MINUTES.length) return false;
+    const next = (await deps.watches.openWatches(P, w.env)).find((x) => x.version === live);
+    if (!next) return false;
+    const under = await deps.probe(next.previousVersion, w.targets);
+    return !findBreach(baseline, { probes: under.map(keptProbe), errors: baseline.atStart });
+  }
+
+  /**
+   * A check with something published over the watched change: how it ends, or null when it goes on
+   * as any other. Nothing is rolled back, since that would undo the later publish.
+   */
+  async function checkCarried(
+    w: Watch,
+    live: VersionId,
+    cs: ChangeSetRecord | null,
+    result: WatchCheck,
+    baseline: WatchBaseline,
+    breach: Breach | null,
+    /** What the watched change breaks by itself. */
+    mine: Breach | null,
+  ): Promise<CheckResult | null> {
+    if (breach && !mine && (await othersToReport(w, live, baseline, breach))) return null;
+    if (breach) {
+      if (!(await close(w, "breached", breach, result))) return "skipped";
+      await audit("watch.breach", "allow", `not_rolled_back: published_over: ${breach.kind}: ${breach.detail}`, {
+        changeSetId: w.changeSetId,
+        target: w.env,
+        versionId: live,
+      });
+      // Its own change broke something: its class is demoted, whatever was published since.
+      if (mine && cs && isAgent(cs)) await demote(cs);
+      await tell({
+        kind: "watch_breach",
+        summary:
+          mine?.target === breach.target
+            ? `Change set ${w.changeSetId} broke ${breach.target} on ${w.env}. Something else was published after it, so it was not rolled back: check it, and undo it with a new change, or roll back with enid rollback.`
+            : `${breach.target} stopped working on ${w.env} after change set ${w.changeSetId} and what was published over it. Nothing was rolled back: check it, and roll back with enid rollback if needed.`,
+        changeSetId: w.changeSetId,
+        watchId: w.id,
+        link: "/_enid/approvals",
+      });
+      return "breached";
+    }
+    // It broke something, and the later publish put it right: it earns nothing, and it is demoted.
+    if (mine) {
+      if (!(await supersede(w, live, result))) return "skipped";
+      if (cs && isAgent(cs)) await demote(cs);
+      return "superseded";
+    }
+    // At the end, a change whose part of the site was changed again since is not what was kept.
+    if (cs && w.checksDone + 1 >= WATCH_MINUTES.length) {
+      const since = await deps.storage.changeSetsSince(P, w.version, live);
+      if (since.some((s) => s.id !== cs.id && conflicts(cs.classification.touched, s.touched)))
+        return (await supersede(w, live, result)) ? "superseded" : "skipped";
+    }
+    return null;
+  }
+
   async function check(w: Watch): Promise<CheckResult> {
     const live = await deps.storage.getPublishedVersion(P, w.env);
-    if (live !== w.version) return moved(w, live);
+    const carried = live !== w.version;
+    if (!live || (carried && !(await descends(live, w.version)))) return moved(w, live);
     const at = now();
     // The watched version and the one before it, probed now: a probe that fails on both is the
     // site's state (a freeze, a missing key), not the change's doing.
-    const [probes, before] = await Promise.all([deps.probe(w.version, w.targets), deps.probe(w.previousVersion, w.targets)]);
+    // Carried: the live version is probed too, and the watched one tells whose doing a break is.
+    const [probes, before, own] = await Promise.all([
+      deps.probe(live, w.targets),
+      deps.probe(w.previousVersion, w.targets),
+      carried ? deps.probe(w.version, w.targets) : [],
+    ]);
     const production = w.env === "production";
     const errors = production ? await counts(hourOf(new Date(w.startedAt))) : { calls: 0, errors: 0 };
     const result: WatchCheck = { at: at.toISOString(), probes: probes.map(keptProbe), errors };
-    const breach = findBreach(
-      { ...w.baseline, probes: before.map(keptProbe), ...(production ? {} : { atStart: { calls: 0, errors: 0 } }) },
-      result,
-    );
+    const baseline = { ...w.baseline, probes: before.map(keptProbe), ...(production ? {} : { atStart: { calls: 0, errors: 0 } }) };
+    const found = findBreach(baseline, result);
     const cs = await deps.changeSets.getChangeSet(P, w.changeSetId);
+    if (carried) {
+      // By its probes alone: the error rate cannot say which of the two publishes it came from.
+      const mine = findBreach(baseline, { probes: own.map(keptProbe), errors: baseline.atStart });
+      const done = await checkCarried(w, live, cs, result, baseline, found, mine);
+      if (done) return done;
+    }
+    // Only a change with nothing published over it is rolled back.
+    const breach = carried ? null : found;
 
     if (breach && w.autoRollback) {
       // Roll back first, from the watched version only, then close. A pointer that moved in the
@@ -205,8 +315,7 @@ export function watchService(deps: WatchDeps) {
         if (!(await close(w, "breached", breach, result))) return "skipped";
         await audit("watch.breach", "deny", `rollback_failed: ${message}`, { changeSetId: w.changeSetId, target: w.env });
         // It broke something and is still live: its class is demoted all the same.
-        if (cs && deps.autonomy?.demote)
-          await deps.autonomy.demote(cs).catch((err: unknown) => audit("autonomy.demote", "deny", `demote_failed: ${String(err)}`));
+        if (cs) await demote(cs);
         await tell({
           kind: "watch_breach",
           summary: `Change set ${w.changeSetId} broke ${breach.target} on ${w.env}, and the automatic rollback failed. Roll back by hand: enid rollback.`,
@@ -229,8 +338,7 @@ export function watchService(deps: WatchDeps) {
         const marked = await deps.changeSets.getChangeSet(P, cs.id);
         if (marked?.status === "published") {
           const outcome = { kind: "rolled_back" as const, at: at.toISOString(), breach };
-          if (await deps.changeSets.transitionChangeSet(P, cs.id, ["published"], "rolled_back", { outcome, checks }))
-            await deps.autonomy?.demote?.(cs).catch((err: unknown) => audit("autonomy.demote", "deny", `demote_failed: ${String(err)}`));
+          if (await deps.changeSets.transitionChangeSet(P, cs.id, ["published"], "rolled_back", { outcome, checks })) await demote(cs);
         } else await deps.changeSets.transitionChangeSet(P, cs.id, ["rolled_back"], "rolled_back", { checks });
       }
       await tell({
@@ -290,11 +398,21 @@ export function watchService(deps: WatchDeps) {
 
   return {
     /**
-     * After a publish moved `env` from `previous` to `version`: stops the watches it replaced, and
-     * starts one for this change set when it is an agent's (or people's are watched).
+     * After a publish moved `env` from `previous` to `version`: carries the open watches forward (or
+     * stops those the new version was not made from), and starts one for this change set when it is
+     * an agent's (or people's are watched).
      */
     async published(cs: ChangeSetRecord, env: WatchEnv, version: VersionId, previous: VersionId): Promise<Id | null> {
-      for (const w of await deps.watches.openWatches(P, env)) if (w.version !== version) await supersede(w, version);
+      for (const w of await deps.watches.openWatches(P, env)) {
+        if (w.version === version) continue;
+        if (await descends(version, w.version))
+          await audit("watch.carried", "allow", `goes on over a later publish, after ${w.checksDone} of ${WATCH_MINUTES.length} checks`, {
+            changeSetId: w.changeSetId,
+            target: env,
+            versionId: version,
+          });
+        else await supersede(w, version);
+      }
       const agent = isAgent(cs);
       if ((!agent && !deps.watchPeople) || previous === version) return null;
       const started = now();
@@ -330,6 +448,28 @@ export function watchService(deps: WatchDeps) {
         versionId: version,
       });
       return id;
+    },
+
+    /**
+     * Whether an agent's publish on `env` has to wait: a watch is open, or an agent's change that
+     * `current` contains went live in the last 20 minutes and has not ended yet (its watch is still
+     * being written, or never could be). Asked with the version the publish then swaps from, so of
+     * two agents publishing at once the second finds the first. A watch that is never checked,
+     * because nothing runs the tick, keeps holding: an unwatched site takes no agent publishes.
+     */
+    async holds(env: WatchEnv, current: VersionId): Promise<boolean> {
+      if ((await deps.watches.openWatches(P, env)).length) return true;
+      const since = now().getTime() - SETTLE_MS;
+      let at: VersionId | null = current;
+      for (let i = 0; at; i++) {
+        if (i >= LINEAGE) return true;
+        const v = await deps.storage.versionEntry(P, at);
+        if (!v || Date.parse(v.createdAt) < since) return false;
+        const cs = v.changeSetId ? await deps.changeSets.getChangeSet(P, v.changeSetId) : null;
+        if (cs && isAgent(cs) && cs.status === "published" && !cs.outcome) return true;
+        at = v.parent;
+      }
+      return false;
     },
 
     /**
