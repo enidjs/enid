@@ -47,7 +47,7 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 - **A publish names its change.** A publish with no classification is refused to people as it is to agents. An action that requires `publish` is therefore refused to everyone: have it propose a change set (`ctx.propose`).
 - **Nobody gives a role above their own**, for every role and every kind of caller. The system does not act as a visitor or as an agent: it may not use `records.own.*` or `memory.write`. A stored role that is not owner, admin, editor, or viewer counts as no role: it writes nothing, and nobody gives it.
 - **Refusals say what to do.** `step_up_required` says to sign in again, and `autonomy_observe_only` that an owner can raise the agent's level.
-- **`SECURITY-MODEL.md` §4 is the complete specification of `decide()`.** A second version written from it is compared with `decide()` in the security tests, on 37 million inputs, and nightly on 22 billion, together with the properties §4 names.
+- **`SECURITY-MODEL.md` §4 is the complete specification of `decide()`.** A second version written from it is compared with `decide()` in the security tests, on 55 million inputs, and nightly on 44 billion, together with the properties §4 names.
 
 ### Agents
 
@@ -64,6 +64,8 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 - **A connected agent is its own actor.** `POST /_enid/api/tokens` takes `agent`, the agent's name, and `enid token --dev-user owner --agent "Claude Code"` does the same in development. The token then acts as that agent, for the person who minted it, and not as the person. It can read and propose. It never approves, publishes, or rolls back, and everything it proposes waits for a person, even when that person could publish it alone. It uploads no files: a person does, and the agent may then use them.
 - **It never holds more than its person does now.** The person's role and grants are read on every call, without a recent sign-in. Revoking the token ends the connection at once.
 - **You see who did what.** The approvals page says "proposed by a connected agent that calls itself “Claude Code”, for owner". Each of its audit entries names the agent and the person. The database takes the person from the connection, and the entry's hash covers it.
+- **A proposal comes with two links.** `approvalUrl` is the page where a signed-in person reads and publishes the change. `previewUrl` (new) opens the first page it touches with the change applied. Both work on a phone, and send someone who is not signed in to sign in and back. Previewing the same change again makes no second version, and the Preview button, `enid preview`, and `enid.preview` open that page too, instead of the home page.
+- **No token approves a change** (`approval_needs_sign_in`). Only a signed-in person does, at `/_enid/approvals`. `enid approve` now prints that page and exits 1 while the change waits, and `POST /_enid/api/change-sets/<id>/approve` refuses every token. If a script approves with a token, have a person approve there instead; the script may still publish what they approved.
 
 ### Backups (`ops/backup`)
 

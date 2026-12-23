@@ -54,7 +54,7 @@ ENID_TOKEN=$EDITOR_TOKEN npx enid propose editor-delete.json
 
 ```text
 Change set c4d4c714-8731-4cf8-a46f-17432ed2904e: awaiting_approval (editor_needs_admin)
-Someone who may publish it must approve it, at http://localhost:3000/_enid/approvals/<id>, or with enid approve <id>.
+Someone who may publish it, signed in, must approve it at http://localhost:3000/_enid/approvals/<id>. A token cannot.
 ```
 
 If the editor tries to publish it anyway, it is refused:
@@ -117,14 +117,13 @@ c4d4c714-8731-4cf8-a46f-17432ed2904e  user:editor
     0 warning(s), 0 error(s)
 ```
 
-Each entry shows who proposed it, its intent, what it changes, and its findings. Approve the title and publish it:
+Each entry shows who proposed it, its intent, what it changes, and its findings. Only a signed-in person approves a change, never a token, because a token may be in an agent's hands. This prints the title's page:
 
 ```bash
 npx enid approve 01bd726e-eef1-4020-a4d5-da9a809abd3a
-npx enid publish 01bd726e-eef1-4020-a4d5-da9a809abd3a
 ```
 
-`enid approve` prints `Change set 01bd726e-…: approved` and what to do next. Releases up to 0.2.1 print `Change set : approved` without the id, and a "Next" line that says `undefined`; the approval still happened there, so publish with the id you passed.
+Open it signed in as the owner (in development, choose `owner` at `/_enid/dev-sign-in`: see [the quickstart](quickstart.md#4-change-the-site-from-files)). The page shows the old and new value of everything the change touches, and **Preview** opens the site with it applied. **Approve and publish** puts it live in one press. **Approve** alone leaves it under "Approved, not live yet", with a **Publish** button, until someone publishes it.
 
 Reject the deletion, and say why:
 
@@ -134,12 +133,12 @@ npx enid reject c4d4c714-8731-4cf8-a46f-17432ed2904e --not-now --reason "Keep th
 
 `--not-now` means the change is fine but not wanted now. `--wrong` means it was a mistake; for an agent's change, that also lowers what the agent may publish on its own.
 
-You can do the same in the browser at `/_enid/approvals`, signed in as the owner (in development, choose `owner` at `/_enid/dev-sign-in`: see [the quickstart](quickstart.md#4-change-the-site-from-files)). The page shows the old and new value of everything a change touches. **Approve and publish** puts the change live in one press; **Approve** alone leaves it under "Approved, not live yet", with a **Publish** button, until someone publishes it.
+You can reject on the page too.
 
 ## What you learned
 
 - Every proposal is decided by `decide()`, from who proposes it and what it touches. Small content changes by an editor go through; destructive ones wait for an owner or admin; a viewer cannot write.
 - A token narrows its user's grants. An agent's token without `publish` keeps a person in the loop for every change.
-- `/_enid/approvals` in the browser, or `enid approvals`, `approve`, `reject`, and `publish`, are how a person decides.
+- A person approves at `/_enid/approvals`, signed in. `enid approvals`, `reject`, and `publish` do the rest from a terminal.
 
 Next: [How Enid works](concepts.md), for the ideas behind all of this.

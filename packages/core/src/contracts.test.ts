@@ -700,6 +700,28 @@ test("grantsRole: a person gives a staff role no higher than their own (Enid Aut
   );
 });
 
+test("only a signed-in person approves a waiting change: any other approval is refused to everyone (R1-4)", () => {
+  const c: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, lowRisk: true, touched: [] };
+  const actors: Actor[] = [
+    { type: "user", id: "u", role: "owner" },
+    { type: "agent", id: "a" },
+    { type: "system", id: "s" },
+    { type: "delegate", id: "d", for: { type: "user", id: "u", role: "owner" } },
+  ];
+  for (const actor of actors) {
+    const input = {
+      actor,
+      granted: ["publish" as const],
+      capability: "publish" as const,
+      classification: c,
+      autonomy: "L3" as const,
+      stepUp: true,
+    };
+    assert.deepEqual(decide({ ...input, approvalWithoutSignIn: true }), { decision: "deny", reason: "approval_needs_sign_in" }, actor.type);
+  }
+  assert.equal(decide({ actor: actors[0] as Actor, granted: ["publish"], capability: "publish", classification: c }).decision, "allow");
+});
+
 test("a connected agent (delegate) never gets more than its person would without step-up, and its writes wait (R1-2)", () => {
   const all = [...CAPABILITIES];
   const delegate = (role?: Role): Actor => ({ type: "delegate", id: "c1", for: { type: "user", id: "p", ...(role ? { role } : {}) } });
