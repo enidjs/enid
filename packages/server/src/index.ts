@@ -64,4 +64,5 @@ export * from "./agent-reads";
 export * from "./agent-list";
 export * from "./agent-memory";
 export * from "./digest";
+export * from "./needs";
 export * from "./record-actions";

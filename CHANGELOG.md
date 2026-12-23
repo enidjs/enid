@@ -34,6 +34,8 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 ### Agents
 
 - **An agent whose model cannot be asked waits, and tries again.** A model that does not answer is asked again after 2, 10, and 30 minutes, then 2 and 6 hours. A used-up budget is tried again after an hour, then early the next day (UTC), and the owner is told once. Waiting uses no tokens and repeats no tool call. The Site Manager, the SEO Manager, API Maintenance, and your own agents all do this. Before, one outage ended a run, and API Maintenance handed the problem to a person at once.
+- **One list of what needs you** at `/_enid/needs` (and `GET /_enid/api/needs`), in plain words with what to press: changes that wait or are approved and not live, agents that could not finish, changes that were undone, breakage that is still live, repairs only a person can make, and writes to connected systems.
+- **It is emailed by default.** With a `mailer`, set `ENID_NOTIFY_EMAIL` (or `notifyEmail`) to the owner's address: the list comes each morning when something is on it, and urgent news at once. **An app that already sets a `mailer` sends nothing new until you set the address.** With no mailer or no address, the list says nobody is told. Your own `enid.digest` or `enid.urgent` delivery is used instead of the email.
 - **For code that calls the agents' parts itself:** `runOnce()` may return the status `waiting`; `seoManager()` and `apiMaintenance()` now need `checkpointRun` and `listRuns` in `runs`. A storage of your own needs `listRuns()` too, and its `dueRuns()` must leave out a run that waits (`checkpoint.retry.at` in the future).
 
 ### Backups (`ops/backup`)
