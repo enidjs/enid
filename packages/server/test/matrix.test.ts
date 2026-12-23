@@ -524,7 +524,7 @@ for (const role of ["owner", "admin", "editor", "viewer"] as const)
       "the owner's token",
       ownerToken,
       {
-        content: ["approved:role_owner", "yes", "yes", "yes"],
+        content: ["approved:role_owner", "yes", "no", "yes"],
         data: [wait("step_up_to_publish"), "no", "no", "no"],
         mixed: ["denied:step_up_required", "no", "no", "no"],
       },
@@ -569,7 +569,7 @@ for (const role of ["owner", "admin", "editor", "viewer"] as const)
       "an agent at L3",
       a("agent.data.l3"),
       {
-        content: ["approved:autonomy_content", "yes", "yes", "yes"],
+        content: ["approved:autonomy_content", "yes", "no", "yes"],
         data: [wait("never_automatic"), "yes", "no", "no"],
         mixed: ["denied:capability_not_granted", "no", "no", "no"],
       },

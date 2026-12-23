@@ -209,7 +209,7 @@ An agent can do only what its token allows. To keep a person in the loop, give t
 export AGENT_TOKEN=$(npx enid token --dev-user owner --scope graph.read --scope pages.write)
 ```
 
-The agent's change sets then wait as `awaiting_approval` until you approve and publish them with your own token: see [Review changes from others](review-changes.md).
+The agent's change sets then wait as `awaiting_approval` until you approve and publish them, signed in, at `/_enid/approvals`: see [Review changes from others](review-changes.md).
 
 The built-in Site Manager does this inside the site, from a request in plain words. It plans with a model, so until a model key is set, asking it says what to set:
 

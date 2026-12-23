@@ -320,6 +320,8 @@ export interface OperatorToolsDeps {
   registry?: Registry;
   /** Where a signed-in person reads and decides a change set, as an absolute address, when the site's own is known. */
   approvalUrl?: (changeSetId: Id) => string | undefined;
+  /** Where a signed-in person sees the site with a change set applied, as an absolute address, when the site's own is known. */
+  previewUrl?: (changeSetId: Id) => string | undefined;
 }
 
 /** The most operations one change set holds (ProposeInput checks it). */
@@ -341,6 +343,10 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
   const linkTo = (changeSetId: Id): { approvalUrl?: string } => {
     const approvalUrl = deps.approvalUrl?.(changeSetId);
     return approvalUrl ? { approvalUrl } : {};
+  };
+  const linksTo = (changeSetId: Id): { approvalUrl?: string; previewUrl?: string } => {
+    const previewUrl = deps.previewUrl?.(changeSetId);
+    return { ...linkTo(changeSetId), ...(previewUrl ? { previewUrl } : {}) };
   };
   tools.push(...readTools(deps));
   if (versions) {
@@ -426,7 +432,7 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
         name: "enid.propose",
         title: "Propose a change",
         description:
-          "Propose a change to the site: an intent, and the operations that make it. Read first: enid.read_node gives the ids to name, enid.components each component's props, enid.node_types each type's data. To add a section to a page, use addInstance with parentId null, slot \"main\", and the index it goes at. Nothing goes live here. It is validated, classified, and authorized; the result says whether it is approved, awaiting approval, or invalid, and its findings say what to fix. approvalUrl, when present, is the page where a signed-in person reads every value it changes and publishes it: give it to them.",
+          "Propose a change to the site: an intent, and the operations that make it. Read first: enid.read_node gives the ids to name, enid.components each component's props, enid.node_types each type's data. To add a section to a page, use addInstance with parentId null, slot \"main\", and the index it goes at. Nothing goes live here. It is validated, classified, and authorized; the result says whether it is approved, awaiting approval, or invalid, and its findings say what to fix. approvalUrl, when present, is the page where a signed-in person reads every value it changes and publishes it; previewUrl opens the site with the change applied, for the same person. Give them both.",
         inputSchema: { ...jsonSchema(ProposeArgs), type: "object" },
         annotations: { destructiveHint: false, openWorldHint: false },
         async call(args, caller) {
@@ -434,18 +440,25 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
             { projectId: P, intent: args.intent, ops: args.ops, ...(args.base ? { base: args.base } : {}) },
             caller,
           );
-          return r.status === "invalid" ? { ...ok({ ...r }), isError: true } : ok({ ...r, ...linkTo(r.id) });
+          return r.status === "invalid" ? { ...ok({ ...r }), isError: true } : ok({ ...r, ...linksTo(r.id) });
         },
       },
       {
         name: "enid.preview",
         title: "Preview a change set",
-        description: "Commit an open change set to an unpublished version and return its preview path.",
+        description:
+          "Commit an open change set to an unpublished version and return its preview path, at the first page it changes. For a person to look at, give them previewUrl instead.",
         inputSchema: { type: "object", properties: { changeSet: id }, required: ["changeSet"], additionalProperties: false },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         async call(args, caller) {
-          const { version } = await changeSets.preview(P, String(args.changeSet), caller);
-          return ok({ version, path: `/_enid/preview?version=${encodeURIComponent(version)}&path=/` });
+          const changeSet = String(args.changeSet);
+          const { version, path } = await changeSets.preview(P, changeSet, caller);
+          const { previewUrl } = linksTo(changeSet);
+          return ok({
+            version,
+            path: `/_enid/preview?version=${encodeURIComponent(version)}&path=${encodeURIComponent(path)}`,
+            ...(previewUrl ? { previewUrl } : {}),
+          });
         },
       },
       {

@@ -47,27 +47,30 @@ try {
   }
 
   /* ---------- the one who proposes: an editor's assistant, over MCP ---------- */
-  const minted = await (
-    await fetch(`${base}/_enid/api/tokens`, {
+  const mint = async (who, input) => {
+    const res = await fetch(`${base}/_enid/api/tokens`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        cookie: `enid_test_user=editor; __Host-enid-csrf=${"c".repeat(43)}`,
+        cookie: `enid_test_user=${who}; __Host-enid-csrf=${"c".repeat(43)}`,
         "x-enid-csrf": "c".repeat(43),
         origin: base,
         "sec-fetch-site": "same-origin",
       },
-      body: JSON.stringify({ scopes: ["graph.read", "pages.write", "data.write"], label: "assistant" }),
-    })
-  ).json();
-  assert.ok(minted.token, JSON.stringify(minted));
-  const propose = async (intent, ops) => {
+      body: JSON.stringify({ scopes: ["graph.read", "pages.write", "data.write"], ...input }),
+    });
+    const minted = await res.json();
+    assert.ok(minted.token, JSON.stringify(minted));
+    return minted.token;
+  };
+  const assistant = await mint("editor", { label: "assistant" });
+  const propose = async (intent, ops, token = assistant) => {
     const res = await fetch(`${base}/_enid/mcp`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
-        authorization: `Bearer ${minted.token}`,
+        authorization: `Bearer ${token}`,
         "mcp-protocol-version": "2025-11-25",
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "enid.propose", arguments: { intent, ops } } }),
@@ -84,7 +87,7 @@ try {
   /** Someone signed in, on a phone, with scripting off. */
   const person = async (who) => {
     const context = await browser.newContext({ viewport: { width: 375, height: 812 }, javaScriptEnabled: false });
-    await context.addCookies([{ name: "enid_test_user", value: who, url: base }]);
+    if (who) await context.addCookies([{ name: "enid_test_user", value: who, url: base }]);
     const page = await context.newPage();
     page.on("dialog", () => assert.fail("a dialog opened"));
     page.on("request", (r) => assert.ok(r.url().startsWith(base), `the page asked for ${r.url()}`));
@@ -139,6 +142,28 @@ try {
   await owner.goto(`${base}/`, { waitUntil: "load" });
   assert.ok((await owner.locator("body").innerText()).includes(NEW), "the public page changed");
   ok("a headline proposed over MCP: the owner reads old and new, presses one button by keyboard, and the public page changes");
+
+  /* ---------- a connected agent's two links, on a phone where nobody is signed in ---------- */
+  const agent = await mint("owner", { agent: "Claude Code" });
+  const WORDS = "Leaks fixed by Friday";
+  const asked = await propose("A clearer title for the guide", [
+    { op: "setProp", nodeId: "guide", instanceId: "guide-h", prop: "text", value: WORDS },
+  ], agent); // prettier-ignore
+  assert.equal(asked.previewUrl, `${asked.approvalUrl}/preview`);
+  const phone = await person(null);
+  await phone.goto(asked.previewUrl, { waitUntil: "load" });
+  assert.equal(phone.url(), `${base}/guides/choosing-a-water-heater`, "signed in, and at the page it changes");
+  assert.ok((await phone.locator("body").innerText()).includes(WORDS), "with the change applied");
+  assert.ok(!(await visitor("/guides/choosing-a-water-heater")).includes(WORDS), "and nobody else sees it");
+  await phone.goto(asked.approvalUrl, { waitUntil: "load" });
+  await sound(phone, "a connected agent's change");
+  text = await said(phone);
+  assert.match(text, /proposed by a connected agent that calls itself “Claude Code”, for owner/);
+  assert.ok(text.includes(WORDS));
+  await press(phone, "Approve and publish", asked.id);
+  assert.match(await said(phone), /it is live now/);
+  assert.ok((await visitor("/guides/choosing-a-water-heater")).includes(WORDS), "live");
+  ok("a connected agent's two links, on a phone, signed out: sign in, see the page as it would be, approve, and it is live");
 
   /* ---------- a calculator, rung 3, by an owner who has to sign in again ---------- */
   const olive = await person("olive");
