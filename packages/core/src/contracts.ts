@@ -864,6 +864,12 @@ export interface PolicyInput {
    */
   changeSetTainted?: boolean;
   /**
+   * This decision approves a waiting change set, and whoever approves is not a signed-in person: an
+   * operator token, an agent, the system (R1-4). Computed by the change-set service from the caller,
+   * never accepted from one. Refused to everyone: a token may be in an agent's hands.
+   */
+  approvalWithoutSignIn?: boolean;
+  /**
    * An agent's remaining budget, where the policy provider knows it: at 0 or below, its writes are
    * refused. Absent, this rule does not apply: spending is reserved by the model gateway and the
    * runner on every call (T-16), whatever decide() is told.
@@ -961,6 +967,8 @@ export function decide(i: PolicyInput): PolicyDecision {
   if (i.tainted && i.capability === "backend.read" && i.connectorFreeText !== false) return deny("tainted_free_text_read");
   // Before the system's early return: publish() cannot use the system principal to ship it.
   if (i.changeSetTainted && i.capability === "publish" && i.actor.type !== "user") return deny("tainted_change_set");
+  // Before the system's early return too: whatever the caller is granted, a signed-in person approves.
+  if (i.approvalWithoutSignIn) return deny("approval_needs_sign_in");
   // Nobody gives a staff role above their own. Only a person has a role, so anyone else gives none.
   // A role comes from a host's stored string: one that is not in the order is no role (-1), and
   // nobody gives it.
