@@ -53,7 +53,7 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | `enid pull [dir] [--version <v>]` | Writes the graph to files (default `graph/`): `<type>/<encoded id>.json`, plus `enid-base.json` with the version. Only into an empty directory or an earlier snapshot. |
 | `enid push [dir] --intent "..."` | Turns your edits since the pull into one change set against the pulled version. |
 | `enid propose <file.json> [--intent "..."]` | Proposes operations from a file: a JSON array of operations, or `{"intent", "ops"}`. |
-| `enid approve <change set>` | Approves a change set awaiting approval. It is not live until someone publishes it. One that waits for `step_up_to_publish` is approved at `/_enid/approvals` instead: a token cannot. |
+| `enid approve <change set>` | Prints the page where a signed-in person approves it, and approves nothing: a token never approves a change. Exits 1 while the change waits. |
 | `enid approvals [--status awaiting_approval\|approved] [--limit n] [--cursor c]` | Lists the change sets waiting for a person, newest first: what changes, who proposed it, whether it is tainted, and its findings. |
 | `enid agents` | The installed agents: each one's grants, autonomy, and when it runs, whether it can work now (`ready`, `checks_only` with no model key, `needs_model`, `stopped`, `frozen`), and the checks that always run with no model. Needs `graph.read`. See [Agents](agents.md#the-built-in-agents). |
 | `enid ask-site-manager "<request>" [--dry-run]` | Asks the installed Site Manager (`enid.site-manager`). It starts a run that proposes changes for a person to approve; with `--dry-run` it proposes nothing and the run records what it would have proposed. Needs an owner or admin. |

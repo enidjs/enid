@@ -70,6 +70,7 @@ The reason is what you see in brackets in the CLI, as in `awaiting_approval (edi
 | `editor_needs_admin` | An editor's change is destructive or reaches rung 3; an owner or admin must approve it. |
 | `step_up_to_publish` | The proposal is stored and waits. An owner or admin who signed in recently previews, approves, and publishes it; a token cannot. |
 | `step_up_required` | An owner or admin must sign in again before this. Tokens never count as step-up. |
+| `approval_needs_sign_in` | Only a signed-in person approves a change that waits, at `/_enid/approvals`. No token does, whatever its scopes. |
 | `project_frozen` | The project is frozen, so every write is refused. See [Publish and roll back](publish-and-rollback.md#freeze). |
 | `tainted_run` | The run has read untrusted content, so it lost `publish` and the other capabilities in the taint list. See [Agents and trust](agents-and-trust.md#taint). |
 | `autonomy_propose` | An agent at autonomy level L1 proposes, and a person publishes. |

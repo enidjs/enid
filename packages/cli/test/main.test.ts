@@ -294,27 +294,40 @@ await test("propose: a change that needs a recent sign-in to publish is waiting,
   }
 });
 
-await test("approve and reject name the change set they acted on, though the site answers {status} only", async () => {
+await test("approve approves nothing: it prints the page where a signed-in person does (D10)", async () => {
+  // No approve route here: a post to it would fail the test.
   const { fetchFn, calls } = site({
-    "POST /_enid/api/change-sets/cs7/approve": () => [200, { status: "approved" }],
+    "GET /_enid/api/change-sets/cs7": () => [200, { id: "cs7", status: "awaiting_approval" }],
+    "GET /_enid/api/change-sets/cs9": () => [200, { id: "cs9", status: "approved" }],
+  });
+  const waits = await run(["approve", "cs7"], fetchFn);
+  assert.equal(waits.code, 1, "a script that would publish next stops");
+  assert.match(waits.out, /Nothing was approved.*never a token.*\n {2}https:\/\/site\.example\/_enid\/approvals\/cs7$/s);
+  const json = JSON.parse((await run(["approve", "cs7", "--json"], fetchFn)).out) as unknown;
+  assert.deepEqual(json, { id: "cs7", status: "awaiting_approval", approvalUrl: "https://site.example/_enid/approvals/cs7" });
+  const done = await run(["approve", "cs9"], fetchFn);
+  assert.deepEqual([done.code, done.out], [0, "Change set cs9 is approved, so it does not wait for approval. Next: enid publish cs9."]);
+  assert.ok(
+    calls.every((c) => c.body === undefined),
+    "it sends nothing",
+  );
+});
+
+await test("reject names the change set it acted on, though the site answers {status} only", async () => {
+  const { fetchFn, calls } = site({
     "POST /_enid/api/change-sets/cs8/reject": () => [200, { status: "rejected" }],
   });
-  const approved = await run(["approve", "cs7"], fetchFn);
-  assert.equal(approved.code, 0);
-  assert.equal(approved.out, "Change set cs7: approved\nNext: enid preview cs7, then enid publish cs7.");
-
   const rejected = await run(["reject", "cs8", "--not-now", "--reason", "Not this week"], fetchFn);
   assert.equal(rejected.code, 0);
   assert.equal(rejected.out, "Change set cs8: rejected", "a rejected change set has nothing to preview or publish");
   assert.deepEqual(calls.at(-1)?.body, { reason: "Not this week", kind: "not_now" });
 
-  for (const r of [approved, rejected]) assert.doesNotMatch(r.out, /undefined/);
-  const json = await run(["approve", "cs7", "--json"], fetchFn);
+  const json = await run(["reject", "cs8", "--not-now", "--reason", "Not this week", "--json"], fetchFn);
   const parsed = JSON.parse(json.out) as { id: string; status: string };
-  assert.deepEqual([parsed.id, parsed.status], ["cs7", "approved"], "--json carries the id too");
+  assert.deepEqual([parsed.id, parsed.status], ["cs8", "rejected"], "--json carries the id too");
 });
 
-await test("a change that needs a person: propose, approve and publish print the link to its approvals page", async () => {
+await test("a change that needs a person: propose and publish print the link to its approvals page", async () => {
   const dir = await mkdtemp(join(tmpdir(), "enid-cli-"));
   try {
     const stepUp = { error: "Not allowed (step_up_required).", reason: "step_up_required" };
@@ -322,7 +335,6 @@ await test("a change that needs a person: propose, approve and publish print the
     const { fetchFn } = site({
       "POST /_enid/api/change-sets/cs1/publish": () => [403, { ...stepUp, approvalUrl: link }],
       "POST /_enid/api/change-sets/cs2/publish": () => [403, stepUp],
-      "POST /_enid/api/change-sets/cs2/approve": () => [403, stepUp],
       "POST /_enid/api/change-sets/cs3/publish": () => [403, { ...stepUp, approvalUrl: "javascript:alert(1)\u001b[2J" }],
       "POST /_enid/api/change-sets/cs4/publish": () => [
         409,
@@ -336,10 +348,8 @@ await test("a change that needs a person: propose, approve and publish print the
     const refused = await run(["publish", "cs1"], fetchFn);
     assert.equal(refused.code, 1);
     assert.ok(refused.err.includes(link) && /step_up_required/.test(refused.err), refused.err);
-    for (const verb of ["publish", "approve"]) {
-      const older = await run([verb, "cs2"], fetchFn);
-      assert.ok(older.err.includes("https://site.example/_enid/approvals"), "a site that sends no link: its approvals page");
-    }
+    const older = await run(["publish", "cs2"], fetchFn);
+    assert.ok(older.err.includes("https://site.example/_enid/approvals"), "a site that sends no link: its approvals page");
     const odd = await run(["publish", "cs3"], fetchFn);
     assert.ok(
       odd.err.includes("https://site.example/_enid/approvals") && !odd.err.includes("javascript") && !odd.err.includes("\u001b"),
