@@ -89,7 +89,7 @@ async function customersAsk(b: Builder) {
 }
 
 async function staffWork(b: Builder) {
-  await b.attempt("A status and an assignee that only staff set", "Each ticket has a status and an assignee", [
+  await b.publish("Each ticket has a status and an assignee", [
     {
       op: "setField",
       nodeId: "collection:tickets",

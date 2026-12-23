@@ -115,7 +115,7 @@ async function customersBook(b: Builder) {
 }
 
 async function staffDecide(b: Builder) {
-  const ok = await b.attempt("A status that starts as Requested and that only staff set", "Each booking has a status", [
+  await b.publish("Each booking has a status", [
     {
       op: "setField",
       nodeId: "collection:bookings",
@@ -152,7 +152,6 @@ async function staffDecide(b: Builder) {
     },
   ]);
   b.blocked("Staff change a booking's status", "No operator API route, action, or staff screen changes a record: staff only read them.");
-  return void ok;
 }
 
 async function diary(b: Builder) {

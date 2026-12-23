@@ -10,6 +10,11 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 
 - **Signing in works in a browser.** The proxy's page policy replaced the one Enid Auth's pages send, and blocked their only script, so the buttons on `/_enid/sign-in` and `/_enid/account` did nothing. The proxy now leaves those pages' own, stricter policy in place, as it does the site editor's.
 
+### Records
+
+- **A field can say that only staff set it** (`"setBy": "staff"`). No form may ask for it, and nothing a customer sends sets it, on their own records too: the write is refused with 403 and audited.
+- **A field can say what a new record starts with** (`"startsAs": "requested"`).
+
 ### Pages that show records
 
 - **A list and a record show a choice by its label**, as the form does, and not by its stored value.

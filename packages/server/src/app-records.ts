@@ -25,6 +25,7 @@ import {
   decide,
   isPersonal,
   parseAnswer,
+  startingValues,
   visitorAccess,
   type ActorRef,
   type AuditEvent,
@@ -52,8 +53,8 @@ const KEY = /^[A-Za-z0-9_-]{16,64}$/;
 export class AppRecordsError extends Error {
   override name = "AppRecordsError";
   constructor(
-    /** 400: the caller's input; 404: no such collection; 429: too many new records; 503: no key for personal fields. */
-    readonly status: 400 | 404 | 429 | 503,
+    /** 400: the caller's input; 403: a field only staff set; 404: no such collection; 429: too many new records; 503: no key for personal fields. */
+    readonly status: 400 | 403 | 404 | 429 | 503,
     message: string,
   ) {
     super(message);
@@ -175,6 +176,36 @@ export function appRecordsService(deps: AppRecordsDeps) {
     }
     // Audited as who they are: the visitor's account, nothing the request carried.
     return { collection, owner: ctx.actor.id.toLowerCase(), actor: { type: "visitor" as const, id: ctx.actor.id }, reason };
+  }
+
+  /**
+   * Refuses, audited, a value for a field only staff set. Nothing on this path is staff's: every
+   * caller here is a visitor writing their own record. The audit names the fields, never a value.
+   */
+  async function refuseStaffFields(
+    projectId: Id,
+    collection: CollectionData,
+    values: RecordValues,
+    by: AuditEvent["actor"],
+    op: RecordOp,
+    target: string,
+  ) {
+    if (values === null || typeof values !== "object") return; // checked() says what to send
+    const staffs = Object.keys(values).filter((f) => Object.hasOwn(collection.fields, f) && collection.fields[f]?.setBy === "staff");
+    if (!staffs.length) return;
+    await deps.audit({
+      at: now().toISOString(),
+      projectId,
+      actor: by,
+      action: `records.${op}`,
+      target,
+      decision: "deny",
+      reason: `field_set_by_staff: ${staffs.join(", ")}`,
+    });
+    throw new AppRecordsError(
+      403,
+      `Only staff set ${staffs.map((f) => `"${f}"`).join(", ")} in "${collection.name}". Send the record without ${staffs.length > 1 ? "them" : "it"}.`,
+    );
   }
 
   /** Values checked against the collection: known, current fields, each valid for its type. */
@@ -309,7 +340,9 @@ export function appRecordsService(deps: AppRecordsDeps) {
       if (!KEY.test(input.idempotencyKey))
         throw new AppRecordsError(400, "idempotencyKey must be 16 to 64 characters of A-Z, a-z, 0-9, _ and -.");
       const { collection, owner, actor, reason } = await gate(projectId, by, input.collection, "create");
-      const { data, personal } = checked(collection, input.values);
+      await refuseStaffFields(projectId, collection, input.values, actor, "create", `collection:${collection.name}`);
+      const { data: sent, personal } = checked(collection, input.values);
+      const data = { ...startingValues(collection), ...sent };
       // A per-visitor cap (security review of A1): the newest records this visitor made here, archived
       // too; if the cap-th newest is under an hour old, the hour is full.
       const cap = deps.createsPerHour ?? DEFAULT_CREATES_PER_HOUR;
@@ -358,6 +391,7 @@ export function appRecordsService(deps: AppRecordsDeps) {
       if (!UUID.test(input.id)) return null;
       const before = await deps.records.getRecord(projectId, input.id);
       if (!isOwn(before, collection.name, owner)) return null;
+      await refuseStaffFields(projectId, collection, input.values, actor, "update", target);
       const { data, personal } = checked(collection, input.values);
       const current = await opened(projectId, before);
       if (before.pii && current.record.personal !== "opened")

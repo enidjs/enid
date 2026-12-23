@@ -48,6 +48,8 @@ A `collection` node:
 Collections only expand, so stored records and forms open in a browser stay valid:
 
 - Adding a field is fine.
+- `"setBy": "staff"` on a field: only the site's staff set it. No form can ask for it, and nothing a customer sends sets it, on their own records too. A customer who may read the record sees it.
+- `"startsAs"` on a field: what a new record starts with when nothing was sent, such as an option's `value`. Forms show it filled in. It must be a value the field can hold, and a personal field has none. Records stored before you add it keep no value.
 - To retire a field, mark it `"deprecated": true`. Forms stop asking for it; stored records keep it.
 - Removing a field, changing its type, making a personal field non-personal, renaming the collection, or deleting it is refused, with what to do instead.
 
@@ -89,7 +91,7 @@ A `form` node:
 
 - **Consent to publish.** `"publish": true` in the consent means its wording lets the site publish what the visitor writes. The record stores `"publish": true` with the rest of the consent, so it keeps what was agreed whatever the form says later.
 
-A form is checked against its collection when it is proposed: every field must exist and not be deprecated, step ids must be unique, and branches must go forward.
+A form is checked against its collection when it is proposed: every field must exist, not be deprecated, and not be one only staff set; step ids must be unique, and branches must go forward.
 
 ## Testimonials
 
@@ -209,6 +211,23 @@ A collection can also hold records that belong to the app's own signed-in custom
 - A testimonials collection cannot give visitors access: its words are published as given.
 - Each write is audited, and so is each refusal, never with the values.
 - Staff read these records as they read any other, with `GET /_enid/api/records`.
+
+A booking whose customer sees its status and cannot confirm it:
+
+```json
+"status": {
+  "type": "enum",
+  "label": "Status",
+  "options": [
+    { "value": "requested", "label": "Requested" },
+    { "value": "confirmed", "label": "Confirmed" }
+  ],
+  "setBy": "staff",
+  "startsAs": "requested"
+}
+```
+
+A customer's `records.create` or `records.update` that sends `status` is refused with 403, whatever the value, and stores nothing. Staff cannot change a record from Enid yet, so for now a status changes only in your own code.
 
 ### Pages that show and change them
 

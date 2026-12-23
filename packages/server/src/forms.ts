@@ -26,6 +26,8 @@ import {
   isPersonal,
   nextStep,
   parseAnswer,
+  startAnswer,
+  startingValues,
   syntheticAnswer,
   SUBMIT,
   type Actor,
@@ -136,8 +138,8 @@ export function formService(deps: FormsDeps) {
   const draftMs = (deps.draftDays ?? 7) * 86_400_000;
   const sets = new Map<string, ReturnType<typeof buildForms>>();
 
-  /** A form and its collection as of a version, or null. Versions never change, so it is cached. */
-  async function definition(projectId: Id, version: string, formId: Id): Promise<{ form: FormData; collection: CollectionData } | null> {
+  /** A version's forms and collections, or null. Versions never change, so they are cached. */
+  async function builtOf(projectId: Id, version: string): Promise<ReturnType<typeof buildForms> | null> {
     const cacheKey = `${projectId}:${version}`;
     let set = sets.get(cacheKey);
     if (!set) {
@@ -151,10 +153,21 @@ export function formService(deps: FormsDeps) {
       if (sets.size >= 200) sets.delete(sets.keys().next().value as string);
       sets.set(cacheKey, set);
     }
+    return set;
+  }
+
+  /** A form and its collection as of a version, or null. */
+  async function definition(projectId: Id, version: string, formId: Id): Promise<{ form: FormData; collection: CollectionData } | null> {
+    const set = await builtOf(projectId, version);
+    if (!set) return null;
     const form = set.forms.get(formId);
     const collection = form ? set.collections.get(form.collection)?.data : undefined;
     return form && collection ? { form, collection } : null;
   }
+
+  /** A collection as it is published now, or null. */
+  const collectionNow = async (projectId: Id, published: string, name: string): Promise<CollectionData | null> =>
+    (await builtOf(projectId, published))?.collections.get(name)?.data ?? null;
 
   async function loadDraft(projectId: Id, formId: Id, draftId: string | null): Promise<FormDraft | null> {
     if (!draftId || !KEY.test(draftId)) return null;
@@ -315,7 +328,7 @@ export function formService(deps: FormsDeps) {
             required: e.required ?? false,
             ...(e.help ? { help: e.help } : {}),
             ...(e.placeholder ? { placeholder: e.placeholder } : {}),
-            value: answers[e.field] ?? "",
+            value: answers[e.field] ?? startAnswer(spec),
             ...(error ? { error } : {}),
             ...(spec.type === "enum" ? { options: spec.options } : {}),
           };
@@ -444,12 +457,14 @@ export function formService(deps: FormsDeps) {
           return save(null);
         }
       }
-      const data: Record<string, FieldValue> = {};
+      // Staff's fields and starting values are the live collection's, also for a form opened before they were set.
+      const live = (previewing ? null : await collectionNow(projectId, input.published, collection.name)) ?? collection;
+      const data: Record<string, FieldValue> = startingValues(live);
       const personal: Record<string, FieldValue> = {};
       for (const id of path) {
         for (const e of form.steps.find((s) => s.id === id)?.fields ?? []) {
           const spec = collection.fields[e.field];
-          if (!spec) continue;
+          if (!spec || live.fields[e.field]?.setBy === "staff") continue;
           const r = parseAnswer(spec, draft.answers[e.field]);
           if (!r.ok || r.value === undefined) continue;
           (isPersonal(spec) ? personal : data)[e.field] = r.value;

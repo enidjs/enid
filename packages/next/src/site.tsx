@@ -120,6 +120,7 @@ import {
   type TestimonialData,
   type AutonomyLevel,
   buildForms,
+  startAnswer,
   fillLink,
   isParamRoute,
   LIST_COMPONENT,
@@ -574,7 +575,7 @@ export function createEnidSite(config: EnidSiteConfig) {
           required: e.required ?? false,
           ...(e.help ? { help: e.help } : {}),
           ...(e.placeholder ? { placeholder: e.placeholder } : {}),
-          value: asAnswer(values[e.field]),
+          value: recordId ? asAnswer(values[e.field]) : startAnswer(spec),
           ...(spec.type === "enum" ? { options: spec.options } : {}),
         },
       ];
