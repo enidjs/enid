@@ -7,7 +7,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 ## Start
 
 - [What Enid is](index.md): what Enid is and why it exists, what you get, what you need, where to go next, and the rules that always hold
-- [Quickstart](quickstart.md): create an app (or add Enid to an existing Next.js app), mint a token, change the site from files, preview, publish, roll back, sign in to the browser in development, and let an agent change it over MCP (Claude Code with .mcp.json, or curl)
+- [Quickstart](quickstart.md): create an app (or add Enid to an existing Next.js app), mint a token, change the site from files, preview, publish, roll back, sign in to the browser in development, and let an agent change it over MCP (Claude Code signs in, with no token to copy; or curl)
 
 ## Tutorials
 
@@ -57,7 +57,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [CLI](cli.md): every enid command, its options, environment variables, and exit codes
 - [JavaScript API](api.md): the exports apps use from @enidjs/core, @enidjs/next, @enidjs/next/config, @enidjs/next/errors, @enidjs/postgres, and @enidjs/server, each checked against the packages
 - [Operator API](operator-api.md): the HTTP routes under /_enid/api, their bodies, responses, and status codes
-- [MCP](mcp.md): the operator and public MCP endpoints, connecting a client, the tools, and a typical agent flow
+- [MCP](mcp.md): the operator and public MCP endpoints, connecting an agent by pasting one address and signing in, what a client has to support, the tools, and a typical agent flow
 - [Configuration](configuration.md): enid/site.ts, createEnidApp options, development defaults, production with PostgreSQL and your own sign-in, scheduled work, and outbound requests with secrets
 - [Security](security.md): operator tokens, capabilities, step-up, freeze, cross-site protection, the Content-Security-Policy proxy, and outbound requests
 - [Sign-in](auth.md): Enid Auth, built in: passkeys, the owner's first passkey from enid owner invite, email links, recovery codes, sessions and step-up, staff invites, and visitors' accounts

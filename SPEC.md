@@ -464,6 +464,8 @@ my-site/
 │                             and host manifest from it
 ├── collections/  tools/  facts/  evals/
 ├── policy.ts
+├── .mcp.json                 the site's own tools, for coding agents; no token in it
+├── .claude/skills/change-an-enid-site/SKILL.md   managed skill: how an agent changes the site
 └── AGENTS.md                 managed section for coding agents
 ```
 
@@ -474,7 +476,7 @@ my-site/
 | `enid token --dev-user <id> [--agent <name>]` | Mint an operator token on a local development site (development sign-in only) |
 | `enid generate [--check]` | Write `enid.gen.ts` from the convention folders; `--check` fails CI when it is stale |
 | `enid docs` | Print where the installed version's docs are (`node_modules/@enidjs/next/docs/`, indexed by `llms.txt`) |
-| `enid agents-md [--check]` | Write or refresh Enid's managed section in `AGENTS.md`, naming the installed version; `--check` fails CI when it is stale |
+| `enid agents-md [--check]` | Write or refresh Enid's managed section in `AGENTS.md` and its managed skill, naming the installed version; `--check` fails CI when either is missing or stale |
 | `enid graph inspect \| query \| diff` | Read the graph |
 | `enid propose \| approve \| reject \| preview \| publish \| rollback \| history` | Change-set lifecycle |
 | `enid pull \| push` | Snapshot the graph to files; turn file edits into a change set |
@@ -486,7 +488,7 @@ my-site/
 | `enid freeze \| unfreeze` | Kill switch |
 | `enid worker` | Run the executor as a process |
 
-**Documentation for two readers.** Every page is available as Markdown with an `llms.txt` index. Version-matched docs ship in the package, and `enid init` writes a managed section into the project's `AGENTS.md`. A docs eval runs in CI: a coding agent given only the bundled docs must complete the quickstart. A failure blocks release.
+**Documentation for two readers.** Every page is available as Markdown with an `llms.txt` index. Version-matched docs ship in the package, and `enid init` writes a managed section into the project's `AGENTS.md`, and a skill that says how to change the site through its own tools. A docs eval runs in CI: a coding agent given only the bundled docs must complete the quickstart. A failure blocks release.
 
 **Versioning.** Semantic versioning. Public from the first usable alpha as `0.x` with no stability promise. The four contracts (graph schema, action, component, agent manifest) carry their own versions; each app pins them. Upgrades ship with codemods.
 
