@@ -159,6 +159,14 @@ await test("M4-1: a model call's worst case is reserved first, then settled; con
   // The run limit counts the worst case too.
   const capped = meter({ projectId: "site", scope: "agent:core.copy", budgets: w.store, ledger: w.store, runLimitUsd: 0.1 });
   await assert.rejects(capped.reserve(0.2), stoppedWith(/past its run limit of \$0\.1/));
+  // Only a run's own limit is marked as its own: an agent run waits for a budget to open again, never for this (R2-4).
+  const why = async (p: Promise<unknown>) =>
+    p.then(
+      () => null,
+      (e: unknown) => (e as BudgetStoppedError).perRun,
+    );
+  assert.equal(await why(capped.reserve(0.2)), true);
+  assert.equal(await why(meter({ projectId: "site", scope: "agent:core.copy", budgets: w.store, ledger: w.store }).reserve(1000)), false);
   // Without a store that reserves, no model call runs.
   const none = meter({ projectId: "site", scope: "agent:x", ledger: w.store });
   await assert.rejects(none.reserve(0.01), stoppedWith(/cannot reserve, so no model call runs/));

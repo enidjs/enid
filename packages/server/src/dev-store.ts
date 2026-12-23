@@ -65,7 +65,10 @@ import {
   FINAL_RUN_STATUSES,
   MAX_CHECKPOINT_BYTES,
   type NewRun,
+  type RunQuery,
   type RunRecord,
+  RunRetry,
+  type RunSummary,
   type RunStatus,
   type RunStore,
   type AgentSwitch,
@@ -146,6 +149,9 @@ function withoutProject<T extends { projectId: Id }>(row: T): Omit<T, "projectId
   return copy as Omit<T, "projectId">;
 }
 /** Base64 in chunks, so a large file does not overflow the call stack. */
+/** A checkpoint's wait (R2-4), or null. */
+const retryOf = (checkpoint: unknown) => RunRetry.safeParse((checkpoint as { retry?: unknown } | null)?.retry).data ?? null;
+
 const toBase64 = (bytes: Uint8Array) => {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -652,12 +658,33 @@ export class DevStore
     const out: RunRecord[] = [];
     for (const r of [...this.agentRuns.values()].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))) {
       if (r.projectId !== project || !(r.status === "queued" || r.status === "running") || this.leaseLive(r)) continue;
+      const retry = retryOf(r.checkpoint);
+      if (retry && Date.parse(retry.at) > this.clock().getTime()) continue;
       const rest: RunRecord & { leaseHolder?: Id | null } = structuredClone(r);
       delete rest.leaseHolder;
       out.push(rest);
       if (out.length >= limit) break;
     }
     return out;
+  }
+
+  async listRuns(project: Id, q: RunQuery): Promise<RunSummary[]> {
+    return [...this.agentRuns.values()]
+      .filter(
+        (r) =>
+          r.projectId === project &&
+          (q.agentNode === undefined || r.agentNode === q.agentNode) &&
+          (q.statuses === undefined || q.statuses.includes(r.status)) &&
+          r.createdAt >= q.since.toISOString(),
+      )
+      .reverse() // written in order, so of two created at one moment the later one comes first
+      .sort((a, b) => (a.createdAt > b.createdAt ? -1 : a.createdAt < b.createdAt ? 1 : 0))
+      .slice(0, Math.max(1, Math.min(500, Math.floor(q.limit))))
+      .map((r) => {
+        const { leaseHolder: holder, checkpoint, ...rest } = structuredClone(r);
+        void holder;
+        return { ...rest, retry: retryOf(checkpoint) };
+      });
   }
 
   async acquireLease(project: Id, runId: Id, lease: { holder: Id; until: Date; maxConcurrency: number }) {
