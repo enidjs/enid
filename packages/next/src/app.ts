@@ -800,6 +800,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   // The hooks both change-set services share: the watch at publish, demotion on "wrong", the run's cost.
   const changeSetHooks = {
     watch: {
+      holds: (...a: Parameters<ReturnType<typeof watchService>["holds"]>) => watch.holds(...a),
       published: async (...a: Parameters<ReturnType<typeof watchService>["published"]>) => {
         try {
           return await watch.published(...a);

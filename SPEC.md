@@ -246,7 +246,7 @@ Budget for steps 1–3 on rungs 0–2: under 5 seconds at p95.
 
 **Rollback** is the same pointer move, to a version that record names, followed by a purge.
 
-**Post-publish watch.** For 15 minutes after an agent-authored publish, automated checks watch error rate, form-submission success, and the performance budget. A breach rolls back automatically, demotes that change class for the agent, and notifies the owner.
+**Post-publish watch.** For 15 minutes after an agent-authored publish, automated checks watch error rate, form-submission success, and the performance budget. A breach rolls back automatically, demotes that change class for the agent, and notifies the owner. A publish made from the watched version carries the watch forward: a break is still found, and attributed by probing the watched version beside the live one, but nothing is rolled back, since a later publish is never undone. While a watch is open, no agent publishes by itself: its change stays `approved`. A person's publish never waits.
 
 **Targets.** Approval to live under 10 seconds at p95. Rollback under 60 seconds.
 
