@@ -28,6 +28,7 @@ import {
   type Id,
   type PolicyContext,
   type PolicyContextProvider,
+  RunRetry,
   type RunStore,
 } from "@enidjs/core";
 
@@ -87,6 +88,8 @@ export const Checkpoint = z
       )
       .max(MAX_BATCH)
       .default([]),
+    /** Set while the run waits to be tried again, because its model call could not be tried (R2-4). */
+    retry: RunRetry.optional(),
   })
   .strict();
 export type Checkpoint = z.infer<typeof Checkpoint>;

@@ -302,7 +302,13 @@ await test("limits: turns, tool calls, seconds, and budget each end the run with
   assert.equal((await seconds.agents.runOnce(c.id)).status, "max_seconds");
   const budget = await world({ reply: loop, dayLimit: 0.001, manifest: { ...MANIFEST, limits: { ...MANIFEST.limits, maxTurns: 50 } } });
   const d = await budget.agents.start("agent:copy", task, key());
+  // R2-4: a budget with nothing left is waited for, twice, with no call to the model; then the run ends.
+  assert.equal((await budget.agents.runOnce(d.id)).status, "waiting");
+  budget.advance(3_600_000);
+  assert.equal((await budget.agents.runOnce(d.id)).status, "waiting");
+  budget.advance(24 * 3_600_000);
   assert.equal((await budget.agents.runOnce(d.id)).status, "budget_stopped");
+  assert.equal(budget.transport.requests.length, 0, "nothing was asked of the model at any time");
   for (const [w, id, status] of [
     [turns, a.id, "max_turns"],
     [calls, b.id, "max_tool_calls"],
