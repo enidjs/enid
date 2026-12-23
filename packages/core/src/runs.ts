@@ -63,6 +63,41 @@ export const FINAL_RUN_STATUSES: readonly RunStatus[] = [
   "max_seconds",
 ];
 
+/**
+ * A run whose model call could not be tried (R2-4): the model did not answer ("outage"), or no
+ * budget covered the call ("budget"), so nothing was asked and nothing is known to have failed. It
+ * is kept in the run's checkpoint as "retry", and tried again at a set time, a set number of times.
+ */
+export const RunRetry = z
+  .object({
+    why: z.enum(["outage", "budget"]),
+    /** How many times in a row it could not be tried: 1 after the first. */
+    count: z.number().int().min(1).max(20),
+    /** When it is tried again. */
+    at: z.iso.datetime(),
+    /** The keys of what waits (the API Maintenance agent's regressions). */
+    about: z.array(z.string().min(1).max(200)).max(50).optional(),
+  })
+  .strict();
+export type RunRetry = z.infer<typeof RunRetry>;
+
+/** A run without its transcript, for lists. */
+export interface RunSummary extends Omit<RunRecord, "checkpoint"> {
+  /** Set while it waits to be tried again; on a finished run, when the agent's next run tries again. */
+  retry: RunRetry | null;
+}
+
+export interface RunQuery {
+  /** Only this install's runs. */
+  agentNode?: string;
+  /** Only runs with one of these statuses. */
+  statuses?: readonly RunStatus[];
+  /** Only runs created at or after this moment. */
+  since: Date;
+  /** At most this many, newest first (1 to 500). */
+  limit: number;
+}
+
 export interface RunRecord {
   id: Id;
   projectId: Id;
@@ -101,7 +136,10 @@ export interface RunStore {
   /** Creates a queued run, or returns the one this key already created. */
   createRun(projectId: Id, run: NewRun): Promise<{ id: Id; created: boolean }>;
   getRun(projectId: Id, runId: Id): Promise<RunRecord | null>;
-  /** Runs not yet finished, oldest first: queued ones, and running ones whose lease has expired. */
+  /**
+   * Runs not yet finished, oldest first: queued ones, and running ones whose lease has expired. A
+   * run waiting to be tried again (its checkpoint's retry.at is later than now) is left out.
+   */
   dueRuns(projectId: Id, limit: number): Promise<RunRecord[]>;
   /**
    * Takes the run's lease for `holder` until `until`, as one step: only if the run is not
@@ -122,4 +160,6 @@ export interface RunStore {
    * cap on event runs (M4-15). A store without it leaves the cap to each process's own count.
    */
   countEventRuns?(projectId: Id, agentNode: string, since: Date): Promise<number>;
+  /** Runs without their transcripts, newest first (R2-4): what waits for its model, and what failed. At most 500. */
+  listRuns(projectId: Id, query: RunQuery): Promise<RunSummary[]>;
 }

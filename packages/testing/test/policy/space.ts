@@ -32,6 +32,12 @@ const actors: PolicyInput["actor"][] = [
   { type: "app", id: "p", tier: "linked" },
   { type: "system", id: "s" },
   { type: "visitor", id: "v" },
+  ...(["owner", "editor", "viewer", undefined, NOT_A_ROLE] as (Role | undefined)[]).map((role) => ({
+    type: "delegate" as const,
+    id: "d",
+    for: { type: "user" as const, id: "u", ...(role ? { role } : {}) },
+  })),
+  { type: "delegate", id: "d" },
 ];
 
 const RUNGS = [0, 1, 2, 3, 4, 5, 6] as const;
@@ -52,7 +58,7 @@ for (const rung of RUNGS)
       for (const routing of both)
         for (const lowRisk of both) everyClassification.push(classification(rung, riskClass, { destructive, routing, lowRisk }));
 
-/** The full set: 14 billion inputs, every value of the reduced sets among them. It runs nightly, split over workers (policy-full.ts). */
+/** The full set: 22 billion inputs, every value of the reduced sets among them. It runs nightly, split over workers (policy-full.ts). */
 export const FULL: Values = {
   actor: actors,
   capability: CAPABILITIES,
@@ -72,7 +78,7 @@ export const FULL: Values = {
 };
 
 /**
- * The reduced sets, for every pull request: 24 million inputs, the same ones every time. `changes`
+ * The reduced sets, for every pull request: 37 million inputs, the same ones every time. `changes`
  * takes every classification with what decides a proposal or a publish; `callers` takes the other
  * inputs, with the classifications the rules tell apart.
  */
@@ -133,9 +139,26 @@ export const PROPERTIES = {
   freeze: "A freeze never permits more",
   autonomy: "A lower autonomy level never permits more",
   unclassified: "An unclassified publish is refused, except to the system",
+  delegate: "A connected agent's write is never allowed: it is refused, or it waits for a person",
 } as const;
 
-const show = (a: PolicyInput["actor"]) => (a.type === "user" ? (a.role ?? "a person with no role") : a.type);
+const show = (a: PolicyInput["actor"]) =>
+  a.type === "user" ? (a.role ?? "a person with no role") : a.type === "delegate" ? `a delegate for ${a.for?.role ?? "nobody"}` : a.type;
+
+/** What is not a write (SECURITY-MODEL.md §4, "Nothing else is a write"). Anything not named here counts as one. */
+const NOT_WRITES: ReadonlySet<Capability> = new Set<Capability>([
+  "graph.read",
+  "data.read",
+  "leads.read",
+  "analytics.read",
+  "backend.read",
+  "records.create",
+  "records.own.read",
+  "records.own.write",
+  "memory.write",
+  "net.fetch",
+  "secrets.use",
+]);
 
 /**
  * Runs decide() and the reference on every combination of `values`. `shard` takes one part of
@@ -209,6 +232,8 @@ export function compare(decide: Decide, reference: Decide, values: Values, shard
                                   if (!isGranted) note(broken, PROPERTIES.ungranted, input);
                                   if (capability === "publish" && !classification) note(broken, PROPERTIES.unclassified, input);
                                 }
+                                if (rank > 1 && actor.type === "delegate" && !NOT_WRITES.has(capability))
+                                  note(broken, PROPERTIES.delegate, input);
                                 if (t > 0 && rank > (answers[at(l, 0, f)] ?? 0)) note(broken, PROPERTIES.taint, input);
                                 if (f > 0 && rank > (answers[at(l, t, 0)] ?? 0)) note(broken, PROPERTIES.freeze, input);
                                 if (clean && rank > (clean[at(l, t, f)] ?? 0)) note(broken, PROPERTIES.taint, input);

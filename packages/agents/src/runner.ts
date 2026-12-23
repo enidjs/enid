@@ -12,6 +12,9 @@
  * - Limits end a run with their status: max_turns, max_tool_calls, max_seconds (counted across
  *   ticks), budget_stopped. The stop-agents switch is read before every turn and every call; a
  *   stopped run ends "stopped", and the switch changes nothing else.
+ * - A model that does not answer, or a budget with nothing left, is "could not try" (R2-4, retry.ts):
+ *   the run keeps its transcript, lets its lease go, and makes the same call again later, a set
+ *   number of times. Only a call to the model waits like this, never a tool call, which may have run.
  * - A tick runs a run for at most its slice, then checkpoints it and lets its lease go, so the
  *   next tick resumes it, reloading the checkpoint and the run's taint from the store.
  */
@@ -33,11 +36,13 @@ import {
   type ModelTurn,
   type MemoryStore,
   type RunRecord,
+  RunRetry,
   type RunStatus,
   type RunStore,
   type ToolSpec,
 } from "@enidjs/core";
 import { ModelError, offeredAsTool } from "./gateway";
+import { couldNotTry, isBudgetStop, waitAfter, waitText } from "./retry";
 import {
   CheckpointError,
   decodeCheckpoint,
@@ -114,7 +119,7 @@ export const RunTrigger = z
       .optional(),
   })
   .strict()
-  .refine((t) => t.event === undefined || t.type === "event", "Only an event run names a site event: send type \"event\" with it.")
+  .refine((t) => t.event === undefined || t.type === "event", 'Only an event run names a site event: send type "event" with it.')
   .refine((t) => !(t.handoff && t.data?.length), "A handoff run is clean: it takes no outside text.");
 export type RunTrigger = z.infer<typeof RunTrigger>;
 
@@ -147,11 +152,17 @@ export interface RunnerDeps {
   memory?: Pick<MemoryStore, "remember">;
   holder?: Id;
   now?: () => number;
-  /** Called when a budget stops a run (M4-5, E8: an urgent notice). A failure here never changes the run. */
-  onBudgetStop?: (stop: { runId: Id; agent: Id; error: string }) => Promise<void>;
+  /**
+   * Called when a budget stops a run (M4-5, E8: an urgent notice), once per run: with retryAt when
+   * the run waits and is tried again then. A failure here never changes the run.
+   */
+  onBudgetStop?: (stop: { runId: Id; agent: Id; error: string; retryAt?: string }) => Promise<void>;
+  /** False: a model that cannot be asked ends the run at once. For an eval, which runs an agent once. Default true. */
+  waits?: boolean;
 }
 
-export type RunOutcome = { runId: Id; status: RunStatus | "yielded" | "busy"; error?: string };
+/** "waiting": its model call could not be tried, and it is tried again later (R2-4). */
+export type RunOutcome = { runId: Id; status: RunStatus | "yielded" | "busy" | "waiting"; error?: string };
 
 const FRAMEWORK_SYSTEM = (m: AgentManifest) =>
   [
@@ -205,8 +216,6 @@ export const DRY_RUN_TOOLS: ReadonlySet<string> = new Set(["enid.graph.node", "e
 /** A tool call's idempotency key: the same on every attempt, so a resumed run replays instead of repeating it. The audit records it. */
 export const runCallKey = (runId: Id, callId: string) => `run:${runId}:${callId}`.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 128);
 const keyFor = runCallKey;
-const isBudgetStop = (e: unknown) =>
-  e instanceof Error && (e.name === "BudgetStoppedError" || (e as { code?: unknown }).code === "budget_stopped");
 
 export function agentRunner(deps: RunnerDeps) {
   const now = deps.now ?? (() => Date.now());
@@ -242,6 +251,9 @@ export function agentRunner(deps: RunnerDeps) {
     }
     const { install, manifest } = found;
     const limits = manifest.limits;
+    // Not before its time, whoever asks: the wait is what bounds the tries.
+    const waits = RunRetry.safeParse((run.checkpoint as { retry?: unknown } | null)?.retry).data;
+    if (waits && Date.parse(waits.at) > now()) return { runId, status: "waiting", error: waitText(waits.why, waits) };
     if (!(await deps.runs.acquireLease(P, runId, { holder, until: leaseFor(sliceMs + 60_000), maxConcurrency: limits.maxConcurrency })))
       return { runId, status: "busy" };
 
@@ -276,8 +288,7 @@ export function agentRunner(deps: RunnerDeps) {
     const handoffGrants = trigger?.handoff?.grants;
     const dryRun = trigger?.dryRun === true;
     const granted = install.grants.filter(
-      (c) =>
-        manifest.capabilities.includes(c) && (!handoffGrants || handoffGrants.includes(c)) && (c !== "memory.write" || install.memory),
+      (c) => manifest.capabilities.includes(c) && (!handoffGrants || handoffGrants.includes(c)) && (c !== "memory.write" || install.memory),
     );
     // A dry run is offered reads and propose only: nothing it calls can change anything.
     const tools = toolsFor(dryRun ? described.filter((a) => DRY_RUN_TOOLS.has(a.id)) : described, granted);
@@ -294,8 +305,17 @@ export function agentRunner(deps: RunnerDeps) {
       });
       if (!ok) throw new Error(LEASE_LOST);
     };
+    /** The owner is told of an empty budget once per run: when it first waits for one, or when it ends. */
+    const toldOfBudget = cp.retry?.why === "budget";
+    const tellBudget = async (error: string, retryAt?: string) => {
+      if (!toldOfBudget && deps.onBudgetStop)
+        await deps
+          .onBudgetStop({ runId, agent: run.agentNode, error: error.slice(0, 200), ...(retryAt ? { retryAt } : {}) })
+          .catch(() => undefined);
+    };
     const finish = async (status: RunStatus, error?: string): Promise<RunOutcome> => {
       cp.counters.ms = elapsed();
+      delete cp.retry;
       let checkpoint: Checkpoint;
       try {
         checkpoint = encodeCheckpoint(cp);
@@ -335,8 +355,7 @@ export function agentRunner(deps: RunnerDeps) {
           // Memory is a help, never a reason a run's end changes.
         }
       }
-      if (status === "budget_stopped" && deps.onBudgetStop)
-        await deps.onBudgetStop({ runId, agent: run.agentNode, error: (error ?? "").slice(0, 200) }).catch(() => undefined);
+      if (status === "budget_stopped") await tellBudget(error ?? "");
       return { runId, status, ...(error ? { error } : {}) };
     };
     const stopped = () => deps.agentSwitch.agentsStopped(P);
@@ -401,13 +420,31 @@ export function agentRunner(deps: RunnerDeps) {
               run: modelRun,
             });
           } catch (e) {
-            if (isBudgetStop(e)) return await finish("budget_stopped", (e as Error).message);
+            const why = deps.waits === false ? null : couldNotTry(e);
+            if (why) {
+              // Nothing was asked: wait, and make the same call again, until the tries are used up.
+              const retry = waitAfter(why, cp.retry?.count ?? 0, new Date(now()));
+              if (retry) {
+                cp.retry = retry;
+                await save(0); // let the lease go: another run of this agent may use its place
+                const error = waitText(why, retry);
+                if (why === "budget") await tellBudget(error, retry.at);
+                return { runId, status: "waiting", error };
+              }
+              return await finish(
+                why === "budget" ? "budget_stopped" : "failed",
+                `${waitText(why, null)} ${(e as Error).message}`.slice(0, 500),
+              );
+            }
+            if (isBudgetStop(e)) return await finish("budget_stopped", e.message);
             if (e instanceof ModelError && e.call) {
               cp.counters.costUsd += e.call.usage.costUsd;
               cp.turns.push({ role: "assistant", raw: e.call.raw });
             }
             return await finish("failed", e instanceof Error ? e.message.slice(0, 500) : String(e));
           }
+          // It answered: the count of failed tries in a row starts again.
+          delete cp.retry;
           cp.counters.turns++;
           cp.counters.costUsd = Math.round((cp.counters.costUsd + result.usage.costUsd) * 1e6) / 1e6;
           cp.turns.push({ role: "assistant", raw: result.raw });
@@ -433,7 +470,12 @@ export function agentRunner(deps: RunnerDeps) {
         for (const call of cp.pending) {
           // A call that already returned (before a crash or a lost lease) is not run again.
           if (call.result) {
-            results.push({ callId: call.id, value: call.result.value, untrusted: call.result.untrusted, ...slot(call.action, call.result.untrusted) });
+            results.push({
+              callId: call.id,
+              value: call.result.value,
+              untrusted: call.result.untrusted,
+              ...slot(call.action, call.result.untrusted),
+            });
             continue;
           }
           if (await stopped()) return await finish("stopped");

@@ -14,7 +14,8 @@
  *   not publishing: the file is served only once a version has an asset node for it.
  *
  * Uploading is a pages.write action for signed-in callers, decided through decide() (a frozen
- * project refuses it) and audited with the file's hash, never its bytes.
+ * project refuses it; a caller whose writes wait for a person, such as a connected agent, may not
+ * upload, since there is no change set to wait) and audited with the file's hash, never its bytes.
  */
 import {
   assetUrl,
@@ -226,10 +227,12 @@ export function uploadService(deps: UploadServiceDeps) {
           ...(sha256 ? { target: `blob:${sha256}`, inputHash: sha256 } : {}),
         });
       // Storing changes nothing visitors see (the asset node does, through a change set), so it
-      // needs the grant but no approval.
-      if (d.decision === "deny") {
-        await audit("deny", d.reason);
-        throw new PolicyDeniedError(d.reason);
+      // needs the grant but no approval. A caller whose every write waits for a person (a connected
+      // agent) stores nothing: an upload is not a change set, so nobody would be asked.
+      if (d.decision !== "allow") {
+        const reason = d.decision === "deny" ? d.reason : "upload_needs_person";
+        await audit("deny", reason);
+        throw new PolicyDeniedError(reason);
       }
       const image = await processImage(input);
       // A priced upload is charged before it is stored; a budget that refuses stops it (402).
