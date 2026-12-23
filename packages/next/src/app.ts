@@ -137,6 +137,7 @@ import {
   type Environment,
   digestReader,
   digestService,
+  needsService,
   connectorOperations,
   memoryBackendOperations,
   type ConnectorOperations,
@@ -177,6 +178,7 @@ import { buildingWithNext, clientAddressReader, trustedProxiesFromEnv } from "./
 import { createEnidSite } from "./site";
 import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
 import { afterResponse } from "./after-response";
+import { notifyAddresses, ownerMail } from "./needs-page";
 import type { IdentityStore } from "@enidjs/identity";
 import type { PageTemplate } from "./editor";
 
@@ -199,9 +201,16 @@ export interface EnidAppOptions {
   auth?: AuthAdapter & PolicyContextProvider;
   /**
    * Enid Auth's mail (sign-in and sign-up links, recovery, invites): your code sends each message.
-   * Without one, people sign in with passkeys and recovery codes only.
+   * Without one, people sign in with passkeys and recovery codes only. It also sends the owner what
+   * needs them (notifyEmail).
    */
   mailer?: Mailer;
+  /**
+   * Who is told when something needs a person (R2-3): each morning, the list at /_enid/needs, and
+   * urgent news at once. It needs a mailer. Default ENID_NOTIFY_EMAIL (several with commas). A
+   * delivery of your own for "enid.digest" or "enid.urgent" takes the place of that email.
+   */
+  notifyEmail?: string | readonly string[];
   /**
    * Enid Auth for the app's own customers: whether they may sign up by email (off by default).
    * In development (enid dev) setting it also turns on their sign-in beside devAuth: visitors sign
@@ -248,8 +257,9 @@ export interface EnidAppOptions {
   deliveries?: Readonly<Record<string, { collections: readonly string[]; deliver: DeliveryHandler }>>;
   /**
    * The site's time zone (IANA, e.g. "Europe/London"; default UTC, M4-5). The daily digest goes out
-   * at 08:00 here. Deliver it with deliveries: { "enid.digest": { collections: [], deliver: webhook(...) } },
-   * and urgent notices with "enid.urgent"; with no handler the digest is only stored.
+   * at 08:00 here. It is emailed (notifyEmail), or delivered your own way with
+   * deliveries: { "enid.digest": { collections: [], deliver: webhook(...) } }, and urgent notices
+   * with "enid.urgent"; with neither the digest is only stored, and /_enid/needs says so.
    */
   timeZone?: string;
   /**
@@ -1084,6 +1094,16 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     if (!framework && !d.collections.length)
       throw new Error(`Delivery "${kind}" lists no collections. Name the collections whose records it delivers.`);
   }
+  // What needs the owner is emailed by default (R2-3): the app's own handlers come first.
+  const mail = ownerMail(
+    {
+      mailer: options.mailer,
+      to: notifyAddresses(options.notifyEmail ?? env().ENID_NOTIFY_EMAIL),
+      base: resource,
+      ...(options.clock ? { now: options.clock } : {}),
+    },
+    [DIGEST_JOB, URGENT_JOB].filter((kind) => Object.hasOwn(deliveries, kind)),
+  );
   const jobsFor = (collection: string) =>
     Object.entries(deliveries)
       .filter(([, d]) => d.collections.includes(collection))
@@ -1180,7 +1200,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     budgets,
     ledger,
     prices,
-    handlers: Object.fromEntries(Object.entries(deliveries).map(([kind, d]) => [kind, d.deliver])),
+    ...(options.clock ? { now: options.clock } : {}),
+    handlers: { ...mail.handlers, ...Object.fromEntries(Object.entries(deliveries).map(([kind, d]) => [kind, d.deliver])) },
   });
 
   // Due work (M3-8): the outbox and the app's schedules, on every tick.
@@ -1225,6 +1246,16 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     runs: monitorRuns,
   });
   const seoScan = seoScanner({ projectId, storage: readyStorage, runs: monitorRuns });
+  /** A budget kept an agent from asking its model: the owner is told at once, with when it tries again (R2-4). */
+  const onBudgetStop = (stop: { runId: string; agent: string; retryAt?: string }) =>
+    notify({
+      kind: "budget_stopped",
+      summary: stop.retryAt
+        ? `Run ${stop.runId} of ${stop.agent} waits: its budget is used up. It tries again at ${stop.retryAt}.`
+        : `Run ${stop.runId} of ${stop.agent} was stopped by its budget.`,
+      runId: stop.runId,
+      agent: stop.agent,
+    });
   // The SEO Manager (M4-3): built-in, runs only when installed, proposes as its own run.
   const seoMgr = seoManager({
     projectId,
@@ -1240,6 +1271,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     gateway,
     budget: (runId) => meter({ projectId, scope: `agent:${SEO_MANAGER.id}`, runId, budgets, ledger, prices }),
     memory: memoryStore,
+    onBudgetStop,
     ...(options.clock ? { now: options.clock } : {}),
   });
   // The API Maintenance agent (M4-13): built-in, runs only when installed, after each monitor run.
@@ -1278,6 +1310,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     code: options.codeChanges ?? null,
     gateway,
     budget: (runId) => meter({ projectId, scope: `agent:${API_MAINTENANCE.id}`, runId, budgets, ledger, prices }),
+    onBudgetStop,
     ...(options.clock ? { now: options.clock } : {}),
   });
   // One version service: the site's rollbacks and the watch's. A rollback marks the change set
@@ -1361,13 +1394,28 @@ export function createEnidApp(options: EnidAppOptions = {}) {
           ...(options.clock ? { now: options.clock } : {}),
         })
       : null;
+  // What needs the owner (R2-3), read from the stores each time: the page, the API, and the digest.
+  const needs = needsService({
+    projectId,
+    changeSets: readyStorage,
+    runs: runStore,
+    watches: watchStore,
+    cases: maintenanceCases,
+    monitorRuns,
+    outbox,
+    ...(connectors ? { backend: backendStore } : {}),
+    delivery: mail.delivery,
+    policy,
+    ...(options.clock ? { now: options.clock } : {}),
+  });
   const digest = digestService({
     projectId,
     changeSets: readyStorage,
     digests: digestStore,
     outbox,
-    // With no enid.digest handler the digest is only stored, to read on the page and the API.
-    deliver: Boolean(deliveries[DIGEST_JOB]),
+    // With no email and no enid.digest handler the digest is only stored, to read on the page and the API.
+    deliver: mail.delivery.digest,
+    needs: needs.build,
     levels: (since) => autonomy.changesSince(projectId, since),
     ...(connectors ? { backend: backendStore } : {}),
     ...(options.timeZone ? { timeZone: options.timeZone } : {}),
@@ -1508,6 +1556,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
           if (failing && failing !== lastFailing) await events.emit("probe.failed");
           lastFailing = failing;
           await maintenance.run();
+          // The SEO Manager's next try, when its model could not be asked (R2-4): one read when nothing waits.
+          await seoMgr.retry();
         },
       },
       // The scan, then (when it is installed) the SEO Manager's proposals: zero tokens on a day with nothing new.
@@ -1677,7 +1727,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     maintenance: maintenanceService({ cases: maintenanceCases, policy, control: readyStorage, audit, code: options.codeChanges ?? null }),
     reports: reportService({ reporter, store: reportStore, policy }),
     digests: digestReader({ digests: digestStore, policy }),
-    digestDelivered: Boolean(deliveries[DIGEST_JOB]),
+    digestDelivered: mail.delivery.digest,
+    needs,
     ...(connectors ? { connectors } : {}),
     ...(options.frontDoor === false ? {} : { frontDoor: door }),
     actions: {
@@ -1731,13 +1782,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       // Phase 0: one tick starts runs for at most this long, so it never holds the web process.
       sliceMs: options.agentSliceMs ?? 45_000,
       budgetFor: (run, m) => meter({ projectId, scope: `agent:${m.id}`, runId: run.id, budgets, ledger, prices }),
-      onBudgetStop: (stop) =>
-        notify({
-          kind: "budget_stopped",
-          summary: `Run ${stop.runId} of ${stop.agent} was stopped by its budget.`,
-          runId: stop.runId,
-          agent: stop.agent,
-        }),
+      onBudgetStop,
       ...(options.clock ? { now: () => (options.clock as () => Date)().getTime() } : {}),
     });
   }

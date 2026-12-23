@@ -413,6 +413,7 @@ export async function scratchSite(o: ScratchOptions): Promise<Scratch> {
       : modelGateway({ transport: o.transport, nonce: () => "eval" }),
     budgetFor: (run, m) => meter({ projectId: P, scope: `agent:${m.id}`, runId: run.id, budgets: store, ledger: store }),
     ...(o.tier ? { tier: o.tier } : {}),
+    waits: false,
     now: () => (clock += 10),
   });
   let n = 0;

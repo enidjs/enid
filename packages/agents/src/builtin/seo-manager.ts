@@ -19,6 +19,10 @@
  * - Memory (M4-15), only for an install with memory on: each run that starts leaves an episode,
  *   and a kind of change the owner rejected as wrong SEO_DECLINE_AFTER times or more (a clean
  *   preference the framework wrote) is no longer proposed. Zero tokens either way.
+ * - Could not try (R2-4, retry.ts): when the model does not answer or no budget covers it, the run
+ *   asks no more, still does what needs no model, and ends with a time to try again. retry(), on the
+ *   monitor's schedule, starts the next run then, a set number of times; after that the next day's
+ *   scan is the next try. With nothing waiting it is one read and no tokens.
  * - Events (M4-15): an install that subscribes to change.published (or change.rolled_back) is
  *   scanned again after one, as a run keyed by the event's window: one per window.
  */
@@ -28,6 +32,8 @@ import {
   classify,
   decide,
   eventRunKey,
+  FINAL_RUN_STATUSES,
+  hashKey,
   seoOf,
   visibleText,
   withoutContacts,
@@ -45,11 +51,13 @@ import {
   type PolicyContext,
   type AgentSwitch,
   type ProjectControl,
+  type RunRetry,
   type RunStore,
   type StorageAdapter,
   isParamRoute,
 } from "@enidjs/core";
-import { AgentInstall } from "../runs";
+import { AgentInstall, emptyCheckpoint, encodeCheckpoint } from "../runs";
+import { couldNotTry, recentRuns, waitAfter, waitText } from "../retry";
 import { SEO_MANAGER } from "./index";
 
 export type SeoRule =
@@ -169,7 +177,7 @@ export interface SeoManagerDeps {
   projectId: Id;
   storage: Pick<StorageAdapter, "getPublishedVersion" | "readNode"> & GraphScanner;
   changeSets: { propose(input: unknown, by: ActorRef): Promise<{ id: Id; status: string }> } & Pick<ChangeSetStore, "listAgentChanges">;
-  runs: Pick<RunStore, "createRun" | "acquireLease" | "finishRun" | "taintRun">;
+  runs: Pick<RunStore, "createRun" | "acquireLease" | "checkpointRun" | "finishRun" | "taintRun" | "listRuns">;
   /** The stop-agents switch: a stopped project's SEO Manager does nothing. */
   agentSwitch: Pick<AgentSwitch, "agentsStopped">;
   /**
@@ -183,6 +191,8 @@ export interface SeoManagerDeps {
   budget: (runId: Id) => ModelBudget;
   /** Agent memory (M4-15): read and written only when the install has memory on. */
   memory?: Pick<MemoryStore, "remember" | "recall">;
+  /** Called when a budget first keeps it from asking the model (an urgent notice), with when it tries again. */
+  onBudgetStop?: (stop: { runId: Id; agent: Id; error: string; retryAt?: string }) => Promise<void>;
   now?: () => Date;
 }
 
@@ -202,10 +212,15 @@ export interface SeoManagerResult {
   proposed: number;
   /**
    * Findings it did not propose: already proposed once, not this install's to propose ("not_allowed"),
-   * or nothing safe to write (an image with no text around it).
+   * nothing safe to write (an image with no text around it), or the model could not be asked ("not_tried").
    */
-  skipped: { key: string; why: "proposed_before" | "owner_declined" | "not_allowed" | "no_text" | "no_model" | "unreadable" | "failed" }[];
+  skipped: {
+    key: string;
+    why: "proposed_before" | "owner_declined" | "not_allowed" | "no_text" | "no_model" | "not_tried" | "unreadable" | "failed";
+  }[];
   runId: Id | null;
+  /** Set when the model could not be asked: when the run is tried again. */
+  retry?: RunRetry;
 }
 
 /** The change a finding asks for, with the text written for it (link.broken needs none), and its intent. */
@@ -240,12 +255,27 @@ function fixFor(f: SeoFinding, page: JsonObject, paths: readonly string[], text:
 export function seoManager(deps: SeoManagerDeps) {
   const now = deps.now ?? (() => new Date());
   const P = deps.projectId;
-  return {
+  const service = {
+    /**
+     * The next try of a run whose model could not be asked, once its time has come; null when
+     * nothing waits. The newest run says so: a run since then took its place.
+     */
+    async retry(): Promise<SeoManagerResult | null> {
+      const live = await deps.storage.getPublishedVersion(P, "production");
+      if (!live) return null;
+      const ref = `${SEO_MANAGER.id}@${SEO_MANAGER.version}`;
+      const install = (await deps.storage.listNodes(P, live, ["agent"])).find((n) => AgentInstall.safeParse(n.data).data?.agent === ref);
+      if (!install) return null;
+      const last = (await recentRuns(deps.runs, P, install.id, now(), 1))[0];
+      if (!last?.retry || !FINAL_RUN_STATUSES.includes(last.status) || Date.parse(last.retry.at) > now().getTime()) return null;
+      return service.run({ agentNode: install.id, after: last.id });
+    },
+
     /**
      * Turns today's SEO problems into proposals, if the SEO Manager is installed. With an event
      * (one the install subscribes to), the run is that event's, keyed by its window.
      */
-    async run(opts: { event?: { name: AgentEvent; id: string }; agentNode?: string } = {}): Promise<SeoManagerResult | null> {
+    async run(opts: { event?: { name: AgentEvent; id: string }; agentNode?: string; after?: Id } = {}): Promise<SeoManagerResult | null> {
       const live = await deps.storage.getPublishedVersion(P, "production");
       if (!live) return null;
       const ref = `${SEO_MANAGER.id}@${SEO_MANAGER.version}`;
@@ -328,6 +358,8 @@ export function seoManager(deps: SeoManagerDeps) {
       if (!writable.length) return result;
       const day = now().toISOString().slice(0, 10);
       const event = opts.event;
+      // How often in a row the model could not be asked, until this run.
+      const triesBefore = (await recentRuns(deps.runs, P, install.id, now(), 1))[0]?.retry?.count ?? 0;
       const { id: runId } = await deps.runs.createRun(P, {
         agentNode: install.id,
         agent: SEO_MANAGER.id,
@@ -335,7 +367,11 @@ export function seoManager(deps: SeoManagerDeps) {
         trigger: event
           ? { type: "event", task: `The SEO findings after ${event.name}.`, direct: true, event: { name: event.name, id: event.id } }
           : { type: "schedule", task: `The SEO findings of ${day}.`, direct: true },
-        idempotencyKey: event ? eventRunKey(install.id, event.id) : `seo:${install.id}:${day}`,
+        idempotencyKey: event
+          ? eventRunKey(install.id, event.id)
+          : opts.after
+            ? `seo-retry:${hashKey(`${install.id}|${opts.after}`)}`
+            : `seo:${install.id}:${day}`,
       });
       result.runId = runId;
       const holder = globalThis.crypto.randomUUID();
@@ -346,6 +382,8 @@ export function seoManager(deps: SeoManagerDeps) {
       const pages = pagesById;
       let cost = 0;
       let tainted = false;
+      /** Why the model could not be asked, once it could not: it is not asked again in this run. */
+      let down: RunRetry["why"] | null = null;
       // A page a tainted change set wrote taints the run, so its proposals are marked.
       const readPage = async (id: string) => {
         const n = await deps.storage.readNode(P, live, id);
@@ -373,8 +411,10 @@ export function seoManager(deps: SeoManagerDeps) {
             maxOutputTokens: 200,
             run: { runId, budget, taint: async () => undefined },
           });
-        } catch {
-          // A spent budget, the provider down, a refusal: this finding waits for the next day.
+        } catch (e) {
+          // The provider down or a spent budget: nothing was asked, and the run is tried again.
+          // Anything else (a refusal): this finding waits for the next day.
+          down = couldNotTry(e);
           return null;
         }
         cost += r.usage.costUsd;
@@ -395,6 +435,10 @@ export function seoManager(deps: SeoManagerDeps) {
         for (const f of writable) {
           const page = pages.get(f.node);
           if (!page) continue;
+          if (down && f.rule !== "link.broken") {
+            result.skipped.push({ key: f.key, why: "not_tried" });
+            continue;
+          }
           try {
             await readPage(f.node);
             let text: string | null = "";
@@ -403,7 +447,7 @@ export function seoManager(deps: SeoManagerDeps) {
               const kind = alt ? "image alt text" : `${f.field === "seo.title" ? "title" : "description"} for search results`;
               text = await write(f, kind, page);
               if (!text) {
-                result.skipped.push({ key: f.key, why: !deps.gateway ? "no_model" : alt ? "no_text" : "unreadable" });
+                result.skipped.push({ key: f.key, why: down ? "not_tried" : !deps.gateway ? "no_model" : alt ? "no_text" : "unreadable" });
                 continue;
               }
             }
@@ -417,11 +461,28 @@ export function seoManager(deps: SeoManagerDeps) {
           }
         }
       } finally {
+        const why = down as RunRetry["why"] | null;
+        const retry = why ? waitAfter(why, triesBefore, now()) : null;
+        const status = why === "budget" ? "budget_stopped" : why || failed ? "failed" : "succeeded";
+        const problems = [...(why ? [waitText(why, retry)] : []), ...(failed ? [`${failed} finding(s) could not be proposed.`] : [])];
+        if (retry) {
+          result.retry = retry;
+          await deps.runs.checkpointRun(P, runId, holder, {
+            checkpoint: encodeCheckpoint({ ...emptyCheckpoint(), tainted, retry }),
+            costUsd: cost,
+            until: new Date(now().getTime() + 60_000),
+          });
+        }
         await deps.runs.finishRun(P, runId, holder, {
-          status: failed ? "failed" : "succeeded",
-          ...(failed ? { error: `${failed} finding(s) could not be proposed.` } : {}),
+          status,
+          ...(problems.length ? { error: problems.join(" ") } : {}),
           costUsd: cost,
         });
+        // Once for each time the budget runs out, not on each try.
+        if (why === "budget" && triesBefore === 0)
+          await deps
+            .onBudgetStop?.({ runId, agent: install.id, error: waitText(why, retry), ...(retry ? { retryAt: retry.at } : {}) })
+            .catch(() => undefined);
         // The episode (memory on): what this run did, in numbers. Tainted when the run is.
         if (memory)
           await memory
@@ -432,7 +493,7 @@ export function seoManager(deps: SeoManagerDeps) {
                 runId,
                 trigger: event ? "event" : "schedule",
                 ...(event ? { event: event.name } : {}),
-                status: failed ? "failed" : "succeeded",
+                status,
                 turns: 0,
                 toolCalls: 0,
                 proposed: result.proposed,
@@ -448,6 +509,7 @@ export function seoManager(deps: SeoManagerDeps) {
       return result;
     },
   };
+  return service;
 }
 
 export type SeoManager = ReturnType<typeof seoManager>;
