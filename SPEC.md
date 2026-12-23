@@ -150,7 +150,7 @@ Mounted by the adapter under one prefix:
 | `app/[[...page]]/page.tsx` | Renders published page trees | Visitors |
 | `POST /_enid/forms/:id` | Form submission | Visitors |
 | `/_enid/api/graph/*` | `GET nodes[?type=&version=]` (query), `GET node?id=` (inspect), `GET diff?from=&to=` (the operations between two versions) | Owner session or scoped token |
-| `/_enid/api/change-sets/*` | `POST` (propose; validated on proposal), `GET <id>`, `POST <id>/approve \| reject \| preview \| publish`. Preview commits an unpublished version; publish checks the caller may publish, then decides again for the change's principal | Owner session or scoped token |
+| `/_enid/api/change-sets/*` | `POST` (propose; validated on proposal; answers with `approvalUrl` and `previewUrl`), `GET <id>`, `POST <id>/approve \| reject \| preview \| publish`. Approving takes a signed-in session, never a token. Preview commits an unpublished version; publish checks the caller may publish, then decides again for the change's principal | Owner session or scoped token |
 | `/_enid/approvals`, `/_enid/approvals/<id>` | What waits for a person, and one change with every value it changes; buttons to approve and publish, approve, publish, preview, and reject | People, by session only |
 | `POST /_enid/api/rollback` | Roll back to a version; refused if the version fails the check | Owner session or scoped token |
 | `GET /_enid/api/check` | Check a version against this deployment's components (drift); `enid check --json` | Owner session or scoped token |
@@ -334,7 +334,7 @@ The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names
 - **Outside callers** (external agents, linked apps) never publish. Their writes create records or proposals that need approval.
 - **A publish names its change.** `decide()` refuses a publish that comes with no classification to everyone but the system.
 - **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
-- **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, value by value, old and new, why, and a preview. One press approves and publishes, each step decided with the person's live session; what is approved and not published stays listed until someone publishes it. Only urgent items interrupt.
+- **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, value by value, old and new, why, and a preview. One press approves and publishes, each step decided with the person's live session; what is approved and not published stays listed until someone publishes it. Only urgent items interrupt. **Only a signed-in person approves a change that waits**, never an operator token, an agent, or the system. A proposal answers with two links to give that person: `/_enid/approvals/<id>`, and `/_enid/approvals/<id>/preview`, which opens the first page the change touches with the change applied.
 - **What needs a person is one list** (`/_enid/needs`): changes that wait or are approved and not live, failed runs that are not tried again, rollbacks, breakage still live, repairs left to a person, and backend writes that wait. It is computed from the stores on each read, says in plain words what to press, never shows the words of an untrusted author, and is emailed by default. A site that tells nobody lists that as a problem.
 
 ---

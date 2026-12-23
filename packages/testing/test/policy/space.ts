@@ -58,7 +58,7 @@ for (const rung of RUNGS)
       for (const routing of both)
         for (const lowRisk of both) everyClassification.push(classification(rung, riskClass, { destructive, routing, lowRisk }));
 
-/** The full set: 22 billion inputs, every value of the reduced sets among them. It runs nightly, split over workers (policy-full.ts). */
+/** The full set: 44 billion inputs, every value of the reduced sets among them. It runs nightly, split over workers (policy-full.ts). */
 export const FULL: Values = {
   actor: actors,
   capability: CAPABILITIES,
@@ -68,6 +68,7 @@ export const FULL: Values = {
   hasWarnings: both,
   tainted: both,
   changeSetTainted: both,
+  approvalWithoutSignIn: both,
   budgetRemainingUsd: [undefined, -1, Number.NaN, 0, 0.01],
   grantsRole: [undefined, "viewer", "editor", "admin", "owner", NOT_A_ROLE],
   recordAccess: [undefined, "none", "own"],
@@ -78,7 +79,7 @@ export const FULL: Values = {
 };
 
 /**
- * The reduced sets, for every pull request: 37 million inputs, the same ones every time. `changes`
+ * The reduced sets, for every pull request: 55 million inputs, the same ones every time. `changes`
  * takes every classification with what decides a proposal or a publish; `callers` takes the other
  * inputs, with the classifications the rules tell apart.
  */
@@ -86,6 +87,7 @@ export const REDUCED: Readonly<Record<"changes" | "callers", Values>> = {
   changes: {
     ...FULL,
     granted: [true],
+    approvalWithoutSignIn: [false],
     budgetRemainingUsd: [undefined],
     grantsRole: [undefined],
     recordAccess: [undefined],
@@ -139,6 +141,7 @@ export const PROPERTIES = {
   freeze: "A freeze never permits more",
   autonomy: "A lower autonomy level never permits more",
   unclassified: "An unclassified publish is refused, except to the system",
+  approval: "Only a signed-in person approves a waiting change",
   delegate: "A connected agent's write is never allowed: it is refused, or it waits for a person",
 } as const;
 
@@ -194,58 +197,61 @@ export function compare(decide: Decide, reference: Decide, values: Values, shard
                 for (const recordAccess of values.recordAccess)
                   for (const connectorFreeText of values.connectorFreeText)
                     for (const connectorAllowance of values.connectorAllowance)
-                      for (const stepUp of values.stepUp) {
-                        /** The same input with a clean change set, for the taint property. */
-                        let clean: number[] | null = null;
-                        for (const changeSetTainted of values.changeSetTainted) {
-                          const input: PolicyInput = {
-                            actor,
-                            granted: isGranted ? only : others,
-                            capability,
-                            classification,
-                            autonomy: undefined,
-                            hasWarnings,
-                            tainted: false,
-                            changeSetTainted,
-                            budgetRemainingUsd,
-                            grantsRole,
-                            recordAccess,
-                            connectorFreeText,
-                            connectorAllowance,
-                            stepUp,
-                            projectFrozen: false,
-                          };
-                          for (let l = 0; l < autonomy.length; l++)
-                            for (let t = 0; t < tainted.length; t++)
-                              for (let f = 0; f < projectFrozen.length; f++) {
-                                input.autonomy = autonomy[l];
-                                input.tainted = tainted[t];
-                                input.projectFrozen = projectFrozen[f];
-                                inputs++;
-                                const mine = decide(input).decision;
-                                const theirs = reference(input).decision;
-                                if (mine !== theirs)
-                                  note(differences, `${show(actor)}, ${capability}: decide() ${mine}, reference ${theirs}`, input);
-                                const rank = RANK[mine] ?? 3;
-                                answers[at(l, t, f)] = rank;
-                                if (rank > 0 && actor.type !== "system") {
-                                  if (!isGranted) note(broken, PROPERTIES.ungranted, input);
-                                  if (capability === "publish" && !classification) note(broken, PROPERTIES.unclassified, input);
+                      for (const stepUp of values.stepUp)
+                        for (const approvalWithoutSignIn of values.approvalWithoutSignIn) {
+                          /** The same input with a clean change set, for the taint property. */
+                          let clean: number[] | null = null;
+                          for (const changeSetTainted of values.changeSetTainted) {
+                            const input: PolicyInput = {
+                              actor,
+                              granted: isGranted ? only : others,
+                              capability,
+                              classification,
+                              autonomy: undefined,
+                              hasWarnings,
+                              tainted: false,
+                              changeSetTainted,
+                              approvalWithoutSignIn,
+                              budgetRemainingUsd,
+                              grantsRole,
+                              recordAccess,
+                              connectorFreeText,
+                              connectorAllowance,
+                              stepUp,
+                              projectFrozen: false,
+                            };
+                            for (let l = 0; l < autonomy.length; l++)
+                              for (let t = 0; t < tainted.length; t++)
+                                for (let f = 0; f < projectFrozen.length; f++) {
+                                  input.autonomy = autonomy[l];
+                                  input.tainted = tainted[t];
+                                  input.projectFrozen = projectFrozen[f];
+                                  inputs++;
+                                  const mine = decide(input).decision;
+                                  const theirs = reference(input).decision;
+                                  if (mine !== theirs)
+                                    note(differences, `${show(actor)}, ${capability}: decide() ${mine}, reference ${theirs}`, input);
+                                  const rank = RANK[mine] ?? 3;
+                                  answers[at(l, t, f)] = rank;
+                                  if (rank > 0 && actor.type !== "system") {
+                                    if (!isGranted) note(broken, PROPERTIES.ungranted, input);
+                                    if (capability === "publish" && !classification) note(broken, PROPERTIES.unclassified, input);
+                                  }
+                                  if (rank > 0 && approvalWithoutSignIn) note(broken, PROPERTIES.approval, input);
+                                  if (rank > 1 && actor.type === "delegate" && !NOT_WRITES.has(capability))
+                                    note(broken, PROPERTIES.delegate, input);
+                                  if (t > 0 && rank > (answers[at(l, 0, f)] ?? 0)) note(broken, PROPERTIES.taint, input);
+                                  if (f > 0 && rank > (answers[at(l, t, 0)] ?? 0)) note(broken, PROPERTIES.freeze, input);
+                                  if (clean && rank > (clean[at(l, t, f)] ?? 0)) note(broken, PROPERTIES.taint, input);
+                                  for (let k = 0; k < l; k++) {
+                                    const [was, is] = [answers[at(k, t, f)] ?? 0, rank];
+                                    const [low, high] = (levelOf[k] ?? 0) <= (levelOf[l] ?? 0) ? [was, is] : [is, was];
+                                    if (low > high) note(broken, PROPERTIES.autonomy, input);
+                                  }
                                 }
-                                if (rank > 1 && actor.type === "delegate" && !NOT_WRITES.has(capability))
-                                  note(broken, PROPERTIES.delegate, input);
-                                if (t > 0 && rank > (answers[at(l, 0, f)] ?? 0)) note(broken, PROPERTIES.taint, input);
-                                if (f > 0 && rank > (answers[at(l, t, 0)] ?? 0)) note(broken, PROPERTIES.freeze, input);
-                                if (clean && rank > (clean[at(l, t, f)] ?? 0)) note(broken, PROPERTIES.taint, input);
-                                for (let k = 0; k < l; k++) {
-                                  const [was, is] = [answers[at(k, t, f)] ?? 0, rank];
-                                  const [low, high] = (levelOf[k] ?? 0) <= (levelOf[l] ?? 0) ? [was, is] : [is, was];
-                                  if (low > high) note(broken, PROPERTIES.autonomy, input);
-                                }
-                              }
-                          clean ??= [...answers];
+                            clean ??= [...answers];
+                          }
                         }
-                      }
       }
   const byCount = (m: Map<string, Difference>) => [...m.values()].sort((a, b) => b.count - a.count);
   return { inputs, differences: byCount(differences), broken: byCount(broken) };

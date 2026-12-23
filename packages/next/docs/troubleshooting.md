@@ -12,7 +12,8 @@ Every Enid error says what to change. Find yours below if the message alone is n
 | `Not allowed (step_up_required)` | Sign in again (the response's `stepUp` says where). Tokens never have step-up, so do it in the browser: for a change set, at `/_enid/approvals/<id>`. |
 | `awaiting_approval (step_up_to_publish)` | Not an error: the change is stored. An owner or admin who signed in recently previews and approves it at `/_enid/approvals`; a token cannot. |
 | `Not allowed (project_frozen)` | The project is frozen. An owner unfreezes it after the incident. |
-| A change set is `awaiting_approval` | Someone who may publish it opens `/_enid/approvals/<id>`, or runs `enid approve <id>` and `enid publish <id>`. |
+| `approval_needs_sign_in` | A token tried to approve a change. Only a signed-in person does: open the link in the refusal, or `/_enid/approvals/<id>`. |
+| A change set is `awaiting_approval` | Someone who may publish it opens `/_enid/approvals/<id>`, signed in, and presses **Approve and publish**. |
 | A change on `/_enid/approvals` has no button to approve it | Read to its last page: the buttons are there. If a value is hidden because it looks like a secret, reject the change and propose it again without that value. |
 | A change set is `approved`, and the site has not changed | Approving does not publish. Press **Publish** under "Approved, not live yet" on `/_enid/approvals`, or run `enid publish <id>`. |
 | A change set is `invalid` | Read its findings; each names the node, instance, and fix. Propose again. |

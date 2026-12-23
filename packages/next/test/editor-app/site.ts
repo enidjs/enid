@@ -24,9 +24,11 @@ const auth: AuthAdapter & PolicyContextProvider = {
     return { actor: { type: "user", id, role }, ...(fresh ? { sessionId: "fresh" } : {}) };
   },
   stepUpUrl: (request) => {
-    if (readCookie(request as Request, "enid_test_user") !== "olive") return null;
+    const who = readCookie(request as Request, "enid_test_user");
+    if (who && who !== "olive") return null;
     const { pathname, search } = new URL((request as Request).url);
-    return `/signed-in-again?next=${encodeURIComponent(pathname + search)}`;
+    // Nobody signed in yet: the sign-in page signs this browser in as olive.
+    return `/signed-in-again?${who ? "" : "as=olive&"}next=${encodeURIComponent(pathname + search)}`;
   },
   async policyContext(_project, actor) {
     if (actor.id === "anonymous") return { actor: { ...actor }, granted: ["graph.read"] };
