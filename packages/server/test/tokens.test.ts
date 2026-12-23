@@ -170,7 +170,7 @@ await test("R0-4: an owner's token proposes a collection; it waits, and only a r
 
   await assert.rejects(
     w.changes.approve(P, id, token),
-    /Sign in again.*An operator token is never a recent sign-in/s,
+    /Only a signed-in person approves.*never an operator token.*\/_enid\/approvals/s,
     "the refusal says what to do",
   );
 
@@ -180,7 +180,8 @@ await test("R0-4: an owner's token proposes a collection; it waits, and only a r
     ["an admin whose sign-in is old", stale],
   ] as const) {
     await assert.rejects(w.changes.preview(P, id, ref), denied("step_up_required"), `${who} previewing`);
-    await assert.rejects(w.changes.approve(P, id, ref), denied("step_up_required"), `${who} approving`);
+    const refusal = ref.token ? "approval_needs_sign_in" : "step_up_required";
+    await assert.rejects(w.changes.approve(P, id, ref), denied(refusal), `${who} approving`);
     await assert.rejects(w.changes.publishAs(P, id, "production", ref), denied("step_up_required"), `${who} publishing`);
     await assert.rejects(w.changes.reject(P, id, ref, { reason: "no", kind: "not_now" }), denied("step_up_required"), `${who} rejecting`);
     assert.equal((await w.changes.mayDecide(P, ref, (await w.changes.list(P, ref)).items)).size, 0, `${who} is offered no decision`);
@@ -269,6 +270,35 @@ await test("a user revokes their own tokens; others need policy.manage; every at
   assert.deepEqual(await w.tokens.revoke(P, t.info.id, w.owner), { revoked: false }, "already revoked");
   await assert.rejects(w.tokens.revoke(P, "nope", w.owner), tokenError("token.missing"));
   await assert.rejects(w.tokens.revoke("other-site", t.info.id, w.owner), tokenError("token.missing"));
+});
+
+await test("R1-4, D10: no token approves a waiting change, whoever's it is and whatever it may do; its signed-in person does", async () => {
+  const w = world();
+  const op = { op: "createNode" as const, nodeId: "about", type: "page" as const, data: { title: "About us" } };
+  const waits = async () => (await w.changes.propose({ projectId: P, intent: "About us", ops: [op], hold: true }, w.owner)).id;
+  const kinds: [string, ActorRef][] = [];
+  for (const who of [w.owner, w.admin]) {
+    kinds.push([`${who.id}'s token`, via(await w.tokens.mint(P, who, { scopes: ["graph.read", "pages.write", "publish"] }))]);
+    const { token } = await w.tokens.mint(P, who, { scopes: ["graph.read", "pages.write"], agent: "Claude Code" });
+    const v = await w.tokens.verify(P, token);
+    assert.ok(v.ok && v.principal.type === "delegate");
+    kinds.push([`${who.id}'s connected agent`, v.principal]);
+  }
+  for (const [who, ref] of kinds) {
+    const id = await waits();
+    await assert.rejects(w.changes.approve(P, id, ref), denied("approval_needs_sign_in"), who);
+    assert.equal((await w.store.getChangeSet(P, id))?.status, "awaiting_approval", who);
+    assert.deepEqual([w.store.audit.at(-1)?.action, w.store.audit.at(-1)?.reason], ["change.approve", "approval_needs_sign_in"]);
+    assert.equal((await w.changes.mayDecide(P, ref, (await w.changes.list(P, ref)).items)).size, 0, `${who} is offered no approval`);
+    assert.deepEqual(await w.changes.approve(P, id, w.owner), { status: "approved" }, "a signed-in person approves it");
+  }
+  // Nor does the system, which holds every other right.
+  const id = await waits();
+  await assert.rejects(w.changes.approve(P, id, { type: "system", id: "publisher" }), PolicyDeniedError);
+  // What a person approved, their token may still publish.
+  await w.changes.approve(P, id, w.owner);
+  const [, token] = kinds[0] as [string, ActorRef];
+  assert.equal((await w.changes.publishAs(P, id, "production", token)).status, "published");
 });
 
 console.log(`\n${passed} tests passed`);

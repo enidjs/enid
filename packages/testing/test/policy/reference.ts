@@ -60,6 +60,8 @@ export function reference(input: PolicyInput): PolicyDecision {
   if (input.changeSetTainted && capability === "publish" && actor.type !== "user") {
     return deny("A tainted run proposed this change, so only a person may approve or publish it.");
   }
+  // "Approving without a signed-in person → deny, to anyone, the system included, whatever they are granted."
+  if (input.approvalWithoutSignIn) return deny("Only a signed-in person approves a waiting change.");
 
   // 4. "System → needs no grant. Deny records.own.* and memory.write ..., and any decision that gives a staff role; allow everything else."
   if (actor.type === "system") {

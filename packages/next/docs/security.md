@@ -85,6 +85,8 @@ Every `POST` under `/_enid` from a browser must come from the site's own pages: 
 
 Enid's proxy (`proxy.ts`, from `enidProxy`) sets a fresh nonce per request and a strict Content-Security-Policy, and issues the per-session token cookie. `create-enid-app` adds it; `enid init` adds it to an existing app only with `--with-proxy`, because the policy blocks inline scripts the app's own pages may use. Without it, Enid's pages still render safely (there is no HTML in the graph), and the CLI and MCP still work.
 
+The site editor and Enid Auth's pages (`/_enid/sign-in` and the pages under it, and `/_enid/account`) send stricter policies of their own, and the proxy leaves those in place. The editor runs no script. The sign-in pages run one, a file of this site.
+
 There is no `'unsafe-inline'` and no `'unsafe-eval'` outside development. With `NODE_ENV=development` only, `script-src` adds `'unsafe-eval'` (React's server error stacks) and `style-src` allows inline styles (Next's dev tools); see [Errors and not-found pages](errors.md#what-development-relaxes-in-the-policy).
 
 Frames are refused (`frame-src 'none'`) unless the site allows video players with `embeds`, in both `createEnidApp` and `enidProxy`. Then `frame-src` names only those players' hosts. An `embed@1` holds a provider and a video id, never a URL: the frame's address is built from the two, and the frame is sandboxed and lazy-loaded. A page carries only a placeholder button until a visitor presses it, so nothing is fetched from the player's host before then.
