@@ -77,7 +77,10 @@ export function graphService(deps: GraphServiceDeps) {
       return { version, nodes: await load(projectId, version, options.types?.length ? options.types : ALL_TYPES) };
     },
 
-    /** One node, or null when the version has no node with that id. */
+    /**
+     * One node, or null when the version has no node with that id. tainted: its revision came from a
+     * tainted change set, so whoever reads it is reading outside text (rule 9).
+     */
     async node(projectId: Id, by: ActorRef, nodeId: Id, options: { version?: VersionId; env?: Environment } = {}) {
       await authorize(projectId, by);
       const version = await resolve(projectId, options.version, options.env ?? "production");
@@ -90,7 +93,11 @@ export function graphService(deps: GraphServiceDeps) {
           `Version ${version} is not in project ${projectId}. Pick one from the version history.`,
         );
       }
-      return { version, node: found ? { id: nodeId, type: found.type, data: found.data as JsonObject } : null };
+      return {
+        version,
+        node: found ? { id: nodeId, type: found.type, data: found.data as JsonObject } : null,
+        tainted: found?.tainted === true,
+      };
     },
 
     /** The operations that turn one version into another. */
