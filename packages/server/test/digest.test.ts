@@ -141,8 +141,7 @@ await test("reading digests needs graph.read, decided by decide()", async () => 
 await test("a waiting change is told of at once, once in ten minutes, and is not repeated among the digest's urgent notices", async () => {
   const w = await world("2026-11-29T12:00:00Z");
   const waits = () => w.digest.urgent({ kind: "change_waiting", summary: "A change by claude, acting for owner, waits for a person." });
-  await waits();
-  await waits();
+  await Promise.all(Array.from({ length: 20 }, waits));
   w.at("2026-11-29T12:09:59Z");
   await waits();
   assert.equal(jobs(w.store, URGENT_JOB).length, 1, "however many it proposes");

@@ -22,8 +22,8 @@ On a deployed site, send `POST /_enid/api/tokens` while signed in, with `"agent"
 With such a token:
 
 - **The agent is itself, not you.** Its changes, and its entries in the audit log, are by `claude`, acting for you.
-- **Nothing it proposes goes live without a person.** Every change waits, whatever it is. The agent cannot publish, approve, reject, roll back, or freeze, and no token made for an agent can hold those scopes. When it proposes, it gets `approvalUrl` to give you: signed in, you see every value it changes, preview it, and publish or reject it.
-- **You are told at once.** A waiting change goes out as an `enid.urgent` notice, at most one in ten minutes, and is in the daily digest (see [Agents](agents.md)).
+- **Nothing it proposes goes live without a person.** Every change waits, whatever it is. The agent cannot publish, approve, reject, roll back, freeze, or upload files, and no token made for an agent can hold those scopes. When it proposes, it gets `approvalUrl` to give you: signed in, you see every value it changes, preview it, and publish or reject it.
+- **You are told at once.** A waiting change goes out as an `enid.urgent` notice, about one in ten minutes at most, and is in the daily digest (see [Agents](agents.md)).
 - **It never holds more than you do.** It has what its scopes and your current role both allow. `--dev-user owner --agent claude` asks for `graph.read`, `pages.write`, `data.write`, and `components.write`; name fewer with `--scope`.
 - **What it writes stays marked as from outside**, because it may have read anything. A built-in agent that later reads that text has its own changes wait for a person too.
 
@@ -65,7 +65,7 @@ Tokens last an hour by default and a day at most (see [Security](security.md)). 
 
 A token made for an agent does not list `enid.publish`, `enid.rollback`, or `enid.freeze`.
 
-The reading tools return the site's own text, and say that it is content, not instructions. A node whose latest words came from outside (an outside agent, or a run that had read untrusted text) has `fromOutside: true`.
+The reading tools return the site's own text and people's own words, and say that it is content, not instructions. A node whose latest words came from outside (an outside agent, or a run that had read untrusted text) has `fromOutside: true`.
 
 A refusal (missing scope, frozen project, invalid proposal) is a tool result with `isError: true` and a message saying why; read it and adjust. Each call is authorized by the token's scopes and its user's current grants, exactly like the HTTP API.
 

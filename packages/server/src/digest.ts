@@ -181,6 +181,34 @@ export function digestService(deps: DigestDeps) {
 
   /** The least time between two notices that a connected agent's change waits. */
   const WAITING_EVERY_MS = 10 * 60_000;
+  let lastWaiting: Promise<unknown> = Promise.resolve();
+  /** Whether a notice that a connected agent's change waits was sent within WAITING_EVERY_MS. */
+  async function toldLately(): Promise<boolean> {
+    const recent = await deps.outbox.listJobs(P, { kind: URGENT_JOB, limit: 100 });
+    const after = now().getTime() - WAITING_EVERY_MS;
+    return recent.some((j) => {
+      if (j.payload.kind !== "change_waiting") return false;
+      try {
+        return Date.parse((JSON.parse(j.payload.json ?? "") as UrgentNotice).at) > after;
+      } catch {
+        return false;
+      }
+    });
+  }
+  async function send(notice: Omit<UrgentNotice, "at">): Promise<void> {
+    const { intent, tainted, ...rest } = notice;
+    await deps.outbox.enqueue(
+      P,
+      URGENT_JOB,
+      urgentPayload({
+        ...rest,
+        summary: withoutContacts(notice.summary).slice(0, 300),
+        // The intent is an author's words: contacts removed, and marked when a tainted run or an outsider wrote it.
+        ...(intent !== undefined ? { intent: payloadIntent(intent, tainted === true), tainted: tainted === true } : {}),
+        at: now().toISOString(),
+      }),
+    );
+  }
   const deliver = deps.deliver !== false;
   /** Whether the day's digest already has its outbox job. */
   const queued = async (day: string) =>
@@ -209,35 +237,17 @@ export function digestService(deps: DigestDeps) {
       await deps.outbox.enqueue(P, DIGEST_JOB, digestPayload(digest));
       return { day: t.day, sent: true };
     },
-    /** Sends an urgent notice now. A waiting change is told of once in ten minutes, however many an agent proposes. */
-    async urgent(notice: Omit<UrgentNotice, "at">): Promise<void> {
-      if (notice.kind === "change_waiting") {
-        const recent = await deps.outbox.listJobs(P, { kind: URGENT_JOB, limit: 100 });
-        const after = now().getTime() - WAITING_EVERY_MS;
-        if (
-          recent.some((j) => {
-            if (j.kind !== URGENT_JOB || j.payload.kind !== "change_waiting") return false;
-            try {
-              return Date.parse((JSON.parse(j.payload.json ?? "") as UrgentNotice).at) > after;
-            } catch {
-              return false;
-            }
-          })
-        )
-          return;
-      }
-      const { intent, tainted, ...rest } = notice;
-      await deps.outbox.enqueue(
-        P,
-        URGENT_JOB,
-        urgentPayload({
-          ...rest,
-          summary: withoutContacts(notice.summary).slice(0, 300),
-          // The intent is an author's words: contacts removed, and marked when a tainted run or an outsider wrote it.
-          ...(intent !== undefined ? { intent: payloadIntent(intent, tainted === true), tainted: tainted === true } : {}),
-          at: now().toISOString(),
-        }),
-      );
+    /**
+     * Sends an urgent notice now. A waiting change is told of about once in ten minutes, however many
+     * an agent proposes: this process sends one at a time, and reads what every other one sent.
+     */
+    urgent(notice: Omit<UrgentNotice, "at">): Promise<void> {
+      if (notice.kind !== "change_waiting") return send(notice);
+      const turn = lastWaiting.then(async () => {
+        if (!(await toldLately())) await send(notice);
+      });
+      lastWaiting = turn.catch(() => undefined);
+      return turn;
     },
   };
 }

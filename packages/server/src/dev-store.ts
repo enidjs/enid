@@ -11,6 +11,7 @@
  * the database's job. Use PostgreSQL for anything shared or deployed.
  */
 import {
+  agentTokenOwner,
   applyOperations,
   jsonEqual,
   AuditEvent,
@@ -192,7 +193,8 @@ export class DevStore
   /** Front-door visits (M3-13), oldest first; the last 5,000 are kept and saved. */
   readonly visits: (AgentVisit & { projectId: Id; at: string })[] = [];
   readonly frozen = new Set<Id>();
-  readonly tokens = new Map<Id, OperatorToken & { hash: string }>();
+  /** A connected agent's token is kept as Postgres keeps it: actor.id names the agent, and actsFor the person. */
+  readonly tokens = new Map<Id, OperatorToken & { hash: string; actsFor?: Id }>();
   /**
    * Form submissions (M3-2), their delivery jobs, and drafts (M3-3). Kept in memory only, so
    * records never reach the snapshot file; personal fields are sealed even here.
@@ -281,8 +283,8 @@ export class DevStore
     const token = {
       id: uuid(),
       projectId: t.projectId,
-      actor: { ...t.actor },
-      ...(t.agent !== undefined ? { agent: t.agent } : {}),
+      actor: { type: "user" as const, id: t.agent !== undefined ? agentTokenOwner(t.agent, t.actor.id) : t.actor.id },
+      ...(t.agent !== undefined ? { agent: t.agent, actsFor: t.actor.id } : {}),
       scopes: [...t.scopes],
       audience: t.audience,
       label: t.label,
@@ -290,15 +292,18 @@ export class DevStore
       expiresAt: new Date(created.getTime() + Math.min(t.ttlSeconds, 86_400) * 1000).toISOString(),
       revokedAt: null,
     };
-    this.tokens.set(token.id, { ...token, hash: t.hash });
+    const stored = { ...token, hash: t.hash };
+    this.tokens.set(token.id, stored);
     this.changed();
-    return structuredClone(token);
+    return this.view(stored) as OperatorToken;
   }
 
-  private view(t: (OperatorToken & { hash: string }) | undefined): OperatorToken | null {
+  private view(t: (OperatorToken & { hash: string; actsFor?: Id }) | undefined): OperatorToken | null {
     if (!t) return null;
     const copy: Partial<typeof t> = structuredClone(t);
     delete copy.hash;
+    if (copy.actsFor !== undefined) copy.actor = { type: "user", id: copy.actsFor };
+    delete copy.actsFor;
     return copy as OperatorToken;
   }
 
@@ -313,7 +318,7 @@ export class DevStore
 
   async listTokens(project: Id, actorId: Id) {
     return [...this.tokens.values()]
-      .filter((t) => t.projectId === project && t.actor.id === actorId)
+      .filter((t) => t.projectId === project && (t.actsFor ?? t.actor.id) === actorId)
       .reverse()
       .map((t) => this.view(t) as OperatorToken);
   }
@@ -1602,7 +1607,7 @@ export class DevStore
       costs?: CostEntry[];
       frozen: Id[];
       agentsStopped?: Id[];
-      tokens: [Id, OperatorToken & { hash: string }][];
+      tokens: [Id, OperatorToken & { hash: string; actsFor?: Id }][];
       blobs?: [string, Omit<StoredBlob, "bytes"> & { bytes: string }][];
       limits?: [string, BudgetLimit & { projectId: Id }][];
       taskRuns?: [string, TaskRun & { projectId: Id }][];

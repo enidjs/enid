@@ -2161,7 +2161,10 @@ export function createEnidSite(config: EnidSiteConfig) {
         if (!(await refMay(who.ref, "pages.write"))) {
           await auditPreview("deny", "token:pages.write", who.ref, asked);
           return json(403, {
-            error: "Preview with a token needs pages.write. Mint a token with the pages.write scope from a role that may edit pages.",
+            error:
+              who.ref.type === "external-agent"
+                ? "An agent's token does not open a preview. Give previewUrl, or the change's approvalUrl, to a signed-in person."
+                : "Preview with a token needs pages.write. Mint a token with the pages.write scope from a role that may edit pages.",
           });
         }
         binding = { kind: "token", actor: { type: who.ref.type, id: who.ref.id, token: who.ref.token } };

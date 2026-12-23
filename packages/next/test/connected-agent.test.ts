@@ -51,8 +51,8 @@ const { token } = (await made.json()) as { token: string };
 const bearer = { authorization: `Bearer ${token}` };
 
 let n = 0;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- JSON-RPC results
 async function rpc(method: string, params: Record<string, unknown> = {}): Promise<any> {
-  // eslint-disable-line @typescript-eslint/no-explicit-any -- JSON-RPC results
   const r = await post(
     "mcp",
     { ...bearer, accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25" },

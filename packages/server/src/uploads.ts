@@ -226,8 +226,9 @@ export function uploadService(deps: UploadServiceDeps) {
           ...(sha256 ? { target: `blob:${sha256}`, inputHash: sha256 } : {}),
         });
       // Storing changes nothing visitors see (the asset node does, through a change set), so it
-      // needs the grant but no approval.
-      if (d.decision === "deny") {
+      // needs the grant but no approval. A caller whose every write waits for a person (an outside
+      // agent) stores nothing: there is no change set here for a person to approve.
+      if (d.decision !== "allow") {
         await audit("deny", d.reason);
         throw new PolicyDeniedError(d.reason);
       }

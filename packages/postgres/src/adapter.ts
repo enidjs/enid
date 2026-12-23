@@ -22,7 +22,8 @@ import { postgresIdentityStore } from "./identity";
 import {
   applyOperations,
   caseProblems,
-  connectedAgentId,
+  agentOfTokenOwner,
+  agentTokenOwner,
   decisionProblems,
   listLimit,
   GRAPH_LIMITS,
@@ -169,7 +170,8 @@ const toToken = (r: TokenRow): OperatorToken => ({
   id: r.id,
   projectId: r.project_id,
   actor: { type: "user", id: r.acts_for ?? r.actor_id },
-  ...(r.acts_for !== null ? { agent: r.actor_id.slice(0, r.actor_id.indexOf(":")) } : {}),
+  // The database keeps the two in step (0029), so an agent's token always has its name here.
+  ...(r.acts_for !== null ? { agent: agentOfTokenOwner(r.actor_id) ?? "unknown" } : {}),
   scopes: r.scopes,
   audience: r.audience,
   label: r.label,
@@ -1478,7 +1480,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
               tx.orgId,
               project,
               t.agent !== undefined ? "external-agent" : "user",
-              t.agent !== undefined ? connectedAgentId(t.agent, t.actor.id) : t.actor.id,
+              t.agent !== undefined ? agentTokenOwner(t.agent, t.actor.id) : t.actor.id,
               t.agent !== undefined ? t.actor.id : null,
               t.hash,
               t.scopes,
@@ -1524,7 +1526,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         async (tx) =>
           (
             await tx.query<TokenRow & Record<string, unknown>>(
-              `select ${TOKEN_COLUMNS} from operator_tokens where project_id = $1 and coalesce(acts_for, actor_id) = $2 order by created_at desc limit 200`,
+              `select ${TOKEN_COLUMNS} from operator_tokens where project_id = $1 and (acts_for = $2 or (acts_for is null and actor_id = $2)) order by created_at desc limit 200`,
               [project, actorId],
             )
           ).rows,

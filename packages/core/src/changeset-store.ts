@@ -323,6 +323,18 @@ export function parseConnectedAgent(id: Id): { agent: AgentName; user: Id } | nu
   return at > 0 && user && AgentName.safeParse(agent).success ? { agent, user } : null;
 }
 
+const AGENT_TOKEN = "external-agent ";
+/**
+ * Who a store writes a connected agent's token down as, where a person's id goes. A release that
+ * knows no agent tokens reads that place as a user's id; no id has a space (Id), so it finds nobody
+ * and refuses the token, instead of taking its caller for the person.
+ */
+export const agentTokenOwner = (agent: AgentName, userId: Id): string => `${AGENT_TOKEN}${connectedAgentId(agent, userId)}`;
+
+/** The agent in what agentTokenOwner wrote, or null for a person's own token. */
+export const agentOfTokenOwner = (owner: string): AgentName | null =>
+  owner.startsWith(AGENT_TOKEN) ? (parseConnectedAgent(owner.slice(AGENT_TOKEN.length))?.agent ?? null) : null;
+
 export interface OperatorToken {
   id: Id;
   projectId: Id;

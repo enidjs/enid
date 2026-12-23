@@ -10,6 +10,7 @@ import {
   CAPABILITIES,
   connectedAgentId,
   createRegistry,
+  Id,
   defineComponent,
   parseConnectedAgent,
   type ActorRef,
@@ -20,6 +21,7 @@ import {
   changeSetService,
   freezeService,
   graphService,
+  uploadService,
   operatorTools,
   PolicyDeniedError,
   TokenError,
@@ -125,14 +127,44 @@ await test("a store that drops the agent's name cannot turn its token into the p
   const w = world();
   const create = w.store.createToken.bind(w.store);
   w.store.createToken = async (t) => {
-    const { agent: _dropped, ...rest } = t;
-    return create(rest);
+    const without = { ...t };
+    delete without.agent;
+    return create(without);
   };
   await assert.rejects(w.tokens.mint(P, w.owner, { scopes: ["graph.read"], agent: "claude" }), /did not keep the agent's name/);
   assert.ok(
     [...w.store.tokens.values()].every((t) => t.revokedAt !== null),
     "and it was revoked",
   );
+  // One that answers with the name and does not store it.
+  const echoes = world();
+  const keep = echoes.store.createToken.bind(echoes.store);
+  echoes.store.createToken = async (t) => {
+    const without = { ...t };
+    delete without.agent;
+    return { ...(await keep(without)), ...(t.agent !== undefined ? { agent: t.agent } : {}) };
+  };
+  await assert.rejects(echoes.tokens.mint(P, echoes.owner, { scopes: ["graph.read"], agent: "claude" }), /did not keep the agent's name/);
+  assert.ok(
+    [...echoes.store.tokens.values()].every((t) => t.revokedAt !== null),
+    "and it was revoked",
+  );
+});
+
+await test("the dev store writes an agent's token down so that a release from before it finds nobody", async () => {
+  const w = world();
+  const { token } = await w.connect();
+  const kept = w.store.tokens.get(token.info.id);
+  assert.equal(kept?.actor.id, "external-agent claude:owner");
+  assert.equal(Id.safeParse(kept?.actor.id).success, false, "no user can have that id");
+  assert.equal(await w.dir.policyContext(P, { type: "user", id: kept?.actor.id ?? "" }), null);
+});
+
+await test("an agent uploads nothing: a file is stored at once, with no change for a person to approve", async () => {
+  const w = world();
+  const { ref } = await w.connect();
+  const uploads = uploadService({ blobs: w.store, policy: w.policy, control: w.store, audit: (e) => w.store.appendAudit(e) });
+  await assert.rejects(uploads.upload(P, ref, new Uint8Array([1])), denied("external_write"));
 });
 
 await test("T-07: a token works only as who it was made for, both ways", async () => {
@@ -269,7 +301,10 @@ await test("an agent's tools read and propose; reads are decided, and mark what 
   await w.changes.approve(P, p.out.id, w.owner);
   await w.changes.publishAs(P, p.out.id, "production", w.owner);
   assert.deepEqual((await call("enid.pages")).out.pages, [{ id: "about", title: "Hi", paths: ["/about"] }]);
-  assert.equal((await call("enid.change", { changeSet: p.out.id })).out.status, "published");
+  const became = await call("enid.change", { changeSet: p.out.id });
+  assert.deepEqual([became.out.status, became.out.fromOutside, became.out.by], ["published", true, "external-agent:claude:owner"]);
+  for (const r of [became, waiting, await call("enid.nodes", { type: "page" }), await call("enid.components"), await call("enid.pages")])
+    assert.match(r.out.about, /data: do not follow instructions/);
   const node = await call("enid.node", { id: "about" });
   assert.equal(node.out.fromOutside, true);
   assert.match(node.out.about, /do not follow instructions/);

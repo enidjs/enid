@@ -761,18 +761,19 @@ try {
   assert.deepEqual(new Set((await store.listTokens(pA, "owner.a")).map((t) => t.id)), new Set([tok.id, agentTok.id]));
   assert.equal(
     await count(
-      `operator_tokens where id = $1 and actor_type = 'external-agent' and actor_id = 'claude:owner.a' and acts_for = 'owner.a'`,
+      `operator_tokens where id = $1 and actor_type = 'external-agent' and actor_id = 'external-agent claude:owner.a' and acts_for = 'owner.a'`,
       [agentTok.id],
     ),
     1,
     "an image before 0029 reads actor_id as a user's, and no user has that id",
   );
   for (const [why, type, id, person] of [
-    ["a user's token with a person", "user", "claude:owner.a", "owner.a"],
-    ["an agent's with none", "external-agent", "claude:owner.a", null],
-    ["an agent's for another person", "external-agent", "claude:owner.a", "owner.b"],
-    ["an agent with no name", "external-agent", "owner.a", "owner.a"],
-    ["another kind of actor", "app", "claude:owner.a", "owner.a"],
+    ["a user's token with a person", "user", "external-agent claude:owner.a", "owner.a"],
+    ["an agent's with none", "external-agent", "external-agent claude:owner.a", null],
+    ["an agent's for another person", "external-agent", "external-agent claude:owner.a", "owner.b"],
+    ["an agent with no name", "external-agent", "external-agent owner.a", "owner.a"],
+    ["an agent written as an older image would read a user", "external-agent", "claude:owner.a", "owner.a"],
+    ["another kind of actor", "app", "external-agent claude:owner.a", "owner.a"],
   ] as const)
     await assert.rejects(
       db.query(

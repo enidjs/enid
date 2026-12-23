@@ -22,6 +22,7 @@
 import { z } from "zod";
 import {
   AgentName,
+  agentTokenOwner,
   Capability,
   connectedAgentId,
   decide,
@@ -162,7 +163,7 @@ export function tokenService(deps: TokenServiceDeps) {
       const { agent } = parsed.data;
       if (agent !== undefined) {
         const id = connectedAgentId(agent, by.id);
-        if (!IdSchema.safeParse(id).success)
+        if (!IdSchema.safeParse(id).success || agentTokenOwner(agent, by.id).length > 128)
           throw new TokenError("input.invalid", `"${id}" is too long to name the agent and you together. Give the agent a shorter name.`);
         // What decide() refuses every outside caller is refused here, not when the agent first tries it.
         const refused = scopes.filter(
@@ -191,6 +192,7 @@ export function tokenService(deps: TokenServiceDeps) {
         }
       }
       const token = newToken();
+      const hash = await hashToken(token);
       const info = await deps.tokens.createToken({
         projectId,
         actor: { type: "user", id: by.id },
@@ -199,12 +201,18 @@ export function tokenService(deps: TokenServiceDeps) {
         audience: deps.audience,
         label: parsed.data.label ?? "",
         ttlSeconds: parsed.data.ttlSeconds ?? DEFAULT_TOKEN_TTL_SECONDS,
-        hash: await hashToken(token),
+        hash,
       });
-      // A store that lost the agent's name would let the agent act as the person.
-      if (info.agent !== agent) {
-        await deps.tokens.revokeToken(projectId, info.id);
-        throw new Error("The token store did not keep the agent's name, so the token was revoked. Store and return OperatorToken.agent.");
+      // A store that loses the agent's name would let the agent act as the person, so what it reads
+      // back is checked, by both ways a token is read.
+      if (agent !== undefined) {
+        const read = [info, await deps.tokens.findTokenByHash(hash), await deps.tokens.getToken(projectId, info.id)];
+        if (read.some((t) => t?.agent !== agent || t.actor.id !== by.id)) {
+          await deps.tokens.revokeToken(projectId, info.id);
+          throw new Error(
+            "The token store did not keep the agent's name, so the token was revoked. Store OperatorToken.agent, and return it from createToken, findTokenByHash, and getToken.",
+          );
+        }
       }
       await audit(projectId, by, "token.mint", "allow", `${agent !== undefined ? `agent:${agent} ` : ""}${scopes.join(" ")}`, info.id);
       return { token, info };
