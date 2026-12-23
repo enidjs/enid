@@ -91,7 +91,11 @@ export class People {
       if (!link) throw new Error(`Customers cannot sign up: no sign-up link was sent to ${email}.`);
       await p.page.goto(link, { waitUntil: "load" });
       for (let i = 0; i < 100; i++) {
-        if ((await p.context.cookies(this.app.base)).some((c) => c.name === "__Host-enid-session")) return p;
+        if ((await p.context.cookies(this.app.base)).some((c) => c.name === "__Host-enid-session")) {
+          // The page goes on to the site by itself: wait for that, or it interrupts the next step.
+          await p.page.waitForURL((u) => !u.pathname.startsWith("/_enid/sign-in"), { timeout: 5000 }).catch(() => {});
+          return p;
+        }
         // The link's page may ask for one press, so a mail scanner that opens links signs nobody in.
         const go = p.page.getByRole("button").first();
         if (i % 10 === 5 && (await go.isVisible().catch(() => false))) await go.click().catch(() => {});
