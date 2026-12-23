@@ -11,6 +11,8 @@ import {
   PolicyDeniedError,
   recordContext,
   recordsService,
+  tokenScoped,
+  tokenService,
   RecordsError,
   seal,
   versionService,
@@ -132,6 +134,33 @@ await test("security: staff who may read personal fields see which customer owns
   assert.match(store.audit[0]?.reason ?? "", /the customer of 2 named/);
   assert.ok(!JSON.stringify(store.audit).includes("example.com"), "the audit never holds the email");
   assert.equal((await w.svc.list(P, w.editor, { collection: "leads" })).records[0]?.customer, null, "a site without customer accounts");
+  // An agent the editor connected, with every scope that reads records, is not told either.
+  const policy = tokenScoped(people, store);
+  const tokens = tokenService({
+    tokens: store,
+    policy,
+    control: store,
+    audience: "https://site.example",
+    audit: (e) => store.appendAudit(e),
+  });
+  const { token } = await tokens.mint(P, editor, { scopes: ["data.read", "leads.read"], agent: "Claude Code" });
+  const verified = await tokens.verify(P, token);
+  assert.ok(verified.ok);
+  assert.equal(verified.principal.type, "delegate");
+  const lookups = asked.length;
+  const theirs = recordsService({
+    records: store,
+    outbox: store,
+    keys,
+    policy,
+    audit: (e) => store.appendAudit(e),
+    customerEmail: async (id) => {
+      asked.push(id);
+      return accounts[id] ?? null;
+    },
+  });
+  const { records } = await theirs.list(P, verified.principal, { collection: "tickets" });
+  assert.deepEqual([records.length, records.filter((r) => r.customer).length, asked.length - lookups], [4, 0, 0]);
 });
 
 await test("an agent never gets personal fields, whatever it is granted; nothing personal is opened or audited (M4-1)", async () => {
