@@ -40,8 +40,11 @@ export type Role = z.infer<typeof Role>;
  * Who is acting. "app" is another application calling over a link. "visitor" is one of the app's
  * own customers with an account (Enid Auth, design §1): a person, but never staff, so no path that
  * trusts "user" can be reached by one, and decide() refuses them every write (plan P5).
+ * "delegate" is an outside agent acting for one person, through a connection that person made
+ * (R1-2): its id is the connection's, and `for` names the person. It holds no more than they do,
+ * and every change it proposes waits for a person.
  */
-export const ActorType = z.enum(["user", "agent", "external-agent", "app", "system", "visitor"]);
+export const ActorType = z.enum(["user", "agent", "external-agent", "app", "system", "visitor", "delegate"]);
 export type ActorType = z.infer<typeof ActorType>;
 
 /** Trust tier of a caller arriving from outside the app. */
@@ -55,8 +58,17 @@ export const Actor = z
     role: Role.optional(), // users only
     tier: TrustTier.optional(), // external-agent and app only
     runId: Id.optional(), // agents only: the run this action belongs to
+    /** Delegates only: the person the agent acts for, with their role now. */
+    for: z
+      .object({ type: z.literal("user"), id: Id, role: Role.optional() })
+      .strict()
+      .optional(),
   })
-  .strict();
+  .strict()
+  .refine((a) => a.type === "delegate" || a.for === undefined, {
+    message: "Only a connected agent (delegate) acts for someone. Leave out `for`.",
+    path: ["for"],
+  });
 export type Actor = z.infer<typeof Actor>;
 
 /** Who may call an action from outside the app. Default is "private". */
@@ -909,6 +921,22 @@ const WRITE_CAPS: ReadonlySet<Capability> = new Set<Capability>([
   "backend.write",
 ]);
 
+/**
+ * What a person may let a connected agent do (R1-2): read the site and its data, and propose
+ * changes. Everything else is refused when a connection is made, and the database refuses it too.
+ * A capability added to CAPABILITIES is not here until someone adds it.
+ */
+export const CONNECTION_CAPABILITIES = [
+  "graph.read",
+  "pages.write",
+  "data.read",
+  "data.write",
+  "leads.read",
+  "logic.write",
+  "components.write",
+  "analytics.read",
+] as const satisfies readonly Capability[];
+
 /** The writes that only store a change set for review. Approving and publishing one is decided as "publish". */
 const PROPOSE_CAPS: ReadonlySet<Capability> = new Set<Capability>(["pages.write", "data.write", "logic.write", "components.write"]);
 
@@ -947,6 +975,19 @@ export function decide(i: PolicyInput): PolicyDecision {
   }
   if (!i.granted.includes(i.capability)) return deny("capability_not_granted");
   if (givesAboveOwn) return deny("role_above_own");
+
+  // An agent acting for a person (R1-2). It never gets more than that person would without a fresh
+  // sign-in, so it is decided as them first; then everything it writes waits for a person, even
+  // what they could do alone.
+  if (i.actor.type === "delegate") {
+    const person = i.actor.for;
+    if (!person) return deny("delegate_without_person");
+    if (i.capability !== "backend.write" && (i.capability === "rollback" || TAINT_REVOKED.has(i.capability))) return deny("delegate");
+    const theirs = decide({ ...i, actor: { type: "user", id: person.id, ...(person.role ? { role: person.role } : {}) }, stepUp: false });
+    // Their own reason to wait stands: step_up_to_publish also says who may preview the change.
+    if (theirs.decision !== "allow") return theirs;
+    return isWrite ? approval("delegate_write") : allow("delegate_read");
+  }
 
   // A form submission (M3-2): one record, through a published form, for whoever it is granted to.
   // It changes no part of the app, so a freeze does not stop leads; it grants nothing else.

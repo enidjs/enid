@@ -72,6 +72,21 @@ await test("configuration: a site URL and a token are required; tokens go only o
   assert.equal((await run(["--help"], fetchFn)).code, 0);
 });
 
+await test("token --agent (R1-2): asks for a connected agent's token, which by default only reads and proposes", async () => {
+  const dev = { ENID_URL: "http://localhost:3000" };
+  const minted = (body: unknown): [number, unknown] => [
+    201,
+    { token: "enid_tok", scopes: (body as { scopes: string[] }).scopes, expiresAt: "2026-12-22T13:00:00.000Z" },
+  ];
+  const { fetchFn, calls } = site({ "POST /_enid/api/tokens": minted });
+  const agent = await run(["token", "--dev-user", "owner", "--agent", "Claude Code"], fetchFn, dev);
+  assert.deepEqual([agent.code, agent.out], [0, "enid_tok"]);
+  const sent = calls[0]?.body as { agent?: string; scopes: string[] };
+  assert.deepEqual([sent.agent, sent.scopes], ["Claude Code", ["graph.read", "pages.write"]]);
+  await run(["token", "--dev-user", "owner"], fetchFn, dev);
+  assert.ok(!("agent" in (calls[1]?.body as object)), "an ordinary token names no agent");
+});
+
 await test("owner token (M3-14): the owner secret goes in its header to the site, over https or to this machine; only the token is printed", async () => {
   const SECRET = "owner-secret-for-the-cli-test-0123456789abcd";
   const sent: { url: string; headers: Headers; body: unknown; redirect: RequestInit["redirect"] }[] = [];

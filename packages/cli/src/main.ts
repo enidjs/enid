@@ -92,6 +92,7 @@ Deploy to ${DEFAULT_HOSTING.name}, or another hosting service with the owner API
 Set up
   init [--with-proxy]                          add Enid to this Next.js app (adds files; never overwrites)
   token --dev-user <id> [--scope <cap>]...     mint an operator token on a local dev site (prints it)
+        [--agent <name>]                       for an outside agent: it proposes, and a person approves
   owner token [--scope <cap>]... [--ttl <s>]   mint an owner token with ENID_OWNER_SECRET, on a site
                                                that runs the token-only owner sign-in (prints it)
   owner invite                                 with ENID_OWNER_SECRET, get a one-time link (one hour)
@@ -473,6 +474,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         "with-proxy": { type: "boolean" },
         "enid-version": { type: "string" },
         "dev-user": { type: "string" },
+        agent: { type: "string" },
         scope: { type: "string", multiple: true },
         ttl: { type: "string" },
         visual: { type: "boolean" },
@@ -598,7 +600,9 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
             "x-enid-csrf": csrf,
           },
           body: JSON.stringify({
-            scopes: o.scope ?? ["graph.read", "pages.write", "publish", "rollback"],
+            scopes:
+              o.scope ?? (o.agent === undefined ? ["graph.read", "pages.write", "publish", "rollback"] : ["graph.read", "pages.write"]),
+            ...(o.agent === undefined ? {} : { agent: o.agent }),
             label: `enid token --dev-user ${user}`,
             ...(ttl === undefined ? {} : { ttlSeconds: ttl }),
           }),

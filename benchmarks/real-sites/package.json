@@ -1,0 +1,16 @@
+{
+  "name": "real-sites-benchmark",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Can Enid build a real website or app? Three targets, built in small steps and scored by fixed browser checks and security probes, never by a model.",
+  "type": "module",
+  "scripts": {
+    "bench": "tsx src/run.ts",
+    "test": "tsx test/score.test.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "playwright": "1.65.0"
+  }
+}

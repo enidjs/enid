@@ -79,7 +79,7 @@ test("nothing else is, alone or beside a search fix", () => {
 test("it publishes itself only when an agent made it, decide() allowed it, and no person decided", () => {
   const ops = [prop("href", "/pricing")];
   assert.equal(publishesItself(change(ops)), true);
-  for (const type of ["user", "external-agent", "app", "system"] as const)
+  for (const type of ["user", "external-agent", "app", "delegate", "system"] as const)
     assert.equal(publishesItself(change(ops, "page", { actor: { type, id: "x" } })), false, type);
   assert.equal(publishesItself(change(ops, "page", { decidedBy: "user:owner" })), false, "a person approved it: it is theirs to publish");
   for (const status of ["awaiting_approval", "rejected", "conflict", "published", "rolled_back"] as const)

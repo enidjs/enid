@@ -117,6 +117,8 @@ export interface AuditRow {
   cost_usd: string | null;
   /** Hash version 3 on. */
   call_key: string | null;
+  /** Hash version 4 on: the person a connected agent acted for, "user:<id>". */
+  acting_for: string | null;
   prev_hash: string | null;
   hash: string | null;
 }
@@ -128,7 +130,7 @@ export const AUDIT_COLUMNS = `audit_log.seq::text as seq, audit_log.org_id::text
   audit_log.project_id::text as project_id, audit_log.actor_type, audit_log.actor_id, audit_log.action, audit_log.target,
   audit_log.decision, audit_log.reason, audit_log.change_set_id::text as change_set_id,
   audit_log.version_id::text as version_id, audit_log.run_id::text as run_id, audit_log.input_hash,
-  audit_log.cost_usd::text as cost_usd, audit_log.call_key, audit_log.prev_hash, audit_log.hash`;
+  audit_log.cost_usd::text as cost_usd, audit_log.call_key, audit_log.acting_for, audit_log.prev_hash, audit_log.hash`;
 
 const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
 const utf8Length = (s: string) => new TextEncoder().encode(s).length;
@@ -157,7 +159,7 @@ export function auditHashV1(prev: string | null, r: AuditRow): string {
   );
 }
 
-/** The fields versions 2 and 3 share, in order. */
+/** The fields versions 2, 3 and 4 share, in order. */
 const v2Fields = (prev: string | null, r: AuditRow) => [
   field(prev),
   field(r.org_id),
@@ -180,6 +182,11 @@ const v2Fields = (prev: string | null, r: AuditRow) => [
 /** Version 3, enid.audit_chain() in 0017_audit_call_key.sql. */
 export function auditHashV3(prev: string | null, r: AuditRow): string {
   return sha256(["enid.audit.v3", ...v2Fields(prev, r), field(r.call_key)].join("|"));
+}
+
+/** Version 4, enid.audit_chain() in 0029_agent_connections.sql. */
+export function auditHashV4(prev: string | null, r: AuditRow): string {
+  return sha256(["enid.audit.v4", ...v2Fields(prev, r), field(r.call_key), field(r.acting_for)].join("|"));
 }
 
 /** Version 2, enid.audit_chain() in 0002_audit_chain.sql. */
@@ -212,6 +219,7 @@ export function auditHash(prev: string | null, r: AuditRow): string | null {
   if (r.hash_version === 1) return auditHashV1(prev, r);
   if (r.hash_version === 2) return auditHashV2(prev, r);
   if (r.hash_version === 3) return auditHashV3(prev, r);
+  if (r.hash_version === 4) return auditHashV4(prev, r);
   return null;
 }
 
@@ -283,6 +291,9 @@ export async function verifyAudit(tx: AuditTx, anchors: readonly AuditAnchor[] =
       // Versions 1 and 2 do not hash call_key: one on such an entry was attached afterwards, unseen.
       if (r.call_key !== null && r.hash_version < 3)
         report(`has a call_key, but hash version ${r.hash_version} does not cover it: it was attached after the entry was written`);
+      // Nor do versions 1 to 3 hash acting_for.
+      if (r.acting_for !== null && r.hash_version < 4)
+        report(`has an acting_for, but hash version ${r.hash_version} does not cover it: it was attached after the entry was written`);
       if (recomputed === null) report(`has unknown hash_version ${r.hash_version}: update packages/postgres/src/audit.ts`);
       else if (r.hash !== recomputed) report("hash does not match its fields: the entry was changed after it was written");
 
