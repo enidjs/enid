@@ -50,6 +50,8 @@ Collections only expand, so stored records and forms open in a browser stay vali
 - Adding a field is fine.
 - `"setBy": "staff"` on a field: only the site's staff set it. No form can ask for it, and nothing a customer sends sets it, on their own records too. A customer who may read the record sees it.
 - `"startsAs"` on a field: what a new record starts with when nothing was sent, such as an option's `value`. Forms show it filled in. It must be a value the field can hold, and a personal field has none. Records stored before you add it keep no value.
+- `"notBefore": "today"` on a `date` field: a day that is over is refused, and the customer is told to choose today or later. A day counts as over once it is over everywhere on Earth, so nobody's today is refused.
+- `"oneFor": ["day", "time"]` on the collection: one record at a time for each combination of those fields (1 to 4, none personal). The second person to choose a taken time is told so and nothing is stored, also when two ask at the same moment. Archiving a record frees it. A record that leaves one of the fields empty is not held to it, and records stored before you add it stay as they are. The answer tells a customer that some record has those values, so do not use it for anything private.
 - To retire a field, mark it `"deprecated": true`. Forms stop asking for it; stored records keep it.
 - Removing a field, changing its type, making a personal field non-personal, renaming the collection, or deleting it is refused, with what to do instead.
 

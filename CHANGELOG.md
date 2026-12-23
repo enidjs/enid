@@ -15,6 +15,9 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 - **A field can say that only staff set it** (`"setBy": "staff"`). No form may ask for it, and nothing a customer sends sets it, on their own records too: the write is refused with 403 and audited.
 - **A field can say what a new record starts with** (`"startsAs": "requested"`).
 
+- **A date can refuse a day that is over** (`"notBefore": "today"`).
+- **A collection can hold one record for each combination of fields** (`"oneFor": ["day", "time"]`), so a time is booked once, also when two people ask at the same moment. Archiving a record frees it. No migration: PostgreSQL holds the values with a lock for the transaction.
+
 ### Pages that show records
 
 - **A list and a record show a choice by its label**, as the form does, and not by its stored value.

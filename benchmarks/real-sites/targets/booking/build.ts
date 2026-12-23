@@ -172,10 +172,10 @@ async function diary(b: Builder) {
       }),
     },
   ]);
-  await b.attempt("Refuse a day in the past", "Bookings are for today or later", [
+  await b.publish("Bookings are for today or later", [
     { op: "setField", nodeId: "collection:bookings", path: ["fields", "day", "notBefore"], value: "today" },
   ]);
-  await b.attempt("Refuse a time that is taken", "One booking for each day and time", [
+  await b.publish("One booking for each day and time", [
     { op: "setField", nodeId: "collection:bookings", path: ["oneFor"], value: ["day", "time"] },
   ]);
 }

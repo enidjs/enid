@@ -24,13 +24,14 @@ const ALICE = "11111111-1111-4111-8111-111111111111";
 const BOB = "22222222-2222-4222-8222-222222222222";
 const own = { create: "own", read: "own", update: "own", archive: "own" } as const;
 /** The test collection; access null means it has no access rule at all. */
-const todos = (access: Record<string, string> | null, starts = false) => ({
+const todos = (access: Record<string, string> | null, starts = false, diary = false) => ({
   name: "todo-items",
   fields: {
     title: { type: "text", label: "Title", personal: false },
     done: { type: "boolean", label: "Done" },
     note: { type: "longtext", label: "Private note" }, // personal by default
     old: { type: "text", label: "Old", personal: false, deprecated: true },
+    ...(diary ? { day: { type: "date", label: "Day", notBefore: "today" }, time: { type: "text", label: "Time", personal: false } } : {}),
     status: {
       type: "enum",
       label: "Status",
@@ -42,12 +43,19 @@ const todos = (access: Record<string, string> | null, starts = false) => ({
       ...(starts ? { startsAs: "requested" } : {}),
     },
   },
+  ...(diary ? { oneFor: ["day", "time"] } : {}),
   ...(access !== null ? { access: { visitor: access } } : {}),
 });
 const key = (n: number) => `key-${String(n).padStart(16, "0")}`;
 
 async function world(
-  options: { access?: Record<string, string> | null; starts?: boolean; noKeys?: boolean; policy?: PolicyContextProvider } = {},
+  options: {
+    access?: Record<string, string> | null;
+    starts?: boolean;
+    diary?: boolean;
+    noKeys?: boolean;
+    policy?: PolicyContextProvider;
+  } = {},
 ) {
   const store = new MemoryStore();
   const keys = await ephemeralKeys();
@@ -59,7 +67,7 @@ async function world(
         op: "createNode",
         nodeId: "collection:todos",
         type: "collection",
-        data: todos(options.access === undefined ? own : options.access, options.starts),
+        data: todos(options.access === undefined ? own : options.access, options.starts, options.diary),
       },
       { op: "createNode", nodeId: "collection:notes", type: "collection", data: { ...todos(null), name: "notes" } },
     ] as Operation[]);
@@ -162,6 +170,46 @@ await test("security: a field only staff set is never the visitor's to set, on a
   stored.data = { ...stored.data, status: "confirmed" };
   const after = await w.svc.update(P, w.alice, { collection: "todo-items", id: a.id, values: { title: "Haircut and beard" } });
   assert.deepEqual(after?.fields, { title: "Haircut and beard", status: "confirmed" });
+});
+
+await test("security: one live record for each day and time, whoever owns the other and however close together they ask", async () => {
+  const w = await world({ diary: true });
+  const book = (by: ActorRef, n: number, day: string, time: string) =>
+    w.svc.create(P, by, { collection: "todo-items", values: { title: "Cut", day, time }, idempotencyKey: key(n) });
+  const taken = (p: Promise<unknown>) =>
+    assert.rejects(
+      p,
+      (e: unknown) => e instanceof AppRecordsError && e.status === 409 && e.message === "Day and Time: already taken. Choose another.",
+    );
+  const [day, other] = ["2099-01-05", "2099-01-06"];
+  const a = await book(w.alice, 1, day, "nine");
+  assert.deepEqual(await book(w.alice, 1, day, "nine"), { id: a.id, created: false }, "a repeat of the same booking is that booking");
+  await taken(book(w.bob, 2, day, "nine"));
+  await taken(book(w.alice, 3, day, "nine"));
+  const b = await book(w.bob, 4, day, "ten");
+  // The store may come from another copy of the module (next dev): its error is known by name.
+  const insert = w.store.insertRecord.bind(w.store);
+  w.store.insertRecord = () => Promise.reject(Object.assign(new Error("x"), { name: "RecordTakenError" }));
+  await taken(book(w.bob, 8, day, "noon"));
+  w.store.insertRecord = insert;
+  // Asked for at once: one gets it.
+  const both = await Promise.allSettled([book(w.alice, 5, other, "nine"), book(w.bob, 6, other, "nine")]);
+  assert.deepEqual(both.map((r) => r.status).sort(), ["fulfilled", "rejected"]);
+  // Moving onto a taken time is refused; changing something else is not.
+  const change = (by: ActorRef, id: string, values: Record<string, unknown>) =>
+    w.svc.update(P, by, { collection: "todo-items", id, values });
+  await taken(change(w.bob, b.id, { time: "nine" }));
+  assert.equal((await change(w.bob, b.id, { title: "Beard", day, time: "ten" }))?.fields.title, "Beard");
+  // Archived, the time is free again.
+  await w.svc.archive(P, w.alice, { collection: "todo-items", id: a.id });
+  assert.equal((await change(w.bob, b.id, { time: "nine" }))?.fields.time, "nine");
+  // A day that is over is refused; a stored one that has passed since may stay while the rest changes.
+  await assert.rejects(book(w.alice, 7, "2020-01-01", "nine"), /day: That day is in the past/);
+  const stored = w.store.records.find((r) => r.id === b.id);
+  assert.ok(stored);
+  stored.data = { ...stored.data, day: "2020-01-01" };
+  assert.equal((await change(w.bob, b.id, { title: "Late note", day: "2020-01-01" }))?.fields.title, "Late note");
+  await assert.rejects(change(w.bob, b.id, { day: "2020-01-02" }), /in the past/);
 });
 
 await test("security: a visitor cannot read, change or archive another visitor's record", async () => {

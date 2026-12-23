@@ -18,6 +18,7 @@
 import type {
   BlobStore,
   DraftStore,
+  FieldValue,
   FormDraft,
   JobStatus,
   NewRecord,
@@ -30,7 +31,7 @@ import type {
   TaskRun,
   TaskRunStore,
 } from "@enidjs/core";
-import { TASK_RUN_STATUSES, checkRecordQuery } from "@enidjs/core";
+import { RecordTakenError, TASK_RUN_STATUSES, checkRecordQuery } from "@enidjs/core";
 import type { Tx } from "./connect";
 
 export class RecordStorageError extends Error {
@@ -220,6 +221,29 @@ const wholeMinute = (d: Date) => {
   return d.toISOString();
 };
 
+/**
+ * Holds these values for this transaction, and throws RecordTakenError when another live record of
+ * the collection has them all. Two transactions for the same values take turns on the lock, and the
+ * second one's query, a new statement, sees what the first committed (read committed).
+ */
+async function holdValues(
+  tx: Tx,
+  p: string,
+  collection: string,
+  values: Record<string, FieldValue> | null | undefined,
+  self: { id?: string; key?: string },
+): Promise<void> {
+  if (!values) return;
+  const held = JSON.stringify(Object.fromEntries(Object.entries(fieldsOf(values)).sort(([a], [b]) => (a < b ? -1 : 1))));
+  await tx.query(`select pg_advisory_xact_lock(hashtextextended($1, 0))`, [`enid.records:${p}:${collection}:${held}`]);
+  const other = await tx.query(
+    `select 1 from records where project_id = $1 and collection = $2 and archived_at is null and data @> $3::jsonb
+        and ($4::uuid is null or id <> $4::uuid) and ($5::text is null or idempotency_key <> $5) limit 1`,
+    [p, collection, held, self.id ?? null, self.key ?? null],
+  );
+  if (other.rows.length) throw new RecordTakenError();
+}
+
 export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore & BlobStore & TaskRunStore {
   return {
     /* ---------- RecordStore ---------- */
@@ -237,6 +261,7 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
       const owner = r.ownerAccountId == null ? null : ownerOf(r.ownerAccountId);
       return run(async (tx) => {
         await ownProject(tx, p);
+        await holdValues(tx, p, r.collection, r.oneFor, { key: r.idempotencyKey });
         const row = (
           await tx.query<{ id: string }>(
             `insert into records (org_id, project_id, collection, data, pii_ciphertext, pii_key_id, consent, source, idempotency_key, delete_after,
@@ -324,18 +349,18 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
       const owner = requiredOwner(match.owner);
       const data = fieldsOf(change.data);
       const pii = sealed(change.pii, "Personal fields");
-      const row = await run(
-        async (tx) =>
-          (
-            await tx.query<RecordRow & Record<string, unknown>>(
-              `update records set data = $5::jsonb, pii_ciphertext = decode($6, 'base64'), pii_key_id = $7, updated_at = greatest(now(), created_at)
+      const row = await run(async (tx) => {
+        await holdValues(tx, p, match.collection, change.oneFor, { id });
+        return (
+          await tx.query<RecordRow & Record<string, unknown>>(
+            `update records set data = $5::jsonb, pii_ciphertext = decode($6, 'base64'), pii_key_id = $7, updated_at = greatest(now(), created_at)
                 where id = $1 and project_id = $2 and collection = $3 and archived_at is null
                   and owner_account_id = $4::uuid
                returning ${RECORD_COLUMNS}`,
-              [id, p, match.collection, owner, JSON.stringify(data), pii?.ciphertext ?? null, pii?.keyId ?? null],
-            )
-          ).rows[0],
-      );
+            [id, p, match.collection, owner, JSON.stringify(data), pii?.ciphertext ?? null, pii?.keyId ?? null],
+          )
+        ).rows[0];
+      });
       return row ? toStored(row) : null;
     },
 

@@ -99,6 +99,8 @@ import {
   type RecordStore,
   type StoredRecord,
   checkRecordQuery,
+  RecordTakenError,
+  type FieldValue,
   type Graph,
   type GraphNode,
   type GraphScanner,
@@ -1203,6 +1205,23 @@ export class DevStore
     return { items, next: rows.length > limit && last ? encodeCursor(last.createdAt, last.id) : null };
   }
 
+  /** Throws RecordTakenError when another live record of the collection has all these values. */
+  private checkTaken(project: Id, collection: string, values: Record<string, FieldValue> | null | undefined, self?: string) {
+    if (!values) return;
+    const held = Object.entries(values);
+    if (
+      this.records.some(
+        (r) =>
+          r.projectId === project &&
+          r.collection === collection &&
+          r.id !== self &&
+          r.archivedAt === null &&
+          held.every(([k, v]) => Object.hasOwn(r.data, k) && r.data[k] === v),
+      )
+    )
+      throw new RecordTakenError();
+  }
+
   async insertRecord(record: NewRecord) {
     const same = this.records.find(
       (r) => r.projectId === record.projectId && r.collection === record.collection && r.idempotencyKey === record.idempotencyKey,
@@ -1213,10 +1232,12 @@ export class DevStore
         throw new Error("The record was neither stored nor found. Send it again.");
       return { id: same.id, created: false };
     }
+    this.checkTaken(record.projectId, record.collection, record.oneFor);
     const id = uuid();
     const at = this.clock().toISOString();
     const { jobs, ownerAccountId, ...rest } = structuredClone(record);
-    // One step, nothing awaited in between: the record and its jobs are stored together or not at all.
+    delete rest.oneFor; // checked above, not a part of the record
+    // One step, nothing awaited in between: what it holds is checked, and the record and its jobs are stored together or not at all.
     this.records.push({ ...rest, id, createdAt: at, ownerAccountId: ownerAccountId ?? null, updatedAt: null, archivedAt: null });
     for (const job of jobs) {
       this.outbox.push({
@@ -1299,6 +1320,7 @@ export class DevStore
   async updateRecord(project: Id, id: string, match: RecordMatch, change: RecordChange) {
     const r = this.matching(project, id, match);
     if (!r) return null;
+    this.checkTaken(project, r.collection, change.oneFor, r.id);
     r.data = structuredClone(change.data);
     r.pii = change.pii ? structuredClone(change.pii) : null;
     r.updatedAt = this.clock().toISOString();
