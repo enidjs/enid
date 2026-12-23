@@ -27,6 +27,7 @@ export * from "./testimonials";
 export * from "./runs";
 export * from "./memory";
 export * from "./digest";
+export * from "./needs";
 export * from "./autonomy";
 export * from "./watch";
 export * from "./maintenance";

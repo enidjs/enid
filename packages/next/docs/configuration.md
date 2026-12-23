@@ -29,7 +29,8 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `initialGraph` | none | A new project's first content, published in place of the welcome page as one change set, e.g. `starterGraph()` from `@enidjs/starter-marketing`. A graph that does not validate stops the app with what to fix. |
 | `pageTemplates` | none | Starting points for a new page in the [site editor](site-editor.md#page-templates), beside a blank page and copies of existing pages: `{ id, name, description?, main }`, where `main` is the page's main-slot instances. |
 | `visitors` | none | `{ signUp: true }`: the app's own customers sign up by email link and may add a passkey (Enid Auth). In development it also turns their sign-in on beside development sign-in. See [Sign-in](auth.md#staff-and-visitors). |
-| `mailer` | none; in development with `visitors`, the terminal | `{ send({ to, subject, text }) }`: sends Enid Auth's links. See [Sign-in](auth.md#email). |
+| `mailer` | none; in development with `visitors`, the terminal | `{ send({ to, subject, text }) }`: sends Enid Auth's links, and what needs the owner. See [Sign-in](auth.md#email). |
+| `notifyEmail` | `ENID_NOTIFY_EMAIL` | Who is emailed when something needs a person: one address, or several with commas (at most 10). Needs a `mailer`. See [What needs you](agents.md#what-needs-you). |
 | `seed` | `true` | On an empty project, publish a welcome page at `/`. |
 | `devStoreFile` | `.enid/dev-store.json` | Where the dev store saves. |
 | `keys` | `ENID_RECORDS_KEY` and `ENID_RECORDS_OLD_KEYS` | The key that encrypts personal fields and form drafts. See [Forms](forms.md#encryption). The site's own keys are made from `ENID_RECORDS_KEY` too (always from the variable, not from `keys`). See [Site identity](site-identity.md). |

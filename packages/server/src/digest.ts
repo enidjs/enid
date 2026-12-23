@@ -32,6 +32,7 @@ import {
   type DigestItem,
   type DigestStore,
   type LevelChange,
+  type NeedsList,
   type Id,
   type OutboxStore,
   type PolicyContextProvider,
@@ -57,6 +58,8 @@ export interface DigestDeps {
   levels?: (since: string | null) => Promise<LevelChange[]>;
   /** Backend operations (B1-5b), when the app has connectors: the writes waiting for a person, and those that ended uncertain. */
   backend?: Pick<BackendOperationStore, "listBackendOperations">;
+  /** What needs the owner (R2-3, needsService), listed first in the digest. */
+  needs?: () => Promise<NeedsList>;
   now?: () => Date;
 }
 
@@ -82,6 +85,7 @@ export function localTime(at: Date, timeZone: string): { day: string; hour: numb
 
 const OPEN_LISTED = 50;
 const BACKEND_LISTED = 50;
+const NEEDS_LISTED = 20;
 const SKEW_MS = 5 * 60_000;
 
 /** A backend operation as the digest lists it: its sentence only when it is not sealed. */
@@ -162,6 +166,19 @@ export function digestService(deps: DigestDeps) {
         backend = undefined;
       }
     }
+    let needs: NeedsList | undefined;
+    try {
+      const all = await deps.needs?.();
+      if (all)
+        needs = {
+          items: all.items.slice(0, NEEDS_LISTED),
+          more: all.more + Math.max(0, all.items.length - NEEDS_LISTED),
+          unread: all.unread,
+        };
+    } catch (e) {
+      // The digest still goes out with its other lists.
+      console.error("enid: the digest could not read what needs the owner", e);
+    }
     // Cut to fit one outbox job, so a busy day's digest is still sent.
     return fitDigest({
       day,
@@ -173,6 +190,7 @@ export function digestService(deps: DigestDeps) {
       urgentMore: 0,
       levels: deps.levels ? (await deps.levels(since)).slice(0, 50) : [],
       ...(backend ? { backend, backendMore } : {}),
+      ...(needs ? { needs } : {}),
     });
   }
 

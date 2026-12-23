@@ -15,6 +15,7 @@
  */
 import type { Id } from "./contracts";
 import { utf8Length } from "./graph";
+import { needsText, type NeedsList } from "./needs";
 
 export const DIGEST_JOB = "enid.digest";
 export const URGENT_JOB = "enid.urgent";
@@ -97,6 +98,8 @@ export interface Digest {
   backend?: BackendDigestItem[];
   /** Backend writes beyond the ones listed. */
   backendMore?: number;
+  /** What needs the owner, in plain words (R2-3), at most 20 items. Absent in older digests. */
+  needs?: NeedsList;
 }
 
 // From the start of a word only, so that a long text is read once. The same addresses are found.
@@ -120,6 +123,7 @@ export const payloadIntent = (intent: string, tainted: boolean): string =>
 /** The digest as plain text, for an email or a chat message. */
 export function digestText(d: Digest): string {
   const lines = [`Enid daily digest for ${d.day} (${d.timeZone})`, ""];
+  if (d.needs && d.needs.items.length + d.needs.unread.length) lines.push(needsText(d.needs), "", "In detail", "");
   if (d.urgent.length) {
     lines.push(`Urgent since the last digest (${d.urgent.length + d.urgentMore}):`);
     for (const u of d.urgent) lines.push(`- ${u.kind}: ${u.summary}${u.intent ? ` "${u.intent}"` : ""}${u.link ? ` (${u.link})` : ""}`);
