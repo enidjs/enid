@@ -268,7 +268,8 @@ for (const frozen of [false, true]) {
     );
     assert.equal(
       await notFound(uploads.upload(P, ref, png)),
-      (await decidesAs(ref, "pages.write", frozen)) !== "deny",
+      // An upload holds nothing for a person to approve, so a caller whose write would wait stores nothing.
+      (await decidesAs(ref, "pages.write", frozen)) === "allow",
       `${ref.type}:${ref.id} uploading a file (frozen: ${frozen})`,
     );
     const reads = async (cap: Capability) => (await decidesAs(ref, cap, frozen)) === "allow";

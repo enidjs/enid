@@ -24,7 +24,7 @@ The body is the file itself, at most 10 MB. The answer:
 }
 ```
 
-Uploading needs `pages.write` and is refused while the project is frozen. Each upload is audited by the file's hash.
+Uploading needs `pages.write` and is refused while the project is frozen. A person uploads: a connected agent is refused (`upload_needs_person`), because an upload is not a change set that could wait for approval. It can propose a page that uses a file you uploaded. Each upload is audited by the file's hash.
 
 ## What happens to the file
 
