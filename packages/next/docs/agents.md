@@ -162,6 +162,30 @@ Every publish of an agent's change is watched for 15 minutes, at no token cost (
 
 Each change set keeps its history: what prompted it (`evidence`: a monitor run, a scanner finding, a watch, a metric, or your request), what checked it (its findings by step, and the watch's probes), what the proposing run cost, and how it ended (kept, rolled back, rejected, or superseded). The weekly report lists each agent change with them.
 
+## What needs you
+
+`/_enid/needs` is one list of everything that waits for the owner, in plain words, with what to press for each. It is also at `GET /_enid/api/needs` (`graph.read`), and in the site editor as "Needs you".
+
+| It lists | Until |
+|---|---|
+| A change someone made that broke something and is still live | The site is rolled back |
+| A problem API Maintenance leaves to a person | The API Monitor finds it working again |
+| That nobody is told when something needs you | Email, or a delivery of your own, is set up |
+| A message to you that could not be sent | A week has passed |
+| A write to a connected system that waits, or may not have arrived | It is decided; for one that may not have arrived, a week |
+| A change that waits, or is approved and not live | It is decided, or published |
+| An agent whose newest run failed and is not tried again by itself | A later run works; after a week |
+| A change that was undone by itself | A week has passed |
+
+The list is made from what the site already stores each time it is read, so nothing has to be marked as done. It uses no model. The words of a change that a tainted run or an outsider wrote are never shown in it. Opening a link changes nothing: the page it leads to asks `decide()` again.
+
+**It comes by email by default.** Set a `mailer` (see [Sign-in](auth.md#email)) and `ENID_NOTIFY_EMAIL` (or `notifyEmail`) to the owner's address, or several with commas. Then:
+
+- each morning at 08:00 in the site's time zone, the list is sent, and nothing is sent on a day when nothing needs you;
+- a rollback, something broken that is still live, a security change that waits, and a used-up budget are sent at once. News more than two days old is not sent.
+
+A site with no `mailer`, or no address, shows that on the list as a problem. A delivery of your own for `enid.digest` or `enid.urgent` (below) takes the place of that email.
+
 ## Approvals and the daily digest
 
 What waits for a person is listed at `/_enid/approvals`, a page for anyone signed in who may read the site (each change shows its buttons only to someone `decide()` lets approve it), at `GET /_enid/api/change-sets?status=awaiting_approval`, and by `enid approvals`. Each row on the page shows the intent, who proposed it, whether a tainted run proposed it, its findings, and the old and new value of everything it changes, with a button to approve and publish it in one press, and others to only approve it, to preview it, to reject it as wrong, and to reject it as not now. The buttons go through the same service and `decide()` as the API, and each result is said as it is: published, a conflict, no longer valid, busy, or refused because the site is frozen.
@@ -172,7 +196,7 @@ What waits for a person is listed at `/_enid/approvals`, a page for anyone signe
 
 A rejection keeps its reason and its kind: only "wrong" counts against the agent.
 
-Every day at 08:00 in the site's time zone (`createEnidApp({ timeZone })`, default UTC), a digest is built and stored: what waits, and the urgent notices since the last one. Read it at `GET /_enid/api/digests`. It is sent as an outbox job of kind `enid.digest`, and three urgent things go out at once as `enid.urgent`: a security change waiting, a run stopped by its budget, and (with the watch) an automatic rollback. Handle them like any delivery, with no collections:
+Every day at 08:00 in the site's time zone (`createEnidApp({ timeZone })`, default UTC), a digest is built and stored: what waits, and the urgent notices since the last one. Read it at `GET /_enid/api/digests`. It is sent as an outbox job of kind `enid.digest`, and three urgent things go out at once as `enid.urgent`: a security change waiting, a run stopped by its budget, and (with the watch) an automatic rollback. They are emailed when a mailer and an address are set ([above](#what-needs-you)). To send them somewhere else, handle them like any delivery, with no collections:
 
 ```ts
 deliveries: {
@@ -181,7 +205,7 @@ deliveries: {
 }
 ```
 
-With no `enid.digest` handler the digest is only stored, and the approvals page says so; urgent notices are still kept for the next digest (`enid jobs` shows them as kept, not sent). A payload holds ids, intents, summaries, and links: anything in an intent shaped like an email address or a phone number (seven digits or more, standing alone) is removed, and an intent from a tainted run, or from outside, is marked. A digest fits one outbox job: on a busy day the oldest items are left out and counted ("and 12 more"). If its job could not be written, the next hourly tick writes it.
+With no email and no `enid.digest` handler the digest is only stored, and the approvals page and `/_enid/needs` say so; urgent notices are still kept for the next digest (`enid jobs` shows them as kept, not sent). A payload holds ids, intents, summaries, and links: anything in an intent shaped like an email address or a phone number (seven digits or more, standing alone) is removed, and an intent from a tainted run, or from outside, is marked. A digest fits one outbox job: on a busy day the oldest items are left out and counted ("and 12 more"). If its job could not be written, the next hourly tick writes it.
 
 ## Running
 

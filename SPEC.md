@@ -334,6 +334,7 @@ The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names
 - **A publish names its change.** `decide()` refuses a publish that comes with no classification to everyone but the system.
 - **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
 - **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, value by value, old and new, why, and a preview. One press approves and publishes, each step decided with the person's live session; what is approved and not published stays listed until someone publishes it. Only urgent items interrupt.
+- **What needs a person is one list** (`/_enid/needs`): changes that wait or are approved and not live, failed runs that are not tried again, rollbacks, breakage still live, repairs left to a person, and backend writes that wait. It is computed from the stores on each read, says in plain words what to press, never shows the words of an untrusted author, and is emailed by default. A site that tells nobody lists that as a problem.
 
 ---
 
