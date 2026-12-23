@@ -75,8 +75,12 @@ export function hstsHeader(hsts: EnidProxyOptions["hsts"], resource: string | un
   return [`max-age=${maxAge}`, ...(o.includeSubDomains ? ["includeSubDomains"] : []), ...(o.preload ? ["preload"] : [])].join("; ");
 }
 
-/** Paths whose responses carry their own Content-Security-Policy. */
-const OWN_POLICY = /^\/_enid\/edit(\/|$)/;
+/**
+ * Paths whose responses carry their own Content-Security-Policy: the site editor, and Enid Auth's
+ * pages, whose one script is a file of this site (script-src 'self'), which the page policy below,
+ * nonces only, would block.
+ */
+const OWN_POLICY = /^\/_enid\/(?:(?:edit|sign-in)(?:\/|$)|account$)/;
 
 export function enidProxy(options: EnidProxyOptions = {}) {
   const env = envOf();
@@ -112,8 +116,8 @@ export function enidProxy(options: EnidProxyOptions = {}) {
       requestHeaders.set("cookie", `${jar ? `${jar}; ` : ""}${CSRF_COOKIE}=${csrf}`);
     }
     const response = NextResponse.next({ request: { headers: requestHeaders } });
-    // The site editor sends its own, stricter policy (no script at all; its styles carry this
-    // nonce): a policy set here would replace it.
+    // The site editor (no script at all; its styles carry this nonce) and Enid Auth's pages (one
+    // script, from this site) send their own, stricter policies: one set here would replace them.
     if (!OWN_POLICY.test(request.nextUrl.pathname)) response.headers.set("Content-Security-Policy", csp);
     if (csrf) response.cookies.set(CSRF_COOKIE, csrf, { path: "/", secure: true, sameSite: "strict" });
     return secure(response);
