@@ -19,6 +19,7 @@ import { z } from "zod";
 import {
   changeClass,
   effectiveLevel,
+  levelOf,
   MAX_CHECKPOINT_BYTES,
   type AutonomyStore,
   ModelTurn,
@@ -158,9 +159,9 @@ export async function installContext(
   const found = await deps.installs.install(projectId, agentNode);
   if (!found || found.manifest.id !== agentId || `${found.manifest.id}@${found.manifest.version}` !== found.install.agent) return null;
   const asked = new Set(found.manifest.capabilities);
-  // The class's level, read now; a class with no row yet is at the manifest's start.
+  // The class's level, read now; a class that never moved is at the manifest's start.
   const row = deps.autonomy ? await deps.autonomy.getClassAutonomy(projectId, agentNode, changeClass(classification)) : null;
-  const classLevel = row?.level ?? found.manifest.autonomy.start;
+  const classLevel = levelOf(row, found.manifest.autonomy.start);
   return {
     actor: { type: "agent", id: agentId },
     // memory.write only while the install keeps memory (M4-15): turning memory off takes it away at once.

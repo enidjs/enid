@@ -29,6 +29,7 @@ export * from "./memory";
 export * from "./digest";
 export * from "./needs";
 export * from "./autonomy";
+export * from "./search-fixes";
 export * from "./watch";
 export * from "./maintenance";
 export * from "./app-pages";

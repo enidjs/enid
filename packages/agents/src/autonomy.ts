@@ -18,6 +18,7 @@ import {
   CHANGE_CLASS,
   changeClass,
   decide,
+  levelOf,
   lowestLevel,
   type ActorRef,
   type AuditEvent,
@@ -80,7 +81,7 @@ export function classAutonomy(deps: ClassAutonomyDeps) {
     changeSetId?: Id,
   ): Promise<ClassAutonomy> {
     const { before, after } = await deps.store.stepClassAutonomy(projectId, agentNode, cls, ev, now().toISOString());
-    const from = before?.level ?? ev.start;
+    const from = levelOf(before, ev.start);
     if (from !== after.level || (before?.pinned ?? false) !== after.pinned)
       await deps.audit({
         at: now().toISOString(),

@@ -58,7 +58,7 @@ import {
 } from "@enidjs/core";
 import { AgentInstall, emptyCheckpoint, encodeCheckpoint } from "../runs";
 import { couldNotTry, recentRuns, waitAfter, waitText } from "../retry";
-import { SEO_MANAGER } from "./index";
+import { SEO_MANAGER, SEO_MANAGER_REFS } from "./index";
 
 export type SeoRule =
   | "title.missing"
@@ -252,6 +252,9 @@ function fixFor(f: SeoFinding, page: JsonObject, paths: readonly string[], text:
   };
 }
 
+/** An install node's data: the SEO Manager's, at any version provided. */
+const isSeoManager = (data: unknown) => SEO_MANAGER_REFS.has(AgentInstall.safeParse(data).data?.agent ?? "");
+
 export function seoManager(deps: SeoManagerDeps) {
   const now = deps.now ?? (() => new Date());
   const P = deps.projectId;
@@ -263,8 +266,7 @@ export function seoManager(deps: SeoManagerDeps) {
     async retry(): Promise<SeoManagerResult | null> {
       const live = await deps.storage.getPublishedVersion(P, "production");
       if (!live) return null;
-      const ref = `${SEO_MANAGER.id}@${SEO_MANAGER.version}`;
-      const install = (await deps.storage.listNodes(P, live, ["agent"])).find((n) => AgentInstall.safeParse(n.data).data?.agent === ref);
+      const install = (await deps.storage.listNodes(P, live, ["agent"])).find((n) => isSeoManager(n.data));
       if (!install) return null;
       const last = (await recentRuns(deps.runs, P, install.id, now(), 1))[0];
       if (!last?.retry || !FINAL_RUN_STATUSES.includes(last.status) || Date.parse(last.retry.at) > now().getTime()) return null;
@@ -278,9 +280,8 @@ export function seoManager(deps: SeoManagerDeps) {
     async run(opts: { event?: { name: AgentEvent; id: string }; agentNode?: string; after?: Id } = {}): Promise<SeoManagerResult | null> {
       const live = await deps.storage.getPublishedVersion(P, "production");
       if (!live) return null;
-      const ref = `${SEO_MANAGER.id}@${SEO_MANAGER.version}`;
       const install = (await deps.storage.listNodes(P, live, ["agent"])).find(
-        (n) => AgentInstall.safeParse(n.data).data?.agent === ref && (!opts.agentNode || n.id === opts.agentNode),
+        (n) => isSeoManager(n.data) && (!opts.agentNode || n.id === opts.agentNode),
       );
       if (!install) return null;
       const settings = AgentInstall.parse(install.data);

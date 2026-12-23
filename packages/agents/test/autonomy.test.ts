@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import {
   actorKey,
   applyAutonomy,
+  levelOf,
   PROMOTE_AFTER,
   type ActorRef,
   type AgentManifest,
@@ -254,6 +255,19 @@ await test("review of 2c939d3: the digest lists every move of the day, not only 
       ["L2", "L1", "rejected_wrong"],
     ],
   );
+});
+
+await test("R2-1: a class that never moved is at the start of the version installed now; one that moved or was pinned is where the row says", () => {
+  const kept = applyAutonomy(null, "agent:copy", "content.r0.meta", { kind: "kept", start: "L1", cap: "L1" }, AT);
+  assert.deepEqual([kept.level, kept.cleanStreak, kept.lastChange], ["L1", 1, null], "one kept change, and no move");
+  assert.equal(levelOf(null, "L2"), "L2");
+  assert.equal(levelOf(kept, "L2"), "L2", "the owner installed a version that starts higher");
+  // A rollback from there is a move: recorded, and it holds whatever the version starts at.
+  const fell = applyAutonomy(kept, "agent:copy", "content.r0.meta", { kind: "demote", start: "L2", why: "rolled_back" }, AT);
+  assert.deepEqual([fell.level, fell.lastChange?.from, fell.lastChange?.to], ["L1", "L2", "L1"]);
+  assert.equal(levelOf(fell, "L2"), "L1");
+  const pinned = applyAutonomy(kept, "agent:copy", "content.r0.meta", { kind: "pin", start: "L2", level: "L1" }, AT);
+  assert.equal(levelOf(pinned, "L2"), "L1", "an owner's pin holds");
 });
 
 console.log(`\n${passed} tests passed`);

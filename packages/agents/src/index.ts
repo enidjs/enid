@@ -4,6 +4,7 @@ export * from "./fake";
 export * from "./runs";
 export * from "./retry";
 export * from "./autonomy";
+export * from "./search-fixes";
 export * from "./runner";
 export * from "./handoff";
 export * from "./review";

@@ -145,6 +145,7 @@ import {
   API_MAINTENANCE,
   BUILTIN_AGENTS,
   SEO_MANAGER,
+  SEO_MANAGER_REFS,
   SITE_MANAGER,
   apiMaintenance,
   seoManager,
@@ -155,6 +156,7 @@ import {
   agentRunner,
   classAutonomy,
   modelReview,
+  searchFixes,
   REVIEW_SCOPE,
   installContext,
   runPolicy,
@@ -1495,12 +1497,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     },
     start: async (node, trigger, key) =>
       agentRuns ? agentRuns.start(node, trigger as Parameters<AgentRunner["start"]>[1], key) : { id: "", created: false },
-    direct: {
-      [`${SEO_MANAGER.id}@${SEO_MANAGER.version}`]: (agentNode, event) => {
-        if ((event.name === "change.published" || event.name === "change.rolled_back") && seoEvents.size < 64)
-          seoEvents.set(`${agentNode}|${event.id}`, { agentNode, event: { name: event.name, id: event.id } });
-      },
-    },
+    direct: Object.fromEntries(
+      [...SEO_MANAGER_REFS].map((ref) => [
+        ref,
+        (agentNode, event) => {
+          if ((event.name === "change.published" || event.name === "change.rolled_back") && seoEvents.size < 64)
+            seoEvents.set(`${agentNode}|${event.id}`, { agentNode, event: { name: event.name, id: event.id } });
+        },
+      ]),
+    ),
     // The hourly cap counts event runs in the store, across processes, when the store can.
     ...(typeof runStore.countEventRuns === "function"
       ? {
@@ -1508,6 +1513,17 @@ export function createEnidApp(options: EnidAppOptions = {}) {
             (runStore.countEventRuns as NonNullable<RunStore["countEventRuns"]>).call(runStore, projectId, node, since),
         }
       : {}),
+    ...(options.clock ? { now: options.clock } : {}),
+  });
+  const fixes = searchFixes({
+    projectId,
+    storage: readyStorage,
+    changeSets: readyStorage,
+    publish: (p, id, to) => apiChangeSets.publish(p, id, to),
+    watches: watchStore,
+    agentSwitch: runStore,
+    control: readyStorage,
+    audit: audit0,
     ...(options.clock ? { now: options.clock } : {}),
   });
   let lastFailing = "";
@@ -1550,8 +1566,17 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       "enid.report": { cron: "0 7 * * 1", timeoutMs: 120_000, run: async () => void (await reporter.buildAndStore()) },
       // Every hour; it builds and sends once, when the site's clock reaches 08:00.
       "enid.digest": { cron: "0 * * * *", timeoutMs: 60_000, run: async () => void (await digest.tick()) },
-      // Every minute: the watch's checks at 1, 5, and 15 minutes after an agent's publish.
-      "enid.watch": { cron: "* * * * *", timeoutMs: 50_000, run: async () => void (await watch.tick()) },
+      // Every minute: the watch's checks at 1, 5, and 15 minutes after an agent's publish. Then the
+      // next search fix goes live, for an agent whose owner allowed it (R2-1). The watch comes first:
+      // if it cannot run, nothing is published.
+      "enid.watch": {
+        cron: "* * * * *",
+        timeoutMs: 50_000,
+        run: async () => {
+          await watch.tick();
+          await fixes.tick();
+        },
+      },
     },
     fetch: appFetch,
     redact: secrets.redact,
