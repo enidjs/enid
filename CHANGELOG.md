@@ -6,6 +6,10 @@ Every package in `packages/` is released together, at one version.
 
 Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, form deliveries that a slow receiver cannot use up, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
 
+### Sign-in
+
+- **Signing in works in a browser.** The proxy's page policy replaced the one Enid Auth's pages send, and blocked their only script, so the buttons on `/_enid/sign-in` and `/_enid/account` did nothing. The proxy now leaves those pages' own, stricter policy in place, as it does the site editor's.
+
 ### Publishing
 
 - **A publish is one step.** Writing the version, moving the environment to it, marking the change set `published` and writing the audit entry happen in one database transaction. A server that stops at any point leaves the change live and published, or still `approved` and ready to publish again.
