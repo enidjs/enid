@@ -171,4 +171,4 @@ When a budget cannot cover the worst case, the call throws `BudgetStoppedError` 
 
 ## Outages
 
-If the provider is down, each call fails at once and is not retried. A call the provider refused, or that never reached it, refunds its reservation. A call that timed out keeps its worst case. Pages, form submissions, the ask, and scheduled work never depend on a model, so they keep answering.
+If the provider is down, each call fails at once and is not retried. An agent's run waits and asks again later, a set number of times ([Agents](agents.md#running)). A call the provider refused, or that never reached it, refunds its reservation. A call that timed out keeps its worst case. Pages, form submissions, the ask, and scheduled work never depend on a model, so they keep answering.
