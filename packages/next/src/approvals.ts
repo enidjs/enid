@@ -38,6 +38,8 @@ export interface ApprovalsItem {
   changed: ChangedParts | null;
   /** Proposed with an operator token: by the CLI or a connected assistant, in that person's name. */
   byToken: boolean;
+  /** Proposed by a connected agent: the name it gives itself, and the person it acts for. */
+  agent?: { name: string; person: { id: string } } | null;
 }
 
 export interface ApprovalsModel {
@@ -193,12 +195,23 @@ function row(item: ApprovalsItem, model: RowModel, page?: number): Html {
   return html`<section class="row">
     <h3 class="intent" id="cs-${id}">${shownText(cs.intent, text)}</h3>
     <p class="meta">
-      <a href="/_enid/approvals/${id}">${cs.id}</a> · proposed by ${cs.actor.type}
-      ${shownText(cs.actor.id)}${item.byToken ? ", with an operator token (the CLI or a connected assistant)" : ""} ·
-      ${cs.classification.riskClass}, rung ${cs.classification.rung}${cs.classification.destructive ? ", destructive" : ""} ·
+      <a href="/_enid/approvals/${id}">${cs.id}</a> · proposed by
+      ${
+        item.agent
+          ? html`a connected agent that calls itself “${shownText(item.agent.name)}”, for ${shownText(item.agent.person.id)}`
+          : html`${cs.actor.type} ${shownText(cs.actor.id)}`
+      }${item.byToken && cs.actor.type !== "delegate" ? ", with an operator token (the CLI or a connected assistant)" : ""}
+      · ${cs.classification.riskClass}, rung ${cs.classification.rung}${cs.classification.destructive ? ", destructive" : ""} ·
       ${cs.createdAt}
     </p>
-    ${cs.tainted ? html`<p class="taint">Proposed by a run that read untrusted content. Only a person may approve it; check every word.</p>` : html``}
+    ${
+      cs.tainted
+        ? html`<p class="taint">
+            ${cs.actor.type === "delegate" ? "Written by an outside agent" : "Proposed by a run that read untrusted content"}. Only a person
+            may approve it; check every word.
+          </p>`
+        : html``
+    }
     ${cs.status === "approved" && cs.intent.startsWith(DRAFT_PREFIX) ? html`<p class="meta">A draft in the site editor: whoever is making it may not have finished.</p>` : ""}
     ${
       shown

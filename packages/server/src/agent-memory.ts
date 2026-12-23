@@ -394,10 +394,7 @@ export function agentEvents(deps: AgentEventDeps) {
      * One event: its name, the node it is about (an id, never words), who caused it, and whether
      * that cause was tainted. An event an agent caused wakes no agent. Returns how many runs it started.
      */
-    async emit(
-      name: AgentEvent,
-      about: { subject?: string; by?: Pick<ActorRef, "type" | "id">; tainted?: boolean } = {},
-    ): Promise<number> {
+    async emit(name: AgentEvent, about: { subject?: string; by?: Pick<ActorRef, "type" | "id">; tainted?: boolean } = {}): Promise<number> {
       let started = 0;
       try {
         // Agents never wake agents: a change one agent made (or rolled back) starts no run, of any
@@ -411,7 +408,8 @@ export function agentEvents(deps: AgentEventDeps) {
         for (const [k, t] of sent) if (at.getTime() - t > 3_600_000) sent.delete(k);
         const subject = about.subject && NODE.test(about.subject) ? about.subject : undefined;
         // A cause from outside (an outside agent or a linked app) is as untrusted as a tainted change set.
-        const tainted = about.tainted === true || about.by?.type === "external-agent" || about.by?.type === "app";
+        const tainted =
+          about.tainted === true || about.by?.type === "external-agent" || about.by?.type === "app" || about.by?.type === "delegate";
         for (const n of await deps.agentNodes()) {
           const parsed = AgentInstall.safeParse(n.data);
           if (!parsed.success || !(parsed.data.events ?? []).includes(name)) continue;

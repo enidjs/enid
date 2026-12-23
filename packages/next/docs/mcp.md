@@ -16,11 +16,19 @@ Give your MCP client the URL and the header:
 ```json
 {
   "url": "http://localhost:3000/_enid/mcp",
-  "headers": { "Authorization": "Bearer <your operator token>" }
+  "headers": { "Authorization": "Bearer <the agent's token>" }
 }
 ```
 
-Mint the token with `enid token --dev-user owner` on a dev site, or `POST /_enid/api/tokens` while signed in (see [Security](security.md)). Without a token the endpoint answers `401` with `WWW-Authenticate: Bearer resource_metadata="<site>/.well-known/oauth-protected-resource/_enid/mcp"`, the protected-resource metadata (RFC 9728) for clients that discover authorization.
+On a dev site, mint the token with a name for the agent:
+
+```bash
+enid token --dev-user owner --agent "Claude Code"
+```
+
+On a live site, `POST /_enid/api/tokens` with `{"scopes": ["graph.read", "pages.write"], "agent": "Claude Code"}` while signed in. The agent then acts for you under its own name: it reads and proposes, and everything it proposes waits for a person (see [Security](security.md#tokens-for-connected-agents)). A token minted without `agent` acts as you, with every scope you give it.
+
+Without a token the endpoint answers `401` with `WWW-Authenticate: Bearer resource_metadata="<site>/.well-known/oauth-protected-resource/_enid/mcp"`, the protected-resource metadata (RFC 9728) for clients that discover authorization.
 
 ## Operator tools
 
@@ -52,8 +60,8 @@ A refusal (missing scope, frozen project, invalid proposal) is a tool result wit
 1. `enid.pages`, then `enid.read_node` for the page to change, and `enid.components` for what it may use. Nothing about the site has to be known beforehand.
 2. `enid.propose` with a clear intent and the smallest set of operations. Its input schema describes every operation. If the result is `invalid`, fix what the findings say and propose again.
 3. `enid.preview` when a person should look first.
-4. `enid.publish` when the change is `approved`. If it is `awaiting_approval`, give the person `approvalUrl` from the proposal: signed in, they read every value it changes there, and publish it. A change that needs a recent sign-in (`step_up_required`) is published there too; a token cannot.
-5. If something is wrong after publishing, `enid.rollback` to the previous version.
+4. `enid.publish` when the change is `approved` and the token may publish; a connected agent never does. If it is `awaiting_approval`, give the person `approvalUrl` from the proposal: signed in, they read every value it changes there, and publish it. A change that needs a recent sign-in (`step_up_required`) is published there too; a token cannot.
+5. If something is wrong after publishing, `enid.rollback` to the previous version. A connected agent asks a person to do it.
 
 For example, to add a section at the end of a page whose `main` slot holds three sections:
 
