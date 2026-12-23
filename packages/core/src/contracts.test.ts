@@ -700,6 +700,51 @@ test("grantsRole: a person gives a staff role no higher than their own (Enid Aut
   );
 });
 
+test("a connected agent (delegate) never gets more than its person would without step-up, and its writes wait (R1-2)", () => {
+  const all = [...CAPABILITIES];
+  const delegate = (role?: Role): Actor => ({ type: "delegate", id: "c1", for: { type: "user", id: "p", ...(role ? { role } : {}) } });
+  const plain = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] } as Classification;
+  const at = (actor: Actor, capability: Capability, extra: Partial<Parameters<typeof decide>[0]> = {}) => {
+    const d = decide({ actor, granted: all, capability, classification: plain, ...extra });
+    return [d.decision, d.reason];
+  };
+  // What an owner could publish alone, their agent only proposes; it never approves, publishes, or rolls back.
+  assert.deepEqual(at(delegate("owner"), "pages.write"), ["require_approval", "delegate_write"]);
+  assert.deepEqual(at(delegate("editor"), "data.write"), ["require_approval", "delegate_write"]);
+  for (const c of [...TAINT_REVOKED].filter((c) => c !== "backend.write"))
+    assert.deepEqual(at(delegate("owner"), c, { stepUp: true }), ["deny", "delegate"], c);
+  assert.deepEqual(at(delegate("owner"), "backend.write"), ["require_approval", "delegate_write"]);
+  // What its person is refused, it is refused, with their reason. Step-up is never its own.
+  for (const c of ["pages.write", "data.write", "logic.write", "components.write", "backend.write"] as const) {
+    assert.deepEqual(at(delegate("viewer"), c), ["deny", "role_viewer"], c);
+    assert.deepEqual(at(delegate(), c), ["deny", "role_viewer"], c);
+  }
+  // What its person may propose but only preview and publish with step-up keeps that reason.
+  const code: Classification = { ...plain, rung: 3, riskClass: "code" };
+  assert.deepEqual(at({ type: "user", id: "p", role: "owner" }, "logic.write", { classification: code }), [
+    "require_approval",
+    "step_up_to_publish",
+  ]);
+  assert.deepEqual(at(delegate("owner"), "logic.write", { classification: code, stepUp: true }), [
+    "require_approval",
+    "step_up_to_publish",
+  ]);
+  const security: Classification = { ...plain, riskClass: "security" };
+  assert.deepEqual(at(delegate("owner"), "logic.write", { classification: security, stepUp: true }), ["deny", "step_up_required"]);
+  assert.deepEqual(at(delegate("editor"), "logic.write", { classification: security }), ["deny", "role_editor"]);
+  assert.deepEqual(at(delegate("owner"), "memory.write"), ["deny", "memory_agents_only"]);
+  assert.deepEqual(at(delegate("owner"), "records.own.read", { recordAccess: "own" }), ["deny", "records_own_visitors_only"]);
+  assert.deepEqual(at(delegate("owner"), "graph.read"), ["allow", "delegate_read"]);
+  // The rules before it still come first, and an agent that acts for nobody does nothing.
+  assert.deepEqual(at(delegate("owner"), "pages.write", { projectFrozen: true }), ["deny", "project_frozen"]);
+  assert.deepEqual(at(delegate("owner"), "pages.write", { granted: ["graph.read"] }), ["deny", "capability_not_granted"]);
+  for (const c of all) assert.equal(at({ type: "delegate", id: "c1" }, c)[0], "deny", c);
+  // Only a delegate names a person, and a role on the delegate itself changes nothing.
+  assert.equal(Actor.safeParse({ type: "user", id: "u", for: { type: "user", id: "p" } }).success, false);
+  assert.equal(Actor.safeParse(delegate("owner")).success, true);
+  assert.deepEqual(at({ ...delegate("viewer"), role: "owner" }, "pages.write"), ["deny", "role_viewer"]);
+});
+
 test("TAINT_REVOKED cannot be changed at run time, so no code in the process can switch off the taint rule", () => {
   const want: Capability[] = [
     "publish",
