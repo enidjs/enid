@@ -31,6 +31,11 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 - **Refusals say what to do.** `step_up_required` says to sign in again, and `autonomy_observe_only` that an owner can raise the agent's level.
 - **`SECURITY-MODEL.md` §4 is the complete specification of `decide()`.** A second version written from it is compared with `decide()` in the security tests, on 24 million inputs, and nightly on 14 billion, together with the properties §4 names.
 
+### Agents
+
+- **An agent whose model cannot be asked waits, and tries again.** A model that does not answer is asked again after 2, 10, and 30 minutes, then 2 and 6 hours. A used-up budget is tried again after an hour, then early the next day (UTC), and the owner is told once. Waiting uses no tokens and repeats no tool call. The Site Manager, the SEO Manager, API Maintenance, and your own agents all do this. Before, one outage ended a run, and API Maintenance handed the problem to a person at once.
+- **For code that calls the agents' parts itself:** `runOnce()` may return the status `waiting`; `seoManager()` and `apiMaintenance()` now need `checkpointRun` and `listRuns` in `runs`. A storage of your own needs `listRuns()` too, and its `dueRuns()` must leave out a run that waits (`checkpoint.retry.at` in the future).
+
 ### Agents that connect over MCP
 
 - **An agent can change a site it has never seen.** The operator MCP endpoint (`/_enid/mcp`) has five read tools: `enid.pages`, `enid.read_node`, `enid.components`, `enid.node_types`, and `enid.waiting_changes`. `enid.propose` now publishes the full schema of its operations.

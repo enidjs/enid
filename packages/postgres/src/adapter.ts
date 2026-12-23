@@ -64,7 +64,10 @@ import {
   FINAL_RUN_STATUSES,
   MAX_CHECKPOINT_BYTES,
   type NewRun,
+  type RunQuery,
   type RunRecord,
+  RunRetry,
+  type RunSummary,
   type RunStatus,
   type RunStore,
   type AgentSwitch,
@@ -1295,11 +1298,31 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         tx.query<RunRow>(
           `select ${RUN_COLUMNS} from runs
             where project_id = $1 and status in ('queued', 'running') and (lease_until is null or lease_until < now())
+              and coalesce((checkpoint->'retry'->>'at')::timestamptz <= now(), true)
             order by created_at limit $2`,
           [project, n],
         ),
       );
       return rows.rows.map(toRun);
+    },
+
+    async listRuns(projectId, q: RunQuery): Promise<RunSummary[]> {
+      const project = uuid("projectId", projectId);
+      const n = Math.max(1, Math.min(500, Math.floor(q.limit)));
+      const rows = await run((tx) =>
+        tx.query<Omit<RunRow, "checkpoint"> & { retry: unknown }>(
+          `select ${RUN_COLUMNS.replace("checkpoint,", "checkpoint->'retry' as retry,")} from runs
+            where project_id = $1 and agent_node is not null and created_at >= $2
+              and ($3::text is null or agent_node = $3) and ($4::text[] is null or status = any($4))
+            order by created_at desc, id desc limit $5`,
+          [project, q.since.toISOString(), q.agentNode ?? null, q.statuses ? [...q.statuses] : null, n],
+        ),
+      );
+      return rows.rows.map(({ retry, ...r }) => {
+        const { checkpoint: none, ...rest } = toRun({ ...r, checkpoint: null });
+        void none;
+        return { ...rest, retry: RunRetry.safeParse(retry).data ?? null };
+      });
     },
 
     async acquireLease(projectId, runId, lease) {

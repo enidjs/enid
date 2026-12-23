@@ -1204,6 +1204,16 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     runs: monitorRuns,
   });
   const seoScan = seoScanner({ projectId, storage: readyStorage, runs: monitorRuns });
+  /** A budget kept an agent from asking its model: the owner is told at once, with when it tries again (R2-4). */
+  const onBudgetStop = (stop: { runId: string; agent: string; retryAt?: string }) =>
+    notify({
+      kind: "budget_stopped",
+      summary: stop.retryAt
+        ? `Run ${stop.runId} of ${stop.agent} waits: its budget is used up. It tries again at ${stop.retryAt}.`
+        : `Run ${stop.runId} of ${stop.agent} was stopped by its budget.`,
+      runId: stop.runId,
+      agent: stop.agent,
+    });
   // The SEO Manager (M4-3): built-in, runs only when installed, proposes as its own run.
   const seoMgr = seoManager({
     projectId,
@@ -1219,6 +1229,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     gateway,
     budget: (runId) => meter({ projectId, scope: `agent:${SEO_MANAGER.id}`, runId, budgets, ledger, prices }),
     memory: memoryStore,
+    onBudgetStop,
     ...(options.clock ? { now: options.clock } : {}),
   });
   // The API Maintenance agent (M4-13): built-in, runs only when installed, after each monitor run.
@@ -1257,6 +1268,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     code: options.codeChanges ?? null,
     gateway,
     budget: (runId) => meter({ projectId, scope: `agent:${API_MAINTENANCE.id}`, runId, budgets, ledger, prices }),
+    onBudgetStop,
     ...(options.clock ? { now: options.clock } : {}),
   });
   // One version service: the site's rollbacks and the watch's. A rollback marks the change set
@@ -1500,6 +1512,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
           if (failing && failing !== lastFailing) await events.emit("probe.failed");
           lastFailing = failing;
           await maintenance.run();
+          // The SEO Manager's next try, when its model could not be asked (R2-4): one read when nothing waits.
+          await seoMgr.retry();
         },
       },
       // The scan, then (when it is installed) the SEO Manager's proposals: zero tokens on a day with nothing new.
@@ -1691,13 +1705,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       // Phase 0: one tick starts runs for at most this long, so it never holds the web process.
       sliceMs: options.agentSliceMs ?? 45_000,
       budgetFor: (run, m) => meter({ projectId, scope: `agent:${m.id}`, runId: run.id, budgets, ledger, prices }),
-      onBudgetStop: (stop) =>
-        notify({
-          kind: "budget_stopped",
-          summary: `Run ${stop.runId} of ${stop.agent} was stopped by its budget.`,
-          runId: stop.runId,
-          agent: stop.agent,
-        }),
+      onBudgetStop,
       ...(options.clock ? { now: () => (options.clock as () => Date)().getTime() } : {}),
     });
   }
