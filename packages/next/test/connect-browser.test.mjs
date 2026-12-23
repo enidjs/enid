@@ -19,7 +19,14 @@ import { chromium } from "playwright";
 
 const { fetch, setTimeout, URLSearchParams } = globalThis; // Node 24 web globals
 const cwd = fileURLToPath(new URL("..", import.meta.url));
-const port = 40000 + Math.floor(Math.random() * 10000);
+/** A free port, chosen by the system: the site must know its own address before it starts. */
+const port = await new Promise((ok, no) => {
+  const probe = createServer().once("error", no);
+  probe.listen(0, "127.0.0.1", () => {
+    const { port: free } = probe.address();
+    probe.close(() => ok(free));
+  });
+});
 const base = `http://127.0.0.1:${port}`;
 const server = spawn("node_modules/.bin/next", ["start", "test/editor-app", "-p", String(port), "-H", "127.0.0.1"], {
   cwd,

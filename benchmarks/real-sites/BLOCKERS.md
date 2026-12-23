@@ -26,6 +26,13 @@ In the order they stop a build:
 | 12 | Staff see who wrote a ticket | The staff screen and `GET /_enid/api/records` do not name the customer | Helpdesk |
 | 13 | Search engines are told the opening hours | `Page "visit" seo.structured.type: Invalid discriminator value. Expected 'article' \| 'faq' \| 'service' \| 'product'`. The site-wide `LocalBusiness` is set in code and has no hours | Restaurant |
 
+## The score since
+
+| Change | Restaurant (15) | Booking (17) | Helpdesk (18) | Together (50) |
+|---|---|---|---|---|
+| The first pass | 13 | 4 | 2 | 19 |
+| 1: the sign-in page runs its script | 13 | 10 | 5 | 28 |
+
 ## Smaller things that cost time
 
 - `create-enid-app --template app` brings a to-do list that cannot be removed: `Deleting collection "collection:todos" would separate its stored records from the site`, even when it never held one.
