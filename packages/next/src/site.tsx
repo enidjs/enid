@@ -467,11 +467,15 @@ export function createEnidSite(config: EnidSiteConfig) {
     const visitor = await formRequest().visitor();
     if (!visitor) return renderRecordsBlocked("list", signIn()) as ReactNode;
     try {
-      const out = await svc.list(config.projectId, visitor, {
-        collection: p.collection,
-        ...(p.where ? { where: p.where } : {}),
-        limit: p.limit ?? 50,
-      });
+      const [out, collection] = await Promise.all([
+        svc.list(config.projectId, visitor, {
+          collection: p.collection,
+          ...(p.where ? { where: p.where } : {}),
+          limit: p.limit ?? 50,
+        }),
+        svc.collection(config.projectId, p.collection),
+      ]);
+      const shown = (r: { fields: Record<string, unknown> }, field: string) => recordValueText(r.fields[field], collection?.fields[field]);
       return renderRecordList({
         collection: p.collection,
         ...(p.title ? { title: p.title } : {}),
@@ -479,8 +483,8 @@ export function createEnidSite(config: EnidSiteConfig) {
         items: out.records.map((r) => ({
           id: r.id,
           href: recordHref(p.link, r.id),
-          primary: recordValueText(r.fields[p.primary.$field]) || "(untitled)",
-          secondary: (p.secondary ?? []).map((b) => recordValueText(r.fields[b.$field])),
+          primary: shown(r, p.primary.$field) || "(untitled)",
+          secondary: (p.secondary ?? []).map((b) => shown(r, b.$field)),
         })),
       }) as ReactNode;
     } catch (e) {
@@ -505,10 +509,10 @@ export function createEnidSite(config: EnidSiteConfig) {
       return renderRecordDetail({
         collection: p.collection,
         id: r.id,
-        title: p.title ? recordValueText(r.fields[p.title.$field]) : null,
+        title: p.title ? recordValueText(r.fields[p.title.$field], collection?.fields[p.title.$field]) : null,
         fields: p.fields.map((f) => ({
           label: f.label ?? collection?.fields[f.field]?.label ?? f.field,
-          value: recordValueText(r.fields[f.field]),
+          value: recordValueText(r.fields[f.field], collection?.fields[f.field]),
         })),
       }) as ReactNode;
     } catch (e) {
