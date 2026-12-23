@@ -115,6 +115,8 @@ import {
   type ProjectControl,
   type StorageAdapter,
   type TokenStore,
+  type AgentConnection,
+  type NewAgentConnection,
   type VersionHistory,
   type VersionId,
 } from "@enidjs/core";
@@ -199,6 +201,7 @@ export class DevStore
   readonly visits: (AgentVisit & { projectId: Id; at: string })[] = [];
   readonly frozen = new Set<Id>();
   readonly tokens = new Map<Id, OperatorToken & { hash: string }>();
+  readonly connections = new Map<Id, AgentConnection>();
   /**
    * Form submissions (M3-2), their delivery jobs, and drafts (M3-3). Kept in memory only, so
    * records never reach the snapshot file; personal fields are sealed even here.
@@ -284,6 +287,13 @@ export class DevStore
 
   async createToken(t: NewOperatorToken) {
     const created = this.clock();
+    if (t.connection !== undefined) {
+      // As migration 0029's trigger: a token is held to its connection.
+      const c = this.connections.get(t.connection);
+      const live = c && !c.revokedAt && Date.parse(c.expiresAt) > created.getTime();
+      if (!live || c.projectId !== t.projectId || c.person.id !== t.actor.id || !t.scopes.every((s) => c.scopes.includes(s)))
+        throw new Error("An agent's token must belong to a live connection of the same person, with no scope the connection lacks.");
+    }
     const token = {
       id: uuid(),
       projectId: t.projectId,
@@ -294,6 +304,7 @@ export class DevStore
       createdAt: created.toISOString(),
       expiresAt: new Date(created.getTime() + Math.min(t.ttlSeconds, 86_400) * 1000).toISOString(),
       revokedAt: null,
+      ...(t.connection === undefined ? {} : { connection: t.connection }),
     };
     this.tokens.set(token.id, { ...token, hash: t.hash });
     this.changed();
@@ -327,6 +338,36 @@ export class DevStore
     const t = this.tokens.get(id);
     if (!t || t.projectId !== project || t.revokedAt) return false;
     t.revokedAt = this.clock().toISOString();
+    this.changed();
+    return true;
+  }
+
+  async createConnection(c: NewAgentConnection) {
+    const created = this.clock();
+    const connection: AgentConnection = {
+      id: uuid(),
+      projectId: c.projectId,
+      person: { ...c.person },
+      name: c.name,
+      scopes: [...c.scopes],
+      createdAt: created.toISOString(),
+      expiresAt: new Date(created.getTime() + Math.min(c.ttlSeconds, 90 * 86_400) * 1000).toISOString(),
+      revokedAt: null,
+    };
+    this.connections.set(connection.id, connection);
+    this.changed();
+    return structuredClone(connection);
+  }
+
+  async getConnection(project: Id, id: Id) {
+    const c = this.connections.get(id);
+    return c && c.projectId === project ? structuredClone(c) : null;
+  }
+
+  async revokeConnection(project: Id, id: Id) {
+    const c = this.connections.get(id);
+    if (!c || c.projectId !== project || c.revokedAt) return false;
+    c.revokedAt = this.clock().toISOString();
     this.changed();
     return true;
   }
@@ -455,7 +496,14 @@ export class DevStore
   }
 
   async appendAudit(event: AuditEvent) {
-    this.keepAudit(AuditEvent.parse(event));
+    const e = AuditEvent.parse(event);
+    if (e.actor.type === "delegate") {
+      // As migration 0029's trigger: the connection says who its agent acts for, not the caller.
+      const c = await this.getConnection(e.projectId, e.actor.id);
+      if (!c) throw new Error(`There is no agent connection ${e.actor.id} to record this for.`);
+      e.actor = { type: "delegate", id: e.actor.id, for: { ...c.person } };
+    }
+    this.keepAudit(e);
     this.changed();
   }
 
@@ -1584,6 +1632,7 @@ export class DevStore
       frozen: [...this.frozen],
       agentsStopped: [...this.agentsStoppedIn],
       tokens: [...this.tokens],
+      connections: [...this.connections],
       blobs: [...this.blobs].map(([k, b]) => [k, { ...b, bytes: toBase64(b.bytes) }]),
       limits: [...this.limits],
       taskRuns: [...this.taskRuns],
@@ -1629,6 +1678,7 @@ export class DevStore
       frozen: Id[];
       agentsStopped?: Id[];
       tokens: [Id, OperatorToken & { hash: string }][];
+      connections?: [Id, AgentConnection][];
       blobs?: [string, Omit<StoredBlob, "bytes"> & { bytes: string }][];
       limits?: [string, BudgetLimit & { projectId: Id }][];
       taskRuns?: [string, TaskRun & { projectId: Id }][];
@@ -1669,6 +1719,8 @@ export class DevStore
     for (const p of s.agentsStopped ?? []) this.agentsStoppedIn.add(p);
     this.tokens.clear();
     for (const [k, v] of s.tokens) this.tokens.set(k, v);
+    this.connections.clear();
+    for (const [k, v] of s.connections ?? []) this.connections.set(k, v);
     this.blobs.clear();
     for (const [k, b] of s.blobs ?? []) this.blobs.set(k, { ...b, bytes: fromBase64(b.bytes) });
     this.actionMetricRows.clear();

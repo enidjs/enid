@@ -796,6 +796,38 @@ try {
     ),
     /operator_tokens_lifetime/,
   );
+  /* connected agents (R1-2, T-63): a token row belongs to its connection, read back with it */
+  const conn = { projectId: pA, person: { type: "user" as const, id: "owner.a" }, name: "Claude Code", scopes: ["graph.read" as const] };
+  const c1 = await store.createConnection({ ...conn, ttlSeconds: 90 * 86_400 });
+  assert.deepEqual([c1.person, c1.name, c1.scopes, c1.revokedAt], [conn.person, "Claude Code", ["graph.read"], null]);
+  await assert.rejects(store.createConnection({ ...conn, ttlSeconds: 90 * 86_400 + 1 }), /90 days/);
+  await assert.rejects(store.createConnection({ ...conn, scopes: ["publish"], ttlSeconds: 60 }), /check constraint|violates/);
+  const agentToken = await store.createToken({ ...tokenBase(pA), hash: hash(5), connection: c1.id });
+  assert.equal((await store.findTokenByHash(hash(5)))?.connection, c1.id);
+  assert.equal(agentToken.connection, c1.id);
+  assert.equal((await store.getToken(pA, liveToken.id))?.connection ?? null, null, "an ordinary token has none");
+  assert.equal(await storeB.getConnection(pA, c1.id), null, "another organization sees no connection");
+  assert.equal(await storeB.revokeConnection(pA, c1.id), false);
+  assert.equal(await store.getConnection(pA, "not-a-uuid"), null);
+  const agentRef = { type: "delegate" as const, id: c1.id, token: agentToken.id };
+  const csAgent = await store.createChangeSet({
+    projectId: pA,
+    baseVersion: v2,
+    actor: agentRef,
+    intent: "by a connected agent",
+    ops: [],
+    status: "awaiting_approval",
+    classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
+    findings: [],
+    tainted: true,
+  });
+  assert.deepEqual((await store.getChangeSet(pA, csAgent))?.actor, agentRef);
+  assert.equal(await store.revokeConnection(pA, c1.id), true);
+  assert.equal(await store.revokeConnection(pA, c1.id), false, "already ended");
+  assert.ok((await store.getConnection(pA, c1.id))?.revokedAt);
+  await assert.rejects(store.createToken({ ...tokenBase(pA), hash: hash(6), connection: c1.id }), /live connection/);
+  ok("connected agents: a connection and its tokens are per tenant, at most 90 days, and end once");
+
   ok("operator tokens: stored by hash, at most 24 hours on the database clock, per tenant, revoked once and otherwise immutable");
 
   /* ---------- cost ledger ---------- */

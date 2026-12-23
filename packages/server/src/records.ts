@@ -66,7 +66,7 @@ const STATUSES: readonly JobStatus[] = ["pending", "sent", "failed", "dead"];
  * Actors whose reads can reach a model: they see records without their personal fields. A linked
  * app is one, since decide() treats it like an outside agent and its side is not ours to check.
  */
-const MODEL_FACING: ReadonlySet<string> = new Set(["agent", "external-agent", "app"]);
+const MODEL_FACING: ReadonlySet<string> = new Set(["agent", "external-agent", "app", "delegate"]);
 
 export function recordsService(deps: RecordsServiceDeps) {
   const now = deps.now ?? (() => new Date());

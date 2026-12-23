@@ -12,12 +12,19 @@
  *   grants to the token's scopes, turns step-up off (a token is not a fresh sign-in), and checks
  *   revocation and expiry again on every decision. Services refuse token callers unless their
  *   policy is token-scoped (policy.ts).
+ * - Connected agents (R1-2; threat T-63). A token minted with `agent` is for an outside agent: it gets
+ *   a connection, which names the person who made it, and its caller is that agent
+ *   ({ type: "delegate", id: the connection }), never the person. tokenScoped gives it the
+ *   person's current grants, narrowed to the connection's and the token's scopes, and names the
+ *   person with their role now; decide() then holds everything it writes for a person.
  * - Revoking. The token's own user, or anyone decide() allows policy.manage. Audited.
  */
 import { z } from "zod";
 import {
   Capability,
+  CONNECTION_CAPABILITIES,
   decide,
+  type AgentConnection,
   type ActorRef,
   type AuditEvent,
   type Classification,
@@ -32,8 +39,27 @@ import { frozenAware, TOKEN_AWARE, type TokenAwareProvider } from "./policy";
 
 export const TOKEN_PREFIX = "enid_";
 const TOKEN_SHAPE = /^enid_[A-Za-z0-9_-]{43}$/;
+/**
+ * A connected agent's token has a form of its own, which a release from before connections refuses
+ * as malformed: found by its hash there, it would act as the person.
+ */
+export const AGENT_TOKEN_PREFIX = "enid_agent_";
+const AGENT_TOKEN_SHAPE = /^enid_agent_[A-Za-z0-9_-]{43}$/;
 export const DEFAULT_TOKEN_TTL_SECONDS = 60 * 60;
 export const MAX_TOKEN_TTL_SECONDS = 24 * 60 * 60;
+/** What a connected agent may hold; a scope outside it is not dropped but refused, with a reason. */
+const FOR_AGENTS: ReadonlySet<Capability> = new Set<Capability>(CONNECTION_CAPABILITIES);
+/**
+ * An agent's name is its own claim, shown to people who decide: one line, with nothing that hides
+ * or reorders text (controls, format characters, separators, blank fillers).
+ */
+const HIDDEN_TEXT = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/u;
+export const AgentName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .refine((v) => !HIDDEN_TEXT.test(v), "Use plain text, without control or invisible characters.");
 /** Delegating a capability is judged as using it on ordinary content. */
 const DELEGATE: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
 
@@ -57,12 +83,15 @@ export const MintInput = z
       .max(80)
       .refine((v) => ![...v].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f), "Use plain text, without control characters.")
       .optional(),
+    /** The outside agent this token is for, by name: its bearer is that agent, acting for you. */
+    agent: AgentName.optional(),
   })
   .strict();
 export type MintInput = z.infer<typeof MintInput>;
 
 export type VerifyResult =
-  { ok: true; principal: ActorRef & { token: Id }; token: OperatorToken } | { ok: false; error: "invalid_token"; description: string };
+  | { ok: true; principal: ActorRef & { token: Id }; token: OperatorToken; connection?: AgentConnection }
+  | { ok: false; error: "invalid_token"; description: string };
 
 /** SHA-256 of a token, lowercase hex. */
 export async function hashToken(token: string): Promise<string> {
@@ -70,24 +99,46 @@ export async function hashToken(token: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function newToken(): string {
+function newToken(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   const b64 = btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=+$/, "");
-  return `${TOKEN_PREFIX}${b64}`;
+  return `${prefix}${b64}`;
 }
 
-/** The user's current grants, narrowed to the token's scopes, re-checked on every decision. */
+const live = (x: { revokedAt: string | null; expiresAt: string }, at: Date): boolean =>
+  !x.revokedAt && Date.parse(x.expiresAt) > at.getTime();
+
+/**
+ * The user's current grants, narrowed to the token's scopes, re-checked on every decision. For a
+ * connected agent: its person's, narrowed to its connection's scopes too, naming the person.
+ */
 export function tokenScoped(policy: PolicyContextProvider, tokens: TokenStore): TokenAwareProvider {
   return {
     [TOKEN_AWARE]: true,
     async policyContext(projectId, actor, classification) {
-      if (!actor.token) return policy.policyContext(projectId, actor, classification);
+      // A connected agent always acts through a token of its connection.
+      if (!actor.token) return actor.type === "delegate" ? null : policy.policyContext(projectId, actor, classification);
       const [token, now] = await Promise.all([tokens.getToken(projectId, actor.token), tokens.now()]);
-      if (!token || token.revokedAt || Date.parse(token.expiresAt) <= now.getTime()) return null;
-      if (actor.type !== "user" || token.actor.id !== actor.id) return null;
+      if (!token || !live(token, now)) return null;
+      if (actor.type === "delegate") {
+        if (token.connection !== actor.id) return null;
+        const connection = await tokens.getConnection(projectId, actor.id);
+        if (!connection || !live(connection, now) || connection.person.id !== token.actor.id) return null;
+        const theirs = await policy.policyContext(projectId, { type: "user", id: connection.person.id }, classification);
+        if (!theirs || theirs.actor.type !== "user") return null;
+        const { role } = theirs.actor;
+        return {
+          actor: { type: "delegate", id: connection.id, for: { type: "user", id: connection.person.id, ...(role ? { role } : {}) } },
+          granted: theirs.granted.filter((c) => FOR_AGENTS.has(c) && connection.scopes.includes(c) && token.scopes.includes(c)),
+          stepUp: false,
+          ...(theirs.projectFrozen === undefined ? {} : { projectFrozen: theirs.projectFrozen }),
+        };
+      }
+      // An agent's token never acts as its person.
+      if (actor.type !== "user" || token.connection !== undefined || token.actor.id !== actor.id) return null;
       const ctx = await policy.policyContext(projectId, { type: actor.type, id: actor.id }, classification);
       if (!ctx) return null;
       return { ...ctx, granted: ctx.granted.filter((c) => token.scopes.includes(c)), stepUp: false };
@@ -137,6 +188,13 @@ export function tokenService(deps: TokenServiceDeps) {
         );
       }
       const scopes = [...new Set(parsed.data.scopes)];
+      const { agent } = parsed.data;
+      const never = agent === undefined ? [] : scopes.filter((c) => !FOR_AGENTS.has(c));
+      if (never.length)
+        throw new TokenError(
+          "token.agent_scope",
+          `A connected agent never holds ${never.join(", ")}: it reads and proposes, and a person approves. Ask only for ${CONNECTION_CAPABILITIES.join(", ")}.`,
+        );
       const ctx = await policy.policyContext(projectId, by, DELEGATE);
       for (const capability of scopes) {
         const d = ctx ? decide({ ...ctx, capability, classification: DELEGATE }) : { decision: "deny" as const, reason: "unknown_actor" };
@@ -145,15 +203,22 @@ export function tokenService(deps: TokenServiceDeps) {
           throw new PolicyDeniedError(d.reason);
         }
       }
-      const token = newToken();
+      const ttlSeconds = parsed.data.ttlSeconds ?? DEFAULT_TOKEN_TTL_SECONDS;
+      const connection =
+        agent === undefined
+          ? null
+          : await deps.tokens.createConnection({ projectId, person: { type: "user", id: by.id }, name: agent, scopes, ttlSeconds });
+      if (connection) await audit(projectId, by, "agent.connect", "allow", `${connection.name}: ${scopes.join(" ")}`, connection.id);
+      const token = newToken(connection ? AGENT_TOKEN_PREFIX : TOKEN_PREFIX);
       const info = await deps.tokens.createToken({
         projectId,
         actor: { type: "user", id: by.id },
         scopes,
         audience: deps.audience,
-        label: parsed.data.label ?? "",
-        ttlSeconds: parsed.data.ttlSeconds ?? DEFAULT_TOKEN_TTL_SECONDS,
+        label: parsed.data.label ?? agent ?? "",
+        ttlSeconds,
         hash: await hashToken(token),
+        ...(connection ? { connection: connection.id } : {}),
       });
       await audit(projectId, by, "token.mint", "allow", scopes.join(" "), info.id);
       return { token, info };
@@ -162,15 +227,33 @@ export function tokenService(deps: TokenServiceDeps) {
     /** Checks a presented bearer token for this project and deployment. */
     async verify(projectId: Id, presented: string): Promise<VerifyResult> {
       const invalid = (description: string): VerifyResult => ({ ok: false, error: "invalid_token", description });
-      if (!TOKEN_SHAPE.test(presented))
+      const agents = AGENT_TOKEN_SHAPE.test(presented);
+      if (!agents && !TOKEN_SHAPE.test(presented))
         return invalid("The token is malformed. Mint a new one and send it as Authorization: Bearer <token>.");
       const [token, at] = await Promise.all([deps.tokens.findTokenByHash(await hashToken(presented)), deps.tokens.now()]);
-      if (!token) return invalid("The token is not recognized. Mint a new one.");
+      // The form and the row must agree on whose token it is.
+      if (!token || agents !== (token.connection !== undefined)) return invalid("The token is not recognized. Mint a new one.");
       if (token.projectId !== projectId) return invalid("The token is for another project. Mint one for this project.");
       if (token.audience !== deps.audience) return invalid("The token is for another deployment. Mint one for this site.");
       if (token.revokedAt) return invalid("The token was revoked. Mint a new one.");
       if (Date.parse(token.expiresAt) <= at.getTime()) return invalid("The token has expired. Mint a new one.");
-      return { ok: true, principal: { type: "user", id: token.actor.id, token: token.id }, token };
+      if (token.connection === undefined) return { ok: true, principal: { type: "user", id: token.actor.id, token: token.id }, token };
+      const connection = await deps.tokens.getConnection(projectId, token.connection);
+      if (!connection || !live(connection, at)) return invalid("This agent was disconnected from the site. Connect it again.");
+      return { ok: true, principal: { type: "delegate", id: connection.id, token: token.id }, token, connection };
+    },
+
+    /**
+     * Who a connected agent is, for a page that names it: what it calls itself and the person it
+     * acts for. Null if there is no such connection. Shown where a change it proposed is shown, to
+     * someone who may read the graph.
+     */
+    async agent(projectId: Id, by: ActorRef, id: Id): Promise<Pick<AgentConnection, "name" | "person"> | null> {
+      const ctx = await policy.policyContext(projectId, by, DELEGATE);
+      const d = ctx ? decide({ ...ctx, capability: "graph.read" }) : { decision: "deny" as const, reason: "unknown_actor" };
+      if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
+      const c = await deps.tokens.getConnection(projectId, id);
+      return c ? { name: c.name, person: { ...c.person } } : null;
     },
 
     /** The caller's own tokens in this project, newest first, without hashes. */
@@ -181,7 +264,10 @@ export function tokenService(deps: TokenServiceDeps) {
       return by.type === "user" ? deps.tokens.listTokens(projectId, by.id) : [];
     },
 
-    /** Revokes a token: its own user may, or anyone decide() allows policy.manage. */
+    /**
+     * Revokes a token: its own user may, or anyone decide() allows policy.manage. Revoking a
+     * connected agent's token ends its connection, so the agent is out, whatever else it holds.
+     */
     async revoke(projectId: Id, id: Id, by: ActorRef): Promise<{ revoked: boolean }> {
       const token = await deps.tokens.getToken(projectId, id);
       if (!token) throw new TokenError("token.missing", `Token ${id} is not in this project. List your tokens to find its id.`);
@@ -195,6 +281,8 @@ export function tokenService(deps: TokenServiceDeps) {
         }
       }
       const revoked = await deps.tokens.revokeToken(projectId, id);
+      if (token.connection !== undefined && (await deps.tokens.revokeConnection(projectId, token.connection)))
+        await audit(projectId, by, "agent.disconnect", "allow", own ? "own_connection" : "policy.manage", token.connection);
       await audit(projectId, by, "token.revoke", "allow", revoked ? (own ? "own_token" : "policy.manage") : "already_revoked", id);
       return { revoked };
     },

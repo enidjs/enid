@@ -122,6 +122,8 @@ export class ChangeSetError extends Error {
 
 /** What to change after a refusal that no grant and no approval would lift. */
 const FIX: Readonly<Record<string, string>> = {
+  upload_needs_person:
+    "An upload cannot wait for approval, so a person has to do it. Ask them to upload the file, then propose the change that uses it.",
   step_up_required:
     "Sign in again as an owner or admin, then repeat it within a few minutes. An operator token is never a recent sign-in, so do it in the browser.",
   autonomy_observe_only: "An agent at L0 only reads and reports. An owner can raise its level.",
@@ -281,6 +283,8 @@ const storedActor = (a: ActorRef): ActorRef => ({
   ...(a.token ? { token: a.token } : {}),
   ...(a.runId ? { runId: a.runId } : {}),
 });
+/** An outside caller's words are untrusted content (rule 9), so whatever it proposes is marked. */
+const fromOutside = (a: ActorRef): boolean => a.type === "external-agent" || a.type === "app" || a.type === "delegate";
 const principalKey = (a: ActorRef): string => `${actorKey(a)}${a.token ? `#${a.token}` : ""}`;
 const parseActorKey = (key: string): ActorRef => {
   const [identity = "", token] = key.split("#");
@@ -1495,7 +1499,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const ctx = await policy.policyContext(projectId, by, c);
       // A change set is marked (rule 5) when its proposer's run is tainted, or when it comes from
       // outside: an external agent's or a linked app's words are untrusted content (rule 9).
-      const tainted = ctx?.tainted === true || by.type === "external-agent" || by.type === "app";
+      const tainted = ctx?.tainted === true || fromOutside(by);
       // The proposing run's cost so far (M4-6 history): what this change cost to make.
       const costUsd = by.type === "agent" && by.runId && deps.runCost ? await deps.runCost(projectId, by.runId).catch(() => null) : null;
 
@@ -1594,7 +1598,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const v = await validate(projectId, base, ops);
       const c = v.ok ? v.classification : NO_CLASSIFICATION;
       const ctx = await policy.policyContext(projectId, by, c);
-      const tainted = ctx?.tainted === true || by.type === "external-agent" || by.type === "app";
+      const tainted = ctx?.tainted === true || fromOutside(by);
       const caps = [...new Set([...v.types].map((t) => CAPABILITY_BY_TYPE[t]))];
       const write = strictest((caps.length ? caps : (["pages.write"] as Capability[])).map((cap) => decideFor(ctx, cap, c)));
       if (write.decision === "deny") {

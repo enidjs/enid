@@ -13,6 +13,18 @@ The CLI and agents authenticate with operator tokens.
 
 Mint one while signed in with `POST /_enid/api/tokens` and `{"scopes": ["graph.read", "pages.write", "publish"]}`, or on a dev site with `enid token --dev-user owner`.
 
+### Tokens for connected agents
+
+A token minted with `"agent": "Claude Code"` (or `enid token --dev-user owner --agent "Claude Code"`) belongs to that agent, not to you. Use one for any agent you connect, such as a coding assistant.
+
+- The agent is its own actor and acts for the person who connected it. The approvals page and the audit log name both.
+- It may hold only `graph.read`, `pages.write`, `data.read`, `data.write`, `leads.read`, `logic.write`, `components.write`, and `analytics.read`, and never more than its person has at that moment.
+- Everything it proposes waits for a person. It cannot approve, publish, roll back, or freeze, even for an owner.
+- Its token begins with `enid_agent_`. Its name is what it calls itself. Enid does not check it, and shows it that way.
+- Revoking its token ends the connection.
+
+An ordinary token acts **as you**: an agent holding one with `publish` can publish what you could publish without a recent sign-in.
+
 ## Enid Auth and the owner secret
 
 A site with no sign-in of its own, such as the marketing starter under `docker compose up`, signs people in with Enid Auth (passkeys) when it runs in production with no `auth` and `ENID_OWNER_SECRET` set (32 or more characters, e.g. `openssl rand -base64 32`). A host that passes its own `auth` never gets either. See [Sign-in](auth.md) for passkeys, sessions, step-up, and recovery.
@@ -134,7 +146,7 @@ The old and new values it shows are read through the graph service as the person
 
 ## Tainted change sets
 
-A run that has read untrusted content (a visitor's form, a question to the ask, another agent's message) is tainted, and so is every change set it proposes. Only a signed-in person approves or publishes a tainted change set, with their usual rules: agents, outside agents, links, and the system are refused at every autonomy level. Change sets from outside agents and linked apps are marked the same way. Its published node revisions stay marked, even through later clean edits, so a run that later reads them is tainted too. A rollback goes only to a version that was published, never to a preview of a change set no one approved. See [Agents](agents.md#taint).
+A run that has read untrusted content (a visitor's form, a question to the ask, another agent's message) is tainted, and so is every change set it proposes. Only a signed-in person approves or publishes a tainted change set, with their usual rules: agents, outside agents, links, and the system are refused at every autonomy level. Change sets from outside agents, connected agents, and linked apps are marked the same way. Its published node revisions stay marked, even through later clean edits, so a run that later reads them is tainted too. A rollback goes only to a version that was published, never to a preview of a change set no one approved. See [Agents](agents.md#taint).
 
 ## The injection corpus
 

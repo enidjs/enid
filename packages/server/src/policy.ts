@@ -5,7 +5,8 @@
  *   call, so a freeze reaches every surface on its next decision (threat T-18).
  * - Fail closed for operator tokens (threat T-07): a caller acting through a token is refused
  *   unless the provider is token-scoped (tokenScoped in tokens.ts), so a host that forgets to scope
- *   tokens never lets one act with its user's full grants.
+ *   tokens never lets one act with its user's full grants. A connected agent ("delegate") is refused
+ *   by the same guard: only the token-scoped provider knows its connection and its person.
  */
 import type { PolicyContextProvider, ProjectControl } from "@enidjs/core";
 
@@ -20,7 +21,7 @@ export function tokenGuard(policy: PolicyContextProvider): PolicyContextProvider
   if (isTokenAware(policy)) return policy;
   return {
     policyContext: (projectId, actor, classification) =>
-      actor.token ? Promise.resolve(null) : policy.policyContext(projectId, actor, classification),
+      actor.token || actor.type === "delegate" ? Promise.resolve(null) : policy.policyContext(projectId, actor, classification),
   };
 }
 
