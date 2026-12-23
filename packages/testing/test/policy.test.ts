@@ -141,6 +141,7 @@ test("the comparison notices each rule breaking, and the properties notice their
       "a viewer's connected agent proposes",
       (i) => decide(i.actor.for ? { ...i, actor: { ...i.actor, for: { ...i.actor.for, role: "owner" } } } : i),
     ],
+    ["a token approves", (i) => decide({ ...i, approvalWithoutSignIn: false }), "approval"],
     ["L0 allows", (i) => (i.autonomy === "L0" ? { decision: "allow" } : decide(i)), "autonomy"],
   ];
   for (const [name, mutant, property] of mutants) {

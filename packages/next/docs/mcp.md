@@ -41,8 +41,8 @@ Without a token the endpoint answers `401` with `WWW-Authenticate: Bearer resour
 | `enid.waiting_changes` | `status?`, `cursor?` | Changes not live yet: waiting for a person (the default), or `approved` and not published |
 | `enid.history` | `limit?` | Versions, newest first |
 | `enid.check` | `version?` | Validates a version against this deployment |
-| `enid.propose` | `intent`, `ops`, `base?` | Proposes a change set ([operations](pages-and-operations.md)); `approvalUrl` in the result is the page where a person reads and publishes it. One at rung 3 or above, such as a new collection, waits for a person who signed in recently |
-| `enid.preview` | `changeSet` | Commits it to an unpublished version; returns the preview path. A change that waits for `step_up_to_publish` is previewed by a person who signed in recently, not with a token |
+| `enid.propose` | `intent`, `ops`, `base?` | Proposes a change set ([operations](pages-and-operations.md)); In the result, `approvalUrl` is the page where a signed-in person reads and publishes it, and `previewUrl` opens the site with the change applied, for the same person. One at rung 3 or above, such as a new collection, waits for a person who signed in recently |
+| `enid.preview` | `changeSet` | Commits it to an unpublished version; returns the preview path, at the first page it changes, and `previewUrl`. A change that waits for `step_up_to_publish` is previewed by a person who signed in recently, not with a token |
 | `enid.publish` | `changeSet`, `env?` | Publishes an approved change set |
 | `enid.rollback` | `version`, `env?` | Points the environment at an earlier version |
 | `enid.freeze_status` | | Whether the project is frozen |
@@ -59,8 +59,8 @@ A refusal (missing scope, frozen project, invalid proposal) is a tool result wit
 
 1. `enid.pages`, then `enid.read_node` for the page to change, and `enid.components` for what it may use. Nothing about the site has to be known beforehand.
 2. `enid.propose` with a clear intent and the smallest set of operations. Its input schema describes every operation. If the result is `invalid`, fix what the findings say and propose again.
-3. `enid.preview` when a person should look first.
-4. `enid.publish` when the change is `approved` and the token may publish; a connected agent never does. If it is `awaiting_approval`, give the person `approvalUrl` from the proposal: signed in, they read every value it changes there, and publish it. A change that needs a recent sign-in (`step_up_required`) is published there too; a token cannot.
+3. Give the person both links from the result: `previewUrl` to look at the page as it would be, and `approvalUrl` to put it live. Both work on a phone. Someone who is not signed in signs in first, and comes back to the link.
+4. `enid.publish` when the change is `approved` and the token may publish; a connected agent never does. If it is `awaiting_approval`, only a signed-in person approves it, at `approvalUrl`: they read every value it changes there, and publish it. A change that needs a recent sign-in (`step_up_required`) is published there too. No token approves a change.
 5. If something is wrong after publishing, `enid.rollback` to the previous version. A connected agent asks a person to do it.
 
 For example, to add a section at the end of a page whose `main` slot holds three sections:

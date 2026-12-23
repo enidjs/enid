@@ -37,4 +37,4 @@ A frozen project refuses every rollback except the system's, and a token cannot 
 
 ## 4. Afterwards
 
-Tell the owner what was rolled back and why (`enid history` shows the intent of the bad change). Fix the change itself in a new change set (`enid propose`, `enid preview`, `enid approve`, `enid publish`), rather than publishing the bad version again.
+Tell the owner what was rolled back and why (`enid history` shows the intent of the bad change). Fix the change itself in a new change set (`enid propose`, `enid preview`, then **Approve and publish** on its approvals page), rather than publishing the bad version again.
