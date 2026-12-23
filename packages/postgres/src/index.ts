@@ -58,5 +58,6 @@ export { postgresAdapter, CommitRefusedError, StorageError, type PostgresStorage
 export { RecordStorageError } from "./records";
 export { MemoryStorageError } from "./memory";
 export { BackendStorageError } from "./backend-operations";
+export { SiteKeyStorageError } from "./site-keys";
 export { provisionDatabase, scramVerifier, ProvisionError, type ProvisionOptions, type ProvisionResult } from "./provision";
 export { postgresIdentityStore } from "./identity";

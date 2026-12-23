@@ -400,10 +400,11 @@ Each standard is implemented through its official SDK where one exists, behind E
 
 ### 11.3 Identity and signing
 
-- Each app has an Ed25519 key pair. The private key is held by the secret store; the database holds a reference. Public keys are served at `/_enid/jwks.json` and referenced from the agent card.
+- Each app has an Ed25519 key pair. The private key is held by the secret store; the database holds a reference. Public keys are served at `/_enid/jwks.json` and referenced from the agent card. The key is made on first need, derived in the secret broker from the site's root secret (`ENID_RECORDS_KEY`) and a random salt, so there is nothing to set up.
+- An app is named by its domain: `https`, the usual port, no path. Its keys count only when read from that domain, and are kept for 5 minutes at most; when they cannot be read, its requests are refused.
 - App-to-app requests are signed with HTTP Message Signatures (RFC 9421). Covered: method, target URI, content digest, created, expires, nonce, key id. Maximum validity 300 seconds; allowed clock skew 60 seconds.
 - The receiver verifies the signature against the peer's published keys, checks the time window, and inserts the nonce. A duplicate nonce is a replay and is refused.
-- Keys rotate with an overlap period: `active` → `retiring` → `revoked`.
+- Keys rotate with an overlap period: `active` → `retiring` → `revoked`. The overlap is 24 hours. Rotating needs step-up; revoking a key that may have leaked is immediate and needs none.
 
 ### 11.4 Links
 

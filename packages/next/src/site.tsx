@@ -207,6 +207,7 @@ import {
   type UploadService,
   type Executor,
   type GraphService,
+  type SiteKeyService,
   type TokenService,
   type VersionService,
   type FrontDoor,
@@ -228,6 +229,7 @@ import { changedParts } from "./change-parts";
 import { clientAddressReader } from "./client-address";
 import { createEditor, NONCE, type PageTemplate } from "./editor";
 import { previewCookies, type PreviewBinding, type PreviewClaim } from "./preview-cookie";
+import { siteKeyRoutes } from "./site-keys";
 import { devSignInHref, devSignInLink, devSignInRoutes, type DevSignInUser } from "./dev-sign-in";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
@@ -380,6 +382,8 @@ export interface EnidSiteConfig {
   enidAuth?: { handle(request: Request, context: { address: string }): Promise<Response | null> };
   /** The front door (M3-13): llms.txt, Markdown pages, the agent card and catalog, ask, and the public MCP ask tool. */
   frontDoor?: FrontDoor;
+  /** The site's own keys (M4-8): GET /_enid/jwks.json, and /_enid/api/site-keys for signed-in callers. See site-keys.ts. */
+  siteKeys?: SiteKeyService;
   /** Starting points the site editor offers for a new page (/_enid/edit/new-page), besides a blank page and copies. */
   pageTemplates?: readonly PageTemplate[];
   /**
@@ -1145,6 +1149,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     return Object.keys(body).every((k) => keys.includes(k)) ? (body as Record<string, unknown>) : null;
   };
 
+  const siteKeys = siteKeyRoutes({ keys: config.siteKeys, operator, strictBody, denied: (e, request) => denied(e, request) });
+
   /** Whether a presented secret equals the configured one, compared in constant time (by digest). */
   async function sameSecret(given: string | null, expected: string): Promise<boolean> {
     if (given === null) return false;
@@ -1753,6 +1759,8 @@ export function createEnidSite(config: EnidSiteConfig) {
 
     const door = frontDoorRoute(request, route, url);
     if (door) return door;
+    const keys = await siteKeys.get(request, route);
+    if (keys) return keys;
 
     if (route.startsWith("assets/")) return assetRoute(request, route.slice("assets/".length));
 
@@ -2756,6 +2764,7 @@ export function createEnidSite(config: EnidSiteConfig) {
         throw e;
       }
     }
+    if (first === "site-keys" && rest.length === 0) return siteKeys.post(request, id);
     if (first === "freeze" && !id && config.freeze) {
       const by = await operator(request, true, "Sign in to freeze or unfreeze the project.");
       if (by instanceof Response) return by;

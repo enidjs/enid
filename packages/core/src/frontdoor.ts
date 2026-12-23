@@ -407,15 +407,36 @@ export function llmsTxt(site: SiteIdentity, pages: readonly PageForAgents[]): st
   return lines.join("\n");
 }
 
-/** The agent card (A2A 1.x shape): the skills the site offers; delegation over /_enid/a2a comes later. */
-export function agentCard(site: SiteIdentity, actions: readonly { id: string; description: string }[]) {
+/** Names the agent card's extension that says where the site's public keys are (M4-8). */
+export const SITE_KEYS_EXTENSION = "https://enidjs.org/extensions/site-keys/v1";
+
+/**
+ * The agent card (A2A 1.x shape): the skills the site offers; delegation over /_enid/a2a comes
+ * later. With `signs`, the site has keys of its own (M4-8), and the card says where to read them.
+ */
+export function agentCard(site: SiteIdentity, actions: readonly { id: string; description: string }[], options: { signs?: boolean } = {}) {
   return {
     protocolVersion: "1.0",
     name: site.name,
     description: site.description || `The ${site.name} website.`,
     url: `${site.base}/_enid/mcp/public`,
     version: "1",
-    capabilities: { streaming: false, pushNotifications: false },
+    capabilities: {
+      streaming: false,
+      pushNotifications: false,
+      ...(options.signs
+        ? {
+            extensions: [
+              {
+                uri: SITE_KEYS_EXTENSION,
+                description: "This site signs its requests to other sites (RFC 9421, Ed25519). Its public keys are at jwksUrl.",
+                required: false,
+                params: { jwksUrl: `${site.base}/_enid/jwks.json` },
+              },
+            ],
+          }
+        : {}),
+    },
     defaultInputModes: ["text/plain"],
     defaultOutputModes: ["text/plain", "application/json"],
     skills: [

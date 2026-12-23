@@ -72,6 +72,8 @@ Each site has its own login. `enid-postgres setup` creates it, or sets its passw
 
 New records use the new key, and old ones still open with the old one. Rotate it after an incident only if the container or its environment may have been read. If so, also tell the owner that the personal data in their leads may have been read ([compromised-site.md](compromised-site.md#8-notify-the-owner)).
 
+The site's own keys, which it signs its requests to other sites with, are made from this key too. After step 2 the site makes a new one by itself, and publishes the old one for 24 more hours. After an incident, do not wait: list the keys with `GET /_enid/api/site-keys`, and revoke each one that is `retiring` with `POST /_enid/api/site-keys/revoke` and `{"keyId": "..."}`. This is refused while the project is frozen, so do it as soon as the freeze is lifted.
+
 ## The backup keys
 
 These are in `/etc/enid/backup.env` ([ops/backup/README.md](../../ops/backup/README.md)). The database container reads them when it is created, so recreating it restarts PostgreSQL for every site: do it in a quiet hour.

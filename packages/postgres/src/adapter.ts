@@ -52,6 +52,8 @@ import {
   type MaintenanceStore,
   type MemoryStore,
   type BackendOperationStore,
+  type ExchangeStore,
+  type SiteKeyStore,
   OPEN_STATUSES,
   decodeCursor,
   encodeCursor,
@@ -110,6 +112,7 @@ import { appendAudit } from "./audit";
 import { recordMethods } from "./records";
 import { memoryMethods } from "./memory";
 import { backendOperationMethods } from "./backend-operations";
+import { siteKeyMethods } from "./site-keys";
 import type { Storage, Tx } from "./connect";
 
 export class StorageError extends Error {
@@ -529,7 +532,9 @@ export interface PostgresStorageAdapter
     AutonomyStore,
     MaintenanceStore,
     MemoryStore,
-    BackendOperationStore {
+    BackendOperationStore,
+    SiteKeyStore,
+    ExchangeStore {
   /** Enid Auth's records for one project of this organization (migration 0022). */
   identity(projectId: Id): IdentityStore;
   /**
@@ -549,6 +554,8 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
     ...memoryMethods(run),
     // Backend operations (B1-5; migration 0027): backend-operations.ts.
     ...backendOperationMethods(run),
+    // The site's own keys, and its exchanges with other sites (M4-8): site-keys.ts.
+    ...siteKeyMethods(run),
 
     identity: (projectId) => postgresIdentityStore(storage, orgId, projectId),
 

@@ -191,6 +191,8 @@ export interface FrontDoorDeps {
   identity?: { name?: string; description?: string };
   /** Actions exposed to anonymous callers, listed on the agent card. */
   publicActions?: () => readonly { id: string; description: string }[];
+  /** Whether the site has keys of its own (M4-8): the agent card then says where to read them. */
+  signs?: () => Promise<boolean>;
   /** Where visits go. Without it, nothing is recorded. */
   visits?: Pick<VisitStore, "recordVisit">;
   /** Requests per address per minute. Default ask 30, mcp 60. */
@@ -294,7 +296,10 @@ export function frontDoor(deps: FrontDoorDeps) {
     async agentCard() {
       const b = await current();
       await record(visit("catalog"));
-      return { version: b?.version ?? null, card: agentCard(await identity(b), deps.publicActions?.() ?? []) };
+      const signs = (await deps.signs?.()) === true;
+      // The card changes when the site gets its keys, so its version (the ETag) does too.
+      const version = b ? (signs ? `${b.version}-keys` : b.version) : null;
+      return { version, card: agentCard(await identity(b), deps.publicActions?.() ?? [], { signs }) };
     },
     async aiCatalog() {
       const b = await current();

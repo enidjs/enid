@@ -22,6 +22,7 @@ import {
   createRegistry,
   SiteSeo,
   pricesProblems,
+  siteDomain,
   type BudgetStore,
   type ActionMetricsStore,
   type MaintenanceStore,
@@ -170,6 +171,7 @@ import { devIdentityFile, snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
 import { buildingWithNext, clientAddressReader, trustedProxiesFromEnv } from "./client-address";
 import { createEnidSite } from "./site";
+import { appSiteKeys } from "./site-keys";
 import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
 import { afterResponse } from "./after-response";
 import type { IdentityStore } from "@enidjs/identity";
@@ -1384,6 +1386,18 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       return s.visitStats(p, from, to);
     },
   };
+  // The site's own keys (M4-8), with which it signs its requests to other sites.
+  const siteKeys = appSiteKeys({
+    projectId,
+    storage: readyAttempt,
+    env: env(),
+    production,
+    ephemeral: !options.storage && !production,
+    control: storage,
+    policy,
+    audit,
+    ...(options.clock ? { now: options.clock } : {}),
+  });
   const door = makeFrontDoor({
     projectId,
     storage: readyStorage,
@@ -1395,6 +1409,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     },
     publicActions: () => actions.filter((a) => a.expose === "anonymous").map((a) => ({ id: a.id, description: a.description })),
     visits,
+    signs: async () => siteDomain(resource) !== null && (await siteKeys.ready()),
   });
   const reporter = weeklyReporter({
     projectId,
@@ -1624,6 +1639,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     digestDelivered: Boolean(deliveries[DIGEST_JOB]),
     ...(connectors ? { connectors } : {}),
     ...(options.frontDoor === false ? {} : { frontDoor: door }),
+    siteKeys,
     actions: {
       // Actions propose through the API's change-set service, as their caller (ctx.propose).
       runner: actionRunner({
