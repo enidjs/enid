@@ -1125,6 +1125,15 @@ export function createEnidSite(config: EnidSiteConfig) {
     const url = approvalUrl(id);
     return url ? { approvalUrl: url } : {};
   };
+  /** The absolute address that opens the site with a change set applied, for a signed-in person. */
+  const previewUrl = (id: string): string | undefined => {
+    const url = approvalUrl(id);
+    return url && `${url}/preview`;
+  };
+  const changeLinks = (id: string) => {
+    const url = previewUrl(id);
+    return { ...approvalLink(id), ...(url ? { previewUrl: url } : {}) };
+  };
   /** Where an MCP client finds how to authenticate (RFC 9728), when tokens are configured. */
   const metadataUrl = config.tokens ? `${config.tokens.audience}/.well-known/oauth-protected-resource/_enid/mcp` : null;
   /** 401 with a Bearer challenge (RFC 6750; MCP authorization). */
@@ -1450,6 +1459,41 @@ export function createEnidSite(config: EnidSiteConfig) {
     return new Response(body, { headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
   }
 
+  const openPreview = (made: { version: string; path: string }) =>
+    `/_enid/preview?version=${encodeURIComponent(made.version)}&path=${encodeURIComponent(made.path)}`;
+
+  /**
+   * GET /_enid/approvals/<id>/preview: the link an agent hands over with a change (R1-4). A signed-in
+   * person who may preview it sees the site with the change applied, at the first page it touches; it
+   * is the page's Preview button as an address, decided and audited by the same service. A GET, so it
+   * opens from a chat in one tap: all it makes is one unpublished version of the change, which nothing
+   * serves, and opening it again makes no other.
+   */
+  async function approvalPreview(request: Request, id: string, url: URL): Promise<Response> {
+    const person = await approvalsPerson(request);
+    if ("response" in person) return person.response;
+    const back = { href: approvalPath(id), label: "See the change" };
+    try {
+      const made = await (config.changeSets as ChangeSetService).preview(config.projectId, id, person.by);
+      return new Response(null, { status: 303, headers: { Location: openPreview(made), "Cache-Control": "no-store" } });
+    } catch (e) {
+      if (e instanceof PolicyDeniedError) {
+        // A recent sign-in is all that is missing: go and get it, once, and come back to this link.
+        const signIn =
+          e.reason === "step_up_required" && url.searchParams.get("again") !== "1"
+            ? config.auth?.stepUpUrl?.(approvalsPageOf(request, `${approvalPath(id)}/preview?again=1`))
+            : null;
+        if (signIn) return new Response(null, { status: 303, headers: { Location: signIn, "Cache-Control": "no-store" } });
+        return textPage(403, refusal(request, e), {}, back);
+      }
+      if (e instanceof ChangeSetError)
+        return e.code === "changeset.missing"
+          ? textPage(404, "This site has no such change. Check the link.", {}, { href: "/_enid/approvals", label: "All approvals" })
+          : textPage(409, e.message, {}, back);
+      throw e;
+    }
+  }
+
   /** POST /_enid/approvals/<id>/approve-and-publish | approve | publish | reject | preview: a form post through the same service and decide() as the API. */
   async function approvalsPost(request: Request, rest: string[]): Promise<Response> {
     if (rest[0] === "memory") return approvalsMemoryPost(request, rest.slice(1));
@@ -1494,8 +1538,7 @@ export function createEnidSite(config: EnidSiteConfig) {
         return go("/_enid/approvals?done=rejected");
       }
       if (verb === "preview") {
-        const { version } = await cs.preview(config.projectId, id, person.by);
-        return go(`/_enid/preview?version=${encodeURIComponent(version)}&path=/`);
+        return go(openPreview(await cs.preview(config.projectId, id, person.by)));
       }
       const act = verb === "approve" ? approveOnly : verb === "publish" ? publishApproved : approveAndPublish;
       const r = await act({ changeSets: cs, projectId: config.projectId, id, by: person.by, env });
@@ -1825,6 +1868,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route === "needs") return needsPage(request);
     const oneApproval = /^approvals\/([^/]+)$/.exec(route)?.[1];
     if (oneApproval) return approvalPage(request, oneApproval, url);
+    const onePreview = /^approvals\/([^/]+)\/preview$/.exec(route)?.[1];
+    if (onePreview) return approvalPreview(request, onePreview, url);
     if (route === "edit" || route.startsWith("edit/")) return editor.get(request, route.split("/").slice(1));
 
     if (route === "theme.css") {
@@ -2312,6 +2357,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       ...(config.graph ? { graph: config.graph } : {}),
       registry: config.registry,
       approvalUrl,
+      previewUrl,
     }),
     allowedOrigins: config.allowedOrigins ?? [],
   });
@@ -2595,7 +2641,7 @@ export function createEnidSite(config: EnidSiteConfig) {
           const body = await strictBody(request, ["intent", "ops", "base"]);
           if (!body) return json(400, { error: 'Send {"intent": "...", "ops": [...], "base"?: "<version>"}.' });
           const proposed = await cs.propose({ ...body, projectId: config.projectId }, by);
-          return proposed.status === "invalid" ? json(422, proposed) : json(201, { ...proposed, ...approvalLink(proposed.id) });
+          return proposed.status === "invalid" ? json(422, proposed) : json(201, { ...proposed, ...changeLinks(proposed.id) });
         }
         const verb = rest[0];
         if (rest.length !== 1) return json(404, { error: "Use /_enid/api/change-sets/<id>/approve, reject, preview, or publish." });
@@ -2615,8 +2661,8 @@ export function createEnidSite(config: EnidSiteConfig) {
           return json(200, await cs.reject(config.projectId, id, by, { reason: body.reason, kind: body.kind }));
         }
         if (verb === "preview") {
-          const { version } = await cs.preview(config.projectId, id, by);
-          return json(200, { version, url: `/_enid/preview?version=${encodeURIComponent(version)}&path=/` });
+          const made = await cs.preview(config.projectId, id, by);
+          return json(200, { version: made.version, url: openPreview(made) });
         }
         if (verb === "publish") {
           const body = (await strictBody(request, ["env"])) ?? {};
@@ -2631,7 +2677,13 @@ export function createEnidSite(config: EnidSiteConfig) {
         return json(404, { error: "Use /_enid/api/change-sets/<id>/approve, reject, preview, or publish." });
       } catch (e) {
         if (e instanceof PolicyDeniedError)
-          return denied(e, request, id !== undefined && e.reason === "step_up_required" ? approvalLink(id) : {});
+          return denied(
+            e,
+            request,
+            id !== undefined && ["step_up_required", "approval_needs_sign_in", "tainted_change_set"].includes(e.reason)
+              ? approvalLink(id)
+              : {},
+          );
         if (e instanceof ChangeSetError)
           return json(e.code === "changeset.missing" ? 404 : e.code === "changeset.state" ? 409 : 400, { error: e.message, code: e.code });
         throw e;
