@@ -71,6 +71,8 @@ import {
   type NewOperatorToken,
   type OperatorToken,
   type TokenStore,
+  type AgentConnection,
+  type NewAgentConnection,
   type NewChangeSet,
   type StorageAdapter,
   type VersionEntry,
@@ -147,6 +149,8 @@ async function manifestOf(tx: Tx, projectId: string, versionId: string): Promise
   return row.manifest;
 }
 
+const MAX_CONNECTION_SECONDS = 90 * 24 * 60 * 60;
+
 interface TokenRow {
   id: string;
   project_id: string;
@@ -157,8 +161,9 @@ interface TokenRow {
   created_at: string;
   expires_at: string;
   revoked_at: string | null;
+  connection_id: string | null;
 }
-const TOKEN_COLUMNS = `id::text, project_id::text, actor_id, scopes, audience, label,
+const TOKEN_COLUMNS = `id::text, connection_id::text, project_id::text, actor_id, scopes, audience, label,
   to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as created_at,
   to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at,
   to_char(revoked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as revoked_at`;
@@ -169,6 +174,32 @@ const toToken = (r: TokenRow): OperatorToken => ({
   scopes: r.scopes,
   audience: r.audience,
   label: r.label,
+  createdAt: r.created_at,
+  expiresAt: r.expires_at,
+  revokedAt: r.revoked_at,
+  ...(r.connection_id ? { connection: r.connection_id } : {}),
+});
+
+interface ConnectionRow {
+  id: string;
+  project_id: string;
+  actor_id: string;
+  name: string;
+  scopes: AgentConnection["scopes"];
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+const CONNECTION_COLUMNS = `id::text, project_id::text, actor_id, name, scopes,
+  to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as created_at,
+  to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at,
+  to_char(revoked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as revoked_at`;
+const toConnection = (r: ConnectionRow): AgentConnection => ({
+  id: r.id,
+  projectId: r.project_id,
+  person: { type: "user", id: r.actor_id },
+  name: r.name,
+  scopes: r.scopes,
   createdAt: r.created_at,
   expiresAt: r.expires_at,
   revokedAt: r.revoked_at,
@@ -1467,10 +1498,20 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       return run(async (tx) => {
         const row = (
           await tx.query<TokenRow & Record<string, unknown>>(
-            `insert into operator_tokens (org_id, project_id, actor_type, actor_id, token_hash, scopes, audience, label, expires_at)
-             values ($1, $2, 'user', $3, $4, $5, $6, $7, now() + make_interval(secs => $8))
+            `insert into operator_tokens (org_id, project_id, actor_type, actor_id, token_hash, scopes, audience, label, expires_at, connection_id)
+             values ($1, $2, 'user', $3, $4, $5, $6, $7, now() + make_interval(secs => $8), $9)
              returning ${TOKEN_COLUMNS}`,
-            [tx.orgId, project, t.actor.id, t.hash, t.scopes, t.audience, t.label, t.ttlSeconds],
+            [
+              tx.orgId,
+              project,
+              t.actor.id,
+              t.hash,
+              t.scopes,
+              t.audience,
+              t.label,
+              t.ttlSeconds,
+              t.connection === undefined ? null : uuid("connection", t.connection),
+            ],
           )
         ).rows[0];
         if (!row) throw new StorageError("The token was not stored. Try again.");
@@ -1525,6 +1566,54 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
           (
             await tx.query(
               `update operator_tokens set revoked_at = now() where id = $1 and project_id = $2 and revoked_at is null returning id`,
+              [id, project],
+            )
+          ).rows.length,
+      );
+      return n === 1;
+    },
+
+    async createConnection(c: NewAgentConnection) {
+      const project = uuid("projectId", c.projectId);
+      if (!Number.isInteger(c.ttlSeconds) || c.ttlSeconds < 1 || c.ttlSeconds > MAX_CONNECTION_SECONDS)
+        throw new StorageError(`ttlSeconds must be a whole number from 1 to ${MAX_CONNECTION_SECONDS} (90 days).`);
+      return run(async (tx) => {
+        const row = (
+          await tx.query<ConnectionRow & Record<string, unknown>>(
+            `insert into agent_connections (org_id, project_id, actor_id, name, scopes, expires_at)
+             values ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))
+             returning ${CONNECTION_COLUMNS}`,
+            [tx.orgId, project, c.person.id, c.name, c.scopes, c.ttlSeconds],
+          )
+        ).rows[0];
+        if (!row) throw new StorageError("The connection was not stored. Try again.");
+        return toConnection(row);
+      });
+    },
+
+    async getConnection(projectId, id) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return null;
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<ConnectionRow & Record<string, unknown>>(
+              `select ${CONNECTION_COLUMNS} from agent_connections where id = $1 and project_id = $2`,
+              [id, project],
+            )
+          ).rows[0],
+      );
+      return row ? toConnection(row) : null;
+    },
+
+    async revokeConnection(projectId, id) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return false;
+      const n = await run(
+        async (tx) =>
+          (
+            await tx.query(
+              `update agent_connections set revoked_at = now() where id = $1 and project_id = $2 and revoked_at is null returning id`,
               [id, project],
             )
           ).rows.length,

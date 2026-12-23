@@ -1238,6 +1238,8 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   /** A change set with its old and new values, read as this person: the change set and its base version's nodes. */
   async function approvalsItem(by: ActorRef, cs: ChangeSetSummary, known?: ChangeSetRecord): Promise<ApprovalsItem> {
+    // Which agent proposed it and for whom; if that cannot be read, the page shows the connection's id.
+    const agent = cs.actor.type === "delegate" ? await config.tokens?.agent(config.projectId, by, cs.actor.id).catch(() => null) : null;
     try {
       const record = known ?? (await (config.changeSets as ChangeSetService).get(config.projectId, cs.id, by));
       const ids = [...new Set(record.ops.map((op) => op.nodeId))];
@@ -1251,10 +1253,10 @@ export function createEnidSite(config: EnidSiteConfig) {
           const { node } = await config.graph.node(config.projectId, by, id, at);
           if (node) base.set(id, { type: node.type, data: node.data });
         }
-      return { cs, changed: changedParts(base, record.ops), byToken: record.actor.token !== undefined };
+      return { cs, changed: changedParts(base, record.ops), byToken: record.actor.token !== undefined, agent };
     } catch (e) {
       console.error(`enid: the approvals page could not read the values of change set ${cs.id}`, e);
-      return { cs, changed: null, byToken: false };
+      return { cs, changed: null, byToken: false, agent };
     }
   }
 

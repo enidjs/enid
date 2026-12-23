@@ -28,6 +28,7 @@ export interface ActorRef {
   /**
    * The operator token this user is acting through, if any (BUILD_PLAN M2-4). Decisions for it
    * use the token's scopes as well as the user's grants, and stop when the token is revoked.
+   * A connected agent ("delegate") always acts through one: its id is the connection's.
    */
   token?: Id;
   /**
@@ -311,6 +312,35 @@ export interface OperatorToken {
   createdAt: string;
   expiresAt: string;
   revokedAt: string | null;
+  /** The connection this token is for: its bearer is that connected agent, not the user. */
+  connection?: Id;
+}
+
+/**
+ * An outside agent that one person lets act for them (R1-2). It never changes but by being
+ * revoked, once, so an audit entry or a change set that names it always says who it acted for.
+ */
+export interface AgentConnection {
+  id: Id;
+  projectId: Id;
+  /** The person it acts for. */
+  person: { type: "user"; id: Id };
+  /** What the agent calls itself. Nothing verifies it: show it as a claim. */
+  name: string;
+  /** What it may do at most: a subset of CONNECTION_CAPABILITIES. */
+  scopes: Capability[];
+  createdAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+}
+
+export interface NewAgentConnection {
+  projectId: Id;
+  person: { type: "user"; id: Id };
+  name: string;
+  scopes: Capability[];
+  /** Lifetime in seconds, from the store's clock. At most 90 days. */
+  ttlSeconds: number;
 }
 
 export interface NewOperatorToken {
@@ -323,6 +353,8 @@ export interface NewOperatorToken {
   ttlSeconds: number;
   /** SHA-256 of the token, lowercase hex. The token itself is never stored. */
   hash: string;
+  /** For a connected agent: its connection, made by the same user, with at least these scopes. */
+  connection?: Id;
 }
 
 export interface TokenStore {
@@ -334,6 +366,11 @@ export interface TokenStore {
   listTokens(projectId: Id, actorId: Id): Promise<OperatorToken[]>;
   /** Revokes a live token. Returns false if it was already revoked or is not in the project. */
   revokeToken(projectId: Id, id: Id): Promise<boolean>;
+  createConnection(connection: NewAgentConnection): Promise<AgentConnection>;
+  /** A connection, live or ended, or null if it is not in the project. */
+  getConnection(projectId: Id, id: Id): Promise<AgentConnection | null>;
+  /** Ends a connection, and every token of it. Returns false if it had ended or is not in the project. */
+  revokeConnection(projectId: Id, id: Id): Promise<boolean>;
   /** The store's clock, so expiry is judged by the same clock that set it. */
   now(): Promise<Date>;
 }

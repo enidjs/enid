@@ -181,7 +181,7 @@ const MUTANTS: Mutant[] = [
     mutate: [
       {
         file: "server/src/records.ts",
-        from: 'const MODEL_FACING: ReadonlySet<string> = new Set(["agent", "external-agent", "app"]);',
+        from: 'const MODEL_FACING: ReadonlySet<string> = new Set(["agent", "external-agent", "app", "delegate"]);',
         to: "const MODEL_FACING: ReadonlySet<string> = new Set([]);",
       },
     ],
