@@ -25,6 +25,7 @@ import {
   TokenError,
   tokenScoped,
   tokenService,
+  uploadService,
   versionService,
 } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
@@ -55,7 +56,7 @@ function world() {
   const tokens = tokenService({ tokens: store, policy, control: store, audience: SITE, audit });
   const versions = versionService({ storage: store, history: store, policy, registry });
   const freeze = freezeService({ control: store, policy, audit });
-  const changes = changeSetService({ storage: store, changeSets: store, control: store, policy, registry });
+  const changes = changeSetService({ storage: store, changeSets: store, control: store, policy, registry, blobs: store });
   const graph = graphService({ storage: store, policy, control: store });
   const connect = async (by: ActorRef, scopes: string[] = ["graph.read", "pages.write"], agent = "Claude Code") => {
     const { token, info } = await tokens.mint(P, by, { scopes, agent });
@@ -109,6 +110,27 @@ await test("nothing it proposes goes live without a person, even for an owner wh
   assert.notEqual(await w.store.getPublishedVersion(P, "production"), before);
   await assert.rejects(w.versions.rollback(P, "production", before as string, a.ref), denied());
   await assert.rejects(w.freeze.set(P, true, a.ref), denied());
+});
+
+await test("it stores no file: nothing about an upload would wait for a person; its person may upload", async () => {
+  const w = world();
+  const a = await w.connect(w.owner);
+  const seen: string[] = [];
+  const uploads = uploadService({
+    blobs: w.store,
+    policy: w.policy,
+    control: w.store,
+    audit: async (e) => void seen.push(`${e.actor.type} ${e.action} ${e.decision}`),
+  });
+  const png = Uint8Array.from(
+    Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+  );
+  await assert.rejects(uploads.upload(P, a.ref, png), denied("upload_needs_person"));
+  const mine = await uploads.upload(P, w.owner, png);
+  assert.deepEqual(seen, ["delegate asset.upload deny", "user asset.upload allow"]);
+  // What a person uploaded, an agent may put on a page, and that waits like everything else.
+  const cs = await w.changes.propose({ projectId: P, intent: "Use the picture", ops: [mine.asset as Operation] }, a.ref);
+  assert.equal(cs.status, "awaiting_approval");
 });
 
 await test("it previews no change its person could not preview without a recent sign-in", async () => {
