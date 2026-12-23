@@ -159,7 +159,7 @@ Mounted by the adapter under one prefix:
 | `/_enid/preview/:changeSetId/*` | Preview render; `noindex`; authenticated | Owner |
 | `/_enid/sign-in`, `/_enid/sign-in/email`, `/_enid/sign-in/enroll`, `/_enid/account` | Enid Auth's pages: sign in (passkey, email link, recovery code), where links land, and the account (passkeys, sessions, recovery codes) | People |
 | `POST /_enid/auth/*`, `GET /_enid/auth/me` | Enid Auth's routes (§12): passkey sign-in and registration, enrollment, email links, recovery codes, sessions, invites; `owner/invite` with the owner secret | People; the owner secret for `owner/invite` |
-| `/_enid/mcp` | Operator MCP server: full action set under policy. MCP 2026-07-28 and 2025-11-25 over Streamable HTTP, JSON responses | Operator token (`Authorization: Bearer`) only |
+| `/_enid/mcp` | Operator MCP server: what an agent reads before it proposes (pages, one node, components and node types with their schemas, waiting changes), the platform's operations, and the full action set, under policy. Results that hold other people's text say so in their first field. MCP 2026-07-28 and 2025-11-25 over Streamable HTTP, JSON responses | Operator token (`Authorization: Bearer`) only |
 | `/_enid/mcp/public` | Front-door MCP server: exposed actions and `ask` only | Any agent, by tier |
 | `GET, POST /_enid/tokens`, `POST /_enid/tokens/revoke` | List, mint, and revoke operator tokens: one project, one deployment (audience), scopes within the user's current grants, 24 hours at most, stored as a hash | Signed-in session (minting); session or the token's own user (revoking) |
 | `/.well-known/oauth-protected-resource/_enid/mcp` | Protected-resource metadata (RFC 9728) for the operator MCP endpoint | Public |

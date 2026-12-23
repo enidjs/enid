@@ -199,6 +199,34 @@ try {
     assert.equal(res.status, 200, JSON.stringify(body));
     return body.result;
   };
+  // An agent that knows only the endpoint finds the page, its instances, and what it may use.
+  const read = async (name, args = {}) => {
+    const r = await call(name, args);
+    assert.notEqual(r.isError, true, JSON.stringify(r));
+    return r.structuredContent;
+  };
+  const front = (await read("enid.pages")).pages.find((p) => p.paths.includes("/"));
+  const { node } = await read("enid.read_node", { id: front.id });
+  const heading = (await read("enid.components", { component: "text@1" })).props.properties;
+  assert.ok(heading.text, "the component's own schema");
+  const added = await read("enid.propose", {
+    intent: "A section added by an agent that had never seen the page",
+    ops: [
+      {
+        op: "addInstance",
+        nodeId: node.id,
+        parentId: null,
+        slot: "main",
+        index: node.data.slots.main.length,
+        instance: { id: "agent-section", component: "text@1", props: { text: "A section nobody described to it" } },
+      },
+    ],
+  });
+  assert.ok((await read("enid.waiting_changes", { status: "approved" })).changes.some((c) => c.id === added.id));
+  await read("enid.publish", { changeSet: added.id });
+  assert.match(await (await fetch(`${base}/`)).text(), /A section nobody described to it/);
+  ok("with only the endpoint, an agent reads the site and adds a section to a page it had never seen (R1-1)");
+
   const proposed = await call("enid.propose", {
     intent: "A headline written by an agent",
     ops: [{ op: "setProp", nodeId: "home", instanceId: "home-headline", prop: "text", value: "Written by an agent" }],

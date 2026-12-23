@@ -72,7 +72,15 @@ await test("the components reference lists every primitive, with every prop", ()
 
 await test("the MCP reference lists exactly the operator tools", () => {
   const stub = {} as never;
-  const names = operatorTools({ projectId: "p", env: "production", versions: stub, freeze: stub, changeSets: stub }).map((t) => t.name);
+  const names = operatorTools({
+    projectId: "p",
+    env: "production",
+    versions: stub,
+    freeze: stub,
+    changeSets: stub,
+    graph: stub,
+    registry: stub,
+  }).map((t) => t.name);
   const documented = [...doc("mcp.md").matchAll(/^\| `(enid\.[a-z_]+)` \|/gm)].map((m) => m[1]);
   assert.deepEqual([...documented].sort(), [...names].sort());
 });

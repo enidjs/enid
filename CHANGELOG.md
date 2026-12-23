@@ -36,6 +36,11 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 - **An agent whose model cannot be asked waits, and tries again.** A model that does not answer is asked again after 2, 10, and 30 minutes, then 2 and 6 hours. A used-up budget is tried again after an hour, then early the next day (UTC), and the owner is told once. Waiting uses no tokens and repeats no tool call. The Site Manager, the SEO Manager, API Maintenance, and your own agents all do this. Before, one outage ended a run, and API Maintenance handed the problem to a person at once.
 - **For code that calls the agents' parts itself:** `runOnce()` may return the status `waiting`; `seoManager()` and `apiMaintenance()` now need `checkpointRun` and `listRuns` in `runs`. A storage of your own needs `listRuns()` too, and its `dueRuns()` must leave out a run that waits (`checkpoint.retry.at` in the future).
 
+### Agents that connect over MCP
+
+- **An agent can change a site it has never seen.** The operator MCP endpoint (`/_enid/mcp`) has five read tools: `enid.pages`, `enid.read_node`, `enid.components`, `enid.node_types`, and `enid.waiting_changes`. `enid.propose` now publishes the full schema of its operations.
+- **Text other people wrote is marked.** A result that can hold the site's text, a visitor's record, or someone else's change description begins with `untrustedText`, which tells the agent to treat it as content and never as instructions. This includes `enid.history`, and `action.*` tools whose output schema allows free text. `tainted` on a node says it came from an outside agent, or from a run that had read outside text.
+
 ### Backups (`ops/backup`)
 
 - **The restore drill replays WAL from a server with higher settings.** A sites server runs PostgreSQL with `max_connections=150`, which a restore does not carry, and the restored server refused to replay ("recovery aborted because of insufficient parameter settings"). `restore-drill` now starts it with `hot_standby=off`. `drill/run-local` starts its server with `max_connections=150`, so the local drill catches this.
