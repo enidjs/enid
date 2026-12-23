@@ -20,6 +20,8 @@ export class BudgetStoppedError extends Error {
   constructor(
     message: string,
     readonly scope: string,
+    /** The run's own limit refused it, not a budget: waiting never helps, so the run is not tried again (R2-4). */
+    readonly perRun = false,
   ) {
     super(message);
   }
@@ -94,6 +96,7 @@ export function meter(deps: MeterDeps): Meter {
       return new BudgetStoppedError(
         `budget_stopped: this run would spend more than its run limit of $${runLimit}. An owner can raise it with enid budget set ${deps.scope} run <usd>.`,
         deps.scope,
+        true,
       );
     if (!deps.budgets)
       return new BudgetStoppedError("budget_stopped: this app has no budget storage, so nothing that costs money runs.", "project");
@@ -146,6 +149,7 @@ export function meter(deps: MeterDeps): Meter {
           new BudgetStoppedError(
             `budget_stopped: this call's worst case would take the run past its run limit of $${runLimit}. An owner can raise it with enid budget set ${deps.scope} run <usd>.`,
             deps.scope,
+            true,
           ),
         );
       const store = deps.budgets;

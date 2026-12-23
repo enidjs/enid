@@ -110,6 +110,31 @@ assert.equal(
 assert.equal((await store.getRun(pA, instA.id))?.agent, "twin");
 ok("at most maxConcurrency live leases per agent, even racing and across installs; an expired lease frees its place and makes its run due");
 
+/* ---------- a run that could not ask its model waits (R2-4) ---------- */
+const held = await store.createRun(pA, { agentNode: "agent:wait", trigger: {}, idempotencyKey: key() });
+const hw = randomUUID();
+const waitsUntil = (at: Date) => ({ v: 1, turns: [], retry: { why: "outage", count: 1, at: at.toISOString() } });
+const isDue = async () => (await store.dueRuns(pA, 200)).some((r) => r.id === held.id);
+assert.equal(await store.acquireLease(pA, held.id, { holder: hw, until: soon(), maxConcurrency: 1 }), true);
+// Its lease is let go at once, so only the wait keeps it from being due.
+await store.checkpointRun(pA, held.id, hw, { checkpoint: waitsUntil(soon(60)), costUsd: 0, until: new Date(Date.now() - 1000) });
+assert.equal(await isDue(), false, "not before its time");
+assert.equal(await store.acquireLease(pA, held.id, { holder: hw, until: soon(), maxConcurrency: 1 }), true);
+await store.checkpointRun(pA, held.id, hw, { checkpoint: waitsUntil(soon(-60)), costUsd: 0.01, until: new Date(Date.now() - 1000) });
+assert.equal(await isDue(), true, "due once its time has come");
+const since = soon(-3600);
+const listed = await store.listRuns(pA, { agentNode: "agent:wait", since, limit: 10 });
+assert.deepEqual(
+  listed.map((r) => [r.id, r.retry?.why, r.retry?.count, r.costUsd, "checkpoint" in r]),
+  [[held.id, "outage", 1, 0.01, false]],
+  "listed with its wait, and without its transcript",
+);
+assert.deepEqual(await store.listRuns(pA, { agentNode: "agent:wait", statuses: ["failed"], since, limit: 10 }), []);
+assert.deepEqual(await store.listRuns(pA, { agentNode: "agent:wait", since: soon(60), limit: 10 }), [], "only since the time asked");
+assert.equal((await store.listRuns(pA, { since, limit: 2 })).length, 2, "at most the limit");
+assert.deepEqual(await storeB.listRuns(pA, { since, limit: 10 }), [], "another organization sees none of it");
+ok("a waiting run is due only at its time; the list of runs carries the wait, no transcript, and nothing of another organization");
+
 /* ---------- checkpoints and finishing: only the holder ---------- */
 const checkpoint = {
   v: 1,

@@ -200,6 +200,7 @@ import {
   type BackendOperationView,
   type ConnectorOperations,
   type DigestReader,
+  type NeedsService,
   type FormService,
   type FreezeService,
   type AgentSwitchService,
@@ -224,6 +225,7 @@ import {
   type ApprovalsItem,
   type ApprovalsNotice,
 } from "./approvals";
+import { renderNeeds } from "./needs-page";
 import { approveAndPublish, approveOnly, publishApproved } from "./approvals-publish";
 import { changedParts } from "./change-parts";
 import { clientAddressReader } from "./client-address";
@@ -343,6 +345,8 @@ export interface EnidSiteConfig {
   siteManager?: SiteManagerAsk;
   /** Whether the daily digest is delivered (the app has an enid.digest handler); the approvals page says so (M4-5). */
   digestDelivered?: boolean;
+  /** What needs the owner (R2-3): the page /_enid/needs and GET /_enid/api/needs. */
+  needs?: NeedsService;
   /**
    * The app's connectors (B1-5b): backend writes waiting for a person, and those whose outcome is
    * unknown, on the approvals page, with POST /_enid/approvals/backend/<id>/approve and /reject.
@@ -1243,6 +1247,8 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   /** A change set with its old and new values, read as this person: the change set and its base version's nodes. */
   async function approvalsItem(by: ActorRef, cs: ChangeSetSummary, known?: ChangeSetRecord): Promise<ApprovalsItem> {
+    // Which agent proposed it and for whom; if that cannot be read, the page shows the connection's id.
+    const agent = cs.actor.type === "delegate" ? await config.tokens?.agent(config.projectId, by, cs.actor.id).catch(() => null) : null;
     try {
       const record = known ?? (await (config.changeSets as ChangeSetService).get(config.projectId, cs.id, by));
       const ids = [...new Set(record.ops.map((op) => op.nodeId))];
@@ -1256,10 +1262,10 @@ export function createEnidSite(config: EnidSiteConfig) {
           const { node } = await config.graph.node(config.projectId, by, id, at);
           if (node) base.set(id, { type: node.type, data: node.data });
         }
-      return { cs, changed: changedParts(base, record.ops), byToken: record.actor.token !== undefined };
+      return { cs, changed: changedParts(base, record.ops), byToken: record.actor.token !== undefined, agent };
     } catch (e) {
       console.error(`enid: the approvals page could not read the values of change set ${cs.id}`, e);
-      return { cs, changed: null, byToken: false };
+      return { cs, changed: null, byToken: false, agent };
     }
   }
 
@@ -1365,6 +1371,20 @@ export function createEnidSite(config: EnidSiteConfig) {
       ...(agents ? { agents } : {}),
     });
     return new Response(body, { status, headers: { ...APPROVALS_HEADERS, ...(setCookie ? { "Set-Cookie": setCookie } : {}) } });
+  }
+
+  /** GET /_enid/needs: the owner's one list, for a signed-in person who may read the site. */
+  async function needsPage(request: Request): Promise<Response> {
+    if (!config.needs) return json(404, { error: "No Enid handler here. This app has no list of what needs a person." });
+    const person = await approvalsPerson(request);
+    if ("response" in person) return person.response;
+    try {
+      const list = await config.needs.list(config.projectId, person.by);
+      return new Response(renderNeeds(list, person.who, styleNonce(request)), { headers: APPROVALS_HEADERS });
+    } catch (e) {
+      if (e instanceof PolicyDeniedError) return textPage(403, `You may not read what needs a person on this site (${e.reason}).`);
+      throw e;
+    }
   }
 
   /** GET /_enid/approvals/<id>, and ?page=<n> when it is long: one change set, with every value it changes, for whoever may read the graph. */
@@ -1776,6 +1796,7 @@ export function createEnidSite(config: EnidSiteConfig) {
         approved: url.searchParams.get("approved"),
         backend: url.searchParams.get("backend"),
       });
+    if (route === "needs") return needsPage(request);
     const oneApproval = /^approvals\/([^/]+)$/.exec(route)?.[1];
     if (oneApproval) return approvalPage(request, oneApproval, url);
     if (route === "edit" || route.startsWith("edit/")) return editor.get(request, route.split("/").slice(1));
@@ -1839,6 +1860,17 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof ChangeSetError) return json(404, { error: e.message });
+        throw e;
+      }
+    }
+
+    if (route === "api/needs") {
+      const by = await operator(request, Boolean(config.needs), "Sign in to see what needs a person.");
+      if (by instanceof Response || !config.needs) return by as Response;
+      try {
+        return json(200, await config.needs.list(config.projectId, by));
+      } catch (e) {
+        if (e instanceof PolicyDeniedError) return denied(e, request);
         throw e;
       }
     }
