@@ -36,6 +36,22 @@ const tokenScopes = [...(scopeChecks.at(-1)?.[1] ?? "").matchAll(/'([a-z.]+)'/g)
 assert.deepEqual(tokenScopes, capabilities, "operator_tokens.scopes must allow exactly contracts.ts CAPABILITIES, in order");
 ok("operator token scopes in SQL match CAPABILITIES in contracts.ts");
 
+const connectable = [...(/export const CONNECTION_CAPABILITIES = \[([^\]]*)\]/.exec(contracts)?.[1] ?? "").matchAll(/"([a-z.]+)"/g)].map(
+  (m) => m[1],
+);
+const sqlConnectable = [
+  ...([...sql.matchAll(/function enid\.connection_capabilities\(\)[^$]*\$\$\s*select array\[([^\]]*)\]/g)].at(-1)?.[1] ?? "").matchAll(
+    /'([a-z.]+)'/g,
+  ),
+].map((m) => m[1]);
+assert.ok(connectable.length > 0, "contracts.ts must define CONNECTION_CAPABILITIES");
+assert.deepEqual(
+  sqlConnectable,
+  connectable,
+  "enid.connection_capabilities() must be exactly contracts.ts CONNECTION_CAPABILITIES, in order",
+);
+ok("what a connected agent may hold in SQL matches CONNECTION_CAPABILITIES in contracts.ts");
+
 const nodeTypes = [...(/export const NodeType = z\.enum\(\[([^\]]*)\]/.exec(contracts)?.[1] ?? "").matchAll(/"([a-z]+)"/g)].map(
   (m) => m[1],
 );

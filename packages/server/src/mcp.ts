@@ -426,7 +426,7 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
         name: "enid.propose",
         title: "Propose a change",
         description:
-          "Propose a change to the site: an intent, and the operations that make it. Read first: enid.read_node gives the ids to name, enid.components each component's props, enid.node_types each type's data. To add a section to a page, use addInstance with parentId null, slot \"main\", and the index it goes at. Nothing goes live here. It is validated, classified, and authorized; the result says whether it is approved, awaiting approval, or invalid, and its findings say what to fix. approvalUrl, when present, is the page where a signed-in person reads every value it changes and publishes it: give it to them.",
+          "Propose a change to the site: an intent, and the operations that make it. Read first: enid.read_node gives the ids to name, enid.components each component's props, enid.node_types each type's data. To add a section to a page, use addInstance with parentId null, slot \"main\", and the index it goes at: 0 is first, and what is there now moves down. Nothing goes live here. It is validated, classified, and authorized; the result says whether it is approved, awaiting approval, or invalid, and its findings say what to fix. approvalUrl, when present, is the page where a signed-in person reads every value it changes and publishes it: give it to them.",
         inputSchema: { ...jsonSchema(ProposeArgs), type: "object" },
         annotations: { destructiveHint: false, openWorldHint: false },
         async call(args, caller) {

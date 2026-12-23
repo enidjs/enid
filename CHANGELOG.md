@@ -4,7 +4,7 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, form deliveries that a slow receiver cannot use up, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
+Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, form deliveries that a slow receiver cannot use up, and backups that hold up on a real server. Run migrations 0028 to 0030 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
 
 ### Publishing
 
@@ -29,7 +29,7 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 - **A publish names its change.** A publish with no classification is refused to people as it is to agents. An action that requires `publish` is therefore refused to everyone: have it propose a change set (`ctx.propose`).
 - **Nobody gives a role above their own**, for every role and every kind of caller. The system does not act as a visitor or as an agent: it may not use `records.own.*` or `memory.write`. A stored role that is not owner, admin, editor, or viewer counts as no role: it writes nothing, and nobody gives it.
 - **Refusals say what to do.** `step_up_required` says to sign in again, and `autonomy_observe_only` that an owner can raise the agent's level.
-- **`SECURITY-MODEL.md` §4 is the complete specification of `decide()`.** A second version written from it is compared with `decide()` in the security tests, on 24 million inputs, and nightly on 14 billion, together with the properties §4 names.
+- **`SECURITY-MODEL.md` §4 is the complete specification of `decide()`.** A second version written from it is compared with `decide()` in the security tests, on 37 million inputs, and nightly on 22 billion, together with the properties §4 names.
 
 ### Agents
 
@@ -42,6 +42,10 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 
 - **An agent can change a site it has never seen.** The operator MCP endpoint (`/_enid/mcp`) has five read tools: `enid.pages`, `enid.read_node`, `enid.components`, `enid.node_types`, and `enid.waiting_changes`. `enid.propose` now publishes the full schema of its operations.
 - **Text other people wrote is marked.** A result that can hold the site's text, a visitor's record, or someone else's change description begins with `untrustedText`, which tells the agent to treat it as content and never as instructions. This includes `enid.history`, and `action.*` tools whose output schema allows free text. `tainted` on a node says it came from an outside agent, or from a run that had read outside text.
+
+- **A connected agent is its own actor.** `POST /_enid/api/tokens` takes `agent`, the agent's name, and `enid token --dev-user owner --agent "Claude Code"` does the same in development. The token then acts as that agent, for the person who minted it, and not as the person. It can read and propose. It never approves, publishes, or rolls back, and everything it proposes waits for a person, even when that person could publish it alone. It uploads no files: a person does, and the agent may then use them.
+- **It never holds more than its person does now.** The person's role and grants are read on every call, without a recent sign-in. Revoking the token ends the connection at once.
+- **You see who did what.** The approvals page says "proposed by a connected agent that calls itself “Claude Code”, for owner". Each of its audit entries names the agent and the person. The database takes the person from the connection, and the entry's hash covers it.
 
 ### Backups (`ops/backup`)
 
@@ -90,6 +94,9 @@ The first part of connecting sites with each other (M4-8). No route accepts a re
 ### Upgrading
 
 - Run migration 0028. It only adds. On a site with a long audit log, see "Migrations that are heavy on a large database" in the `@enidjs/postgres` README.
+- Run migrations 0029 and 0030. They add the `agent_connections` table and a column on each of `operator_tokens` and `audit_log`. New audit entries have hash version 4, which an earlier release's `verifyAudit` reports as an unknown version, so upgrade whatever runs your audit check (a scheduled job, the restore drill's site image) with the site.
+- A connected agent's token begins with `enid_agent_`. An earlier release refuses it, so connected agents stop working if you go back, or while a server on the earlier release is still running.
+- A custom `TokenStore`: add `createConnection`, `getConnection`, and `revokeConnection`, and keep a token's `connection`. A `switch` over `ActorType` has a new case, `delegate`.
 - A custom store: add `ChangeSetStore.publishChange`, which publishes in one step; `StorageAdapter.commit` no longer writes to the change set; `changeSetsSince` takes the current version as its third argument; `wasPublished` answers from a record of pointer moves; a change set's `resultVersion` is read from the same record; and `transitionChangeSet` stores `ops` when the update has them.
 
 ## 0.2.2

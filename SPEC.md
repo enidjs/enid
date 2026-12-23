@@ -315,6 +315,7 @@ All authorization goes through `decide()` (reference implementation and tests in
 - **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication (a recent sign-in) to publish or approve rung 3 and above, code, and security-class changes. Without it they may still propose one that is not security class: it is stored and waits (`step_up_to_publish`), and previewing it needs step-up as publishing it does. A security-class change is not stored without it. An operator token never has step-up.
 - **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own, whatever their role, and only a person gives one. A role that is not one of the four is no role: it writes nothing, and nobody gives it.
 - **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted, and their own records (`records.own.read`, `records.own.write`) only where the collection's `access` rule for that operation is `"own"`; it refuses every other capability, whatever is granted. No role or token holds `records.own.*`, and `decide()` refuses it to anyone but a visitor. The records service names the visitor as the owner in every query, so another visitor's record is never read, changed, or archived.
+- **Connected agents** (actor type `delegate`) are outside agents a person connects to the site, such as a coding assistant over MCP. Each is its own actor and acts for that person (`Actor.for`). `decide()` refuses it what its person would be refused without step-up, refuses it publishing, rolling back, and approving whatever its person may do, and holds every other write for a person. A connection may hold only `CONNECTION_CAPABILITIES`, lasts at most 90 days, and ends when it is revoked. The audit log names the person beside the agent.
 - **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
 - **Autonomy levels** per agent and per change class:
 
@@ -468,7 +469,7 @@ my-site/
 |---|---|
 | `enid dev` | Host dev server, inline executor, operator MCP endpoint, graph explorer. Listens on this machine only unless a host is named; development sign-in answers only requests addressed to this machine or to a host in `ENID_DEV_HOSTS` |
 | `enid init [--with-proxy]` | Add Enid to an existing Next.js app: adds files and never overwrites one; edits only package.json, next.config, and .gitignore. The proxy (CSP on every route) is opt-in for an existing app |
-| `enid token --dev-user <id>` | Mint an operator token on a local development site (development sign-in only) |
+| `enid token --dev-user <id> [--agent <name>]` | Mint an operator token on a local development site (development sign-in only) |
 | `enid generate [--check]` | Write `enid.gen.ts` from the convention folders; `--check` fails CI when it is stale |
 | `enid docs` | Print where the installed version's docs are (`node_modules/@enidjs/next/docs/`, indexed by `llms.txt`) |
 | `enid agents-md [--check]` | Write or refresh Enid's managed section in `AGENTS.md`, naming the installed version; `--check` fails CI when it is stale |
