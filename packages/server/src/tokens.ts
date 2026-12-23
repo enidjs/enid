@@ -99,7 +99,8 @@ export async function hashToken(token: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-function newToken(prefix: string): string {
+/** A prefix and 256 random bits, base64url: a token or a code, shown once and stored as its hash. */
+export function newSecret(prefix: string): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   const b64 = btoa(String.fromCharCode(...bytes))
     .replace(/\+/g, "-")
@@ -209,7 +210,7 @@ export function tokenService(deps: TokenServiceDeps) {
           ? null
           : await deps.tokens.createConnection({ projectId, person: { type: "user", id: by.id }, name: agent, scopes, ttlSeconds });
       if (connection) await audit(projectId, by, "agent.connect", "allow", `${connection.name}: ${scopes.join(" ")}`, connection.id);
-      const token = newToken(connection ? AGENT_TOKEN_PREFIX : TOKEN_PREFIX);
+      const token = newSecret(connection ? AGENT_TOKEN_PREFIX : TOKEN_PREFIX);
       const info = await deps.tokens.createToken({
         projectId,
         actor: { type: "user", id: by.id },
@@ -236,7 +237,8 @@ export function tokenService(deps: TokenServiceDeps) {
       if (token.projectId !== projectId) return invalid("The token is for another project. Mint one for this project.");
       if (token.audience !== deps.audience) return invalid("The token is for another deployment. Mint one for this site.");
       if (token.revokedAt) return invalid("The token was revoked. Mint a new one.");
-      if (Date.parse(token.expiresAt) <= at.getTime()) return invalid("The token has expired. Mint a new one.");
+      if (Date.parse(token.expiresAt) <= at.getTime())
+        return invalid(agents ? "The token has expired. Refresh it, or connect again." : "The token has expired. Mint a new one.");
       if (token.connection === undefined) return { ok: true, principal: { type: "user", id: token.actor.id, token: token.id }, token };
       const connection = await deps.tokens.getConnection(projectId, token.connection);
       if (!connection || !live(connection, at)) return invalid("This agent was disconnected from the site. Connect it again.");

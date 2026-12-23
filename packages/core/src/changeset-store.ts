@@ -329,6 +329,8 @@ export interface AgentConnection {
   name: string;
   /** What it may do at most: a subset of CONNECTION_CAPABILITIES. */
   scopes: Capability[];
+  /** The OAuth client that signed in (R1-3): only it refreshes this connection's tokens. Absent for a token someone minted. */
+  clientId?: string;
   createdAt: string;
   expiresAt: string;
   revokedAt: string | null;
@@ -357,12 +359,75 @@ export interface NewOperatorToken {
   connection?: Id;
 }
 
+/** What a person allowed, for one outside agent to exchange once for its tokens (R1-3). */
+export interface SignInCode {
+  id: Id;
+  projectId: Id;
+  /** The person who allowed it. */
+  person: { type: "user"; id: Id };
+  clientId: string;
+  /** What the agent calls itself: a claim. */
+  name: string;
+  redirectUri: string;
+  /** The PKCE S256 challenge. */
+  codeChallenge: string;
+  scopes: Capability[];
+  /** The deployment the person allowed it on: only that one exchanges it. */
+  audience: string;
+  expiresAt: string;
+  usedAt: string | null;
+  /** The connection it was exchanged for. */
+  connection: Id | null;
+}
+
+export type NewSignInCode = Omit<SignInCode, "id" | "expiresAt" | "usedAt" | "connection"> & {
+  /** SHA-256 of the code, lowercase hex. */
+  hash: string;
+  /** Lifetime in seconds, from the store's clock. At most 60. */
+  ttlSeconds: number;
+};
+
+/** A refresh token as stored, without its hash. It is used once: using it gives the next one. */
+export interface AgentRefreshToken {
+  id: Id;
+  connection: Id;
+  /** The deployment that issued it: only that one takes it. */
+  audience: string;
+  expiresAt: string;
+  usedAt: string | null;
+}
+
+/** The pair of tokens an exchange or a refresh issues, by their hashes. */
+export interface NewAgentTokens {
+  audience: string;
+  access: { hash: string; ttlSeconds: number };
+  /** Never outlives its connection, whatever the lifetime asked for. */
+  refresh: { hash: string; ttlSeconds: number };
+}
+
+/** Sign-in for outside agents (R1-3). A store without it keeps minted tokens only. */
+export interface AgentSignInStore {
+  createSignInCode(code: NewSignInCode): Promise<void>;
+  /** A code, used or not, or null. */
+  findSignInCode(projectId: Id, hash: string): Promise<SignInCode | null>;
+  /**
+   * Exchanges a live, unused code for a connection and its first tokens, in one transaction. Null
+   * when it was used or has expired: of two exchanges at once, one wins.
+   */
+  redeemSignInCode(projectId: Id, id: Id, tokens: NewAgentTokens & { connectionTtlSeconds: number }): Promise<AgentConnection | null>;
+  findRefreshToken(projectId: Id, hash: string): Promise<AgentRefreshToken | null>;
+  /** Uses a refresh token and issues the next pair, in one transaction. Null when it was used, has expired, or its connection ended. */
+  rotateRefreshToken(projectId: Id, id: Id, tokens: NewAgentTokens): Promise<AgentConnection | null>;
+  /** Live connections, newest first (at most 200): one person's, or everyone's. */
+  listConnections(projectId: Id, person: Id | null): Promise<AgentConnection[]>;
+}
+
 export interface TokenStore {
   createToken(token: NewOperatorToken): Promise<OperatorToken>;
   /** The token with this hash in the tenant, or null. */
   findTokenByHash(hash: string): Promise<OperatorToken | null>;
   getToken(projectId: Id, id: Id): Promise<OperatorToken | null>;
-  /** One user's tokens in a project, newest first. */
+  /** One user's tokens in a project, newest first. An agent that signed in renews its own hourly: those are not listed. */
   listTokens(projectId: Id, actorId: Id): Promise<OperatorToken[]>;
   /** Revokes a live token. Returns false if it was already revoked or is not in the project. */
   revokeToken(projectId: Id, id: Id): Promise<boolean>;

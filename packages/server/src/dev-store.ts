@@ -114,6 +114,11 @@ import {
   type TokenStore,
   type AgentConnection,
   type NewAgentConnection,
+  type AgentRefreshToken,
+  type AgentSignInStore,
+  type NewAgentTokens,
+  type NewSignInCode,
+  type SignInCode,
   type VersionHistory,
   type VersionId,
 } from "@enidjs/core";
@@ -162,6 +167,7 @@ export class DevStore
     GraphScanner,
     ProjectControl,
     TokenStore,
+    AgentSignInStore,
     CostLedger,
     RecordStore,
     OutboxStore,
@@ -196,6 +202,8 @@ export class DevStore
   readonly frozen = new Set<Id>();
   readonly tokens = new Map<Id, OperatorToken & { hash: string }>();
   readonly connections = new Map<Id, AgentConnection>();
+  readonly signInCodes = new Map<Id, SignInCode & { hash: string }>();
+  readonly refreshTokens = new Map<Id, AgentRefreshToken & { hash: string; projectId: Id }>();
   /**
    * Form submissions (M3-2), their delivery jobs, and drafts (M3-3). Kept in memory only, so
    * records never reach the snapshot file; personal fields are sealed even here.
@@ -324,6 +332,7 @@ export class DevStore
   async listTokens(project: Id, actorId: Id) {
     return [...this.tokens.values()]
       .filter((t) => t.projectId === project && t.actor.id === actorId)
+      .filter((t) => t.connection === undefined || this.connections.get(t.connection)?.clientId === undefined)
       .reverse()
       .map((t) => this.view(t) as OperatorToken);
   }
@@ -351,6 +360,96 @@ export class DevStore
     this.connections.set(connection.id, connection);
     this.changed();
     return structuredClone(connection);
+  }
+
+  async createSignInCode(c: NewSignInCode) {
+    const { hash, ttlSeconds, ...rest } = structuredClone(c);
+    const id = uuid();
+    const expiresAt = new Date(this.clock().getTime() + Math.min(ttlSeconds, 60) * 1000).toISOString();
+    this.signInCodes.set(id, { ...rest, id, hash, expiresAt, usedAt: null, connection: null });
+    this.changed();
+  }
+
+  async findSignInCode(project: Id, hash: string): Promise<SignInCode | null> {
+    const found = [...this.signInCodes.values()].find((c) => c.hash === hash && c.projectId === project);
+    if (!found) return null;
+    const code: SignInCode & { hash?: string } = structuredClone(found);
+    delete code.hash;
+    return code;
+  }
+
+  /** A connection's next pair of tokens. Nothing here awaits before both are kept, so it is one step. */
+  private async issue(c: AgentConnection, tokens: NewAgentTokens) {
+    const until = Math.min(this.clock().getTime() + tokens.refresh.ttlSeconds * 1000, Date.parse(c.expiresAt));
+    const id = uuid();
+    this.refreshTokens.set(id, {
+      id,
+      projectId: c.projectId,
+      hash: tokens.refresh.hash,
+      connection: c.id,
+      audience: tokens.audience,
+      expiresAt: new Date(until).toISOString(),
+      usedAt: null,
+    });
+    await this.createToken({
+      projectId: c.projectId,
+      actor: { ...c.person },
+      scopes: [...c.scopes],
+      audience: tokens.audience,
+      label: c.name,
+      ttlSeconds: tokens.access.ttlSeconds,
+      hash: tokens.access.hash,
+      connection: c.id,
+    });
+  }
+
+  async redeemSignInCode(project: Id, id: Id, tokens: NewAgentTokens & { connectionTtlSeconds: number }) {
+    const code = this.signInCodes.get(id);
+    const now = this.clock();
+    if (!code || code.projectId !== project || code.usedAt || Date.parse(code.expiresAt) <= now.getTime()) return null;
+    code.usedAt = now.toISOString();
+    const connection: AgentConnection = {
+      id: uuid(),
+      projectId: project,
+      person: { ...code.person },
+      name: code.name,
+      scopes: [...code.scopes],
+      clientId: code.clientId,
+      createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + Math.min(tokens.connectionTtlSeconds, 90 * 86_400) * 1000).toISOString(),
+      revokedAt: null,
+    };
+    code.connection = connection.id;
+    this.connections.set(connection.id, connection);
+    await this.issue(connection, tokens);
+    return structuredClone(connection);
+  }
+
+  async findRefreshToken(project: Id, hash: string): Promise<AgentRefreshToken | null> {
+    const t = [...this.refreshTokens.values()].find((r) => r.hash === hash && r.projectId === project);
+    return t ? { id: t.id, connection: t.connection, audience: t.audience, expiresAt: t.expiresAt, usedAt: t.usedAt } : null;
+  }
+
+  async rotateRefreshToken(project: Id, id: Id, tokens: NewAgentTokens) {
+    const t = this.refreshTokens.get(id);
+    const now = this.clock();
+    if (!t || t.projectId !== project || t.usedAt || Date.parse(t.expiresAt) <= now.getTime()) return null;
+    const c = this.connections.get(t.connection);
+    if (!c || c.revokedAt || Date.parse(c.expiresAt) <= now.getTime()) return null;
+    t.usedAt = now.toISOString();
+    await this.issue(c, tokens);
+    return structuredClone(c);
+  }
+
+  async listConnections(project: Id, person: Id | null) {
+    const now = this.clock().getTime();
+    return [...this.connections.values()]
+      .filter(
+        (c) => c.projectId === project && !c.revokedAt && Date.parse(c.expiresAt) > now && (person === null || c.person.id === person),
+      )
+      .reverse()
+      .slice(0, 200)
+      .map((c) => structuredClone(c));
   }
 
   async getConnection(project: Id, id: Id) {
@@ -1606,6 +1705,8 @@ export class DevStore
       agentsStopped: [...this.agentsStoppedIn],
       tokens: [...this.tokens],
       connections: [...this.connections],
+      signInCodes: [...this.signInCodes],
+      refreshTokens: [...this.refreshTokens],
       blobs: [...this.blobs].map(([k, b]) => [k, { ...b, bytes: toBase64(b.bytes) }]),
       limits: [...this.limits],
       taskRuns: [...this.taskRuns],
@@ -1652,6 +1753,8 @@ export class DevStore
       agentsStopped?: Id[];
       tokens: [Id, OperatorToken & { hash: string }][];
       connections?: [Id, AgentConnection][];
+      signInCodes?: [Id, SignInCode & { hash: string }][];
+      refreshTokens?: [Id, AgentRefreshToken & { hash: string; projectId: Id }][];
       blobs?: [string, Omit<StoredBlob, "bytes"> & { bytes: string }][];
       limits?: [string, BudgetLimit & { projectId: Id }][];
       taskRuns?: [string, TaskRun & { projectId: Id }][];
@@ -1694,6 +1797,10 @@ export class DevStore
     for (const [k, v] of s.tokens) this.tokens.set(k, v);
     this.connections.clear();
     for (const [k, v] of s.connections ?? []) this.connections.set(k, v);
+    this.signInCodes.clear();
+    for (const [k, v] of s.signInCodes ?? []) this.signInCodes.set(k, v);
+    this.refreshTokens.clear();
+    for (const [k, v] of s.refreshTokens ?? []) this.refreshTokens.set(k, v);
     this.blobs.clear();
     for (const [k, b] of s.blobs ?? []) this.blobs.set(k, { ...b, bytes: fromBase64(b.bytes) });
     this.actionMetricRows.clear();

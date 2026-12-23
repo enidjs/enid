@@ -163,6 +163,8 @@ Mounted by the adapter under one prefix:
 | `/_enid/mcp/public` | Front-door MCP server: exposed actions and `ask` only | Any agent, by tier |
 | `GET, POST /_enid/tokens`, `POST /_enid/tokens/revoke` | List, mint, and revoke operator tokens: one project, one deployment (audience), scopes within the user's current grants, 24 hours at most, stored as a hash | Signed-in session (minting); session or the token's own user (revoking) |
 | `/.well-known/oauth-protected-resource/_enid/mcp` | Protected-resource metadata (RFC 9728) for the operator MCP endpoint | Public |
+| `/_enid/connect`, `/_enid/connect/authorize` | Agents connected to the site, and the page where a person allows one: who asks, where the answer goes, what it may do | Signed-in session |
+| `POST /_enid/connect/token`, `/register`, `/revoke`; `/.well-known/oauth-authorization-server` | The authorization server for outside agents (MCP authorization 2025-11-25): authorization code with PKCE, client ID metadata documents or dynamic registration, 15-minute bearer tokens for this site only, refresh tokens that work once | Outside agents (public clients) |
 | `/_enid/ask` | Natural-language question endpoint | Any agent, by tier |
 | `/_enid/a2a` | A2A endpoint for delegated tasks | Identified or linked |
 | `/_enid/links/*` | Link requests and signed app-to-app calls | Other apps |
@@ -316,6 +318,7 @@ All authorization goes through `decide()` (reference implementation and tests in
 - **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own, whatever their role, and only a person gives one. A role that is not one of the four is no role: it writes nothing, and nobody gives it.
 - **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted, and their own records (`records.own.read`, `records.own.write`) only where the collection's `access` rule for that operation is `"own"`; it refuses every other capability, whatever is granted. No role or token holds `records.own.*`, and `decide()` refuses it to anyone but a visitor. The records service names the visitor as the owner in every query, so another visitor's record is never read, changed, or archived.
 - **Connected agents** (actor type `delegate`) are outside agents a person connects to the site, such as a coding assistant over MCP. Each is its own actor and acts for that person (`Actor.for`). `decide()` refuses it what its person would be refused without step-up, refuses it publishing, rolling back, and approving whatever its person may do, and holds every other write for a person. A connection may hold only `CONNECTION_CAPABILITIES`, lasts at most 90 days, and ends when it is revoked. The audit log names the person beside the agent.
+- **How an agent connects.** A person gives it the operator MCP endpoint's address. The site is its own authorization server, so nothing central is involved and a hosted site works like any other. The person signs in, sees the agent's name as its claim, the host that published it and the host the answer goes to, and picks from what they may do themselves; publishing and personal data are never offered. No token is copied. A code or refresh token that comes back after its use ends the connection. `agentSignIn: false` turns it off.
 - **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
 - **Autonomy levels** per agent and per change class:
 
@@ -384,6 +387,7 @@ Generated from the graph for every app, with no developer work:
 | Read the site | Structured data, `/llms.txt`, a Markdown version of every page | schema.org; `llms.txt` |
 | Ask a question | `/_enid/ask`, also a tool on the public MCP server | NLWeb-style ask |
 | Use a capability | `/_enid/mcp/public` listing exposed actions | MCP |
+| Work on the site for a person | `/_enid/mcp`, after that person allows it | MCP authorization (OAuth 2.1) |
 | Delegate a task | `/.well-known/agent-card.json` and `/_enid/a2a` | A2A 1.x |
 | Find the site | `/.well-known/ai-catalog.json` | ARD (draft) |
 

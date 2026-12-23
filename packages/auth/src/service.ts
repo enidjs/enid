@@ -103,6 +103,11 @@ export interface EnidAuthConfig {
   /** ENID_OWNER_SECRET: turns on POST /_enid/auth/owner/invite (the first owner's enrollment link). */
   ownerSecret?: string;
   allowedOrigins?: readonly string[];
+  /**
+   * Ends what an account let outside agents do, when it signs out everywhere or is recovered: a
+   * session someone else had may have connected one. It runs after the sessions have ended.
+   */
+  endAgents?: (accountId: string) => Promise<void>;
   /** Runs work the response must not wait for (the email request's lookup and mail). */
   defer?: (work: Promise<unknown>) => void;
   /** The rate limiters' clock (tests). */
@@ -126,7 +131,7 @@ const cookie = (name: string, value: string, maxAgeS: number, sameSite: "Lax" | 
   `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=${sameSite}; Max-Age=${Math.max(0, Math.floor(maxAgeS))}`;
 const clear = (name: string, sameSite: "Lax" | "Strict") => cookie(name, "", 0, sameSite);
 
-const Next = z.string().max(512).optional();
+const Next = z.string().max(2048).optional();
 const Bodies = {
   empty: z.object({}).strict(),
   signIn: z.object({ credential: z.unknown(), next: Next }).strict(),
@@ -168,6 +173,12 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
   const limiter = (limit: number, windowMs: number) => windowLimiter({ limit, windowMs, ...clock });
   const MINUTE = 60_000;
   const HOUR = 60 * MINUTE;
+  /** Ends every session of an account but one, then the agents it connected. */
+  const endAccess = async (accountId: string, except?: string): Promise<number> => {
+    const n = await store.revokeAccountSessions(accountId, except);
+    await config.endAgents?.(accountId);
+    return n;
+  };
   // Per caller first, then overall: a request refused for its own address or identity is not
   // counted overall, so one address cannot use up everyone's allowance. The overall limits sit far
   // above what one address can reach; they bound a flood from many (possibly made-up) addresses.
@@ -559,8 +570,8 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
           throw new Refused(409, { error: "That passkey is already registered here.", reason: "duplicate" });
         throw e;
       }
-      // After a recovery, every other session ends: whoever else was signed in is signed out.
-      if (may.via === "recovery") await store.revokeAccountSessions(account.id, session.id);
+      // After a recovery, every other session and every agent ends: whoever else was in is out.
+      if (may.via === "recovery") await endAccess(account.id, session.id);
       await audit("auth.passkey.add", "allow", may.via, who(account), passkey.id);
       return json(
         201,
@@ -726,8 +737,8 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       }
       if (!account || account.disabledAt !== null) return unusable("account");
       const { session, setCookie } = await begin(request, account, method);
-      // A recovery ends every other session of the account.
-      if (method === "email_recovery") await store.revokeAccountSessions(account.id, session.id);
+      // A recovery ends every other session of the account, and its agents.
+      if (method === "email_recovery") await endAccess(account.id, session.id);
       await audit("auth.sign_in", "allow", `email:${t.purpose}`, who(account), account.id);
       const next =
         method === "email_recovery" ||
@@ -795,7 +806,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       const b = await body(request, Bodies.sessionRevoke);
       const { session, account } = await signedIn(request);
       if ("all" in b) {
-        const n = await store.revokeAccountSessions(account.id);
+        const n = await endAccess(account.id);
         await audit("auth.sign_out", "allow", `everywhere:${n}`, who(account), account.id);
         return json(200, { ok: true, revoked: n }, { "Set-Cookie": clear(SESSION_COOKIE, "Lax") });
       }

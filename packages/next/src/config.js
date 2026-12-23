@@ -7,7 +7,8 @@
  * - Compiles the @enidjs packages, which ship TypeScript source.
  * - Adds baseline security headers on every route, and no-store / noindex on /_enid routes.
  * - Serves the front door (M3-13) at the addresses agents look for: /llms.txt, /<path>.md,
- *   /.well-known/agent-card.json, and /.well-known/ai-catalog.json, rewritten to /_enid. The app's
+ *   /.well-known/agent-card.json, and /.well-known/ai-catalog.json, rewritten to /_enid. So is
+ *   /.well-known/oauth-authorization-server, where an agent finds how to sign in (R1-3). The app's
  *   own rewrites keep working; ours run after its files and before its dynamic routes.
  * - Refuses cacheComponents: it turns on Partial Prerendering, which the Next.js docs call
  *   incompatible with a nonce-based Content-Security-Policy (guides/content-security-policy.md).
@@ -31,6 +32,7 @@ const FRONT_DOOR = [
   { source: "/llms.txt", destination: "/_enid/llms.txt" },
   { source: "/.well-known/agent-card.json", destination: "/_enid/agent-card.json" },
   { source: "/.well-known/ai-catalog.json", destination: "/_enid/ai-catalog.json" },
+  { source: "/.well-known/oauth-authorization-server", destination: "/_enid/connect/metadata" },
   { source: "/:path+.md", destination: "/_enid/md/:path+.md" },
 ];
 

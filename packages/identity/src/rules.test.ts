@@ -267,8 +267,11 @@ test("plain text, browser summaries, and where to go next", () => {
   assert.equal(userAgentSummary("Mozilla/5.0\u0000\n(X)é"), "Mozilla/5.0(X)");
   assert.equal(userAgentSummary("x".repeat(500)).length, 120);
   assert.equal(safeNext("/_enid/approvals?x=1"), "/_enid/approvals?x=1");
-  for (const bad of ["https://evil.example", "//evil.example", "/\\evil.example", "/a\nb", "evil", "", null, `/${"a".repeat(512)}`])
+  for (const bad of ["https://evil.example", "//evil.example", "/\\evil.example", "/a\nb", "evil", "", null, `/${"a".repeat(2048)}`])
     assert.equal(safeNext(bad), "/", JSON.stringify(bad));
+  // Long enough for a request to connect an agent, which a person comes back to (R1-3).
+  const long = `/_enid/connect/authorize?${"a".repeat(2000)}`;
+  assert.equal(safeNext(long), long);
 });
 
 test("the uniform answers are fixed strings", () => {

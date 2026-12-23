@@ -306,7 +306,7 @@ export function userAgentSummary(input: string | null | undefined): string {
  * ("//host") and backslash forms, and anything with control characters (an open redirect, T-32).
  */
 export function safeNext(input: unknown): string {
-  if (typeof input !== "string" || input.length === 0 || input.length > 512) return "/";
+  if (typeof input !== "string" || input.length === 0 || input.length > 2048) return "/";
   if (!input.startsWith("/") || input.startsWith("//") || input.startsWith("/\\") || input.includes("\\") || CONTROL.test(input))
     return "/";
   return input;

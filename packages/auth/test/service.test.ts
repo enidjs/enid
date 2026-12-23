@@ -383,7 +383,8 @@ await test("settings: adding and removing passkeys and new recovery codes need s
 });
 
 await test("a recovery code: once, uniform refusals, limited; its session may add a passkey for ten minutes, then signs others out", async () => {
-  const s = site();
+  const ended: string[] = [];
+  const s = site({ endAgents: async (id) => void ended.push(id) });
   const { browser, recoveryCodes } = await enrollOwner(s);
   const lost = new Browser(s, "192.0.2.50");
   const wrong = await lost.post("recovery/verify", { code: "0000-0000-0000-0000" });
@@ -394,14 +395,17 @@ await test("a recovery code: once, uniform refusals, limited; its session may ad
   await status(await lost.post("recovery/verify", { code: (recoveryCodes[0] as string).toLowerCase().replace(/-/g, " ") }), 200);
   await status(await new Browser(s, "192.0.2.51").post("recovery/verify", { code: recoveryCodes[0] }), 401);
   assert.equal(s.mail.length, 0, "an owner enrolled by secret has no address, so no notice is mailed");
+  assert.deepEqual(ended, []);
   await status(await addPasskey(s, lost), 201);
   assert.equal(await s.auth.adapter.authenticate(browser.asRequest()), null, "the other session ended with the recovery");
+  assert.equal(ended.length, 1, "and so did the agents the account had connected");
   for (let i = 0; i < 12; i++) await new Browser(s, "192.0.2.60").post("recovery/verify", { code: "0000-0000-0000-0000" });
   await status(await new Browser(s, "192.0.2.60").post("recovery/verify", { code: recoveryCodes[1] }), 429);
 });
 
 await test("sign-out and sessions: one session, another, or everywhere; only your own", async () => {
-  const s = site();
+  const ended: string[] = [];
+  const s = site({ endAgents: async (id) => void ended.push(id) });
   const { browser, passkey } = await enrollOwner(s);
   const phone = new Browser(s);
   await status(await signIn(s, phone, passkey), 200);
@@ -412,7 +416,9 @@ await test("sign-out and sessions: one session, another, or everywhere; only you
   assert.equal(await s.auth.adapter.authenticate(phone.asRequest()), null);
   await status(await browser.post("sessions/revoke", { id: "33333333-3333-4333-8333-333333333333" }), 404);
   await status(await signIn(s, phone, passkey), 200);
+  assert.deepEqual(ended, [], "ending one session leaves the agents connected");
   await status(await browser.post("sessions/revoke", { all: true }), 200);
+  assert.equal(ended.length, 1, "everywhere includes the agents this account connected");
   assert.equal(await s.auth.adapter.authenticate(phone.asRequest()), null);
   assert.equal(await s.auth.adapter.authenticate(browser.asRequest()), null);
   const out = await browser.post("sign-out");

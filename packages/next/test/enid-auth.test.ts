@@ -7,6 +7,7 @@
  * Run: tsx test/enid-auth.test.ts
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { devStore } from "@enidjs/server";
 import { hashSecret, memoryIdentityStore } from "@enidjs/auth";
 import { fromBase64url } from "@enidjs/auth/webauthn";
@@ -98,6 +99,66 @@ await test("the approvals page knows the owner by the session; a later unfreeze 
   const signed = await post("auth/passkey/sign-in/verify", { credential: await authenticator.get(passkey, options.publicKey.challenge) });
   assert.equal(signed.status, 200);
   assert.equal((await post("api/freeze", { frozen: false })).status, 200);
+});
+
+const passkeySignIn = async () => {
+  const options = (await (await post("auth/passkey/sign-in/options")).json()) as { publicKey: { challenge: string } };
+  const passkey = (globalThis as { passkey?: Parameters<Authenticator["get"]>[0] }).passkey as Parameters<Authenticator["get"]>[0];
+  const signed = await post("auth/passkey/sign-in/verify", { credential: await authenticator.get(passkey, options.publicKey.challenge) });
+  assert.equal(signed.status, 200);
+};
+
+await test("signing out everywhere also ends the agents the owner connected, so nobody stays in through one (T-64)", async () => {
+  const send = async (path: string, body: URLSearchParams) =>
+    remember(
+      await app.POST(
+        new Request(`${ORIGIN}/_enid/${path}`, {
+          method: "POST",
+          headers: headers({ "content-type": "application/x-www-form-urlencoded" }),
+          body,
+        }),
+        params(path),
+      ),
+    );
+  const back = "http://127.0.0.1:4000/callback";
+  const client = (await (await post("connect/register", { client_name: "Helper", redirect_uris: [back] })).json()) as { client_id: string };
+  const verifier = "v".repeat(43);
+  const query = new URLSearchParams({
+    response_type: "code",
+    client_id: client.client_id,
+    redirect_uri: back,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+  }).toString();
+  const page = await (await get(`connect/authorize?${query}`)).text();
+  const csrf = /name="csrf" value="([^"]+)"/.exec(page)?.[1] as string;
+  const allowed = await send("connect/authorize", new URLSearchParams({ csrf, request: query, answer: "allow" }));
+  const code = new URL(allowed.headers.get("location") as string).searchParams.get("code") as string;
+  const tokens = (await (
+    await send(
+      "connect/token",
+      new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: client.client_id,
+        redirect_uri: back,
+        code_verifier: verifier,
+      }),
+    )
+  ).json()) as { access_token: string; refresh_token: string };
+  const reads = async () =>
+    (
+      await app.GET(
+        new Request(`${ORIGIN}/_enid/api/graph/nodes?type=page`, { headers: { authorization: `Bearer ${tokens.access_token}` } }),
+        params("api/graph/nodes"),
+      )
+    ).status;
+  assert.equal(await reads(), 200);
+  assert.equal((await post("auth/sessions/revoke", { all: true })).status, 200);
+  assert.equal(await reads(), 401);
+  const refresh = new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: client.client_id });
+  assert.equal((await send("connect/token", refresh)).status, 400);
+  await passkeySignIn();
 });
 
 await test("Approve and publish on a rung 3 change: a stale session is sent to the passkey sign-in and back to the change, then publishes", async () => {
