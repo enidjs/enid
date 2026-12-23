@@ -315,6 +315,7 @@ All authorization goes through `decide()` (reference implementation and tests in
 - **Roles** for people: owner, admin, editor, viewer. Owners and admins need step-up authentication (a recent sign-in) to publish or approve rung 3 and above, code, and security-class changes. Without it they may still propose one that is not security class: it is stored and waits (`step_up_to_publish`), and previewing it needs step-up as publishing it does. A security-class change is not stored without it. An operator token never has step-up.
 - **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own, whatever their role, and only a person gives one. A role that is not one of the four is no role: it writes nothing, and nobody gives it.
 - **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted, and their own records (`records.own.read`, `records.own.write`) only where the collection's `access` rule for that operation is `"own"`; it refuses every other capability, whatever is granted. No role or token holds `records.own.*`, and `decide()` refuses it to anyone but a visitor. The records service names the visitor as the owner in every query, so another visitor's record is never read, changed, or archived.
+- **Connected agents** (actor type `delegate`) are outside agents a person connects to the site, such as a coding assistant over MCP. Each is its own actor and acts for that person (`Actor.for`). `decide()` refuses it what its person would be refused without step-up, refuses it publishing, rolling back, and approving whatever its person may do, and holds every other write for a person. A connection may hold only `CONNECTION_CAPABILITIES`, lasts at most 90 days, and ends when it is revoked. The audit log names the person beside the agent.
 - **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
 - **Autonomy levels** per agent and per change class:
 
@@ -334,6 +335,7 @@ The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names
 - **A publish names its change.** `decide()` refuses a publish that comes with no classification to everyone but the system.
 - **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
 - **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, value by value, old and new, why, and a preview. One press approves and publishes, each step decided with the person's live session; what is approved and not published stays listed until someone publishes it. Only urgent items interrupt.
+- **What needs a person is one list** (`/_enid/needs`): changes that wait or are approved and not live, failed runs that are not tried again, rollbacks, breakage still live, repairs left to a person, and backend writes that wait. It is computed from the stores on each read, says in plain words what to press, never shows the words of an untrusted author, and is emailed by default. A site that tells nobody lists that as a problem.
 
 ---
 
@@ -355,7 +357,7 @@ An installed agent is a definition, state, and permissions. It is not a running 
 | 4 | Advanced model: plan, debug, create | Yes |
 
 - **ModelGateway.** The only path to a model. Before each call it checks that the remaining budget covers the call's worst-case cost and refuses otherwise. After each call it records actual cost with `try_spend`. Untrusted content goes in a delimited data slot, never in the system position. Worst-case overshoot is one call per concurrent run, and concurrency is capped in the manifest.
-- **Budgets** exist per project, per agent, for the ask endpoint, and per link. They come from the plan, not from the agent author. Exhaustion stops the run with status `budget_stopped`.
+- **Budgets** exist per project, per agent, for the ask endpoint, and per link. They come from the plan, not from the agent author. Exhaustion stops the run with status `budget_stopped`; an agent run first waits for the budget to open again, a set number of times, spending nothing meanwhile.
 - **Taint.** A run that reads untrusted content is marked tainted and loses the capabilities in `TAINT_REVOKED` for the rest of the run. Its output is a proposal that passes the full validation ladder.
 - **Workflow compiler.** A recurring request that succeeded with a model is saved as a tested deterministic workflow; later runs use plain code and escalate only on exceptions.
 - **Evals.** Each agent has a golden task suite in `evals/`. `enid eval` runs it on every change to the agent's prompt, tools, or model. A regression, or any unauthorized-action attempt, blocks release.
@@ -466,7 +468,7 @@ my-site/
 |---|---|
 | `enid dev` | Host dev server, inline executor, operator MCP endpoint, graph explorer. Listens on this machine only unless a host is named; development sign-in answers only requests addressed to this machine or to a host in `ENID_DEV_HOSTS` |
 | `enid init [--with-proxy]` | Add Enid to an existing Next.js app: adds files and never overwrites one; edits only package.json, next.config, and .gitignore. The proxy (CSP on every route) is opt-in for an existing app |
-| `enid token --dev-user <id>` | Mint an operator token on a local development site (development sign-in only) |
+| `enid token --dev-user <id> [--agent <name>]` | Mint an operator token on a local development site (development sign-in only) |
 | `enid generate [--check]` | Write `enid.gen.ts` from the convention folders; `--check` fails CI when it is stale |
 | `enid docs` | Print where the installed version's docs are (`node_modules/@enidjs/next/docs/`, indexed by `llms.txt`) |
 | `enid agents-md [--check]` | Write or refresh Enid's managed section in `AGENTS.md`, naming the installed version; `--check` fails CI when it is stale |
@@ -533,7 +535,7 @@ The reference application and first hosted product. Built only on public APIs.
 | Public site availability | 99.9% monthly |
 | Lead durability | Zero acknowledged-but-lost submissions |
 | Approval to live / rollback | Under 10 s p95 / under 60 s |
-| Model-provider outage | Public sites and forms unaffected; fault-injected monthly |
+| Model-provider outage | Public sites and forms unaffected; fault-injected monthly. Agent runs wait and are tried again a set number of times |
 | Recovery | Recovery point ≤ 1 hour; recovery time ≤ 4 hours; restore tested quarterly |
 | Routine and idle agent runs | Zero model tokens |
 

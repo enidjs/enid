@@ -162,14 +162,14 @@ assert.deepEqual(clean.chains[A], { entries: 6, headPosition: "6", headSeq: a5.s
 assert.equal(clean.chains[B]?.entries, 3);
 assert.equal(
   (await first<{ v: number; k: string }>(`select hash_version::int as v, call_key as k from audit_log where seq = ${a4.seq}`)).v,
-  3,
+  4,
 );
 assert.equal(
   (await first<{ k: string }>(`select call_key as k from audit_log where seq = ${a4.seq}`)).k,
   "run:00000000-0000-4000-8000-000000000001:call_1",
 );
 assert.equal((await first<{ y: number }>(`select extract(year from at)::int as y from audit_log where seq = ${a3.seq}`)).y > 2000, true);
-ok("new entries continue each chain at hash version 3, with the database's time and the call's key; verify recomputes every version");
+ok("new entries continue each chain at hash version 4, with the database's time and the call's key; verify recomputes every version");
 
 /* ---------- the writer refuses bad events and writes nothing ---------- */
 const refuses = async (input: unknown, pattern: RegExp) =>
@@ -210,12 +210,15 @@ for (const change of [
   "at = at - interval '1 hour'",
   "call_key = 'run:00000000-0000-4000-8000-000000000001:call_2'",
   "call_key = null",
+  "hash_version = 3",
 ]) {
   flagged(await tampered(`update audit_log set ${change} where seq = ${a4.seq}`), a4.position, /hash does not match its fields/);
 }
 flagged(await tampered(`update audit_log set reason = 'edited' where org_id = '${A}' and chain_pos = 1`), "1", /hash does not match/);
 flagged(await tampered(`update audit_log set reason = 'edited' where org_id = '${A}' and chain_pos = 3`), "3", /hash does not match/);
-ok("A0.5 changing any hashed field is detected, including the time and the call key, in version 1, 2, and 3 entries");
+ok(
+  "A0.5 changing any hashed field is detected, including the time and the call key, in version 1, 2, and 4 entries (3: agent-connections.test.ts)",
+);
 
 // A key on a version 2 entry, which does not hash it: the database refuses it, and with that
 // constraint dropped (as the table owner could), the verifier still reports it.
@@ -244,7 +247,7 @@ flagged(
   a3.position,
   /hash does not match/,
 );
-ok("moving text between fields changes the version 3 hash, as it did version 2's (version 1 could not see it)");
+ok("moving text between fields changes the version 4 hash, as it did version 2's (version 1 could not see it)");
 
 const replaced = await tampered(`update audit_log set hash = '${"0".repeat(64)}' where seq = ${a4.seq}`);
 flagged(replaced, a4.position, /hash does not match/);

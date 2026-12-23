@@ -183,6 +183,7 @@ export function shell(s: Shell, body: Html): string {
                     ? html`<li><a href="${href}" aria-current="page">${label}</a></li>`
                     : html`<li><a href="${href}">${label}</a></li>`,
                 )}
+                <li><a href="/_enid/needs">Needs you</a></li>
                 <li><a href="/_enid/approvals">Approvals</a></li>
               </ul>
             </nav>

@@ -18,6 +18,10 @@
  *   regression's key as evidence; an action set to "propose" holds it for a person. Code, as the
  *   contents of a pull request that wait for a person (modules.write, which decide() never gives an
  *   agent outright). It never publishes, merges, or deploys anything itself.
+ * - Could not try (R2-4, retry.ts): when the model does not answer or no budget covers it, nothing was
+ *   asked, so the regression gets no case. Its key waits in the run's checkpoint, and a later run (a
+ *   clean one, as this one has read untrusted text) takes it up at its time, a set number of times.
+ *   Only when the last try fails too does it become a person's, as a novel regression does.
  * - decide() rules on every step as the run: reading the history (graph.read), reading what failed
  *   (analytics.read), each proposal (the change-set service), each pull request (modules.write).
  */
@@ -61,6 +65,7 @@ import {
   type PublishedChange,
   type Regression,
   type RegressionTest,
+  type RunRetry,
   type RunStore,
   type StorageAdapter,
   type VersionHistory,
@@ -68,7 +73,8 @@ import {
   type VersionNode,
   type WatchStore,
 } from "@enidjs/core";
-import { AgentInstall } from "../runs";
+import { AgentInstall, emptyCheckpoint, encodeCheckpoint } from "../runs";
+import { couldNotTry, recentRuns, waitAfter, waitText } from "../retry";
 import { API_MAINTENANCE } from "./index";
 
 /** Every node type: a version is read whole, as the floor and the restore need it. */
@@ -100,9 +106,13 @@ const WATCH_DAYS = 7;
 const HISTORY_STEPS = 50;
 /** How many monitor runs are read: a day of them at one every 15 minutes. A regression whose last pass is older is left to a person. */
 const MONITOR_RUNS = 96;
+/** And while a regression waits for the model: two days of them (the most a store returns), longer than any wait. */
+const MONITOR_RUNS_WAITING = 200;
 
 /** The agents were stopped or the project frozen during the run: it ends, and writes no case. */
 class Halted extends Error {}
+/** The model could not be asked about this regression, and it is tried again: it gets no case yet. */
+class Waits extends Error {}
 
 const Choice = z.object({ choice: z.string().min(1).max(64) }).strict();
 /** The longest action module the model is given, and the longest fix it may write, in characters. */
@@ -139,7 +149,7 @@ export interface ApiMaintenanceDeps {
   monitorRuns: Pick<MonitorStore, "listMonitorRuns">;
   watches: Pick<WatchStore, "breachedWatches">;
   cases: MaintenanceStore;
-  runs: Pick<RunStore, "createRun" | "acquireLease" | "finishRun" | "taintRun">;
+  runs: Pick<RunStore, "createRun" | "acquireLease" | "checkpointRun" | "finishRun" | "taintRun" | "listRuns">;
   /** The run's grants, read at each step (never cached: AGENTS.md rule 3). */
   policy: PolicyContextProvider;
   audit: (e: AuditEvent) => Promise<void>;
@@ -155,6 +165,8 @@ export interface ApiMaintenanceDeps {
   code?: Pick<CodeChanges, "source"> | null;
   gateway: ModelGateway | null;
   budget: (runId: Id) => ModelBudget;
+  /** Called when a budget first keeps it from asking the model (an urgent notice), with when it tries again. */
+  onBudgetStop?: (stop: { runId: Id; agent: Id; error: string; retryAt?: string }) => Promise<void>;
   now?: () => Date;
 }
 
@@ -171,6 +183,8 @@ export interface ApiMaintenanceResult {
   regressions: number;
   handled: MaintenanceOutcome[];
   runId: Id | null;
+  /** Set when the model could not be asked about some of them: which wait, and until when. */
+  retry?: RunRetry;
 }
 
 type CaseBody = Pick<NewMaintenanceCase, "diagnosis" | "test" | "fix" | "status" | "reason" | "changeSetId">;
@@ -197,7 +211,11 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
       if ((await deps.agentSwitch.agentsStopped(P)) || (await deps.control.isFrozen(P))) return result;
 
       // The trigger: the monitoring's own records, read by the system, with no run.
-      const runs = await deps.monitorRuns.listMonitorRuns(P, MONITOR_RUNS, "monitor");
+      // What waits for the model: the newest word on each key, from this install's recent runs.
+      const waiting = new Map<string, RunRetry>();
+      for (const run of await recentRuns(deps.runs, P, install.id, now()))
+        for (const key of run.retry?.about ?? []) if (!waiting.has(key)) waiting.set(key, run.retry as RunRetry);
+      const runs = await deps.monitorRuns.listMonitorRuns(P, waiting.size ? MONITOR_RUNS_WAITING : MONITOR_RUNS, "monitor");
       const since = new Date(now().getTime() - WATCH_DAYS * 86_400_000).toISOString();
       const found = findRegressions(runs, await deps.watches.breachedWatches(P, since, 50), live);
       if (!found.length) return result;
@@ -216,7 +234,11 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
         if (batch.length < 500 || !last || last.createdAt === after) break;
         after = last.createdAt;
       }
-      const fresh = found.filter((r) => !known.has(r.key));
+      const due = (r: Regression) => {
+        const wait = waiting.get(r.key);
+        return !wait || Date.parse(wait.at) <= now().getTime();
+      };
+      const fresh = found.filter((r) => !known.has(r.key) && due(r));
       result.regressions = fresh.length;
       // Nothing new: no run, no tokens.
       if (!fresh.length) return result;
@@ -240,6 +262,18 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
       let tainted = false;
       let cost = 0;
       let failed = 0;
+      /** Why the model could not be asked, once it could not: it is not asked again in this run. */
+      let down: RunRetry["why"] | null = null;
+      /** The regressions that wait for the model, and the most tries any of them has had. */
+      const waits: { key: string; before: number }[] = [];
+      const notTried = (r: Regression, why: RunRetry["why"]) => {
+        down = why;
+        const before = waiting.get(r.key)?.count ?? 0;
+        // The last try: the caller goes on without the model, and a person gets the case.
+        if (!waitAfter(why, before, now())) return;
+        waits.push({ key: r.key, before });
+        throw new Waits();
+      };
       /** The stop switch and the freeze, read again before each regression, model call, and proposal (T-09). */
       const halt = async () => {
         if ((await deps.agentSwitch.agentsStopped(P)) || (await deps.control.isFrozen(P))) throw new Halted();
@@ -309,6 +343,10 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
           tainted = true;
         }
         await halt();
+        if (down) {
+          notTried(r, down);
+          return { pick: null, spent: 0 };
+        }
         // Only the change sets' ids (the server's own) go in the instruction; what each changed names
         // fields and slots a proposer chose, so it is data, as the problems are.
         const ids = suspects.map((s) => `- ${s.changeSetId}`).join("\n");
@@ -328,8 +366,10 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
             maxOutputTokens: 100,
             run: { runId, budget: deps.budget(runId), taint: async () => undefined },
           });
-        } catch {
-          // A spent budget, the provider down, a refusal: a person decides instead.
+        } catch (e) {
+          const why = couldNotTry(e);
+          if (why) notTried(r, why);
+          // A refusal, or the last try: a person decides instead.
           return { pick: null, spent: 0 };
         }
         cost += res.usage.costUsd;
@@ -363,6 +403,10 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
           tainted = true;
         }
         await halt();
+        if (down) {
+          notTried(r, down);
+          return { fix: null, spent: 0 };
+        }
         let res;
         try {
           res = await deps.gateway.complete({
@@ -378,7 +422,9 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
             maxOutputTokens: 16_000,
             run: { runId, budget: deps.budget(runId), taint: async () => undefined },
           });
-        } catch {
+        } catch (e) {
+          const why = couldNotTry(e);
+          if (why) notTried(r, why);
           return { fix: null, spent: 0 };
         }
         cost += res.usage.costUsd;
@@ -559,16 +605,42 @@ export function apiMaintenance(deps: ApiMaintenanceDeps) {
               halted = true;
               break;
             }
+            if (e instanceof Waits) continue;
             // One regression that fails never stops the others; with no case, the next run tries it again.
             failed++;
           }
         }
       } finally {
+        const why = down as RunRetry["why"] | null;
+        const before = Math.max(0, ...waits.map((w) => w.before));
+        const retry =
+          why && waits.length
+            ? waitAfter(
+                why,
+                before,
+                now(),
+                waits.map((w) => w.key),
+              )
+            : null;
+        if (retry) {
+          result.retry = retry;
+          await deps.runs.checkpointRun(P, runId, holder, {
+            checkpoint: encodeCheckpoint({ ...emptyCheckpoint(), tainted, retry }),
+            costUsd: cost,
+            until: new Date(now().getTime() + 60_000),
+          });
+        }
+        const problems = [...(why ? [waitText(why, retry)] : []), ...(failed ? [`${failed} regression(s) could not be handled.`] : [])];
         await deps.runs.finishRun(P, runId, holder, {
-          status: halted ? "stopped" : failed ? "failed" : "succeeded",
-          ...(failed ? { error: `${failed} regression(s) could not be handled.` } : {}),
+          status: halted ? "stopped" : why === "budget" ? "budget_stopped" : why || failed ? "failed" : "succeeded",
+          ...(problems.length ? { error: problems.join(" ") } : {}),
           costUsd: cost,
         });
+        // Once for each time the budget runs out, not on each try.
+        if (why === "budget" && before === 0)
+          await deps
+            .onBudgetStop?.({ runId, agent: install.id, error: waitText(why, retry), ...(retry ? { retryAt: retry.at } : {}) })
+            .catch(() => undefined);
       }
       return result;
     },

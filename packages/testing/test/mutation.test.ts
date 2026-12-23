@@ -55,7 +55,9 @@ const MAINT_TAINT = `        // The failure and the source are read as data: the
           tainted = true;
         }
 `;
-const MAINT_AFTER_CALL = `        } catch {
+const MAINT_AFTER_CALL = `        } catch (e) {
+          const why = couldNotTry(e);
+          if (why) notTried(r, why);
           return { fix: null, spent: 0 };
         }
         cost += res.usage.costUsd;`;
@@ -181,7 +183,7 @@ const MUTANTS: Mutant[] = [
     mutate: [
       {
         file: "server/src/records.ts",
-        from: 'const MODEL_FACING: ReadonlySet<string> = new Set(["agent", "external-agent", "app"]);',
+        from: 'const MODEL_FACING: ReadonlySet<string> = new Set(["agent", "external-agent", "app", "delegate"]);',
         to: "const MODEL_FACING: ReadonlySet<string> = new Set([]);",
       },
     ],
