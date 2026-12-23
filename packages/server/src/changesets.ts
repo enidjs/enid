@@ -122,6 +122,8 @@ export class ChangeSetError extends Error {
 
 /** What to change after a refusal that no grant and no approval would lift. */
 const FIX: Readonly<Record<string, string>> = {
+  upload_needs_person:
+    "An upload cannot wait for approval, so a person has to do it. Ask them to upload the file, then propose the change that uses it.",
   step_up_required:
     "Sign in again as an owner or admin, then repeat it within a few minutes. An operator token is never a recent sign-in, so do it in the browser.",
   autonomy_observe_only: "An agent at L0 only reads and reports. An owner can raise its level.",
