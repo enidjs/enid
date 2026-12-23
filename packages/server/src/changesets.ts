@@ -172,7 +172,8 @@ export type PublishResult =
   | { status: "conflict"; with: Id[] }
   | { status: "invalid"; findings: Finding[] }
   | { status: "awaiting_approval"; reason: string }
-  | { status: "approved"; busy: true };
+  /** Nothing was published, and it can be tried again. `watching`: an agent's publish that waits for the open watch to end (R2-2). */
+  | { status: "approved"; busy: true; watching?: true };
 
 export interface ChangeSetServiceDeps {
   /**
@@ -184,7 +185,11 @@ export interface ChangeSetServiceDeps {
    * The post-publish watch (M4-6, SPEC §5.4 step 7): told of every publish, after the pointer moved.
    * A failure here never fails the publish (the change is live); it is audited.
    */
-  watch?: { published: (cs: ChangeSetRecord, env: Environment, version: VersionId, previous: VersionId) => Promise<unknown> };
+  watch?: {
+    published: (cs: ChangeSetRecord, env: Environment, version: VersionId, previous: VersionId) => Promise<unknown>;
+    /** Whether an agent's publish has to wait, because the last one is still watched (R2-2). A failure here fails the publish. */
+    holds?: (env: Environment, current: VersionId) => Promise<boolean>;
+  };
   /** Told of every rejection, after it is stored (autonomy demotes on "wrong"). A failure is audited. */
   onRejected?: (cs: ChangeSetRecord, rejection: Rejection) => Promise<void>;
   /** The proposing run's cost so far, from the ledger (M4-6 history). Null when unknown. */
@@ -1444,6 +1449,13 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         if (frozen) throw new PolicyDeniedError(d.reason);
         return { status: "awaiting_approval", reason: d.reason };
       }
+
+      // One agent publish at a time (R2-2): while the last one is watched, the next stays approved, so a
+      // break has one cause and can be rolled back. A person's publish never waits. It is asked with
+      // `current`, which publishChange swaps from: a publish that lands in between is met on the retry.
+      const publisher = acting ?? principal;
+      if (publisher.type !== "user" && publisher.type !== "system" && (await deps.watch?.holds?.(env, current)))
+        return { status: "approved", busy: true, watching: true };
 
       const classification = stored(v.classification);
       const r = await changeSets.publishChange({
