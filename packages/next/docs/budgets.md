@@ -60,7 +60,7 @@ npx enid budget
 |---|---|
 | A scheduled task run | `budget_stopped` |
 | A delivery attempt | A failed attempt, retried later with the usual backoff, so the lead is not lost |
-| An agent run | `status: "budget_stopped"` |
+| An agent run | It waits, and tries again after an hour and early the next day (UTC). Then `status: "budget_stopped"`. A run that reaches its own `run` limit ends at once |
 
 ## Estimates and approval
 

@@ -338,6 +338,7 @@ The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names
 - **A publish names its change.** `decide()` refuses a publish that comes with no classification to everyone but the system.
 - **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
 - **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, value by value, old and new, why, and a preview. One press approves and publishes, each step decided with the person's live session; what is approved and not published stays listed until someone publishes it. Only urgent items interrupt. **Only a signed-in person approves a change that waits**, never an operator token, an agent, or the system. A proposal answers with two links to give that person: `/_enid/approvals/<id>`, and `/_enid/approvals/<id>/preview`, which opens the first page the change touches with the change applied.
+- **What needs a person is one list** (`/_enid/needs`): changes that wait or are approved and not live, failed runs that are not tried again, rollbacks, breakage still live, repairs left to a person, and backend writes that wait. It is computed from the stores on each read, says in plain words what to press, never shows the words of an untrusted author, and is emailed by default. A site that tells nobody lists that as a problem.
 
 ---
 
@@ -359,7 +360,7 @@ An installed agent is a definition, state, and permissions. It is not a running 
 | 4 | Advanced model: plan, debug, create | Yes |
 
 - **ModelGateway.** The only path to a model. Before each call it checks that the remaining budget covers the call's worst-case cost and refuses otherwise. After each call it records actual cost with `try_spend`. Untrusted content goes in a delimited data slot, never in the system position. Worst-case overshoot is one call per concurrent run, and concurrency is capped in the manifest.
-- **Budgets** exist per project, per agent, for the ask endpoint, and per link. They come from the plan, not from the agent author. Exhaustion stops the run with status `budget_stopped`.
+- **Budgets** exist per project, per agent, for the ask endpoint, and per link. They come from the plan, not from the agent author. Exhaustion stops the run with status `budget_stopped`; an agent run first waits for the budget to open again, a set number of times, spending nothing meanwhile.
 - **Taint.** A run that reads untrusted content is marked tainted and loses the capabilities in `TAINT_REVOKED` for the rest of the run. Its output is a proposal that passes the full validation ladder.
 - **Workflow compiler.** A recurring request that succeeded with a model is saved as a tested deterministic workflow; later runs use plain code and escalate only on exceptions.
 - **Evals.** Each agent has a golden task suite in `evals/`. `enid eval` runs it on every change to the agent's prompt, tools, or model. A regression, or any unauthorized-action attempt, blocks release.
@@ -540,7 +541,7 @@ The reference application and first hosted product. Built only on public APIs.
 | Public site availability | 99.9% monthly |
 | Lead durability | Zero acknowledged-but-lost submissions |
 | Approval to live / rollback | Under 10 s p95 / under 60 s |
-| Model-provider outage | Public sites and forms unaffected; fault-injected monthly |
+| Model-provider outage | Public sites and forms unaffected; fault-injected monthly. Agent runs wait and are tried again a set number of times |
 | Recovery | Recovery point ≤ 1 hour; recovery time ≤ 4 hours; restore tested quarterly |
 | Routine and idle agent runs | Zero model tokens |
 
