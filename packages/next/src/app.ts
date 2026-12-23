@@ -826,6 +826,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     review: (input: { added: string[]; facts: string[]; published: string[] }) => review.review(input),
   };
   const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
+  /** A customer's email, for staff who may read personal fields (the records service decides). */
+  let customerEmail: ((accountId: string) => Promise<string | null>) | undefined;
   if (ownerOnly || devVisitors) {
     // Enid Auth's records live in the app's own PostgreSQL (migration 0022), opened with the storage.
     // In development with visitors, on storage that keeps none (the dev store), in a file beside its snapshot.
@@ -857,6 +859,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
               return fn.apply(s, args);
             },
     });
+    customerEmail = async (id) => (await store.getAccount(id))?.email ?? null;
     const host = new URL(resource);
     makeEnid = () =>
       makeEnidAuth({
@@ -1415,7 +1418,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     actions,
     visits: { visitStats: async (p, from, to) => ((await visitsOf()) ? visits.visitStats(p, from, to) : null) },
   });
-  const recordsSvc = recordsService({ records, outbox, keys, policy, audit });
+  const recordsSvc = recordsService({ records, outbox, keys, policy, audit, ...(customerEmail ? { customerEmail } : {}) });
   // A signed-in visitor's own records (Track A): pages (list@1, record@1, record forms) and the
   // records.create / update / archive actions, decided per collection rule through decide().
   const appRecords = appRecordsService({ records, storage: readyStorage, policy, audit, keys });

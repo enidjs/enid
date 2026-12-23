@@ -16,6 +16,7 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 - **A field can say what a new record starts with** (`"startsAs": "requested"`).
 - **A date can refuse a day that is over** (`"notBefore": "today"`).
 - **A collection can hold one record for each combination of fields** (`"oneFor": ["day", "time"]`), so a time is booked once, also when two people ask at the same moment. Archiving a record frees it. No migration: PostgreSQL holds the values with a lock for the transaction.
+- **Staff see which customer a record belongs to**, on the Leads screen and in `GET /_enid/api/records` (`customer`, an email). Only staff who may read personal fields (`leads.read`) see it; agents never do, and each read is audited.
 - **A record can belong to another** (`"type": "reference"`), such as a reply to a ticket. A customer may name only a live record of their own. On the ticket's page, `list@1` lists its replies (`"where": { "ticket": { "$param": "id" } }`) and `form@1` fills the ticket in (`"set"`).
 
 ### Pages that show records

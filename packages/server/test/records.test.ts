@@ -83,6 +83,57 @@ await test("leads.read opens personal fields, and the read is audited; data.read
   await assert.rejects(w.svc.list(P, w.editor, { collection: "leads", limit: 1000 }), RecordsError);
 });
 
+await test("security: staff who may read personal fields see which customer owns a record; nobody else does", async () => {
+  const w = await world();
+  const asked: string[] = [];
+  const accounts: Record<string, string> = { "acc-1": "cleo@example.com" };
+  const people = new Directory();
+  const editor = people.add({ type: "user", id: "ed" }, { role: "editor", granted: ["data.read", "leads.read"] });
+  const analyst = people.add({ type: "user", id: "an" }, { role: "viewer", granted: ["data.read"] });
+  const agent = people.add({ type: "agent", id: "core.copy" }, { granted: ["data.read", "leads.read"] });
+  const store = new MemoryStore();
+  for (const [i, ownerAccountId] of ["acc-1", "acc-1", "acc-gone", null].entries())
+    await store.insertRecord({
+      projectId: P,
+      collection: "tickets",
+      data: { subject: `t${i}` },
+      pii: null,
+      consent: null,
+      source: "form:form:ticket@v1",
+      idempotencyKey: `key-00000000000000${i}0`,
+      deleteAfter: null,
+      jobs: [],
+      ownerAccountId,
+    });
+  const svc = recordsService({
+    records: store,
+    outbox: store,
+    keys,
+    policy: people,
+    audit: (e) => store.appendAudit(e),
+    customerEmail: async (id) => {
+      asked.push(id);
+      return accounts[id] ?? null;
+    },
+  });
+  const seen = async (by: typeof editor) =>
+    (await svc.list(P, by, { collection: "tickets" })).records.map((r) => [r.fields.subject, r.customer]).sort();
+  const nobody = ["t0", "t1", "t2", "t3"].map((s) => [s, null]);
+  assert.deepEqual(await seen(analyst), nobody, "data.read alone names nobody");
+  assert.deepEqual(await seen(agent), nobody, "an agent is never told, whatever it is granted");
+  assert.deepEqual([asked, store.audit.length], [[], 0], "not even looked up");
+  assert.deepEqual(await seen(editor), [
+    ["t0", "cleo@example.com"],
+    ["t1", "cleo@example.com"],
+    ["t2", null],
+    ["t3", null],
+  ]);
+  assert.deepEqual(asked.sort(), ["acc-1", "acc-gone"], "each account once");
+  assert.match(store.audit[0]?.reason ?? "", /the customer of 2 named/);
+  assert.ok(!JSON.stringify(store.audit).includes("example.com"), "the audit never holds the email");
+  assert.equal((await w.svc.list(P, w.editor, { collection: "leads" })).records[0]?.customer, null, "a site without customer accounts");
+});
+
 await test("an agent never gets personal fields, whatever it is granted; nothing personal is opened or audited (M4-1)", async () => {
   const w = await world();
   const people = new Directory();

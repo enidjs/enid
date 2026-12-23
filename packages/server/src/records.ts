@@ -7,6 +7,7 @@
  *   ones; neither is refused. Every read that opens personal fields is audited (who, which
  *   collection, how many), never with the values. An agent (ours or an outside one) never gets
  *   them, whatever it is granted (M4-1): personal data never reaches a model.
+ *   The email of the customer who owns a record follows the same rule.
  * - The outbox: leads.read lists jobs (their errors can mention a lead). Retrying a dead job
  *   sends a lead out again, so it needs data.write; it is audited.
  *
@@ -43,6 +44,11 @@ export interface RecordView {
    * "unreadable" (the key that sealed them is not available), or "none".
    */
   personal: "opened" | "withheld" | "unreadable" | "none";
+  /**
+   * The email of the customer who owns the record, for a caller who may read personal fields. Null
+   * when nobody signed in owns it, the account is gone, or the caller may not see it.
+   */
+  customer: string | null;
   consent: { text: string; version: string; acceptedAt: string } | null;
   source: string | null;
   createdAt: string;
@@ -52,6 +58,8 @@ export interface RecordsServiceDeps {
   records: RecordStore;
   outbox: OutboxStore;
   keys?: KeyProvider;
+  /** A customer account's email, by its id. Absent: the site keeps no customer accounts. */
+  customerEmail?: (accountId: string) => Promise<string | null>;
   policy: PolicyContextProvider;
   audit: (event: AuditEvent) => Promise<void>;
   now?: () => Date;
@@ -98,7 +106,18 @@ export function recordsService(deps: RecordsServiceDeps) {
       const stored = await deps.records.listRecords(projectId, { collection: query.collection, limit });
       const records: RecordView[] = [];
       let opened = 0;
+      // An email is personal, so it is looked up only for a caller who may open personal fields.
+      const customers = new Map<string, string | null>();
+      const { customerEmail } = deps;
+      if (open_ && customerEmail) {
+        const owners = [...new Set(stored.flatMap((r) => (r.ownerAccountId ? [r.ownerAccountId] : [])))];
+        for (let i = 0; i < owners.length; i += 10)
+          await Promise.all(owners.slice(i, i + 10).map(async (id) => customers.set(id, await customerEmail(id))));
+      }
+      let named = 0;
       for (const r of stored) {
+        const customer = (r.ownerAccountId && customers.get(r.ownerAccountId)) || null;
+        if (customer) named++;
         let fields: Record<string, FieldValue> = { ...r.data };
         let personal: RecordView["personal"] = r.pii ? "withheld" : "none";
         if (r.pii && open_) {
@@ -121,12 +140,13 @@ export function recordsService(deps: RecordsServiceDeps) {
           collection: r.collection,
           fields,
           personal,
+          customer,
           consent: r.consent,
           source: r.source,
           createdAt: r.createdAt,
         });
       }
-      if (opened > 0 && full.ctx) {
+      if ((opened > 0 || named > 0) && full.ctx) {
         await deps.audit({
           at: now().toISOString(),
           projectId,
@@ -134,7 +154,7 @@ export function recordsService(deps: RecordsServiceDeps) {
           action: "records.read",
           target: `collection:${query.collection}`,
           decision: "allow",
-          reason: `${full.decision.reason}; personal fields of ${opened} record${opened === 1 ? "" : "s"} opened`,
+          reason: `${full.decision.reason}; personal fields of ${opened} record${opened === 1 ? "" : "s"} opened${named ? `; the customer of ${named} named` : ""}`,
         });
       }
       return { records };
