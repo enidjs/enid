@@ -94,6 +94,7 @@ Call \`enid.propose\` with an \`intent\` a person understands ("Add opening hour
 
 - One request, one proposal. Do not fix other things on the way: mention them.
 - Write no fact you were not given: no price, no review, no opening hour.
+- For a new picture, ask the person to upload it (\`uploads.md\`). You cannot, but you can put it on the page once it is there.
 - If the answer is \`invalid\`, do what each finding says and propose again.
 
 ## 4. Hand it over
