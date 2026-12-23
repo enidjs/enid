@@ -88,6 +88,7 @@ import {
   factRefs,
   factReferenceFindings,
   isoDay,
+  isParamRoute,
   regulatedFindings,
   policyTextFindings,
   thinFindings,
@@ -126,6 +127,8 @@ const FIX: Readonly<Record<string, string>> = {
     "An upload cannot wait for approval, so a person has to do it. Ask them to upload the file, then propose the change that uses it.",
   step_up_required:
     "Sign in again as an owner or admin, then repeat it within a few minutes. An operator token is never a recent sign-in, so do it in the browser.",
+  approval_needs_sign_in:
+    "Only a signed-in person approves a change that waits, never an operator token or an agent. Open its page at /_enid/approvals in a browser, signed in as someone who may publish it.",
   autonomy_observe_only: "An agent at L0 only reads and reports. An owner can raise its level.",
 };
 
@@ -1256,17 +1259,28 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     c: Classification,
     changeSetTainted = false,
     warnings: readonly Finding[] = [],
+    approvalWithoutSignIn = false,
   ): PolicyDecision {
     if (!ctx) return { decision: "deny", reason: "unknown_actor" };
     const hasWarnings = warnings.some((w) => w.level === "warning");
     return decide({
       ...ctx,
+      approvalWithoutSignIn,
       capability,
       classification: c,
       ...(changeSetTainted ? { changeSetTainted: true } : {}),
       ...(hasWarnings ? { hasWarnings: true } : {}),
     });
   }
+
+  /** Approving a waiting change set: decided as publishing it, and only for a person who is signed in. */
+  const decideApproval = (
+    ctx: PolicyContext | null,
+    by: ActorRef,
+    c: Classification,
+    tainted: boolean,
+    warnings: readonly Finding[] = [],
+  ) => decideFor(ctx, "publish", c, tainted, warnings, by.type !== "user" || by.token !== undefined);
 
   async function audit(
     projectId: Id,
@@ -1296,7 +1310,11 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const warnings: Finding[] = item.findings.items
         .filter((f) => f.level === "warning")
         .map((f) => ({ level: "warning", step: "quality", code: f.code, message: f.message }));
-      if (as(decideFor(ctx, "publish", c, item.tainted, warnings))) out.add(item.id);
+      const d =
+        item.status === "awaiting_approval"
+          ? decideApproval(ctx, by, c, item.tainted, warnings)
+          : decideFor(ctx, "publish", c, item.tainted, warnings);
+      if (as(d)) out.add(item.id);
     }
     return out;
   }
@@ -1315,6 +1333,22 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       if (n) out.set(id, { type: n.type, data: n.data as JsonObject });
     }
     return out;
+  }
+
+  /** The version an earlier preview made of this change set as it is now, among the latest, so a link opened twice makes one. */
+  async function previewed(projectId: Id, cs: ChangeSetRecord): Promise<VersionId | null> {
+    const recent = (await deps.history?.listVersions(projectId, 200)) ?? [];
+    return recent.find((v) => v.changeSetId === cs.id && v.parent === cs.baseVersion)?.id ?? null;
+  }
+
+  /** The path of the first page these operations touch, as a version has it; the home page when they touch none with an address. */
+  async function touchedPath(projectId: Id, version: VersionId, ops: readonly Operation[]): Promise<string> {
+    const routes = (await storage.listNodes(projectId, version, ["route"])).filter((r) => !isParamRoute(r.id.slice("route:".length)));
+    for (const { nodeId } of ops) {
+      const route = routes.find((r) => r.id === nodeId || (r.data as { page?: unknown }).page === nodeId);
+      if (route) return route.id.slice("route:".length) || "/";
+    }
+    return "/";
   }
 
   /** Why a change set that is not approved cannot be published, and what to do. */
@@ -1627,12 +1661,13 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
     },
 
     /**
-     * Commits an open change set to an unpublished version for preview (enid preview). Needs what
+     * Commits an open change set to an unpublished version for preview (enid preview), once for each
+     * version it is made against, and says which page to open: the first one it touches. Needs what
      * proposing it needs, and the step-up itself where a proposal would wait for one: proposing only
      * stores the change, and this makes a version of it. Nothing is published, and the version
      * appears in the history with the change set's intent.
      */
-    async preview(projectId: Id, id: Id, by: ActorRef): Promise<{ version: VersionId }> {
+    async preview(projectId: Id, id: Id, by: ActorRef): Promise<{ version: VersionId; path: string }> {
       const cs = await load(projectId, id);
       if (!["approved", "awaiting_approval"].includes(cs.status)) {
         throw new ChangeSetError("changeset.state", `Change set ${id} is ${cs.status}; only an open change set can be previewed.`);
@@ -1651,7 +1686,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         await audit(projectId, ctx, by, "change.preview", write, { changeSetId: id });
         throw new PolicyDeniedError(write.reason);
       }
-      const version = await storage.commit(projectId, cs.baseVersion, id, cs.ops);
+      const version = (await previewed(projectId, cs)) ?? (await storage.commit(projectId, cs.baseVersion, id, cs.ops));
       await audit(
         projectId,
         ctx,
@@ -1660,7 +1695,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         { decision: "allow", reason: write.reason },
         { changeSetId: id, versionId: version },
       );
-      return { version };
+      return { version, path: await touchedPath(projectId, version, cs.ops) };
     },
 
     /**
@@ -1694,7 +1729,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         // classification, as reject() does, before anything changes.
         const c: Classification = { ...cs.classification, routing: true };
         const ctx = await policy.policyContext(projectId, by, c);
-        const d = decideFor(ctx, "publish", c, cs.tainted);
+        const d = decideApproval(ctx, by, c, cs.tainted);
         if (d.decision !== "allow") {
           await audit(projectId, ctx, by, "change.approve", { decision: "deny", reason: d.reason }, { changeSetId: id });
           throw new PolicyDeniedError(d.reason);
@@ -1703,7 +1738,7 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
         return { status: "invalid" };
       }
       const ctx = await policy.policyContext(projectId, by, v.classification);
-      const d = decideFor(ctx, "publish", v.classification, cs.tainted, [...v.warnings, ...carried(cs)]);
+      const d = decideApproval(ctx, by, v.classification, cs.tainted, [...v.warnings, ...carried(cs)]);
       if (d.decision !== "allow") {
         await audit(projectId, ctx, by, "change.approve", { decision: "deny", reason: d.reason }, { changeSetId: id });
         throw new PolicyDeniedError(d.reason);
