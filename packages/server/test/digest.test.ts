@@ -138,6 +138,27 @@ await test("reading digests needs graph.read, decided by decide()", async () => 
   );
 });
 
+await test("a waiting change is told of at once, once in ten minutes, and is not repeated among the digest's urgent notices", async () => {
+  const w = await world("2026-11-29T12:00:00Z");
+  const waits = () => w.digest.urgent({ kind: "change_waiting", summary: "A change by claude, acting for owner, waits for a person." });
+  await waits();
+  await waits();
+  w.at("2026-11-29T12:09:59Z");
+  await waits();
+  assert.equal(jobs(w.store, URGENT_JOB).length, 1, "however many it proposes");
+  await w.digest.urgent({ kind: "security_waiting", summary: "Grant access" });
+  assert.equal(jobs(w.store, URGENT_JOB).length, 2, "another kind is never held back");
+  w.at("2026-11-29T12:10:01Z");
+  await waits();
+  assert.equal(jobs(w.store, URGENT_JOB).length, 3);
+  w.at("2026-11-29T23:00:00Z");
+  await w.digest.tick();
+  assert.deepEqual(
+    ((await w.store.getDigest(P, "2026-11-30")) as Digest).urgent.map((u) => u.kind),
+    ["security_waiting"],
+  );
+});
+
 await test("review of 31e1b6e: an urgent notice's intent is marked when tainted, with contacts removed; its summary keeps ids", async () => {
   const w = await world("2026-11-29T12:00:00Z");
   const runId = "3f2a1b7c-1234-4abc-8def-123456789abc";

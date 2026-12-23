@@ -12,12 +12,20 @@
  *   grants to the token's scopes, turns step-up off (a token is not a fresh sign-in), and checks
  *   revocation and expiry again on every decision. Services refuse token callers unless their
  *   policy is token-scoped (policy.ts).
+ * - Connecting an agent. A token minted with an agent's name makes its caller that agent, an
+ *   outside caller acting for the user: { type: "external-agent", id: "claude:<user>", token }. It
+ *   holds what the user may do now, within the token's scopes, and no more than decide() gives an
+ *   outside caller: it proposes changes that wait for a person, and never publishes, approves, or
+ *   rolls back. A token is one or the other for its whole life, and is refused as the other.
  * - Revoking. The token's own user, or anyone decide() allows policy.manage. Audited.
  */
 import { z } from "zod";
 import {
+  AgentName,
   Capability,
+  connectedAgentId,
   decide,
+  Id as IdSchema,
   type ActorRef,
   type AuditEvent,
   type Classification,
@@ -51,6 +59,8 @@ export const MintInput = z
   .object({
     scopes: z.array(Capability).min(1).max(16),
     ttlSeconds: z.number().int().min(60).max(MAX_TOKEN_TTL_SECONDS).optional(),
+    /** Makes the token an agent's own, e.g. "claude": what it does is recorded as the agent, acting for you. */
+    agent: AgentName.optional(),
     /** Plain text: no control characters. */
     label: z
       .string()
@@ -87,10 +97,22 @@ export function tokenScoped(policy: PolicyContextProvider, tokens: TokenStore): 
       if (!actor.token) return policy.policyContext(projectId, actor, classification);
       const [token, now] = await Promise.all([tokens.getToken(projectId, actor.token), tokens.now()]);
       if (!token || token.revokedAt || Date.parse(token.expiresAt) <= now.getTime()) return null;
-      if (actor.type !== "user" || token.actor.id !== actor.id) return null;
-      const ctx = await policy.policyContext(projectId, { type: actor.type, id: actor.id }, classification);
-      if (!ctx) return null;
-      return { ...ctx, granted: ctx.granted.filter((c) => token.scopes.includes(c)), stepUp: false };
+      // An agent's token acts only as that agent, and a user's only as that user.
+      const isAgent = token.agent !== undefined;
+      if (actor.type !== (isAgent ? "external-agent" : "user")) return null;
+      if (actor.id !== (isAgent ? connectedAgentId(token.agent as string, token.actor.id) : token.actor.id)) return null;
+      const user = await policy.policyContext(projectId, { type: "user", id: token.actor.id }, classification);
+      if (!user) return null;
+      const ctx = { ...user, stepUp: false };
+      if (isAgent) {
+        // Never more than its person: what decide() refuses them for this change, the agent does not
+        // hold either. What is left is decided as an outside caller's.
+        const granted = token.scopes.filter(
+          (capability) => decide({ ...ctx, capability, ...(classification ? { classification } : {}) }).decision !== "deny",
+        );
+        return { ...ctx, actor: { type: "external-agent", id: actor.id, tier: "identified" }, granted };
+      }
+      return { ...ctx, granted: ctx.granted.filter((c) => token.scopes.includes(c)) };
     },
   };
 }
@@ -133,10 +155,33 @@ export function tokenService(deps: TokenServiceDeps) {
         const issue = parsed.error.issues[0];
         throw new TokenError(
           "input.invalid",
-          `The token request does not match the contract (${issue ? `${issue.path.join(".") || "(request)"}: ${issue.message}` : "invalid"}). Send {"scopes": ["graph.read", ...], "ttlSeconds": 60..86400, "label": "..."}.`,
+          `The token request does not match the contract (${issue ? `${issue.path.join(".") || "(request)"}: ${issue.message}` : "invalid"}). Send {"scopes": ["graph.read", ...], "ttlSeconds": 60..86400, "label": "...", "agent": "claude"} (agent only for a token an agent will hold).`,
         );
       }
       const scopes = [...new Set(parsed.data.scopes)];
+      const { agent } = parsed.data;
+      if (agent !== undefined) {
+        const id = connectedAgentId(agent, by.id);
+        if (!IdSchema.safeParse(id).success)
+          throw new TokenError("input.invalid", `"${id}" is too long to name the agent and you together. Give the agent a shorter name.`);
+        // What decide() refuses every outside caller is refused here, not when the agent first tries it.
+        const refused = scopes.filter(
+          (capability) =>
+            decide({
+              actor: { type: "external-agent", id, tier: "identified" },
+              granted: [capability],
+              capability,
+              classification: DELEGATE,
+            }).decision === "deny",
+        );
+        if (refused.length) {
+          await audit(projectId, by, "token.mint", "deny", `agent:${refused.join(" ")}`);
+          throw new TokenError(
+            "token.agent_scope",
+            `An agent's token cannot hold ${refused.join(", ")}: a person publishes, rolls back, and changes settings. Leave ${refused.length === 1 ? "it" : "them"} out; the agent proposes changes, and you approve them.`,
+          );
+        }
+      }
       const ctx = await policy.policyContext(projectId, by, DELEGATE);
       for (const capability of scopes) {
         const d = ctx ? decide({ ...ctx, capability, classification: DELEGATE }) : { decision: "deny" as const, reason: "unknown_actor" };
@@ -149,13 +194,19 @@ export function tokenService(deps: TokenServiceDeps) {
       const info = await deps.tokens.createToken({
         projectId,
         actor: { type: "user", id: by.id },
+        ...(agent !== undefined ? { agent } : {}),
         scopes,
         audience: deps.audience,
         label: parsed.data.label ?? "",
         ttlSeconds: parsed.data.ttlSeconds ?? DEFAULT_TOKEN_TTL_SECONDS,
         hash: await hashToken(token),
       });
-      await audit(projectId, by, "token.mint", "allow", scopes.join(" "), info.id);
+      // A store that lost the agent's name would let the agent act as the person.
+      if (info.agent !== agent) {
+        await deps.tokens.revokeToken(projectId, info.id);
+        throw new Error("The token store did not keep the agent's name, so the token was revoked. Store and return OperatorToken.agent.");
+      }
+      await audit(projectId, by, "token.mint", "allow", `${agent !== undefined ? `agent:${agent} ` : ""}${scopes.join(" ")}`, info.id);
       return { token, info };
     },
 
@@ -170,7 +221,11 @@ export function tokenService(deps: TokenServiceDeps) {
       if (token.audience !== deps.audience) return invalid("The token is for another deployment. Mint one for this site.");
       if (token.revokedAt) return invalid("The token was revoked. Mint a new one.");
       if (Date.parse(token.expiresAt) <= at.getTime()) return invalid("The token has expired. Mint a new one.");
-      return { ok: true, principal: { type: "user", id: token.actor.id, token: token.id }, token };
+      const who =
+        token.agent !== undefined
+          ? { type: "external-agent" as const, id: connectedAgentId(token.agent, token.actor.id) }
+          : { type: "user" as const, id: token.actor.id };
+      return { ok: true, principal: { ...who, token: token.id }, token };
     },
 
     /** The caller's own tokens in this project, newest first, without hashes. */

@@ -112,17 +112,20 @@ export function digestService(deps: DigestDeps) {
     const jobs = await deps.outbox.listJobs(P, { kind: URGENT_JOB, limit: 500 });
     // By the notice's own time, which the same clock as the digest's set (a job's createdAt is the
     // store's clock, which need not agree with it).
-    return jobs
-      .filter((j) => j.kind === URGENT_JOB)
-      .map((j) => {
-        try {
-          return JSON.parse(j.payload.json ?? "") as UrgentNotice;
-        } catch {
-          return null;
-        }
-      })
-      .filter((n): n is UrgentNotice => n !== null && typeof n.at === "string" && (!since || n.at > since))
-      .reverse();
+    return (
+      jobs
+        .filter((j) => j.kind === URGENT_JOB)
+        .map((j) => {
+          try {
+            return JSON.parse(j.payload.json ?? "") as UrgentNotice;
+          } catch {
+            return null;
+          }
+        })
+        // A waiting change is in the digest's own list of what waits.
+        .filter((n): n is UrgentNotice => n !== null && n.kind !== "change_waiting" && typeof n.at === "string" && (!since || n.at > since))
+        .reverse()
+    );
   }
 
   async function build(day: string): Promise<Digest> {
@@ -176,6 +179,8 @@ export function digestService(deps: DigestDeps) {
     });
   }
 
+  /** The least time between two notices that a connected agent's change waits. */
+  const WAITING_EVERY_MS = 10 * 60_000;
   const deliver = deps.deliver !== false;
   /** Whether the day's digest already has its outbox job. */
   const queued = async (day: string) =>
@@ -204,8 +209,23 @@ export function digestService(deps: DigestDeps) {
       await deps.outbox.enqueue(P, DIGEST_JOB, digestPayload(digest));
       return { day: t.day, sent: true };
     },
-    /** Sends an urgent notice now. */
+    /** Sends an urgent notice now. A waiting change is told of once in ten minutes, however many an agent proposes. */
     async urgent(notice: Omit<UrgentNotice, "at">): Promise<void> {
+      if (notice.kind === "change_waiting") {
+        const recent = await deps.outbox.listJobs(P, { kind: URGENT_JOB, limit: 100 });
+        const after = now().getTime() - WAITING_EVERY_MS;
+        if (
+          recent.some((j) => {
+            if (j.kind !== URGENT_JOB || j.payload.kind !== "change_waiting") return false;
+            try {
+              return Date.parse((JSON.parse(j.payload.json ?? "") as UrgentNotice).at) > after;
+            } catch {
+              return false;
+            }
+          })
+        )
+          return;
+      }
       const { intent, tainted, ...rest } = notice;
       await deps.outbox.enqueue(
         P,

@@ -97,6 +97,7 @@ import {
   assetFindings,
   ASSET_PATH,
   seoFindings,
+  parseConnectedAgent,
   seoOf,
   type BlobStore,
   type VersionHistory,
@@ -124,6 +125,7 @@ export class ChangeSetError extends Error {
 const FIX: Readonly<Record<string, string>> = {
   step_up_required:
     "Sign in again as an owner or admin, then repeat it within a few minutes. An operator token is never a recent sign-in, so do it in the browser.",
+  external_actor: "An agent acting from outside only proposes. A signed-in person approves, publishes, rolls back, and changes settings.",
   autonomy_observe_only: "An agent at L0 only reads and reports. An owner can raise its level.",
 };
 
@@ -1558,6 +1560,19 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
             link: "/_enid/approvals",
           })
           .catch(() => undefined);
+      // A connected agent's change: the person who asked for it is waiting, so they hear at once.
+      const connected = by.type === "external-agent" && by.token ? parseConnectedAgent(by.id) : null;
+      if (connected && status === "awaiting_approval" && c.riskClass !== "security" && deps.notify)
+        await deps
+          .notify({
+            kind: "change_waiting",
+            summary: `A change by ${connected.agent}, acting for ${connected.user}, waits for a person.`,
+            intent,
+            tainted,
+            changeSetId: id,
+            link: `/_enid/approvals/${encodeURIComponent(id)}`,
+          })
+          .catch(() => undefined);
       return { id, status, findings: v.warnings, reason };
     },
 
@@ -1629,8 +1644,15 @@ export function changeSetService(deps: ChangeSetServiceDeps) {
       const proposing = strictest(
         (caps.length ? caps : (["pages.write"] as Capability[])).map((cap) => decideFor(ctx, cap, v.classification)),
       );
+      // An outside caller's proposal always waits, so its decision does not say that this change needs
+      // the step-up: read it from the change, as decide() does for a person.
+      const c = v.classification;
+      const outside = by.type === "external-agent" || by.type === "app";
+      const sensitive = c.riskClass === "security" || c.riskClass === "code" || c.rung >= 3;
       const write: PolicyDecision =
-        proposing.reason === "step_up_to_publish" ? { decision: "deny", reason: "step_up_required" } : proposing;
+        proposing.reason === "step_up_to_publish" || (outside && sensitive && proposing.decision !== "deny")
+          ? { decision: "deny", reason: "step_up_required" }
+          : proposing;
       if (write.decision === "deny") {
         await audit(projectId, ctx, by, "change.preview", write, { changeSetId: id });
         throw new PolicyDeniedError(write.reason);

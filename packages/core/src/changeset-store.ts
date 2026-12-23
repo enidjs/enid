@@ -2,6 +2,7 @@
  * Interfaces the change-set service (packages/server) needs beyond StorageAdapter.
  * Implemented outside core: packages/postgres for production, in-memory fakes for tests.
  */
+import { z } from "zod";
 import type {
   Actor,
   ActorType,
@@ -26,8 +27,9 @@ export interface ActorRef {
   type: ActorType;
   id: Id;
   /**
-   * The operator token this user is acting through, if any (BUILD_PLAN M2-4). Decisions for it
-   * use the token's scopes as well as the user's grants, and stop when the token is revoked.
+   * The operator token this caller is acting through, if any (BUILD_PLAN M2-4): a user's own, or
+   * a connected agent's (an "external-agent"). Decisions for it use the token's scopes as well as
+   * the user's grants, and stop when the token is revoked.
    */
   token?: Id;
   /**
@@ -298,11 +300,39 @@ export interface ProjectControl {
 }
 
 /** An operator token as stored, without its hash (BUILD_PLAN M2-4; threat T-07). */
+/**
+ * The name of an agent a person connects with a token of its own, e.g. "claude" or "cursor". What
+ * the person called it: a label on what it does, never proof of what is on the other end.
+ */
+export const AgentName = z
+  .string()
+  .regex(
+    /^[a-z][a-z0-9-]{0,39}$/,
+    'Name the agent with 1 to 40 lowercase letters, digits, and dashes, starting with a letter, e.g. "claude".',
+  );
+export type AgentName = z.infer<typeof AgentName>;
+
+/** Who a connected agent is in change sets and the audit log: itself, and the person it acts for ("claude:owner"). */
+export const connectedAgentId = (agent: AgentName, userId: Id): Id => `${agent}:${userId}`;
+
+/** The agent and the person in a connected agent's id, or null for any other outside caller. */
+export function parseConnectedAgent(id: Id): { agent: AgentName; user: Id } | null {
+  const at = id.indexOf(":");
+  const agent = id.slice(0, at);
+  const user = id.slice(at + 1);
+  return at > 0 && user && AgentName.safeParse(agent).success ? { agent, user } : null;
+}
+
 export interface OperatorToken {
   id: Id;
   projectId: Id;
   /** The user the token acts for. */
   actor: { type: "user"; id: Id };
+  /**
+   * The agent the token was made for, when it was made for one. Its caller is then that agent (an
+   * outside caller, connectedAgentId), never the user: what it proposes always waits for a person.
+   */
+  agent?: AgentName;
   /** Capabilities the token may use: a subset of the user's grants when it was minted. */
   scopes: Capability[];
   /** The deployment the token is for (RFC 8707 resource). Checked on every use. */
@@ -316,6 +346,8 @@ export interface OperatorToken {
 export interface NewOperatorToken {
   projectId: Id;
   actor: { type: "user"; id: Id };
+  /** Store it, and return it with the token: a token whose agent was dropped is refused when it is made. */
+  agent?: AgentName;
   scopes: Capability[];
   audience: string;
   label: string;

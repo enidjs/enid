@@ -172,7 +172,7 @@ What waits for a person is listed at `/_enid/approvals`, a page for anyone signe
 
 A rejection keeps its reason and its kind: only "wrong" counts against the agent.
 
-Every day at 08:00 in the site's time zone (`createEnidApp({ timeZone })`, default UTC), a digest is built and stored: what waits, and the urgent notices since the last one. Read it at `GET /_enid/api/digests`. It is sent as an outbox job of kind `enid.digest`, and three urgent things go out at once as `enid.urgent`: a security change waiting, a run stopped by its budget, and (with the watch) an automatic rollback. Handle them like any delivery, with no collections:
+Every day at 08:00 in the site's time zone (`createEnidApp({ timeZone })`, default UTC), a digest is built and stored: what waits, and the urgent notices since the last one. Read it at `GET /_enid/api/digests`. It is sent as an outbox job of kind `enid.digest`, and four urgent things go out at once as `enid.urgent`: a security change waiting, a connected agent's change waiting (at most one notice in ten minutes; the digest lists every waiting change), a run stopped by its budget, and (with the watch) an automatic rollback. Handle them like any delivery, with no collections:
 
 ```ts
 deliveries: {

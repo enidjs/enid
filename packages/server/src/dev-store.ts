@@ -282,6 +282,7 @@ export class DevStore
       id: uuid(),
       projectId: t.projectId,
       actor: { ...t.actor },
+      ...(t.agent !== undefined ? { agent: t.agent } : {}),
       scopes: [...t.scopes],
       audience: t.audience,
       label: t.label,

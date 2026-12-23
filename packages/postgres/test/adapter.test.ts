@@ -753,6 +753,51 @@ try {
   await assert.rejects(store.createToken({ ...tokenBase(pA), hash: "x" }), /64 lowercase hex/);
   await assert.rejects(store.createToken({ ...tokenBase(pA), scopes: ["sudo" as never] }), /check constraint|violates/);
 
+  /* a connected agent's token (0029): kept as the agent's, listed for its person, and never a user's row */
+  const agentTok = await store.createToken({ ...tokenBase(pA), actor: { type: "user", id: "owner.a" }, agent: "claude", hash: hash(21) });
+  assert.deepEqual([agentTok.actor, agentTok.agent], [{ type: "user", id: "owner.a" }, "claude"]);
+  assert.deepEqual([(await store.findTokenByHash(hash(21)))?.agent, (await store.getToken(pA, agentTok.id))?.agent], ["claude", "claude"]);
+  assert.equal(tok.agent, undefined);
+  assert.deepEqual(new Set((await store.listTokens(pA, "owner.a")).map((t) => t.id)), new Set([tok.id, agentTok.id]));
+  assert.equal(
+    await count(
+      `operator_tokens where id = $1 and actor_type = 'external-agent' and actor_id = 'claude:owner.a' and acts_for = 'owner.a'`,
+      [agentTok.id],
+    ),
+    1,
+    "an image before 0029 reads actor_id as a user's, and no user has that id",
+  );
+  for (const [why, type, id, person] of [
+    ["a user's token with a person", "user", "claude:owner.a", "owner.a"],
+    ["an agent's with none", "external-agent", "claude:owner.a", null],
+    ["an agent's for another person", "external-agent", "claude:owner.a", "owner.b"],
+    ["an agent with no name", "external-agent", "owner.a", "owner.a"],
+    ["another kind of actor", "app", "claude:owner.a", "owner.a"],
+  ] as const)
+    await assert.rejects(
+      db.query(
+        `insert into operator_tokens (org_id, project_id, actor_type, actor_id, acts_for, token_hash, scopes, audience, expires_at)
+         select org_id, project_id, $2, $3, $4, $5, scopes, audience, now() + interval '1 hour' from operator_tokens where id = $1`,
+        [tok.id, type, id, person, hash(22)],
+      ),
+      /operator_tokens_actor_type_check/,
+      why,
+    );
+  await assert.rejects(db.query(`update operator_tokens set acts_for = null where id = $1`, [agentTok.id]), /only|revo|change/i);
+  const csAgent = await store.createChangeSet({
+    projectId: pA,
+    baseVersion: v2,
+    actor: { type: "external-agent", id: "claude:owner.a", token: agentTok.id },
+    intent: "through an agent's token",
+    ops: [],
+    status: "awaiting_approval",
+    classification: { rung: 0, riskClass: "content", destructive: false, touched: [] },
+    findings: [],
+    tainted: true,
+  });
+  assert.deepEqual((await store.getChangeSet(pA, csAgent))?.actor, { type: "external-agent", id: "claude:owner.a", token: agentTok.id });
+  assert.equal(await store.revokeToken(pA, agentTok.id), true);
+
   /* another organization sees nothing and can revoke nothing */
   assert.equal(await storeB.findTokenByHash(hash(1)), null);
   assert.equal(await storeB.getToken(pA, tok.id), null);

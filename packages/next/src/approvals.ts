@@ -22,7 +22,7 @@
  *   by a template, escaped like the rest. Approving one sends it to the backend once; the connector
  *   service decides it (policy.manage, step-up for a delete), and the page says Enid cannot undo it.
  */
-import type { MemoryEntry } from "@enidjs/core";
+import { parseConnectedAgent, type MemoryEntry } from "@enidjs/core";
 import type { AgentListing, BackendOperationView, ChangeSetSummary, FrameworkCheck } from "@enidjs/server";
 import type { ChangedParts } from "./change-parts";
 import { renderChanges, shownText, VIEW_LIMITS } from "./change-values";
@@ -190,15 +190,23 @@ function row(item: ApprovalsItem, model: RowModel, page?: number): Html {
                     : html`${button("approve-and-publish", "Approve and publish", true)} ${button("approve", "Approve")}`
             }
             ${button("preview", "Preview")} ${reject("wrong", "Reject as wrong")} ${reject("not_now", "Reject as not now")}`;
+  const connected = cs.actor.type === "external-agent" && parseConnectedAgent(cs.actor.id) !== null;
   return html`<section class="row">
     <h3 class="intent" id="cs-${id}">${shownText(cs.intent, text)}</h3>
     <p class="meta">
-      <a href="/_enid/approvals/${id}">${cs.id}</a> · proposed by ${cs.actor.type}
-      ${shownText(cs.actor.id)}${item.byToken ? ", with an operator token (the CLI or a connected assistant)" : ""} ·
+      <a href="/_enid/approvals/${id}">${cs.id}</a> · proposed by
+      ${proposer(cs.actor)}${item.byToken && !connected ? ", with an operator token (the CLI or an assistant)" : ""} ·
       ${cs.classification.riskClass}, rung ${cs.classification.rung}${cs.classification.destructive ? ", destructive" : ""} ·
       ${cs.createdAt}
     </p>
-    ${cs.tainted ? html`<p class="taint">Proposed by a run that read untrusted content. Only a person may approve it; check every word.</p>` : html``}
+    ${
+      cs.tainted
+        ? html`<p class="taint">
+            ${connected ? "Proposed by an agent outside this site, which may have read anything." : "Proposed by a run that read untrusted content."}
+            Only a person may approve it; check every word.
+          </p>`
+        : html``
+    }
     ${cs.status === "approved" && cs.intent.startsWith(DRAFT_PREFIX) ? html`<p class="meta">A draft in the site editor: whoever is making it may not have finished.</p>` : ""}
     ${
       shown
@@ -251,6 +259,14 @@ function approvedSection(model: ApprovalsModel): Html {
         : html``
     }
   </div>`;
+}
+
+/** Who proposed a change, in words: a connected agent by its name and the person it acts for. */
+function proposer(actor: { type: string; id: string }): Html {
+  const agent = actor.type === "external-agent" ? parseConnectedAgent(actor.id) : null;
+  return agent
+    ? html`<strong>${shownText(agent.agent)}</strong>, an agent connected by ${shownText(agent.user)}`
+    : html`${actor.type} ${shownText(actor.id)}`;
 }
 
 /** Who asked for a backend write, in words. */

@@ -92,6 +92,7 @@ Deploy to ${DEFAULT_HOSTING.name}, or another hosting service with the owner API
 Set up
   init [--with-proxy]                          add Enid to this Next.js app (adds files; never overwrites)
   token --dev-user <id> [--scope <cap>]...     mint an operator token on a local dev site (prints it)
+        [--agent <name>]                       make it an agent's own, e.g. claude: it proposes, you approve
   owner token [--scope <cap>]... [--ttl <s>]   mint an owner token with ENID_OWNER_SECRET, on a site
                                                that runs the token-only owner sign-in (prints it)
   owner invite                                 with ENID_OWNER_SECRET, get a one-time link (one hour)
@@ -473,6 +474,7 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
         "with-proxy": { type: "boolean" },
         "enid-version": { type: "string" },
         "dev-user": { type: "string" },
+        agent: { type: "string" },
         scope: { type: "string", multiple: true },
         ttl: { type: "string" },
         visual: { type: "boolean" },
@@ -598,8 +600,14 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
             "x-enid-csrf": csrf,
           },
           body: JSON.stringify({
-            scopes: o.scope ?? ["graph.read", "pages.write", "publish", "rollback"],
+            // An agent proposes, and a person publishes, so its default is every kind of change it can propose.
+            scopes:
+              o.scope ??
+              (o.agent === undefined
+                ? ["graph.read", "pages.write", "publish", "rollback"]
+                : ["graph.read", "pages.write", "data.write", "components.write"]),
             label: `enid token --dev-user ${user}`,
+            ...(o.agent === undefined ? {} : { agent: o.agent }),
             ...(ttl === undefined ? {} : { ttlSeconds: ttl }),
           }),
         });
@@ -613,7 +621,9 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
           `${typeof body.error === "string" ? body.error : `HTTP ${res.status}`}${body.reason ? ` (${String(body.reason)})` : ""}`,
         );
       io.out(body.token);
-      io.err(`Token for ${user} on ${site.origin}, scopes ${(body.scopes as string[]).join(" ")}, expires ${String(body.expiresAt)}.`);
+      io.err(
+        `Token for ${o.agent === undefined ? user : `${o.agent}, acting for ${user},`} on ${site.origin}, scopes ${(body.scopes as string[]).join(" ")}, expires ${String(body.expiresAt)}.`,
+      );
       return 0;
     }
 

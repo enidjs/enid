@@ -7,6 +7,7 @@ The CLI and agents authenticate with operator tokens.
 - A token belongs to one project and one deployment (its audience is the site's address), acts for one user, and carries **scopes**: capabilities that are a subset of what that user may do when it is minted.
 - It lasts 1 hour by default and at most 24 hours. Only a hash is stored; the token is shown once.
 - On every request, the token's user's **current** grants are narrowed to its scopes. If the user loses a capability, the token loses it too. A token never counts as a fresh sign-in, so it cannot do anything that needs step-up. With the capability, it may propose a change at rung 3 or higher, which waits for a person who signed in recently.
+- A token can be made for an agent, with `"agent": "claude"`. Its caller is then that agent acting for the user, and never the user: it holds what its scopes and the user's current role both allow, less everything an outside caller is refused. It cannot publish, approve, roll back, or change settings, and what it proposes always waits for a signed-in person. See [Connect an agent](mcp.md#connect-an-agent).
 - A token cannot mint another token.
 - Revoking it (`POST /_enid/api/tokens/revoke`) stops it at once, including change sets proposed with it that are not yet published.
 - Send it only as `Authorization: Bearer <token>`. Never put it in a URL, a file in git, or a log.

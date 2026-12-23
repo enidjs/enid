@@ -15,19 +15,23 @@
  * Two endpoints, two separate tool lists built by separate functions, so a configuration mistake
  * cannot put an operator tool on the public endpoint:
  * - operator (/_enid/mcp): platform tools and every action, for a caller authenticated by an
- *   operator token; every call goes through the same services and decide() as the HTTP API.
+ *   operator token; every call goes through the same services and decide() as the HTTP API. A
+ *   connected agent (a token made for one) is not shown the tools it may never use: publishing,
+ *   rolling back, and the kill switch. decide() refuses it those however it asks.
  * - public (/_enid/mcp/public): only actions exposed to anonymous callers. A stub until the front
  *   door (ask, trust tiers) arrives.
  * Authentication happens before handle() is called (see @enidjs/next site.tsx); this module only
  * speaks the protocol and checks Origin (DNS rebinding).
  */
 import { z } from "zod";
-import type { ActorRef, Id } from "@enidjs/core";
+import { Operation, type ActorRef, type Id, type Registry } from "@enidjs/core";
 import type { ActionRunner } from "./actions";
 import { ChangeSetError, PolicyDeniedError, type ChangeSetService, type Environment } from "./changesets";
 import { originAllowed } from "./csrf";
 import type { FreezeService } from "./freeze";
+import type { GraphService } from "./graph-api";
 import type { VersionService } from "./history";
+import { inputJsonSchema, operatorReads } from "./operator-reads";
 
 export const MCP_MODERN_VERSION = "2026-07-28";
 export const MCP_LEGACY_VERSIONS = ["2025-11-25", "2025-06-18"] as const;
@@ -284,6 +288,16 @@ export type McpServer = ReturnType<typeof mcpServer>;
 /* ------------------------------------------------------------------------------------------ */
 
 const noArgs = { type: "object" as const, additionalProperties: false };
+/** What enid.propose takes, with every operation's shape, so a model need not guess it. */
+const PROPOSE_SCHEMA = inputJsonSchema(
+  z
+    .object({
+      intent: z.string().min(1).max(500).describe("One sentence for the person who approves it: what changes, and why."),
+      ops: z.array(Operation).min(1).max(500).describe("Applied in order. Name nodes and instances by the ids enid.node shows."),
+      base: z.string().min(1).max(64).optional().describe("The version you read (enid.node's version). Default: the published one."),
+    })
+    .strict(),
+) as Record<string, unknown> & { type: "object" };
 const randomKey = () => `mcp-${crypto.randomUUID()}`;
 
 /** An action as an MCP tool, called through the shared runner (validation, decide(), audit). */
@@ -310,15 +324,33 @@ export interface OperatorToolsDeps {
   freeze?: FreezeService;
   runner?: ActionRunner;
   changeSets?: ChangeSetService;
+  /** Reading the graph, for enid.pages, enid.node, and enid.nodes. */
+  graph?: GraphService;
+  /** This deployment's components, for enid.components. */
+  registry?: Registry;
+  /** For a connected agent: without the tools an outside caller may never use. */
+  outsideAgent?: boolean;
+  /** The absolute address of a preview, when the site's own is known. */
+  previewUrl?: (version: string, path: string) => string | undefined;
   /** Where a signed-in person reads and decides a change set, as an absolute address, when the site's own is known. */
   approvalUrl?: (changeSetId: Id) => string | undefined;
 }
 
+/** What only a person does. Left out of a connected agent's list; decide() refuses it there too. */
+const NOT_FOR_AGENTS: ReadonlySet<string> = new Set(["enid.publish", "enid.rollback", "enid.freeze"]);
+
 /** The operator endpoint's tools: the platform's own operations and every action. */
 export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
-  const tools: McpTool[] = [];
   const P = deps.projectId;
   const { versions, freeze, runner } = deps;
+  const tools: McpTool[] = operatorReads({
+    projectId: P,
+    env: deps.env,
+    ...(deps.graph ? { graph: deps.graph } : {}),
+    ...(deps.registry ? { registry: deps.registry } : {}),
+    ...(deps.changeSets ? { changeSets: deps.changeSets } : {}),
+    ...(deps.approvalUrl ? { approvalUrl: deps.approvalUrl } : {}),
+  });
   const linkTo = (changeSetId: Id): { approvalUrl?: string } => {
     const approvalUrl = deps.approvalUrl?.(changeSetId);
     return approvalUrl ? { approvalUrl } : {};
@@ -405,13 +437,8 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
         name: "enid.propose",
         title: "Propose a change",
         description:
-          "Propose a change set: an intent and a list of graph operations (createNode, deleteNode, setField, addInstance, removeInstance, moveInstance, setProp). It is validated, classified, and authorized; the result says whether it is approved, awaiting approval, or invalid. approvalUrl, when present, is the page where a signed-in person reads every value it changes and publishes it: give it to them.",
-        inputSchema: {
-          type: "object",
-          properties: { intent: { type: "string", minLength: 1, maxLength: 500 }, ops: { type: "array", minItems: 1 }, base: id },
-          required: ["intent", "ops"],
-          additionalProperties: false,
-        },
+          "Propose a change set: an intent and the smallest list of operations that does it. Read what you change first (enid.node), and use only props enid.components lists. parentId null is the page itself (slot main, header, or footer); inside a component, parentId is its instance id and slot one of its own. It is checked and authorized; the result says whether it is approved, awaiting approval, or invalid with findings that say what to fix. approvalUrl, when present, is the page where a signed-in person reads every value it changes and publishes it: give it to them.",
+        inputSchema: PROPOSE_SCHEMA,
         annotations: { destructiveHint: false, openWorldHint: false },
         async call(args, caller) {
           const r = await changeSets.propose(
@@ -424,12 +451,25 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
       {
         name: "enid.preview",
         title: "Preview a change set",
-        description: "Commit an open change set to an unpublished version and return its preview path.",
-        inputSchema: { type: "object", properties: { changeSet: id }, required: ["changeSet"], additionalProperties: false },
+        description:
+          "Make an open change set viewable without publishing it, and return where a signed-in person sees it (previewUrl). path is the page to open; default /.",
+        inputSchema: {
+          type: "object",
+          properties: { changeSet: id, path: { type: "string", pattern: "^/", maxLength: 1024 } },
+          required: ["changeSet"],
+          additionalProperties: false,
+        },
         annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         async call(args, caller) {
+          const path = args.path ?? "/";
+          if (typeof path !== "string" || !path.startsWith("/")) return toolError('path must be a page of this site, e.g. "/about".');
           const { version } = await changeSets.preview(P, String(args.changeSet), caller);
-          return ok({ version, path: `/_enid/preview?version=${encodeURIComponent(version)}&path=/` });
+          const previewUrl = deps.previewUrl?.(version, path);
+          return ok({
+            version,
+            path: `/_enid/preview?version=${encodeURIComponent(version)}&path=${encodeURIComponent(path)}`,
+            ...(previewUrl ? { previewUrl } : {}),
+          });
         },
       },
       {
@@ -463,7 +503,7 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
     );
   }
   if (runner) for (const a of runner.describe()) tools.push(actionTool(runner, a));
-  return tools;
+  return deps.outsideAgent ? tools.filter((t) => !NOT_FOR_AGENTS.has(t.name)) : tools;
 }
 
 /** The public endpoint's tools: only actions exposed to anonymous callers, called as anonymous. */

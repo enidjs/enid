@@ -65,6 +65,7 @@ assert.deepEqual(
     "0026_backend_scopes.sql",
     "0027_backend_operations.sql",
     "0028_published_versions.sql",
+    "0029_connected_agents.sql",
   ],
 );
 const core = shipped[0];

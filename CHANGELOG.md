@@ -4,7 +4,14 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, form deliveries that a slow receiver cannot use up, and backups that hold up on a real server. Run migration 0028 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
+Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, form deliveries that a slow receiver cannot use up, and backups that hold up on a real server. Run migrations 0028 and 0029 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
+
+### Connecting outside agents
+
+- **A token can be made for an agent**: `enid token --dev-user owner --agent claude`, or `"agent"` in `POST /_enid/api/tokens`. Any MCP client works. Its changes and audit entries carry its name and yours, every change waits for a signed-in person, and it can never publish, approve, or roll back, or do what you could not. Tokens without an agent work as before (migration 0029).
+- **An agent can change a site it has never seen.** The operator MCP endpoint has tools that read: `enid.pages`, `enid.node`, `enid.nodes`, `enid.components`, `enid.node_types`, `enid.changes`, and `enid.change`. `enid.propose` states the shape of every operation.
+- **Links to look and to approve.** `enid.preview` takes a `path` and returns `previewUrl`; waiting changes carry `approvalUrl`.
+- **You hear at once when a connected agent's change waits**: an `enid.urgent` notice of kind `change_waiting`, at most one in ten minutes.
 
 ### Publishing
 
@@ -69,7 +76,8 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 
 ### Upgrading
 
-- Run migration 0028. It only adds. On a site with a long audit log, see "Migrations that are heavy on a large database" in the `@enidjs/postgres` README.
+- Run migrations 0028 and 0029. They only add. For 0028, on a site with a long audit log, see "Migrations that are heavy on a large database" in the `@enidjs/postgres` README.
+- A custom `TokenStore`: store and return `agent`. Without it, minting an agent's token fails and says so.
 - A custom store: add `ChangeSetStore.publishChange`, which publishes in one step; `StorageAdapter.commit` no longer writes to the change set; `changeSetsSince` takes the current version as its third argument; `wasPublished` answers from a record of pointer moves; a change set's `resultVersion` is read from the same record; and `transitionChangeSet` stores `ops` when the update has them.
 
 ## 0.2.2

@@ -22,6 +22,7 @@ import { postgresIdentityStore } from "./identity";
 import {
   applyOperations,
   caseProblems,
+  connectedAgentId,
   decisionProblems,
   listLimit,
   GRAPH_LIMITS,
@@ -151,6 +152,8 @@ interface TokenRow {
   id: string;
   project_id: string;
   actor_id: string;
+  /** The person a connected agent's token acts for (0029); null for a person's own. */
+  acts_for: string | null;
   scopes: OperatorToken["scopes"];
   audience: string;
   label: string;
@@ -158,14 +161,15 @@ interface TokenRow {
   expires_at: string;
   revoked_at: string | null;
 }
-const TOKEN_COLUMNS = `id::text, project_id::text, actor_id, scopes, audience, label,
+const TOKEN_COLUMNS = `id::text, project_id::text, actor_id, acts_for, scopes, audience, label,
   to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as created_at,
   to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at,
   to_char(revoked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as revoked_at`;
 const toToken = (r: TokenRow): OperatorToken => ({
   id: r.id,
   projectId: r.project_id,
-  actor: { type: "user", id: r.actor_id },
+  actor: { type: "user", id: r.acts_for ?? r.actor_id },
+  ...(r.acts_for !== null ? { agent: r.actor_id.slice(0, r.actor_id.indexOf(":")) } : {}),
   scopes: r.scopes,
   audience: r.audience,
   label: r.label,
@@ -1467,10 +1471,21 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       return run(async (tx) => {
         const row = (
           await tx.query<TokenRow & Record<string, unknown>>(
-            `insert into operator_tokens (org_id, project_id, actor_type, actor_id, token_hash, scopes, audience, label, expires_at)
-             values ($1, $2, 'user', $3, $4, $5, $6, $7, now() + make_interval(secs => $8))
+            `insert into operator_tokens (org_id, project_id, actor_type, actor_id, acts_for, token_hash, scopes, audience, label, expires_at)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10))
              returning ${TOKEN_COLUMNS}`,
-            [tx.orgId, project, t.actor.id, t.hash, t.scopes, t.audience, t.label, t.ttlSeconds],
+            [
+              tx.orgId,
+              project,
+              t.agent !== undefined ? "external-agent" : "user",
+              t.agent !== undefined ? connectedAgentId(t.agent, t.actor.id) : t.actor.id,
+              t.agent !== undefined ? t.actor.id : null,
+              t.hash,
+              t.scopes,
+              t.audience,
+              t.label,
+              t.ttlSeconds,
+            ],
           )
         ).rows[0];
         if (!row) throw new StorageError("The token was not stored. Try again.");
@@ -1509,7 +1524,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         async (tx) =>
           (
             await tx.query<TokenRow & Record<string, unknown>>(
-              `select ${TOKEN_COLUMNS} from operator_tokens where project_id = $1 and actor_id = $2 order by created_at desc limit 200`,
+              `select ${TOKEN_COLUMNS} from operator_tokens where project_id = $1 and coalesce(acts_for, actor_id) = $2 order by created_at desc limit 200`,
               [project, actorId],
             )
           ).rows,

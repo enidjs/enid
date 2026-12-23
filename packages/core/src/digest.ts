@@ -8,7 +8,9 @@
  * - Three things are urgent and go out at once as "enid.urgent" jobs: an automatic rollback, a
  *   security-class change waiting for a person, and a run stopped by its budget. The watch (M4-6)
  *   also tells the owner at once of a breach after a person's publish, which it never rolls back,
- *   and of a watch a later publish stopped before its 15 minutes.
+ *   and of a watch a later publish stopped before its 15 minutes. A connected agent's change that
+ *   waits is told at once too ("change_waiting"), at most once in ten minutes: whoever asked the
+ *   agent for it is waiting. The digest lists every one.
  * - A payload holds ids, intents, summaries, and links, never a record's contents. An intent is
  *   free text an author wrote, so anything shaped like an email address or a phone number is
  *   removed from it, and an intent from a tainted run is marked as such.
@@ -20,7 +22,7 @@ export const DIGEST_JOB = "enid.digest";
 export const URGENT_JOB = "enid.urgent";
 
 /** What is urgent (E8). */
-export type UrgentKind = "rollback" | "security_waiting" | "budget_stopped" | "watch_breach" | "watch_stopped";
+export type UrgentKind = "rollback" | "security_waiting" | "budget_stopped" | "watch_breach" | "watch_stopped" | "change_waiting";
 
 export interface UrgentNotice {
   kind: UrgentKind;
