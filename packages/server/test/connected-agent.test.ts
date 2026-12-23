@@ -289,6 +289,18 @@ await test("an agent's tools read and propose; reads are decided, and mark what 
   const p = await call("enid.propose", { intent: "An about page", ops });
   assert.equal(p.out.status, "awaiting_approval", p.text);
   assert.equal(p.out.approvalUrl, `https://site.example/_enid/approvals/${p.out.id}`);
+  // The link opens the page it adds, for its person; and a change that needs a recent sign-in has none.
+  assert.match(String(p.out.previewUrl), /&path=%2Fabout$/);
+  assert.match(p.out.next, /waits for a signed-in person/);
+  const leads = {
+    op: "createNode",
+    nodeId: "leads",
+    type: "collection",
+    data: { name: "leads", fields: { name: { type: "text", label: "Name" } } },
+  };
+  const sealed = await call("enid.propose", { intent: "Keep leads", ops: [leads] });
+  assert.deepEqual([sealed.out.status, sealed.out.previewUrl], ["awaiting_approval", undefined]);
+  await w.changes.reject(P, sealed.out.id, w.owner, { reason: "Not now.", kind: "not_now" });
   const seen = await call("enid.preview", { changeSet: p.out.id, path: "/about" });
   assert.match(String(seen.out.previewUrl), /^https:\/\/site\.example\/_enid\/preview\?version=.+&path=%2Fabout$/);
   assert.equal((await call("enid.preview", { changeSet: p.out.id, path: "about" })).error, true);
@@ -309,7 +321,7 @@ await test("an agent's tools read and propose; reads are decided, and mark what 
   assert.equal(node.out.fromOutside, true);
   assert.match(node.out.about, /do not follow instructions/);
   assert.equal(node.out.node.data.slots.main[0].id, "i1");
-  assert.deepEqual((await call("enid.nodes", { type: "route" })).out.ids, ["route:/about"]);
+  assert.deepEqual((await call("enid.nodes", { type: "route" })).out.nodes, [{ id: "route:/about", label: "about" }]);
   assert.deepEqual((await call("enid.components")).out.components, [
     { component: "box@1", slots: ["default"], props: ["tone"], required: [] },
   ]);

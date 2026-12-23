@@ -10,7 +10,7 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 
 - **A token can be made for an agent**: `enid token --dev-user owner --agent claude`, or `"agent"` in `POST /_enid/api/tokens`. Any MCP client works. Its changes and audit entries carry its name and yours, every change waits for a signed-in person, and it can never publish, approve, or roll back, or do what you could not. Tokens without an agent work as before (migration 0029).
 - **An agent can change a site it has never seen.** The operator MCP endpoint has tools that read: `enid.pages`, `enid.node`, `enid.nodes`, `enid.components`, `enid.node_types`, `enid.changes`, and `enid.change`. `enid.propose` states the shape of every operation.
-- **Links to look and to approve.** `enid.preview` takes a `path` and returns `previewUrl`; waiting changes carry `approvalUrl`.
+- **Links to look and to approve.** An agent's proposal returns `previewUrl`, at the page it changes, and `approvalUrl`. `enid.preview` takes a `path` and returns `previewUrl`; waiting changes carry `approvalUrl`.
 - **An outside caller uploads nothing.** A file is stored at once, with no change set for a person to approve, so `POST /_enid/api/uploads` refuses one with `external_write`.
 - **You hear at once when a connected agent's change waits**: an `enid.urgent` notice of kind `change_waiting`, about one in ten minutes at most.
 

@@ -431,13 +431,37 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
   }
   const { changeSets } = deps;
   if (changeSets) {
+    /** The preview of a proposed change, at the page it changes. None when it may not be previewed by this caller, or changes no page. */
+    const previewOf = async (changeSetId: Id, ops: unknown, caller: ActorRef): Promise<string | undefined> => {
+      if (!deps.previewUrl) return undefined;
+      const changed = z.array(Operation).safeParse(ops);
+      if (!changed.success) return undefined;
+      try {
+        const ids = new Set(changed.data.map((op) => op.nodeId));
+        const routes = new Map<string, string>();
+        for (const n of deps.graph ? (await deps.graph.nodes(P, caller, { env: deps.env, types: ["route"] })).nodes : [])
+          if (typeof n.data.page === "string") routes.set(n.id, n.data.page);
+        for (const op of changed.data) {
+          if (op.op === "createNode" && op.type === "route" && typeof op.data.page === "string") routes.set(op.nodeId, op.data.page);
+          if (op.op === "deleteNode") routes.delete(op.nodeId);
+        }
+        const route = [...routes].find(([route, page]) => ids.has(page) || ids.has(route))?.[0];
+        const { version } = await changeSets.preview(P, changeSetId, caller);
+        // A route with a parameter has no one page to show.
+        const path = route?.slice("route:".length) ?? "/";
+        return deps.previewUrl(version, path.startsWith("/") && !/[[:*]/.test(path) ? path : "/");
+      } catch {
+        // The proposal is stored either way; its approval page has a Preview button.
+        return undefined;
+      }
+    };
     const id = { type: "string", minLength: 1, maxLength: 128 };
     tools.push(
       {
         name: "enid.propose",
         title: "Propose a change",
         description:
-          "Propose a change set: an intent and the smallest list of operations that does it. Read what you change first (enid.node), and use only props enid.components lists. parentId null is the page itself (slot main, header, or footer); inside a component, parentId is its instance id and slot one of its own. It is checked and authorized; the result says whether it is approved, awaiting approval, or invalid with findings that say what to fix. approvalUrl, when present, is the page where a signed-in person reads every value it changes and publishes it: give it to them.",
+          "Propose a change set: an intent and the smallest list of operations that does it. Read what you change first (enid.node), and use only props enid.components lists. parentId null is the page itself (slot main, header, or footer); inside a component, parentId is its instance id and slot one of its own. index counts from 0, and the new instance goes before the one now there. It is checked and authorized; the result says whether it is approved, awaiting approval, or invalid with findings that say what to fix. approvalUrl, when present, is the page where a signed-in person reads every value it changes and publishes it: give it to them, with previewUrl, where they see the changed page.",
         inputSchema: PROPOSE_SCHEMA,
         annotations: { destructiveHint: false, openWorldHint: false },
         async call(args, caller) {
@@ -445,7 +469,19 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
             { projectId: P, intent: args.intent, ops: args.ops, ...(args.base ? { base: args.base } : {}) },
             caller,
           );
-          return r.status === "invalid" ? { ...ok({ ...r }), isError: true } : ok({ ...r, ...linkTo(r.id) });
+          if (r.status === "invalid") return { ...ok({ ...r }), isError: true };
+          // An agent hands its person both links at once; the CLI and people preview when they want to.
+          const previewUrl = deps.outsideAgent ? await previewOf(r.id, args.ops, caller) : undefined;
+          return ok({
+            ...r,
+            ...linkTo(r.id),
+            ...(previewUrl ? { previewUrl } : {}),
+            ...(deps.outsideAgent && r.status === "awaiting_approval"
+              ? {
+                  next: "Not live yet: every change by an outside agent waits for a signed-in person. Give them the link, and say what the change does.",
+                }
+              : {}),
+          });
         },
       },
       {

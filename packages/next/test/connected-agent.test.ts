@@ -122,6 +122,7 @@ await test("with only the endpoint, it adds a section to a page it has never see
   });
   assert.equal(r.status, "awaiting_approval", JSON.stringify(r));
   assert.match(r.approvalUrl, /^http:\/\/localhost:\d+\/_enid\/approvals\//);
+  assert.match(r.previewUrl, /^http:\/\/localhost:\d+\/_enid\/preview\?version=.+&path=%2F$/);
   proposed = r;
   assert.equal(await live(), before, "nothing is live yet");
   const preview = await tool("enid.preview", { changeSet: r.id });

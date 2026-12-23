@@ -104,6 +104,13 @@ const NODE_TYPES: Readonly<Record<NodeType, { about: string; id: string; data?: 
   link: { about: "Not in use yet.", id: "-" },
 };
 
+/** What a node is called, cut to a line, so that a list says which one to read. */
+function labelOf(data: Readonly<Record<string, unknown>>): { label?: string } {
+  const text = [data.title, data.statement, data.name, data.page, data.to].find((v) => typeof v === "string" && v !== "") as
+    string | undefined;
+  return text === undefined ? {} : { label: text.slice(0, 120) };
+}
+
 /** The names a component's props declare, and which must be given. */
 function propNames(def: ComponentDef<unknown>): { props: string[]; required: string[] } {
   const s = inputJsonSchema(def.props);
@@ -151,7 +158,7 @@ export function operatorReads(deps: OperatorReadsDeps): McpTool[] {
         name: "enid.nodes",
         title: "List nodes of a type",
         description:
-          "The ids of the published site's nodes, by type (theme, form, collection, fact, component, and so on). Read one with enid.node.",
+          "The published site's nodes of one type (theme, form, collection, fact, component, and so on): each one's id, and its title, name, or statement. Read one with enid.node.",
         inputSchema: {
           type: "object",
           properties: { type: { enum: [...NodeType.options] } },
@@ -167,7 +174,7 @@ export function operatorReads(deps: OperatorReadsDeps): McpTool[] {
             about: CONTENT,
             version,
             type: type.data,
-            ids: nodes.slice(0, MAX_LISTED).map((n) => n.id),
+            nodes: nodes.slice(0, MAX_LISTED).map((n) => ({ id: n.id, ...labelOf(n.data) })),
             ...(nodes.length > MAX_LISTED ? { notShown: nodes.length - MAX_LISTED } : {}),
           });
         },
@@ -194,7 +201,7 @@ export function operatorReads(deps: OperatorReadsDeps): McpTool[] {
         name: "enid.components",
         title: "Components and their props",
         description:
-          'What a page can be made of. With no argument: every component ("name@version"), its slots, and its prop names. With component: that one\'s props as JSON Schema. A prop or slot not listed is refused.',
+          'What a page can be made of. With no argument: every component ("name@version"), its slots, and its prop names; node is the id of one that is stored in the site itself, to read with enid.node. With component: that one\'s props as JSON Schema. A prop or slot not listed is refused.',
         inputSchema: { type: "object", properties: { component: id }, additionalProperties: false },
         annotations: readOnly,
         async call(args, caller) {
