@@ -21,7 +21,16 @@ import {
   type NodeType,
   type UrgentNotice,
 } from "@enidjs/core";
-import { ChangeSetError, changeSetService, versionService, WATCH_ACTOR, watchService, watchTargets } from "../src/index";
+import {
+  ChangeSetError,
+  changeSetService,
+  tokenScoped,
+  tokenService,
+  versionService,
+  WATCH_ACTOR,
+  watchService,
+  watchTargets,
+} from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
 let passed = 0;
@@ -56,6 +65,20 @@ async function world(
   let now = Date.parse("2026-11-30T10:00:00Z");
   const clock = () => new Date(now);
   store.clock = clock;
+  // An outside agent the owner connected (R1-2), through a real token: it acts for them, and a person publishes what it proposes.
+  const policy = tokenScoped(dir, store);
+  const tokens = tokenService({
+    tokens: store,
+    policy,
+    control: store,
+    audience: "https://site.example",
+    audit: (e) => store.appendAudit(e),
+    now: clock,
+  });
+  const minted = await tokens.mint(P, owner, { scopes: ["pages.write"], agent: "Claude Code" });
+  const verified = await tokens.verify(P, minted.token);
+  assert.ok(verified.ok);
+  const connected: ActorRef = verified.principal;
   const notices: Omit<UrgentNotice, "at">[] = [];
   const rolledBack: ChangeSetRecord[] = [];
   const kept: ChangeSetRecord[] = [];
@@ -82,7 +105,7 @@ async function world(
   const versions = versionService({
     storage: store,
     history: store,
-    policy: dir,
+    policy,
     registry,
     ...(options.noMark ? {} : { changeSets: store }),
     onRolledBack: async (cs) => void rolledBack.push(cs),
@@ -111,7 +134,7 @@ async function world(
     storage: store,
     changeSets: store,
     control: store,
-    policy: dir,
+    policy,
     registry,
     history: store,
     watch,
@@ -130,8 +153,8 @@ async function world(
   await svc.publish(P, seed.id, "production");
   const setHero = (label: string) => [{ op: "setProp" as const, nodeId: "home", instanceId: "hero", prop: "label", value: label }];
   /** An agent's change of the hero's label, published by the owner. */
-  const agentPublishes = async (label: string) => {
-    const r = await svc.propose({ projectId: P, intent: `Say ${label}`, ops: setHero(label) }, agent);
+  const agentPublishes = async (label: string, by: ActorRef = agent) => {
+    const r = await svc.propose({ projectId: P, intent: `Say ${label}`, ops: setHero(label) }, by);
     if (r.status === "awaiting_approval") await svc.approve(P, r.id, owner);
     const before = await store.getPublishedVersion(P, "production");
     const pub = await svc.publishAs(P, r.id, "production", owner);
@@ -182,6 +205,7 @@ async function world(
     versions,
     watch,
     owner: owner as ActorRef,
+    connected,
     notices,
     rolledBack,
     kept,
@@ -236,6 +260,16 @@ await test("A4.3 / T-17: an agent's change that breaks its page's form is rolled
   const audit = w.store.audit.map((a) => `${a.actor.id} ${a.action} ${a.decision}`);
   assert.ok(audit.includes("enid.watch version.rollback allow"), "the rollback is the system's, and audited");
   assert.ok(audit.includes("enid.watch watch.rollback allow"));
+});
+
+await test("a connected agent's change is watched as any agent's is, though a person published it, and a bad one is rolled back", async () => {
+  const w = await world();
+  const { id, before } = await w.agentPublishes("BROKEN", w.connected);
+  assert.ok(watchOf(w, id), "the publish started a watch");
+  w.advance(MINUTE);
+  assert.equal((await w.watch.tick()).rolledBack, 1);
+  assert.equal(await w.live(), before);
+  assert.equal((await w.store.getChangeSet(P, id))?.status, "rolled_back");
 });
 
 await test("a site that was already failing before the publish is not rolled back", async () => {

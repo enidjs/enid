@@ -23,6 +23,7 @@
     "test:workflows": "node tools/workflows.test.mjs",
     "test:secrets": "node tools/secret-scan.test.mjs && node tools/history-scan.test.mjs",
     "scan:history": "node tools/history-scan.mjs",
+    "bench": "pnpm --filter real-sites-benchmark bench",
     "test:ops": "node ops/runbooks.test.mjs"
   },
   "devDependencies": {

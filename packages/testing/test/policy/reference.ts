@@ -80,7 +80,10 @@ export function reference(input: PolicyInput): PolicyDecision {
     if (ROLES.indexOf(input.grantsRole) < ROLES.indexOf(actor.role)) return deny("Nobody gives a role above their own.");
   }
 
-  // 7. "A form submission (records.create) → allow."
+  // 7. "Connected agent. It answers here for every capability."
+  if (actor.type === "delegate") return forConnectedAgent(input);
+
+  // 8. "A form submission (records.create) → allow."
   if (capability === "records.create") return allow("A form submission, granted by the published form.");
   // "Allow only for a visitor and only where the collection's access rule ... is "own"; anyone else is denied."
   if (capability === "records.own.read" || capability === "records.own.write") {
@@ -91,7 +94,7 @@ export function reference(input: PolicyInput): PolicyDecision {
   // "A visitor → deny every other capability, whatever is granted."
   if (actor.type === "visitor") return deny("A visitor is never staff.");
 
-  // 8. "An agent's memory → allow for an agent; deny for anyone else."
+  // 9. "An agent's memory → allow for an agent; deny for anyone else."
   if (capability === "memory.write") {
     return actor.type === "agent" ? allow("An agent may write its own memory.") : deny("Only an agent writes agent memory.");
   }
@@ -107,7 +110,7 @@ export function reference(input: PolicyInput): PolicyDecision {
   }
 }
 
-/** 9. "Outside caller (external agent or linked app) → never publish." */
+/** 10. "Outside caller (external agent or linked app) → never publish." */
 function forOutsideCaller(capability: Capability): PolicyDecision {
   // "backend.write and the four propose capabilities → require_approval."
   if (capability === "backend.write" || has(PROPOSALS, capability)) return askAPerson("An outside caller's write waits for a person.");
@@ -116,7 +119,7 @@ function forOutsideCaller(capability: Capability): PolicyDecision {
   return allow("An outside caller may read within what it was granted.");
 }
 
-/** 10. "Person → by role. The role limits what is granted and never adds to it." */
+/** 11. "Person → by role. The role limits what is granted and never adds to it." */
 function forPerson(input: PolicyInput, change: Classification | undefined): PolicyDecision {
   const { capability } = input;
   // "What is not a write → allow, whatever classification comes with it."
@@ -150,7 +153,29 @@ function forPerson(input: PolicyInput, change: Classification | undefined): Poli
   }
 }
 
-/** 11. "Agent." */
+/** 7. "Connected agent (an outside agent acting for one person, through a connection that person made)." */
+function forConnectedAgent(input: PolicyInput): PolicyDecision {
+  const { capability } = input;
+  const person = input.actor.for;
+  // "It names no person → deny."
+  if (person === undefined) return deny("An agent that acts for nobody does nothing.");
+  // "publish, rollback, and everything else in TAINT_REVOKED but backend.write → deny."
+  if (capability !== "backend.write" && has(LOST_WHEN_TAINTED, capability)) return deny("A connected agent never does this.");
+  // "What they would be refused, it is refused", by rules 8 and 9: a person is neither a visitor nor an agent ...
+  if (capability === "records.own.read" || capability === "records.own.write" || capability === "memory.write") {
+    return deny("The person it acts for could not do this.");
+  }
+  // ... and 11, "with their role and without step-up". Rule 8 lets anyone submit a form, which is no write.
+  if (has(WRITES, capability)) {
+    const asThem: PolicyInput = { ...input, actor: { type: "user", id: person.id, role: person.role }, stepUp: false };
+    if (forPerson(asThem, input.classification).decision === "deny") return deny("The person it acts for could not do this.");
+    // "Then a write → require_approval, whatever its person may do alone, and everything else → allow."
+    return askAPerson("What a connected agent writes waits for a person.");
+  }
+  return allow("A connected agent may read what its person can.");
+}
+
+/** 12. "Agent." */
 function forAgent(input: PolicyInput, change: Classification | undefined): PolicyDecision {
   const { capability } = input;
   // "By autonomy level, L1 when none is given."

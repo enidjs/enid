@@ -94,9 +94,9 @@ export interface WatchDeps {
   now?: () => Date;
 }
 
-/** Whether software, not a person, wrote the change. */
+/** Whether software, not a person, wrote the change. A connected agent ("delegate") did, though it acts for a person. */
 const isAgent = (cs: Pick<ChangeSetRecord, "actor">) =>
-  cs.actor.type === "agent" || cs.actor.type === "external-agent" || cs.actor.type === "app";
+  cs.actor.type === "agent" || cs.actor.type === "external-agent" || cs.actor.type === "app" || cs.actor.type === "delegate";
 
 export function watchService(deps: WatchDeps) {
   const now = deps.now ?? (() => new Date());

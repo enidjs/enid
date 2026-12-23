@@ -10,6 +10,7 @@ export * from "./policy";
 export * from "./csrf";
 export * from "./tokens";
 export * from "./mcp";
+export { UNTRUSTED_TEXT } from "./mcp-reads";
 export * from "./graph-api";
 export * from "./dev-store";
 export * from "./forms";

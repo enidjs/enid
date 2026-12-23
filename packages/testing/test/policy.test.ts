@@ -132,6 +132,15 @@ test("the comparison notices each rule breaking, and the properties notice their
     ["taint allows", (i) => (i.tainted && i.actor.type === "agent" ? { decision: "allow" } : decide(i)), "taint"],
     ["a tainted change set allows", (i) => (i.changeSetTainted ? { decision: "allow" } : decide(i)), "taint"],
     ["a freeze allows", (i) => (i.projectFrozen ? { decision: "allow" } : decide(i)), "freeze"],
+    [
+      "a connected agent is its person",
+      (i) => decide(i.actor.type === "delegate" && i.actor.for ? { ...i, actor: { ...i.actor.for } } : i),
+      "delegate",
+    ],
+    [
+      "a viewer's connected agent proposes",
+      (i) => decide(i.actor.for ? { ...i, actor: { ...i.actor, for: { ...i.actor.for, role: "owner" } } } : i),
+    ],
     ["L0 allows", (i) => (i.autonomy === "L0" ? { decision: "allow" } : decide(i)), "autonomy"],
   ];
   for (const [name, mutant, property] of mutants) {

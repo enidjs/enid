@@ -150,7 +150,7 @@ An install's `autonomy` is a ceiling, not the level it starts at. Each kind of c
 
 ## The watch after a publish
 
-Every publish of an agent's change is watched for 15 minutes, at no token cost (`enid.watch`, every minute):
+Every publish of an agent's change, a connected agent's included, is watched for 15 minutes, at no token cost (`enid.watch`, every minute):
 
 - **What it probes:** the pages the change touched, the routes pointing at them, the pages on a route it touched or that show a form or an image it touched, those forms (a dry run that submits nothing), and the redirects it touched. A change to a component or the theme probes every page. At each check every probe runs on the published version and, at the same moment, on the version before it.
 - **When:** 1, 5, and 15 minutes after the publish.
