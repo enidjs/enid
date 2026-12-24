@@ -1662,28 +1662,62 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       });
     },
 
+    async signInEnds(projectId, person) {
+      const project = uuid("projectId", projectId);
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<{ ends: number }>(`select ends from agent_sign_in_people where project_id = $1 and actor_id = $2`, [
+              project,
+              person,
+            ])
+          ).rows[0],
+      );
+      return row?.ends ?? 0;
+    },
+
     async createSignInCode(c: NewSignInCode) {
       if (!SHA256_HEX.test(c.hash)) throw new StorageError("A code hash is 64 lowercase hex characters (SHA-256).");
-      await run((tx) =>
-        tx.query(
-          `insert into agent_sign_in_codes
-             (org_id, project_id, actor_id, client_id, name, redirect_uri, code_challenge, scopes, code_hash, expires_at, audience)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10), $11)`,
-          [
-            tx.orgId,
-            uuid("projectId", c.projectId),
-            c.person.id,
-            c.clientId,
-            c.name,
-            c.redirectUri,
-            c.codeChallenge,
-            c.scopes,
-            c.hash,
-            c.ttlSeconds,
-            c.audience,
-          ],
-        ),
-      );
+      const project = uuid("projectId", c.projectId);
+      return run(async (tx) => {
+        await tx.query(`insert into agent_sign_in_people (org_id, project_id, actor_id) values ($1, $2, $3) on conflict do nothing`, [
+          tx.orgId,
+          project,
+          c.person.id,
+        ]);
+        const stored = await tx.query(
+          `with person as (
+             select org_id, project_id, actor_id, ends from agent_sign_in_people
+              where project_id = $1 and actor_id = $2 and ends = $3 for share
+           )
+           insert into agent_sign_in_codes
+             (org_id, project_id, actor_id, ends, client_id, name, redirect_uri, code_challenge, scopes, code_hash, expires_at, audience)
+           select org_id, project_id, actor_id, ends, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10), $11 from person
+           returning id`,
+          [project, c.person.id, c.ends, c.clientId, c.name, c.redirectUri, c.codeChallenge, c.scopes, c.hash, c.ttlSeconds, c.audience],
+        );
+        return stored.rows.length === 1;
+      });
+    },
+
+    async endAgentsOf(projectId, person) {
+      const project = uuid("projectId", projectId);
+      return run(async (tx) => {
+        // First the count, and with it the person's row: an exchange under way finishes before this
+        // goes on, and its connection is then among those ended; a later one finds the count changed.
+        await tx.query(
+          `insert into agent_sign_in_people as p (org_id, project_id, actor_id, ends) values ($1, $2, $3, 1)
+             on conflict (project_id, org_id, actor_id) do update set ends = p.ends + 1`,
+          [tx.orgId, project, person],
+        );
+        // That exchange may have started after this transaction, so its connection may be the younger.
+        const ended = await tx.query<{ id: string }>(
+          `update agent_connections set revoked_at = greatest(now(), created_at)
+            where project_id = $1 and actor_id = $2 and revoked_at is null and expires_at > now() returning id::text`,
+          [project, person],
+        );
+        return ended.rows.map((r) => r.id);
+      });
     },
 
     async findSignInCode(projectId, hash) {
@@ -1722,12 +1756,16 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       if (!Number.isInteger(t.connectionTtlSeconds) || t.connectionTtlSeconds < 1 || t.connectionTtlSeconds > MAX_CONNECTION_SECONDS)
         throw new StorageError(`connectionTtlSeconds must be a whole number from 1 to ${MAX_CONNECTION_SECONDS} (90 days).`);
       return run(async (tx) => {
-        // The row's lock makes one of two exchanges at once wait, and then find the code used.
+        // The code's lock makes one of two exchanges at once wait, and then find the code used. The
+        // person's does the same for this and an endAgentsOf at once: whichever waits sees the other.
         const row = (
           await tx.query<ConnectionRow & Record<string, unknown>>(
             `with code as (
-               select * from agent_sign_in_codes
-                where id = $1 and project_id = $2 and used_at is null and expires_at > now() for update
+               select c.* from agent_sign_in_codes c
+                 join agent_sign_in_people p
+                   on p.project_id = c.project_id and p.org_id = c.org_id and p.actor_id = c.actor_id and p.ends = c.ends
+                where c.id = $1 and c.project_id = $2 and c.used_at is null and c.expires_at > now()
+                  for update of c for share of p
              )
              insert into agent_connections (org_id, project_id, actor_id, name, scopes, client_id, expires_at)
              select org_id, project_id, actor_id, name, scopes, client_id, now() + make_interval(secs => $3) from code

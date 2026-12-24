@@ -1,7 +1,7 @@
 /**
  * Migration 0031 and its store (R1-3; threats T-07, T-63, T-64): what a person allowed is exchanged
- * once, by one of any number of exchanges; a refresh token is used once and never outlives its
- * connection; and neither changes in any other way, as the application role.
+ * once, by one of any number of exchanges, and not at all once the person's agents were ended; a
+ * refresh token is used once and never outlives its connection; and neither changes in any other way, as the application role.
  * Security-critical: never weaken a case here to make a change pass.
  * Run: tsx test/agent-sign-in.test.ts                        the database's own rules (PGlite)
  *      ENID_TEST_DB=postgres tsx test/agent-sign-in.test.ts  those, the store, and the migration beside a running site
@@ -91,8 +91,12 @@ await test("the database itself refuses every change but one use, as the applica
   assert.equal((await one<{ c: string | null }>(`select client_id as c from agent_connections where id = $1`, [minted])).c, null);
   await db.exec(`set role enid_app; select set_config('enid.org_id', '${A}', false);`);
   try {
-    const CODE = `insert into agent_sign_in_codes (org_id, project_id, actor_id, client_id, name, redirect_uri, code_challenge, scopes, code_hash, expires_at, audience)
-      values ($1, $2, 'owner', 'client', 'An agent', $3, $4, $5, $6, now() + $7::interval, 'https://site.example') returning id::text as id`;
+    const CODE = `insert into agent_sign_in_codes (org_id, project_id, actor_id, client_id, name, redirect_uri, code_challenge, scopes, code_hash, expires_at, audience, ends)
+      values ($1, $2, 'owner', 'client', 'An agent', $3, $4, $5, $6, now() + $7::interval, 'https://site.example', 0) returning id::text as id`;
+    const PERSON = `insert into agent_sign_in_people (org_id, project_id, actor_id, ends) values ($1, $2, $3, $4)`;
+    await fails(PERSON, [A, pA, "owner", 2], /starts at 0 or 1/);
+    await fails(PERSON, [B, pB, "owner", 0], /row-level security/);
+    await db.query(PERSON, [A, pA, "owner", 0]);
     const S256 = "c".repeat(43);
     const TO = "https://agent.example/callback";
     const code = async () => (await one<{ id: string }>(CODE, [A, pA, TO, S256, "{graph.read,pages.write}", fresh(), "1 minute"])).id;
@@ -123,6 +127,17 @@ await test("the database itself refuses every change but one use, as the applica
     await fails(`delete from agent_sign_in_codes where id = $1`, [c], /permission denied/);
     await fails(`update agent_connections set client_id = 'other' where id = $1`, [mine], /permission denied/);
 
+    // Once the person's agents are ended, a code from before is neither used nor stored, and the count never goes back.
+    const early = await code();
+    const COUNT = `update agent_sign_in_people set ends = ends + $1 where actor_id = 'owner'`;
+    await fails(COUNT, [2], /goes up by one/);
+    await db.query(COUNT, [1]);
+    await fails(COUNT, [-1], /goes up by one/);
+    await fails(USE, [early, await connection()], /ended after this sign-in code was allowed/);
+    await fails(CODE, [A, pA, TO, S256, "{graph.read}", fresh(), "1 minute"], /ended after this sign-in code was allowed/);
+    await fails(`update agent_sign_in_people set actor_id = 'x'`, [], /permission denied/);
+    await fails(`delete from agent_sign_in_people`, [], /permission denied/);
+
     // A refresh token belongs to a live connection that signed in, does not outlive it, and is used once.
     const TOKEN = `insert into agent_refresh_tokens (org_id, project_id, connection_id, token_hash, expires_at, audience)
       values ($1, $2, $3, $4, now() + $5::interval, 'https://site.example') returning id::text as id`;
@@ -146,6 +161,8 @@ await test("the database itself refuses every change but one use, as the applica
   await fails(`update agent_refresh_tokens set used_at = null where used_at is not null`, [], /already used/);
   await fails(`delete from agent_refresh_tokens`, [], /append-only|not allowed|immutable|cannot|forbid/i);
   await fails(`delete from agent_sign_in_codes`, [], /append-only|not allowed|immutable|cannot|forbid/i);
+  await fails(`delete from agent_sign_in_people`, [], /append-only|not allowed|immutable|cannot|forbid/i);
+  await fails(`update agent_sign_in_people set ends = 0`, [], /goes up by one/);
 });
 
 if (db.engine === "postgres") {
@@ -163,6 +180,7 @@ if (db.engine === "postgres") {
     audience: "https://site.example",
     hash: fresh(),
     ttlSeconds: 60,
+    ends: 1, // the owner's agents were ended once, above
     ...over,
   });
   const pair = (over: { access?: string; refresh?: string; refreshTtl?: number } = {}) => ({
@@ -171,7 +189,7 @@ if (db.engine === "postgres") {
     refresh: { hash: over.refresh ?? fresh(), ttlSeconds: over.refreshTtl ?? 86_400 },
   });
   const allowed = async (c = code()) => {
-    await storeA.createSignInCode(c);
+    assert.equal(await storeA.createSignInCode(c), true);
     const found = await storeA.findSignInCode(pA, c.hash);
     assert.ok(found);
     return found;
@@ -246,6 +264,134 @@ if (db.engine === "postgres") {
       assert.equal(await store.rotateRefreshToken(project, token.id, pair()), null);
     }
     assert.ok(await storeA.redeemSignInCode(pA, found.id, { ...pair(), connectionTtlSeconds: 60 }), "its own still can");
+  });
+
+  /* ---------- a person's agents ended at once, beside an approval or an exchange ---------- */
+
+  const by = (id: string, over: Partial<NewSignInCode> = {}) => code({ person: { type: "user", id }, ends: 0, ...over });
+  const redeem = (id: string) => storeA.redeemSignInCode(pA, id, { ...pair(), connectionTtlSeconds: 3600 });
+  const live = async (person: string) => (await storeA.listConnections(pA, person)).map((c) => c.id);
+  /** Runs `held` with something in the database held, so that what it starts stops where the test needs it. */
+  const holding = async (sql: string, params: unknown[], held: () => Promise<void>) => {
+    const holder = new pg.Client(db.adminConfig);
+    await holder.connect();
+    try {
+      await holder.query("begin");
+      await holder.query(sql, params);
+      await held();
+      await holder.query("commit");
+    } finally {
+      await holder.end();
+    }
+  };
+  /** Until this many of the site's transactions wait for a lock. */
+  const waiting = async (n: number) => {
+    for (let i = 0; i < 500; i++) {
+      const { rows } = await db.query(
+        `select 1 from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database() and state = 'active'`,
+      );
+      if (rows.length === n) return;
+      await new Promise((done) => setTimeout(done, 10));
+    }
+    assert.fail(`expected ${n} transactions to wait for a lock`);
+  };
+
+  await test("ending a person's agents ends their connections and unused codes, and nobody else's", async () => {
+    const unused = by("ann");
+    const mine = await allowed(unused);
+    const connected = await redeem((await allowed(by("ann"))).id);
+    const theirs = await allowed(by("ben"));
+    const other = await redeem((await allowed(by("ben"))).id);
+    const elsewhere = by("ann", { projectId: pA2 });
+    assert.equal(await storeA.createSignInCode(elsewhere), true);
+    assert.deepEqual(await storeA.endAgentsOf(pA, "ann"), [connected?.id]);
+    assert.deepEqual([await live("ann"), await live("ben")], [[], [other?.id]]);
+    assert.equal(await redeem(mine.id), null);
+    assert.equal((await storeA.findSignInCode(pA, unused.hash))?.usedAt, null);
+    assert.ok(await redeem(theirs.id), "another person's code still works");
+    const there = await storeA.findSignInCode(pA2, elsewhere.hash);
+    assert.ok(
+      await storeA.redeemSignInCode(pA2, there?.id as string, { ...pair(), connectionTtlSeconds: 60 }),
+      "and theirs on another site",
+    );
+    assert.deepEqual(
+      [await storeA.signInEnds(pA, "ann"), await storeA.signInEnds(pA, "ben"), await storeB.signInEnds(pA, "ann")],
+      [1, 0, 0],
+    );
+    assert.ok(await redeem((await allowed(by("ann", { ends: 1 }))).id), "what they allow afterwards works");
+    assert.deepEqual(await storeA.endAgentsOf(pA, "nobody"), []);
+  });
+
+  await test("an exchange under way finishes first, and the ending that waited for it ends what it made", async () => {
+    const { id } = await allowed(by("cat"));
+    const tokens = pair();
+    let exchange: Promise<AgentConnection | null> | undefined;
+    let ending: Promise<string[]> | undefined;
+    // The exchange has made its connection and stops at its first token.
+    await holding(`lock table agent_refresh_tokens in exclusive mode`, [], async () => {
+      exchange = storeA.redeemSignInCode(pA, id, { ...tokens, connectionTtlSeconds: 3600 });
+      await waiting(1);
+      ending = storeA.endAgentsOf(pA, "cat");
+      await waiting(2);
+    });
+    const made = await exchange;
+    assert.ok(made);
+    assert.deepEqual(await ending, [made.id]);
+    assert.ok((await storeA.getConnection(pA, made.id))?.revokedAt);
+    const refresh = await storeA.findRefreshToken(pA, tokens.refresh.hash);
+    assert.equal(await storeA.rotateRefreshToken(pA, refresh?.id as string, pair()), null);
+  });
+
+  await test("an ending that began first refuses the exchange that waited for it", async () => {
+    const connected = await redeem((await allowed(by("dan"))).id);
+    const { id } = await allowed(by("dan"));
+    let exchange: Promise<AgentConnection | null> | undefined;
+    let ending: Promise<string[]> | undefined;
+    // The ending has raised the count and stops at the connection it is about to end.
+    await holding(`select 1 from agent_connections where id = $1 for update`, [connected?.id], async () => {
+      ending = storeA.endAgentsOf(pA, "dan");
+      await waiting(1);
+      exchange = redeem(id);
+      await waiting(2);
+    });
+    assert.deepEqual(await ending, [connected?.id]);
+    assert.equal(await exchange, null);
+    assert.deepEqual(await live("dan"), []);
+  });
+
+  await test("an approval whose person was signed out everywhere before it was stored is not stored", async () => {
+    const connected = await redeem((await allowed(by("eve"))).id);
+    const ends = await storeA.signInEnds(pA, "eve");
+    const c = by("eve", { ends });
+    let stored: Promise<boolean> | undefined;
+    let ending: Promise<string[]> | undefined;
+    await holding(`select 1 from agent_connections where id = $1 for update`, [connected?.id], async () => {
+      ending = storeA.endAgentsOf(pA, "eve");
+      await waiting(1);
+      stored = storeA.createSignInCode(c);
+      await waiting(2);
+    });
+    await ending;
+    assert.equal(await stored, false);
+    assert.equal(await storeA.findSignInCode(pA, c.hash), null);
+    assert.equal(await storeA.createSignInCode(by("eve", { ends })), false, "nor later");
+  });
+
+  await test("in any order at the same moment, a person's first time included, no agent is left", async () => {
+    const outcomes = new Set<string>();
+    for (let i = 0; i < 40; i++) {
+      const who = `person-${i}`;
+      const c = by(who);
+      const [stored] = await Promise.all([storeA.createSignInCode(c), storeA.endAgentsOf(pA, who)]);
+      const found = await storeA.findSignInCode(pA, c.hash);
+      assert.equal(found !== null, stored);
+      if (found) assert.equal(await redeem(found.id), null);
+      const again = await allowed(by(who, { ends: 1 }));
+      const [made] = await Promise.all([redeem(again.id), storeA.endAgentsOf(pA, who)]);
+      outcomes.add(made ? "exchanged, then ended" : "ended first");
+      assert.deepEqual(await live(who), []);
+    }
+    console.log(`    (seen: ${[...outcomes].join("; ")})`);
   });
   await storage.close();
 }

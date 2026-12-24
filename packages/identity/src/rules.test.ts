@@ -129,6 +129,7 @@ test("adding a passkey: step-up, the first one, a recent recovery, or a visitor'
   assert.deepEqual(add(session(), one, staff, at(11 * MIN)), { ok: false, reason: "step_up_required" }, "an old passkey sign-in");
   for (const method of ["recovery_code", "email_recovery"] as const) {
     assert.deepEqual(add(session({ method }), one, staff, at(LIFETIMES.freshSignInMs)), { ok: true, via: "recovery" });
+    assert.deepEqual(add(session({ method }), none), { ok: true, via: "recovery" }, "a recovery, whether or not a passkey is left");
     assert.deepEqual(add(session({ method }), one, staff, at(LIFETIMES.freshSignInMs + 1)), {
       ok: false,
       reason: "step_up_required",

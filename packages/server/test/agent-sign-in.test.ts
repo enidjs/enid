@@ -536,6 +536,53 @@ await test("signing out everywhere ends every agent that person connected, and n
   assert.equal(await w.signIn.endAll(P, "editor"), 0);
 });
 
+await test("signing out everywhere also ends approvals not used yet, and nobody else's", async () => {
+  const w = world();
+  const [v, theirs] = [verifier(), verifier()];
+  const { code } = await w.allow(w.editor, v);
+  const other = await w.allow(w.owner, theirs);
+  assert.equal(await w.signIn.endAll(P, "editor"), 0);
+  refused(await w.exchange(code, v));
+  assert.equal((await w.exchange(other.code, theirs)).status, 200);
+  await w.connect(w.editor); // and what they allow after it works
+  assert.equal(await w.signIn.endAll(P, "editor"), 1);
+});
+
+await test("signing out everywhere at the moment of an approval or an exchange leaves no agent", async () => {
+  const w = world();
+  const v = verifier();
+  const during = async (work: () => Promise<unknown>) => {
+    // The person's rights are read in the middle of both: the sign-out runs then.
+    const read = w.dir.policyContext.bind(w.dir);
+    w.dir.policyContext = async (...a: Parameters<typeof read>) => {
+      const answer = await read(...a);
+      w.dir.policyContext = read;
+      await w.signIn.endAll(P, "editor");
+      return answer;
+    };
+    await work();
+    w.dir.policyContext = read;
+  };
+  const request = await w.checked(w.ask(v));
+  await during(() =>
+    assert.rejects(w.signIn.allow(P, w.editor, request, []), (e: unknown) => e instanceof TokenError && e.code === "connect.signed_out"),
+  );
+  assert.equal(w.store.signInCodes.size, 0);
+  assert.equal(w.log.at(-1)?.reason, "signed_out_everywhere");
+  const { code } = await w.allow(w.editor, v);
+  await during(async () => refused(await w.exchange(code, v)));
+  assert.deepEqual(await w.store.listConnections(P, "editor"), []);
+});
+
+await test("the dev store keeps what was ended across a restart", async () => {
+  const w = world();
+  const v = verifier();
+  const { code } = await w.allow(w.editor, v);
+  await w.signIn.endAll(P, "editor");
+  w.store.restore(w.store.snapshot());
+  refused(await w.exchange(code, v));
+});
+
 await test("someone who may no longer use the site takes their agents with them", async () => {
   const w = world();
   const c = await w.connect(w.editor);

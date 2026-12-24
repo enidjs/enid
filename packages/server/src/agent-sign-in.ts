@@ -17,6 +17,8 @@
  *   alone and fifteen minutes. The refresh token is used once and gives the next.
  * - Reuse. A code or refresh token presented a second time means two parties hold it, and nobody
  *   can tell which is the agent: the connection ends, and with it every token it has.
+ * - Ending. Signing out everywhere, or recovering an account, ends its agents and what it allowed
+ *   but no agent has used yet. The store decides, in one transaction, so nothing slips past it.
  * - Nothing is sent to an address before a person has decided. A request that is wrong in any way is
  *   explained on this site's own page, so this is no open redirect (RFC 9700 §4.11.2).
  *
@@ -475,6 +477,9 @@ export function agentSignIn(deps: AgentSignInDeps) {
       if (chosen.some((c) => !GRANTABLE.has(c)))
         throw new TokenError("connect.scope", `A connected agent may hold only ${SIGN_IN_SCOPES.join(", ")}.`);
       const scopes = SIGN_IN_SCOPES.filter((c) => c === "graph.read" || chosen.includes(c));
+      // Before refusals(), which reads the person's session as it is now: one that still works was
+      // ended, if at all, after this was read, and then the store refuses the code.
+      const ends = await deps.store.signInEnds(projectId, by.id);
       const no = await refusals(projectId, by);
       for (const c of scopes) {
         const reason = no.get(c);
@@ -484,7 +489,7 @@ export function agentSignIn(deps: AgentSignInDeps) {
         }
       }
       const code = newSecret(SIGN_IN_CODE_PREFIX);
-      await deps.store.createSignInCode({
+      const stored = await deps.store.createSignInCode({
         projectId,
         person: { type: "user", id: by.id },
         clientId: r.client.id,
@@ -495,7 +500,15 @@ export function agentSignIn(deps: AgentSignInDeps) {
         audience: deps.audience,
         hash: await hashToken(code),
         ttlSeconds: SIGN_IN_LIFETIMES.codeSeconds,
+        ends,
       });
+      if (!stored) {
+        await audit(projectId, by, "agent.allow", "deny", "signed_out_everywhere");
+        throw new TokenError(
+          "connect.signed_out",
+          "You were signed out everywhere while you answered. Sign in, and start again from the agent.",
+        );
+      }
       await audit(projectId, by, "agent.allow", "allow", `${r.client.name} at ${new URL(r.redirectUri).host}: ${scopes.join(" ")}`);
       return { redirect: answerAt(r, { code }) };
     },
@@ -571,24 +584,16 @@ export function agentSignIn(deps: AgentSignInDeps) {
     },
 
     /**
-     * Ends every connection of one person: they signed out everywhere, or recovered their account, so
-     * whoever else was in must not stay in through an agent. The host's sign-in decides when; nobody
-     * else calls it.
+     * Ends every connection of one person, and every approval of theirs that no agent has used yet:
+     * they signed out everywhere, or recovered their account, so whoever else was in must not stay in
+     * through an agent. The host's sign-in decides when, after it has ended the sessions; nobody else
+     * calls it. When it throws, nothing may be said to have ended.
      */
     async endAll(projectId: Id, person: Id): Promise<number> {
-      let ended = 0;
-      for (;;) {
-        const live = await deps.store.listConnections(projectId, person);
-        let now = 0;
-        for (const c of live)
-          if (await deps.store.revokeConnection(projectId, c.id)) {
-            now++;
-            await audit(projectId, { type: "user", id: person }, "agent.disconnect", "allow", "signed_out_everywhere", c.id);
-          }
-        ended += now;
-        // The list has a length limit, so again until there is nothing left to end.
-        if (now === 0) return ended;
-      }
+      const ended = await deps.store.endAgentsOf(projectId, person);
+      for (const id of ended)
+        await audit(projectId, { type: "user", id: person }, "agent.disconnect", "allow", "signed_out_everywhere", id);
+      return ended.length;
     },
 
     /** Ends a connection at once: its own person may, or anyone decide() allows policy.manage. */

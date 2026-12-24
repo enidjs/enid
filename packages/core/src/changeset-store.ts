@@ -385,6 +385,8 @@ export type NewSignInCode = Omit<SignInCode, "id" | "expiresAt" | "usedAt" | "co
   hash: string;
   /** Lifetime in seconds, from the store's clock. At most 60. */
   ttlSeconds: number;
+  /** The person's signInEnds, read before their session was checked for the last time. */
+  ends: number;
 };
 
 /** A refresh token as stored, without its hash. It is used once: using it gives the next one. */
@@ -407,17 +409,26 @@ export interface NewAgentTokens {
 
 /** Sign-in for outside agents (R1-3). A store without it keeps minted tokens only. */
 export interface AgentSignInStore {
-  createSignInCode(code: NewSignInCode): Promise<void>;
+  /** How many times this person's agents were ended at once (endAgentsOf). */
+  signInEnds(projectId: Id, person: Id): Promise<number>;
+  /** Stores a code. False, and nothing stored, when the person's agents were ended since `ends` was read. */
+  createSignInCode(code: NewSignInCode): Promise<boolean>;
   /** A code, used or not, or null. */
   findSignInCode(projectId: Id, hash: string): Promise<SignInCode | null>;
   /**
    * Exchanges a live, unused code for a connection and its first tokens, in one transaction. Null
-   * when it was used or has expired: of two exchanges at once, one wins.
+   * when it was used, has expired, or its person's agents were ended after they allowed it: of two
+   * exchanges at once, one wins, and of an exchange and an endAgentsOf at once, no agent is left.
    */
   redeemSignInCode(projectId: Id, id: Id, tokens: NewAgentTokens & { connectionTtlSeconds: number }): Promise<AgentConnection | null>;
   findRefreshToken(projectId: Id, hash: string): Promise<AgentRefreshToken | null>;
   /** Uses a refresh token and issues the next pair, in one transaction. Null when it was used, has expired, or its connection ended. */
   rotateRefreshToken(projectId: Id, id: Id, tokens: NewAgentTokens): Promise<AgentConnection | null>;
+  /**
+   * Ends every live connection of a person and every code they allowed that is not used yet, in one
+   * transaction. Returns the connections it ended.
+   */
+  endAgentsOf(projectId: Id, person: Id): Promise<Id[]>;
   /** Live connections, newest first (at most 200): one person's, or everyone's. */
   listConnections(projectId: Id, person: Id | null): Promise<AgentConnection[]>;
 }
