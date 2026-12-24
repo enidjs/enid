@@ -68,6 +68,10 @@ Other routes under `/_enid`:
 | `GET /_enid/assets/<sha256>.<ext>`          | An uploaded file, only when the version shown has its asset node; otherwise 404.                                                                                                                                                                                                                                                                    |
 | `GET /_enid/preview?version=<id>&path=/x`   | Turns on preview for a signed-in owner, admin, or editor; pages then show that version, `noindex`. `GET /_enid/preview/exit` turns it off.                                                                                                                                                                                                          |
 | `POST /_enid/mcp`, `POST /_enid/mcp/public` | The MCP endpoints; see [MCP](mcp.md).                                                                                                                                                                                                                                                                                                               |
+| `GET, POST /_enid/connect` | The page of connected agents, for a signed-in person: the address to give out, who is connected, and Disconnect. See [MCP](mcp.md#connecting). |
+| `GET, POST /_enid/connect/authorize` | Where an agent sends a person to be allowed. The answer goes back to the agent. |
+| `POST /_enid/connect/token`, `/register`, `/revoke` | For agents: exchange a code or a refresh token (form body), register a client (JSON body), end a connection (form body). Errors are OAuth's: `{"error": "invalid_grant", "error_description": "..."}`. |
+| `GET /.well-known/oauth-authorization-server` | What the sign-in for agents supports (RFC 8414). |
 
 ## Status codes
 

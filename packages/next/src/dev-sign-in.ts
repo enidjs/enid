@@ -228,7 +228,7 @@ export function devSignInRoutes(deps: DevSignInDeps) {
       const users = usersNow();
       if (!users) return notHere();
       if (!devHostAllowed(request)) return otherAddress();
-      const raw = await deps.readCapped(request, 4096);
+      const raw = await deps.readCapped(request, 8192);
       if (!raw) return show(request, users, null, 413, "That form is too large. Use the buttons on this page.");
       const form = new URLSearchParams(new TextDecoder().decode(raw));
       const checked = checkFormToken(request, form.get("csrf"), { allowedOrigins: deps.allowedOrigins });
