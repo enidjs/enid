@@ -28,6 +28,7 @@ import {
   freezeService,
   graphService,
   memoryIdempotencyStore,
+  memorySiteKeys,
   PolicyDeniedError,
   recordsService,
   TokenError,
@@ -36,6 +37,8 @@ import {
   tokenService,
   ownerTokenAuth,
   ROLE_CAPABILITIES,
+  siteKeyBroker,
+  siteKeyService,
   versionService,
 } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
@@ -101,6 +104,26 @@ const expectedSwitch = async (ref: ActorRef, unfreeze: boolean) => {
     return false;
   }
   return allowed;
+};
+/** The site's own keys (M4-8): rotating is a security change; revoking a leaked key is quick, like the switch. */
+const expectedKeys = async (ref: ActorRef, action: "rotate" | "revoke", frozen: boolean) => {
+  const ctx = await dir.policyContext(P, ref);
+  if (!ctx) return false;
+  const classification: Classification = action === "rotate" ? SECURITY : { ...SECURITY, riskClass: "content" };
+  const allowed = decide({ ...ctx, projectFrozen: frozen, capability: "links.manage", classification }).decision === "allow";
+  if (ref.type === "visitor") assert.equal(allowed, false, `decide() must refuse a visitor to ${action} a site key`);
+  return allowed;
+};
+const siteKeysFor = async () => {
+  const keys = siteKeyService({
+    projectId: P,
+    store: memorySiteKeys(),
+    broker: () => siteKeyBroker(P, [btoa("k".repeat(32))]),
+    control: { isFrozen: async () => false }, // the freeze comes from the policy context here
+    policy: dir,
+    audit: async () => undefined,
+  });
+  return { keys, active: (await keys.jwks())?.keys[0]?.kid as string };
 };
 const expected = async (ref: ActorRef, capability: Capability, frozen = false) => {
   const ctx = await dir.policyContext(P, ref);
@@ -241,6 +264,18 @@ for (const frozen of [false, true]) {
         `${ref.type}:${ref.id} ${unfreeze ? "unfreezing" : "freezing"} (frozen: ${frozen})`,
       );
     }
+    const own = await siteKeysFor();
+    assert.equal(
+      await refused(own.keys.list(ref)),
+      await expected(ref, "graph.read", frozen),
+      `${ref.type}:${ref.id} listing the site's keys`,
+    );
+    for (const action of ["rotate", "revoke"] as const)
+      assert.equal(
+        await refused(action === "rotate" ? own.keys.rotate(ref) : own.keys.revoke(ref, own.active)),
+        await expectedKeys(ref, action, frozen),
+        `${ref.type}:${ref.id} trying to ${action} a site key (frozen: ${frozen})`,
+      );
     for (const scope of ["graph.read", "pages.write"] as const) {
       const minted = await tokens.mint(P, ref, { scopes: [scope] }).then(
         () => true,

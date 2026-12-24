@@ -34,6 +34,20 @@ const fromB64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeA
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 const encode = (s: string) => new TextEncoder().encode(s);
 
+/**
+ * The bytes of a key written in base64, as `openssl rand -base64 32` prints one, with or without its
+ * trailing "=" and with any line breaks a copy put in. Empty when it is not base64. Everything that
+ * reads ENID_RECORDS_KEY or ENID_RECORDS_OLD_KEYS decodes them here, so a value means the same key
+ * to all of it. @internal
+ */
+export function decodeKey(text: string): Uint8Array<ArrayBuffer> {
+  try {
+    return fromB64(text.trim());
+  } catch {
+    return new Uint8Array(0);
+  }
+}
+
 async function importKey(raw: Uint8Array): Promise<{ id: string; key: AesKey }> {
   const bytes = new Uint8Array(raw); // a copy over a plain ArrayBuffer, as WebCrypto's types want
   const id = `k_${hex(new Uint8Array(await subtle().digest("SHA-256", bytes))).slice(0, 16)}`;
@@ -50,12 +64,7 @@ export async function staticKeys(secrets: readonly string[]): Promise<KeyProvide
     throw new KeyError("No records key. Set ENID_RECORDS_KEY to 32 random bytes in base64 (openssl rand -base64 32).");
   const keys: { id: string; key: AesKey }[] = [];
   for (const [i, secret] of secrets.entries()) {
-    let bytes: Uint8Array<ArrayBuffer>;
-    try {
-      bytes = fromB64(secret.trim());
-    } catch {
-      bytes = new Uint8Array(0);
-    }
+    const bytes = decodeKey(secret);
     if (bytes.length !== 32)
       throw new KeyError(
         `${i === 0 ? "ENID_RECORDS_KEY" : `Old records key ${i}`} must be 32 random bytes in base64 (openssl rand -base64 32); it is ${bytes.length} bytes.`,

@@ -134,8 +134,9 @@ export function mayAddPasskey(input: {
   const at = time(session.authenticatedAt);
   const fresh = at <= now.getTime() && now.getTime() - at <= LIFETIMES.freshSignInMs;
   if (!fresh) return { ok: false, reason: "step_up_required" };
-  if (activePasskeys(input.passkeys) === 0) return { ok: true, via: "first_passkey" };
+  // Before first_passkey: a recovery ends the other sessions and the agents, also with no passkey left.
   if (RECOVERY_METHODS.has(session.method)) return { ok: true, via: "recovery" };
+  if (activePasskeys(input.passkeys) === 0) return { ok: true, via: "first_passkey" };
   if (account.kind === "visitor" && session.method === "email") return { ok: true, via: "visitor_email" };
   return { ok: false, reason: "step_up_required" };
 }
@@ -306,7 +307,7 @@ export function userAgentSummary(input: string | null | undefined): string {
  * ("//host") and backslash forms, and anything with control characters (an open redirect, T-32).
  */
 export function safeNext(input: unknown): string {
-  if (typeof input !== "string" || input.length === 0 || input.length > 512) return "/";
+  if (typeof input !== "string" || input.length === 0 || input.length > 2048) return "/";
   if (!input.startsWith("/") || input.startsWith("//") || input.startsWith("/\\") || input.includes("\\") || CONTROL.test(input))
     return "/";
   return input;

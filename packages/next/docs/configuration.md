@@ -33,7 +33,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `notifyEmail` | `ENID_NOTIFY_EMAIL` | Who is emailed when something needs a person: one address, or several with commas (at most 10). Needs a `mailer`. See [What needs you](agents.md#what-needs-you). |
 | `seed` | `true` | On an empty project, publish a welcome page at `/`. |
 | `devStoreFile` | `.enid/dev-store.json` | Where the dev store saves. |
-| `keys` | `ENID_RECORDS_KEY` and `ENID_RECORDS_OLD_KEYS` | The key that encrypts personal fields and form drafts. See [Forms](forms.md#encryption). |
+| `keys` | `ENID_RECORDS_KEY` and `ENID_RECORDS_OLD_KEYS` | The key that encrypts personal fields and form drafts. See [Forms](forms.md#encryption). The site's own keys are made from `ENID_RECORDS_KEY` too (always from the variable, not from `keys`). See [Site identity](site-identity.md). |
 | `seo` | none | Site-wide SEO: `siteName`, `titleTemplate`, `defaultDescription`, `logo`, `image`, `organization`. See [SEO](seo.md). |
 | `deliveries` | none | Handlers that deliver each submission, by kind. See [Forms](forms.md#delivery). |
 | `schedules` | none | Tasks that run on a cron schedule, by name; names starting with `enid.` are the framework's own (the [API Monitor and SEO scanner](monitor.md), and the [weekly report](report.md)). See [Scheduled work](#scheduled-work). |
@@ -41,6 +41,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `egress` | none: every outbound request is refused | `{ allow: [...] }`, the hosts delivery handlers and scheduled tasks may call. See [Outbound requests](#outbound-requests). |
 | `prices` | every price 0 | `{ computeMsUsd, egressGbUsd, storageGbUsd }` in USD, for the cost ledger and budgets. See [Budgets](budgets.md). |
 | `frontDoor` | on | `false` turns off the [front door](front-door.md): llms.txt, pages as Markdown, the agent card and catalog, ask, and the public MCP `ask` tool. It uses `seo.siteName` and `seo.defaultDescription` as the site's name and description, and `resource` as its address. |
+| `agentSignIn` | on, when the storage keeps it (PostgreSQL and the dev store do) | `false`: outside agents cannot [connect by signing in](mcp.md#connecting), and those that did stop within 15 minutes. Tokens you mint go on working. |
 | `secrets` | none | Secrets by id: the environment variable that holds each, and the hosts it may be sent to. See [Outbound requests](#outbound-requests). |
 | `models` | the built-in models, when `ENID_ANTHROPIC_API_KEY` is set | The site's models, from `enid/models.ts`: providers (your own keys, an OpenAI-compatible server, one local endpoint), models with their prices, and the model for each tier. See [Models](models.md#choosing-a-model). |
 

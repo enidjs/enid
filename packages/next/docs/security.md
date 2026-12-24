@@ -13,6 +13,19 @@ The CLI and agents authenticate with operator tokens.
 
 Mint one while signed in with `POST /_enid/api/tokens` and `{"scopes": ["graph.read", "pages.write", "publish"]}`, or on a dev site with `enid token --dev-user owner`.
 
+### Agents that sign in
+
+An agent given the site's address ([MCP](mcp.md#connecting)) sends you to `/_enid/connect/authorize`. What that page and what follows it guarantee:
+
+- **Only a signed-in person answers**, from the page itself: another site cannot answer for you, frame the page, or change what was asked. A token or another agent cannot answer at all.
+- **The page says what is known.** The agent's name is its own claim, and the page says so. An agent with a published document is shown with the host that published it, and the page always names where your answer goes. Allow only what you just started yourself.
+- **You choose what it may do**, and only from what you may do yourself now. Publishing, approving, and personal details are never on the list.
+- **Nothing to steal for long.** The code that goes back through your browser works once, for 60 seconds, and only with a secret the agent kept. Its token lasts 15 minutes and works on this site only. Its refresh token works once. If a used one comes back, someone has a copy, so the connection ends for both and the agent asks you again.
+- **It ends with you.** Every use reads your role now. If you lose access to the site, so do your agents. With Enid Auth, signing out everywhere, or recovering your account (by email, or with a recovery code once you add the new passkey), disconnects them, and ends any approval an agent has not used yet. With your own sign-in, disconnect them at `/_enid/connect`. Disconnect one at `/_enid/connect`; whoever may manage access can disconnect anyone's.
+- **What the site stores** is hashes of codes and tokens, never the values, and who allowed what.
+
+When a signed-in person opens the page for an agent with a published document, the site reads that document. It is the one request the site makes to a host you did not list: `https:` only, never a private address, no redirect, 16 KB at most, 5 seconds at most. Set [`agentSignIn: false`](configuration.md) to turn all of this off.
+
 ### Tokens for connected agents
 
 A token minted with `"agent": "Claude Code"` (or `enid token --dev-user owner --agent "Claude Code"`) belongs to that agent, not to you. Use one for any agent you connect, such as a coding assistant.
@@ -94,6 +107,10 @@ Frames are refused (`frame-src 'none'`) unless the site allows video players wit
 ## HTTPS only
 
 The proxy also sends `Strict-Transport-Security` when the site is known to be served over HTTPS: in production, with a public address (`resource` in `enidProxy`, or `ENID_RESOURCE`) that starts with `https://`. The default is `max-age=31536000`, for the site's own name: no `includeSubDomains`, because a custom domain's other names are not the site's to bind. Change it with `enidProxy({ hsts: { maxAge, includeSubDomains, preload } })`, send it always with `hsts: true`, or turn it off with `hsts: false`. `preload` needs `includeSubDomains` and at least a year, and a setting that cannot work stops the site at start. Browsers ignore the header on plain HTTP. On the hosted service, Caddy sets it in front of the site: with `includeSubDomains` on the site's own hostname, and without it on custom domains.
+
+## The site's own keys
+
+A site signs its requests to other sites with an Ed25519 key. The private key is never stored: it is derived from `ENID_RECORDS_KEY` inside the secret broker, and the database holds a reference. Rotating it needs an owner or admin with step-up; revoking a leaked one needs no step-up. See [Site identity](site-identity.md).
 
 ## Outbound requests
 
