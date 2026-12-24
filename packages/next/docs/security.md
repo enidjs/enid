@@ -108,6 +108,10 @@ Frames are refused (`frame-src 'none'`) unless the site allows video players wit
 
 The proxy also sends `Strict-Transport-Security` when the site is known to be served over HTTPS: in production, with a public address (`resource` in `enidProxy`, or `ENID_RESOURCE`) that starts with `https://`. The default is `max-age=31536000`, for the site's own name: no `includeSubDomains`, because a custom domain's other names are not the site's to bind. Change it with `enidProxy({ hsts: { maxAge, includeSubDomains, preload } })`, send it always with `hsts: true`, or turn it off with `hsts: false`. `preload` needs `includeSubDomains` and at least a year, and a setting that cannot work stops the site at start. Browsers ignore the header on plain HTTP. On the hosted service, Caddy sets it in front of the site: with `includeSubDomains` on the site's own hostname, and without it on custom domains.
 
+## The site's own keys
+
+A site signs its requests to other sites with an Ed25519 key. The private key is never stored: it is derived from `ENID_RECORDS_KEY` inside the secret broker, and the database holds a reference. Rotating it needs an owner or admin with step-up; revoking a leaked one needs no step-up. See [Site identity](site-identity.md).
+
 ## Outbound requests
 
 App code calls out only through the egress guard (the `fetch` given to delivery handlers and scheduled tasks): `https` only, to allowlisted host names, never to a private, loopback, link-local, or metadata address, checked again on each redirect, with time and size limits and a circuit breaker per host. Secrets are declared by id with the hosts they may go to; code never sees a value, and every use is audited. A run that has read untrusted content may not call out or use a secret. See [Outbound requests](configuration.md#outbound-requests).

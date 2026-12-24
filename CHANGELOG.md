@@ -78,6 +78,14 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 
 - **`serverChecks().restoreDrill({ verifyImage })`** runs the drill with the sites' image checking the restored audit chain. The image must be pinned by digest.
 
+### Site identity
+
+The first part of connecting sites with each other (M4-8). No route accepts a request from another site yet.
+
+- **A site can prove who it is.** Each site has an Ed25519 key of its own. The public key is at `/_enid/jwks.json`, and the agent card points to it. There is nothing to set up on a site with `ENID_RECORDS_KEY`: the private key is derived from it, and is never stored. No migration.
+- **Rotate and revoke.** `GET /_enid/api/site-keys`, and `POST` to `rotate` and `revoke`. A rotated key stays published for 24 hours; a revoked one ends at once. Changing `ENID_RECORDS_KEY` rotates it by itself.
+- **Signed requests** (`signRequest` and `signedRequests` in `@enidjs/server`): RFC 9421 in one strict form, valid for 300 seconds at most, and accepted once. The sender's keys are read from its own domain, through the egress guard.
+
 ### Form deliveries
 
 - **A receiver that hangs no longer costs other deliveries their attempts.** A run took up to 50 jobs at once and counted an attempt for each of them, so when the first few hung, the rest could reach the dead state without a request being sent. An attempt is now counted when its delivery starts, and each delivery gets a whole lease of its own. A job waiting behind a slow one is delayed, and is still delivered.

@@ -1,0 +1,286 @@
+/**
+ * Other sites: whose key signed a request, and whether it was seen before (BUILD_PLAN M4-8;
+ * SPEC §11.3; threats T-11, T-20, T-21, T-23). Security-critical: change only with tests.
+ *
+ * - peerKeys reads another site's public keys from https://<domain>/_enid/jwks.json, through the
+ *   egress guard: a guard for that one domain, so a request that names a private address, a
+ *   metadata endpoint, or a model provider goes nowhere. No redirects, 64 KiB, 5 seconds.
+ *   Keys are used for five minutes, then read again; when they cannot be read, nothing from that
+ *   site is accepted. A key id that is not there is looked for again at most every 30 seconds,
+ *   and at most 30 domains never read before are looked up a minute, whoever names them.
+ * - signedRequests is the one way in for a signed request: signature, then policy (the caller's
+ *   judge), then the nonce, in that order. Only when all three pass does it hand over the request.
+ *   The nonce is recorded last, and only for a request that is truly from that site, so nobody can
+ *   use up another site's nonces; of many copies arriving at once, one is accepted.
+ * - Every refusal is audited. Before a request is known to be from its sender, anybody can cause
+ *   one, so those rows are bounded: ten a minute, then one row with the count (as T-42).
+ */
+import {
+  PEER_KEYS_TTL_MS,
+  SitePublicJwk,
+  isSiteDomain,
+  siteDomain,
+  type Actor,
+  type AuditEvent,
+  type ExchangeStore,
+  type Id,
+  type VerifiedRequest,
+} from "@enidjs/core";
+import { z } from "zod";
+import { APP_CALLER, EgressError, egressGuard, type EgressCaller, type EgressGuardDeps } from "./egress";
+import { refusalAudits, windowLimiter, type UnauditedRefusals } from "./frontdoor";
+import { readSignature, signatureMatches, SignatureError, type ReceivedRequest, type SignatureProblem } from "./signatures";
+import { keyThumbprint } from "./site-keys";
+
+const RETRY_MS = 30_000;
+const MAX_PEERS = 1000;
+/** Sites whose keys were never read, looked up per minute: a request can name any domain, so this bounds what one can cause. */
+const NEW_PEERS_PER_MINUTE = 30;
+const PEER_CALLER: EgressCaller = Object.freeze({
+  ...APP_CALLER,
+  actor: Object.freeze({ type: "system", id: "system:peer-keys" }) as Actor,
+});
+
+export class PeerKeysError extends Error {
+  override name = "PeerKeysError";
+}
+
+const Published = z.object({ keys: z.array(z.unknown()).max(50) }).strict();
+
+/**
+ * The y coordinates of Ed25519's points of small order, sign bit cleared. "Signatures" under such a
+ * key can be made by anyone, for any message, so a site that publishes one is not believed.
+ */
+const SMALL_ORDER: ReadonlySet<string> = new Set([
+  "0000000000000000000000000000000000000000000000000000000000000000",
+  "0100000000000000000000000000000000000000000000000000000000000000",
+  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+  "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+  "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+  "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+]);
+function smallOrder(x: string): boolean {
+  const bytes = Uint8Array.from(atob(x.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  bytes[31] = (bytes[31] as number) & 0x7f;
+  return SMALL_ORDER.has([...bytes].map((b) => b.toString(16).padStart(2, "0")).join(""));
+}
+
+/** The usable keys of a published key set, by id. A key that is not exactly a site key is left out. */
+export async function readKeySet(body: unknown): Promise<Map<string, SitePublicJwk>> {
+  const set = Published.safeParse(body);
+  if (!set.success) throw new PeerKeysError('A key set is {"keys": [...]} with at most 50 keys and nothing else.');
+  const keys = new Map<string, SitePublicJwk>();
+  for (const raw of set.data.keys) {
+    const key = SitePublicJwk.safeParse(raw);
+    if (key.success && !smallOrder(key.data.x) && (await keyThumbprint(key.data.x)) === key.data.kid) keys.set(key.data.kid, key.data);
+  }
+  return keys;
+}
+
+export type PeerKeysDeps = Pick<EgressGuardDeps, "projectId" | "resolve" | "transport" | "audit" | "refuseHosts"> & { now?: () => Date };
+
+interface Peer {
+  fetch: ReturnType<ReturnType<typeof egressGuard>["fetchFor"]>;
+  keys: Map<string, SitePublicJwk>;
+  readAt: number;
+  triedAt: number;
+  failed: boolean;
+  reading: Promise<void> | null;
+}
+
+/** Other sites' public keys, read from their own domains and kept for a few minutes. */
+export function peerKeys(deps: PeerKeysDeps) {
+  const now = () => (deps.now?.() ?? new Date()).getTime();
+  const peers = new Map<string, Peer>();
+  const strangers = windowLimiter({ limit: NEW_PEERS_PER_MINUTE, now });
+
+  function peerOf(domain: string): Peer {
+    let p = peers.get(domain);
+    if (!p) {
+      const { now: clock, ...guard } = deps;
+      p = {
+        fetch: egressGuard({ ...guard, ...(clock ? { now: clock } : {}), allow: [domain] }).fetchFor(PEER_CALLER),
+        keys: new Map(),
+        readAt: Number.NEGATIVE_INFINITY,
+        triedAt: Number.NEGATIVE_INFINITY,
+        failed: false,
+        reading: null,
+      };
+      if (peers.size >= MAX_PEERS) peers.delete(peers.keys().next().value as string);
+      peers.set(domain, p);
+    }
+    return p;
+  }
+
+  async function read(domain: string, p: Peer): Promise<void> {
+    p.triedAt = now();
+    p.failed = true;
+    const res = await p.fetch({ url: `https://${domain}/_enid/jwks.json`, redirects: 0, timeoutMs: 5000, maxBytes: 64 * 1024 });
+    if (res.status !== 200) throw new PeerKeysError(`${domain} answered ${res.status} for its public keys.`);
+    p.keys = await readKeySet(res.json());
+    p.readAt = p.triedAt;
+    p.failed = false;
+  }
+
+  return {
+    /** A site's public key by id, or null when that site does not publish it. Throws PeerKeysError when its keys cannot be read. */
+    async key(domain: string, keyId: string): Promise<SitePublicJwk | null> {
+      if (!isSiteDomain(domain)) throw new PeerKeysError("A site is named by its domain, such as hotel.example.");
+      if (!peers.has(domain) && !strangers.hit("*").ok)
+        throw new PeerKeysError("Too many sites asked for the first time in the last minute. Try again in a minute.");
+      const p = peerOf(domain);
+      const fresh = () => now() - p.readAt < PEER_KEYS_TTL_MS;
+      if (!(fresh() && p.keys.has(keyId))) {
+        if (now() - p.triedAt >= RETRY_MS || (!fresh() && !p.failed)) {
+          p.reading ??= read(domain, p).finally(() => (p.reading = null));
+        }
+        try {
+          await p.reading;
+        } catch (e) {
+          const why = e instanceof EgressError || e instanceof PeerKeysError ? e.message : "its answer is not a key set.";
+          throw new PeerKeysError(`The public keys of ${domain} could not be read: ${why}`);
+        }
+        if (!fresh()) throw new PeerKeysError(`The public keys of ${domain} could not be read a moment ago. Try again in 30 seconds.`);
+      }
+      return p.keys.get(keyId) ?? null;
+    },
+  };
+}
+
+export type PeerKeys = ReturnType<typeof peerKeys>;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Receiving                                                                                  */
+/* ------------------------------------------------------------------------------------------ */
+
+export type RefusalCode = SignatureProblem | "unknown_key" | "wrong_signature" | "keys_unavailable" | "own_site" | "replayed" | "denied";
+
+/** What the receiver's policy says about a verified request. It decides only: it must change nothing. */
+export interface Judgement {
+  allow: boolean;
+  /** decide()'s reason. */
+  reason: string;
+  linkId?: string;
+}
+
+export type Received =
+  | { ok: true; request: VerifiedRequest; linkId: string | null }
+  | {
+      ok: false;
+      /** 401 for a signature, 403 for policy, 409 for a replay, 503 when the sender's keys cannot be read. */
+      status: 401 | 403 | 409 | 503;
+      code: RefusalCode;
+      error: string;
+    };
+
+export interface SignedRequestsDeps {
+  projectId: Id;
+  /** This site's own public address. */
+  site: string;
+  keys: PeerKeys;
+  exchanges: ExchangeStore;
+  audit: (event: AuditEvent) => Promise<void>;
+  now?: () => Date;
+  /** Runs fn after ms (default: an unref'd setTimeout). For tests. */
+  schedule?: (fn: () => void, ms: number) => void;
+}
+
+export function signedRequests(deps: SignedRequestsDeps) {
+  const now = deps.now ?? (() => new Date());
+  const audit = (
+    actor: Actor,
+    action: string,
+    decision: "allow" | "deny",
+    reason: string,
+    more: { target?: string; inputHash?: string } = {},
+  ) => deps.audit({ at: now().toISOString(), projectId: deps.projectId, actor, action, decision, reason, ...more });
+  const NOBODY: Actor = { type: "external-agent", id: "unverified", tier: "anonymous" };
+  const summary = (ended: UnauditedRefusals) =>
+    audit(NOBODY, "site.request", "deny", `refusals_not_audited ${ended.count} since ${new Date(ended.since).toISOString()}`);
+  const refusals = refusalAudits({
+    limit: 10,
+    windowMs: 60_000,
+    now: () => now().getTime(),
+    ...(deps.schedule ? { schedule: deps.schedule } : {}),
+    onWindowEnd: summary,
+  });
+
+  return {
+    /**
+     * Checks a signed request for one action. `judge` applies policy to the sender (decide(), its
+     * link and scopes) and must change nothing: a copy of the request is judged too, before its
+     * nonce is found to be used. Act on the request only when this answers ok.
+     */
+    async receive(request: ReceivedRequest, action: Id, judge: (request: VerifiedRequest) => Promise<Judgement>): Promise<Received> {
+      const ended = refusals.attempt();
+      if (ended) await summary(ended);
+      const refuse = async (status: 401 | 503, code: RefusalCode, error: string, claimed?: string): Promise<Received> => {
+        // The domain is only what the request says of itself, so it is never the actor.
+        if (refusals.refusal(true)) await audit(NOBODY, "site.request", "deny", code, claimed ? { target: `claims ${claimed}` } : {});
+        return { ok: false, status, code, error };
+      };
+
+      let read;
+      try {
+        read = await readSignature(request, { site: deps.site, now });
+      } catch (e) {
+        if (e instanceof SignatureError) return refuse(401, e.code, e.message);
+        throw e;
+      }
+      const peer = read.claimedPeer;
+      if (peer === siteDomain(deps.site)) return refuse(401, "own_site", "A site does not send signed requests to itself.", peer);
+      let key;
+      try {
+        key = await deps.keys.key(peer, read.keyId);
+      } catch (e) {
+        if (e instanceof PeerKeysError) return refuse(503, "keys_unavailable", e.message, peer);
+        throw e;
+      }
+      if (!key)
+        return refuse(401, "unknown_key", `${peer} does not publish this key at /_enid/jwks.json. Sign with the site's current key.`, peer);
+      if (!(await signatureMatches(read, key.x)))
+        return refuse(
+          401,
+          "wrong_signature",
+          `The signature does not match. Sign the exact method, address (on ${siteDomain(deps.site)}), and body that are sent.`,
+          peer,
+        );
+
+      const verified: VerifiedRequest = {
+        keyId: read.keyId,
+        peer,
+        created: read.created,
+        expires: read.expires,
+        nonce: read.nonce,
+        action,
+        bodyDigestOk: true,
+      };
+      // From here the sender is known.
+      const actor: Actor = { type: "app", id: peer, tier: "identified" };
+      const judged = await judge(verified);
+      const fresh = await deps.exchanges.recordExchange(deps.projectId, {
+        direction: "inbound",
+        peer,
+        action,
+        nonce: read.nonce,
+        requestHash: read.requestHash,
+        status: judged.allow ? "accepted" : "denied",
+        reason: judged.reason,
+        ...(judged.linkId ? { linkId: judged.linkId } : {}),
+      });
+      const about = { target: action, inputHash: read.requestHash };
+      if (!fresh) {
+        // Whoever holds a copy can send it again and again, so these are bounded too.
+        if (refusals.refusal(true)) await audit(actor, "site.request", "deny", "replayed", about);
+        return { ok: false, status: 409, code: "replayed", error: "This request was already received. Sign a new one for each call." };
+      }
+      await audit(actor, "site.request", judged.allow ? "allow" : "deny", judged.reason, about);
+      return judged.allow
+        ? { ok: true, request: verified, linkId: judged.linkId ?? null }
+        : { ok: false, status: 403, code: "denied", error: `This site does not allow that request (${judged.reason}).` };
+    },
+  };
+}
+
+export type SignedRequests = ReturnType<typeof signedRequests>;

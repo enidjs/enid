@@ -33,7 +33,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `notifyEmail` | `ENID_NOTIFY_EMAIL` | Who is emailed when something needs a person: one address, or several with commas (at most 10). Needs a `mailer`. See [What needs you](agents.md#what-needs-you). |
 | `seed` | `true` | On an empty project, publish a welcome page at `/`. |
 | `devStoreFile` | `.enid/dev-store.json` | Where the dev store saves. |
-| `keys` | `ENID_RECORDS_KEY` and `ENID_RECORDS_OLD_KEYS` | The key that encrypts personal fields and form drafts. See [Forms](forms.md#encryption). |
+| `keys` | `ENID_RECORDS_KEY` and `ENID_RECORDS_OLD_KEYS` | The key that encrypts personal fields and form drafts. See [Forms](forms.md#encryption). The site's own keys are made from `ENID_RECORDS_KEY` too (always from the variable, not from `keys`). See [Site identity](site-identity.md). |
 | `seo` | none | Site-wide SEO: `siteName`, `titleTemplate`, `defaultDescription`, `logo`, `image`, `organization`. See [SEO](seo.md). |
 | `deliveries` | none | Handlers that deliver each submission, by kind. See [Forms](forms.md#delivery). |
 | `schedules` | none | Tasks that run on a cron schedule, by name; names starting with `enid.` are the framework's own (the [API Monitor and SEO scanner](monitor.md), and the [weekly report](report.md)). See [Scheduled work](#scheduled-work). |
