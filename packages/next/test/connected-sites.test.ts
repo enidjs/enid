@@ -334,6 +334,44 @@ await test("one button ends it, and the very next question is refused", async ()
   assert.match(plain(await page(hotel)), /It ended the connection on/);
 });
 
+await test("another site learns that this one cannot answer, never how it is set up", async () => {
+  // A storage that keeps no connections; made first, since production refuses to make a development one.
+  const storage = await devStore();
+  const vars = { NODE_ENV: "production", ENID_RESOURCE: "https://bare.example", ENID_TRUSTED_PROXIES: "1", ENID_RECORDS_KEY: undefined };
+  const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  const set = (values: Record<string, string | undefined>) => {
+    for (const [k, v] of Object.entries(values))
+      if (v === undefined) Reflect.deleteProperty(process.env, k);
+      else process.env[k] = v;
+  };
+  set(vars);
+  const lines: string[] = [];
+  const real = console.error;
+  console.error = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
+  try {
+    const bare = createEnidApp({
+      projectId: "bare",
+      storage,
+      auth: { authenticate: async () => null, policyContext: async () => null },
+      inline: false,
+      initialGraph: () => starterGraph({ demo: true }),
+      embeds: STARTER_EMBEDS,
+    });
+    await bare.ready;
+    apps.set("bare.example", bare);
+    for (let i = 0; i < 5; i++) {
+      const r = await askSite("bare.example", "table.check", { party: 2, day: "Friday" });
+      assert.equal(r.status, 503);
+      assert.deepEqual(r.body, { error: "This site could not answer. Try again later, with a new signature." });
+    }
+  } finally {
+    console.error = real;
+    apps.delete("bare.example");
+    set(before);
+  }
+  assert.equal(lines.filter((l) => /keeps no connections/.test(l)).length, 1, "the server's log says why, once a minute at most");
+});
+
 await test("the test network is refused in production", async () => {
   const before = process.env.NODE_ENV;
   Object.assign(process.env, { NODE_ENV: "production" });

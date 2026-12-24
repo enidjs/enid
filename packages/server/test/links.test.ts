@@ -142,6 +142,7 @@ async function site(w: World, domain: string, name: string, actions: AnyAction[]
     site: url,
     keys: peerKeys({ projectId, ...network, audit: log, now, known: (d) => links.knows(d) }),
     exchanges: kept,
+    known: (d) => links.knows(d),
     audit: log,
     now,
     schedule: () => undefined,
@@ -611,7 +612,8 @@ await test("a request that asks for what is not offered, or misstates its terms,
       what,
     );
   assert.equal((await (await message(w, table, hotel, "request", "not json")).send()).status, 400);
-  // A private action and a missing one get one answer.
+  // A private action and a missing one get one answer. (A minute later: this site is not connected, so it may not send more now.)
+  w.clock.t += 60_000;
   const [a, b] = await Promise.all(
     ["staff.read", "no.such"].map(async (id) =>
       (await message(w, table, hotel, "request", { ...good, request: randomUUID(), asks: [id] })).send(),
@@ -622,7 +624,7 @@ await test("a request that asks for what is not offered, or misstates its terms,
   assert.equal((await (await message(w, table, hotel, "request", good)).send()).status, 200);
 });
 
-await test("one site asks five times a day and no more, and 120 messages a minute", async () => {
+await test("one site asks five times a day and no more, and sends 10 messages a minute, or 120 once connected", async () => {
   const { w, hotel, table } = await pair();
   const send = async () => {
     const m = await message(w, table, hotel, "request", {
@@ -640,13 +642,24 @@ await test("one site asks five times a day and no more, and 120 messages a minut
   for (let i = 0; i < 7; i++) got.push(await send());
   assert.deepEqual(got, [200, 200, 200, 200, 200, 429, 429]);
   assert.equal((await hotel.links.list(owner)).connections.length, 1, "it is one request, the latest");
-  const hello = async () => (await (await message(w, table, hotel, "offer", { v: 1 })).send()).status;
-  const many = [];
-  for (let i = 0; i < LINK_LIMITS.perMinute; i++) many.push(await hello());
-  assert.equal(many.filter((s) => s === 200).length, LINK_LIMITS.perMinute - 7);
-  assert.equal(await hello(), 429);
+  const hello = async (to = { w, hotel, table }) => (await (await message(to.w, to.table, to.hotel, "offer", { v: 1 })).send()).status;
+  const many = async (n: number, to?: Parameters<typeof hello>[0]) => {
+    let taken = 0;
+    for (let i = 0; i < n; i++) if ((await hello(to)) === 200) taken++;
+    return taken;
+  };
+  assert.equal(await many(20), LINK_LIMITS.strangerPerMinute - 7);
+  const rows = hotel.exchanges.length;
+  assert.equal(rows, LINK_LIMITS.strangerPerMinute, "what is refused for that writes no row");
   w.clock.t += 60_000;
   assert.equal(await hello(), 200);
+  const p = await pair();
+  await connect(p);
+  p.w.clock.t += 60_000;
+  assert.equal(await many(LINK_LIMITS.perMinute, p), LINK_LIMITS.perMinute);
+  assert.equal(await hello(p), 429);
+  p.w.clock.t += 60_000;
+  assert.equal(await hello(p), 200);
 });
 
 await test("strangers cannot keep a connected site from being heard", async () => {
@@ -663,6 +676,20 @@ await test("strangers cannot keep a connected site from being heard", async () =
   }
   assert.equal(last, 503);
   assert.equal((await call(crowd, p.table, p.hotel, "rooms.check")).status, 200);
+  // Five sites with real keys, sending as much as they can: together they get 30, and the restaurant is heard all the same.
+  crowd.clock.t += 60_000;
+  const before = p.hotel.exchanges.length;
+  for (let n = 0; n < 5; n++) {
+    const s = await site(crowd, `real${n}.example`, "R", []);
+    for (let i = 0; i < 12; i++) await (await message(crowd, s, p.hotel, "offer", { v: 1 })).send();
+  }
+  assert.equal(p.hotel.exchanges.length - before, LINK_LIMITS.strangersPerMinute);
+  assert.equal((await call(crowd, p.table, p.hotel, "rooms.check")).status, 200);
+  // Nor do they keep out the answer of a site this one asked.
+  const late = await site(crowd, "late.example", "Late", [action("late.check", "Check")]);
+  assert.equal((await p.hotel.links.ask(owner, { site: "late.example", use: ["late.check"], offer: [] })).problem, null);
+  assert.equal((await late.links.approve(owner, "hotel.example", (await waiting(late, "hotel.example")).request)).problem, null);
+  assert.equal((await waiting(p.hotel, "late.example")).state, "connected");
 });
 
 /* ---------- sending ---------- */

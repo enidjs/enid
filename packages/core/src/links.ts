@@ -26,6 +26,9 @@ export const LINK_LIMITS = Object.freeze({
   actions: 50,
   /** Signed requests taken from one site in a minute. */
   perMinute: 120,
+  /** The same from a site this one is not connected with, and from all such sites together: anyone can have a domain and a key. */
+  strangerPerMinute: 10,
+  strangersPerMinute: 30,
 });
 const DAY_MS = 86_400_000;
 

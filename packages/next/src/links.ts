@@ -22,6 +22,7 @@ import {
   type ActionRunner,
   type LinkService,
   type LinkServiceDeps,
+  windowLimiter,
 } from "@enidjs/server";
 import { renderConnectedSites, renderOffer, type ConnectedSitesNotice } from "./connected-sites-page";
 
@@ -61,7 +62,7 @@ export function appLinks(deps: AppLinksDeps): { service: LinkService; store: Sit
   const { projectId, site, audit, network } = rest;
   const clock = rest.now ? { now: rest.now } : {};
   const keys = peerKeys({ projectId, ...network, audit, ...clock, known: (domain) => service.knows(domain) });
-  const door = signedRequests({ projectId, site, keys, exchanges: store, audit, ...clock });
+  const door = signedRequests({ projectId, site, keys, exchanges: store, known: (domain) => service.knows(domain), audit, ...clock });
   const service: LinkService = linkService({ ...rest, store, exchanges: store, door });
   return { service, store };
 }
@@ -97,6 +98,8 @@ const isIds = (v: unknown): v is string[] => Array.isArray(v) && v.length <= 50 
 export function linkRoutes(deps: LinkRouteDeps) {
   const { links } = deps;
   const SIGN_IN = "Sign in to see and change this site's connections.";
+  /** A failure is logged once a minute at most: anyone can send a message. */
+  const told = windowLimiter({ limit: 1 });
 
   const answer = async (request: Request, run: () => Promise<unknown>): Promise<Response> => {
     try {
@@ -159,10 +162,9 @@ export function linkRoutes(deps: LinkRouteDeps) {
           ? json(r.status, r.body)
           : json(404, { error: "No such message. Sites send offer, request, approved, ended, or actions/<id>." });
       } catch (e) {
-        if (e instanceof LinkError) return json(e.status, { error: e.message });
-        // The other site learns that it failed, never why.
-        console.error("enid: a message from another site failed", e);
-        return json(500, { error: "This site could not answer. Try again later, with a new signature." });
+        // The other site learns that it failed, never why: a LinkError here is about this site's own settings.
+        if (told.hit("*").ok) console.error("enid: a message from another site failed", e);
+        return json(e instanceof LinkError ? 503 : 500, { error: "This site could not answer. Try again later, with a new signature." });
       }
     },
 

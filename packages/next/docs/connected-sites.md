@@ -24,7 +24,7 @@ Only the actions both owners agreed to, and only until the day the connection en
 - **It speaks only for itself.** A connection is with one site. It cannot be passed on, and a site cannot ask in another's name.
 - **Everything it sends is untrusted.** Your action's own schema checks the input, and the call counts as one that has read outside text.
 - **Personal information does not cross yet.** An action that handles it can be part of a connection, but each call is refused, because it also needs a record of the person's consent, and there is no way to send one yet.
-- **It is counted.** A site may send 120 messages a minute, and ask to connect 5 times a day.
+- **It is counted.** A connected site may send 120 messages a minute. A site you are not connected with may send 10, and all of those together 30, so they cannot fill your logs. Any site may ask to connect 5 times a day.
 
 Every call, allowed or refused, is in your audit log with the site's name.
 

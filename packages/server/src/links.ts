@@ -264,7 +264,7 @@ export function linkService(deps: LinkServiceDeps) {
     const code = Code.safeParse((body as { code?: unknown } | null)?.code).data;
     if (code === "connected")
       return `${peer} says it is connected with this site already. Its owner can end that connection, and then you can ask again.`;
-    if (code === "too_many") return `${peer} takes no more requests for now. Try again tomorrow.`;
+    if (code === "too_many") return `${peer} takes no more requests for now. Try again later.`;
     if (code === "not_offered") return `${peer} no longer offers one of these. Look at what it offers again.`;
     if (code === "other_terms" || code === "wrong_terms") return `${peer} did not accept these terms. End this request and ask again.`;
     if (code === "not_waiting") return `${peer} is no longer waiting for this answer. Its owner can ask again.`;
@@ -553,7 +553,7 @@ export function linkService(deps: LinkServiceDeps) {
     /** Whether an action can be called by a site, on its connection as it is now. For the action runner. */
     cover,
 
-    /** Whether this site knows that one: connected with it, or asked it. For the look-up of its keys. */
+    /** Whether this site knows that one: connected with it, or asked it. For the look-up of its keys, and how much it may send. */
     async knows(peer: string): Promise<boolean> {
       const l = await store.siteLink(projectId, peer);
       return l !== null && (l.status === "active" || (l.status === "requested" && l.askedBy === "us"));
