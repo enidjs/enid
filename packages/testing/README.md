@@ -11,4 +11,6 @@ Agent evals and the injection corpus for Enid.
 - **The sweep** tries every tool on offer in six states (four tainted sources, a resume after a lost lease, a turn limit), with fuzzed input, chains, and runs to the limits.
 - **The mutation test** breaks 21 controls, one at a time, and requires the corpus, the clean runs, the sweep, or the smoke job's judgment to notice each. Layers that cover each other are broken together; `security.md` in `@enidjs/next` lists them.
 
+The nightly workflow splits the full policy comparison over eight jobs, because one would run into GitHub's time limit. `--shard 3/8` compares the third of eight parts, and `--workers <n>` sets the processes it uses (one for each processor by default).
+
 The documentation ships with `@enidjs/next`, in `node_modules/@enidjs/next/docs/agents.md`. License: Apache-2.0.

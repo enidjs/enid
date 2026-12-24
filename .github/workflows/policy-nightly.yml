@@ -1,9 +1,12 @@
 name: policy-nightly
 
 # T-02: decide() against the reference written from SECURITY-MODEL.md section 4, and the named
-# properties, on the full set of representative inputs (packages/testing/test/policy). It takes about
-# two hours of processor time, so it runs nightly and on demand; ci.yml runs a reduced set on every push.
-# It needs no secret and calls nothing outside the runner.
+# properties, on the full set of representative inputs (packages/testing/test/policy). That is
+# about 17 hours of processor time, so it runs nightly and on demand, split over eight
+# jobs; ci.yml runs a reduced set on every push. It needs no secret and calls nothing outside the runner.
+#
+# Every input is in exactly one shard (policy.test.ts checks the split). `complete` passes only when
+# every shard passed and their records add up to the full set, so its result is the night's result.
 
 on:
   schedule:
@@ -21,9 +24,16 @@ concurrency:
 
 jobs:
   compare:
-    name: decide() against the reference, every input
+    name: decide() against the reference, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    # About 35 minutes a shard for 44 billion inputs on four processors (December 2026).
+    # When a shard passes 90 minutes, add shards here; nothing else depends on their number.
+    timeout-minutes: 150
+    strategy:
+      # A difference in one shard does not hide those in the others.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,5 +44,48 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # One worker for each of the runner's processors.
-      - run: pnpm --filter @enidjs/testing test:policy-full
+      # One worker for each of the runner's processors. The record is written only when the shard passes.
+      - run: pnpm --filter @enidjs/testing test:policy-full --shard "$SHARD" --record "$RUNNER_TEMP/policy/shard.json"
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: policy-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/policy/shard.json
+          if-no-files-found: error
+          # Running the workflow again replaces the shard's record.
+          overwrite: true
+          retention-days: 7
+
+  complete:
+    name: decide() against the reference, every input
+    needs: compare
+    # Also after a shard failed, or was stopped at its time limit: skipped would not read as failed.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # First, and apart from the records: an earlier attempt of this run may have left one.
+      - name: Every shard passed
+        run: |
+          if [ "$RESULT" != "success" ]; then
+            echo "The shards ended as \"$RESULT\", so the full set was not compared. Read the log of each shard that did not pass."
+            exit 1
+          fi
+        env:
+          RESULT: ${{ needs.compare.result }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: policy-shard-*
+          path: ${{ runner.temp }}/policy
+      - name: The shards together are the full set
+        run: pnpm --filter @enidjs/testing test:policy-full --check "$RUNNER_TEMP/policy"
