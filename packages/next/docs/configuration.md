@@ -42,6 +42,7 @@ The routes use it: `app/%5Fenid/[...path]/route.ts` exports `enid.GET` and `enid
 | `prices` | every price 0 | `{ computeMsUsd, egressGbUsd, storageGbUsd }` in USD, for the cost ledger and budgets. See [Budgets](budgets.md). |
 | `frontDoor` | on | `false` turns off the [front door](front-door.md): llms.txt, pages as Markdown, the agent card and catalog, ask, and the public MCP `ask` tool. It uses `seo.siteName` and `seo.defaultDescription` as the site's name and description, and `resource` as its address. |
 | `secrets` | none | Secrets by id: the environment variable that holds each, and the hosts it may be sent to. See [Outbound requests](#outbound-requests). |
+| `links` | every request waits for a person | `{ sameOrganization: "approve" }`: another site of your own organization, proven by its key, is connected without anyone pressing Approve. See [Connect with another site](connected-sites.md#your-own-sites). |
 | `models` | the built-in models, when `ENID_ANTHROPIC_API_KEY` is set | The site's models, from `enid/models.ts`: providers (your own keys, an OpenAI-compatible server, one local endpoint), models with their prices, and the model for each tier. See [Models](models.md#choosing-a-model). |
 
 ## Development

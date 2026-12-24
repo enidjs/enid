@@ -32,6 +32,7 @@ const refer: AnyAction = {
   output: z.object({ id: z.string() }).strict(),
   requires: "data.write",
   expose: "linked",
+  dataClasses: ["business"],
   objectives: { p95Ms: 300, errorRate: 0.01 },
   monitor: { input: { name: "Ada", vip: false } },
   run: () => ({ id: "x" }),
@@ -53,6 +54,10 @@ test("an exposed action needs an output schema and objectives; a private one doe
   const bare = { ...refer, output: undefined, objectives: undefined };
   assert.match(actionContractProblems(bare).join(" "), /exposed \(linked\), so it needs an output schema.*needs service objectives/);
   assert.deepEqual(actionContractProblems({ ...bare, expose: "private" }), []);
+  // A connection is limited by class of data, so an action open to connected sites names its own.
+  for (const dataClasses of [undefined, []])
+    assert.match(actionContractProblems({ ...refer, dataClasses }).join(" "), /must say what data it handles: add dataClasses/);
+  assert.deepEqual(actionContractProblems({ ...refer, expose: "identified", dataClasses: undefined }), []);
   assert.deepEqual(actionContractProblems({ ...bare, expose: undefined }), [], "private by default");
   const bad = actionContractProblems({ ...refer, objectives: { p95Ms: 0.5, errorRate: 2 }, monitor: { input: { name: 1 } } });
   assert.match(bad.join(" "), /p95Ms is a whole number.*errorRate is a share from 0 to 1.*monitor\.input does not pass/);

@@ -333,7 +333,7 @@ The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names
 - **Promotion** is per site and per change class after 20 consecutive proposals approved without edits. **Demotion** is immediate on a rollback or a rejection marked wrong. An owner can pin a level.
 - **Outside callers** (external agents, linked apps) never publish. Their writes create records or proposals that need approval.
 - **A publish names its change.** `decide()` refuses a publish that comes with no classification to everyone but the system.
-- **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
+- **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Its owner can still end a link with another site (§11.4), which only takes access away. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
 - **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, value by value, old and new, why, and a preview. One press approves and publishes, each step decided with the person's live session; what is approved and not published stays listed until someone publishes it. Only urgent items interrupt. **Only a signed-in person approves a change that waits**, never an operator token, an agent, or the system. A proposal answers with two links to give that person: `/_enid/approvals/<id>`, and `/_enid/approvals/<id>/preview`, which opens the first page the change touches with the change applied.
 - **What needs a person is one list** (`/_enid/needs`): changes that wait or are approved and not live, failed runs that are not tried again, rollbacks, breakage still live, repairs left to a person, and backend writes that wait. It is computed from the stores on each read, says in plain words what to press, never shows the words of an untrusted author, and is emailed by default. A site that tells nobody lists that as a problem.
 
@@ -410,13 +410,13 @@ Each standard is implemented through its official SDK where one exists, behind E
 
 ### 11.4 Links
 
-1. Owner A requests a link to B's domain with a list of scopes (action ids) and data classes.
-2. A fetches B's agent card and keys over HTTPS and sends a signed link request.
+1. Owner A names B's domain, sees what B offers (a signed question, answered from B's actions with `expose: "linked"`), and chooses the scopes (action ids) each side gets. The data classes follow from the actions chosen. Asking is A's approval, and needs step-up.
+2. A sends B a signed link request over HTTPS, through the egress guard.
 3. B records it as `requested` and shows B's owner the request in business language.
-4. On approval both sides hold an `active` link with scopes, data classes, and an expiry.
-5. Either side can revoke with one action. Revocation is immediate.
+4. On approval (step-up) both sides hold an `active` link with scopes, data classes, and an expiry of at most a year. A's side becomes active when B's signed approval arrives, and only for the terms A asked for. A request nobody answers lapses after 14 days.
+5. Either side can revoke with one action, without step-up. Revocation is immediate on the side that revokes, whether or not the other can be told. A link that ended never becomes active again; a new request is needed.
 
-**Three rings.** Within an app, agents coordinate through events and change sets. Within an organization, links between its own projects are approved automatically by organization policy but are still signed and scoped. Across owners, both must approve.
+**Three rings.** Within an app, agents coordinate through events and change sets. Within an organization, links between its own projects are approved automatically by organization policy, when the owner turned it on (`links: { sameOrganization: "approve" }`), but are still signed and scoped. Across owners, both must approve.
 
 ### 11.5 Exchanges
 

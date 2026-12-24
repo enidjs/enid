@@ -42,7 +42,7 @@ function world(options: { roots?: string[]; store?: SiteKeyStore; clock?: { t: n
   const idle = dir.add({ type: "user", id: "idle" }, { role: "owner", granted: ["graph.read", "links.manage"] });
   const editor = dir.add({ type: "user", id: "editor" }, { role: "editor", granted: ["graph.read", "pages.write", "publish"] });
   const agent = dir.add({ type: "agent", id: "helper" }, { granted: ["graph.read", "links.manage"], autonomy: "L3" });
-  const peer = dir.add({ type: "app", id: "hotel.example" }, { granted: ["graph.read", "links.manage"] });
+  const peer = dir.add({ type: "app", id: "hotel.example" }, { granted: ["graph.read", "links.manage"], linkAccess: "live" });
   const store = options.store ?? memorySiteKeys(now);
   const audit: AuditEvent[] = [];
   const roots = options.roots ?? [root()];

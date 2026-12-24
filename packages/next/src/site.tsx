@@ -208,6 +208,7 @@ import {
   type UploadService,
   type Executor,
   type GraphService,
+  type LinkService,
   type SiteKeyService,
   type TokenService,
   type VersionService,
@@ -231,6 +232,7 @@ import { changedParts } from "./change-parts";
 import { clientAddressReader } from "./client-address";
 import { createEditor, NONCE, type PageTemplate } from "./editor";
 import { previewCookies, type PreviewBinding, type PreviewClaim } from "./preview-cookie";
+import { linkRoutes } from "./links";
 import { siteKeyRoutes } from "./site-keys";
 import { devSignInHref, devSignInLink, devSignInRoutes, type DevSignInUser } from "./dev-sign-in";
 
@@ -388,6 +390,8 @@ export interface EnidSiteConfig {
   frontDoor?: FrontDoor;
   /** The site's own keys (M4-8): GET /_enid/jwks.json, and /_enid/api/site-keys for signed-in callers. See site-keys.ts. */
   siteKeys?: SiteKeyService;
+  /** Connections with other sites (M4-9): signed messages under /_enid/links, /_enid/api/links, and the owner's page. See links.ts. */
+  links?: LinkService;
   /** Starting points the site editor offers for a new page (/_enid/edit/new-page), besides a blank page and copies. */
   pageTemplates?: readonly PageTemplate[];
   /**
@@ -1164,6 +1168,22 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   const siteKeys = siteKeyRoutes({ keys: config.siteKeys, operator, strictBody, denied: (e, request) => denied(e, request) });
 
+  const links = linkRoutes({
+    links: config.links,
+    runner: config.actions?.runner,
+    operator,
+    strictBody,
+    denied: (e, request) => denied(e, request),
+    readCapped: (request, max) => readCapped(request, max),
+    person: (request, page) => approvalsPerson(request, page),
+    formToken: (request) => formToken(request),
+    checkToken: (request, token) => checkFormToken(request, token, { allowedOrigins: config.allowedOrigins ?? [] }),
+    stepUpUrl: (page) => config.auth?.stepUpUrl?.(page) ?? null,
+    nonce: (request) => styleNonce(request),
+    textPage: (status, text) => textPage(status, text),
+    headers: APPROVALS_HEADERS,
+  });
+
   /** Whether a presented secret equals the configured one, compared in constant time (by digest). */
   async function sameSecret(given: string | null, expected: string): Promise<boolean> {
     if (given === null) return false;
@@ -1824,6 +1844,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (door) return door;
     const keys = await siteKeys.get(request, route);
     if (keys) return keys;
+    const connections = await links.get(request, route);
+    if (connections) return connections;
 
     if (route.startsWith("assets/")) return assetRoute(request, route.slice("assets/".length));
 
@@ -2545,6 +2567,10 @@ export function createEnidSite(config: EnidSiteConfig) {
     // The tick (M3-8) comes from cron or enid worker, with a secret and no cookies; it is checked
     // here, before the browser rules below, and is off unless the site has an executor and a secret.
     if (route0 === "tick" && ((await context.params).path ?? []).length === 1) return tickRoute(request);
+    // Another site's signed message (M4-9): no browser sends it, and only its signature counts.
+    if (route0 === "links") return links.signed(request, ((await context.params).path ?? []).slice(1).join("/"));
+    // The connections page's forms carry the page's token in a field; their check is checkFormToken.
+    if (route0 === "connected-sites") return links.form(request, ((await context.params).path ?? []).slice(1));
     // Plain HTML forms cannot send the session token header; their check is checkFormPost.
     if (route0 === "forms") return formRoute(request, ((await context.params).path ?? []).slice(1).join("/") || undefined);
     // A visitor's record forms carry the session token in a field; their check is checkRecordPost.
@@ -2851,6 +2877,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       }
     }
     if (first === "site-keys" && rest.length === 0) return siteKeys.post(request, id);
+    if (first === "links" && rest.length === 0) return links.post(request, id);
     if (first === "freeze" && !id && config.freeze) {
       const by = await operator(request, true, "Sign in to freeze or unfreeze the project.");
       if (by instanceof Response) return by;

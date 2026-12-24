@@ -93,6 +93,8 @@ import {
   egressProblems,
   envSecretBroker,
   noEgress,
+  LinkError,
+  type EgressGuardDeps,
   secretProblems,
   type SecretDeclaration,
   budgetService,
@@ -172,6 +174,7 @@ import { devIdentityFile, snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
 import { buildingWithNext, clientAddressReader, trustedProxiesFromEnv } from "./client-address";
 import { createEnidSite } from "./site";
+import { appLinks } from "./links";
 import { appSiteKeys } from "./site-keys";
 import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
 import { afterResponse } from "./after-response";
@@ -351,6 +354,18 @@ export interface EnidAppOptions {
    * this process; in production, in the database (the Postgres adapter).
    */
   connectors?: readonly Connector[];
+  /**
+   * Connections with other sites (M4-9). sameOrganization "approve": a request from another site of
+   * this organization (the same org in the same database), proven by its key, is approved without
+   * asking anyone. Everything else about it is the same: signed, limited to what it names, and
+   * ended with one button. Default: every request waits for a person.
+   */
+  links?: { sameOrganization?: "approve" };
+  /**
+   * @internal For tests: how this site reaches other sites, in place of DNS and https. The egress
+   * guard still checks every address. Refused in production.
+   */
+  siteNetwork?: Pick<EgressGuardDeps, "resolve" | "transport">;
 }
 
 /** What is missing for the app's connectors to call out: hosts not on egress.allow, secrets not declared. */
@@ -584,6 +599,8 @@ const WELCOME: Record<Id, { type: "page" | "route"; data: JsonObject }> = {
 export function createEnidApp(options: EnidAppOptions = {}) {
   const projectId = options.projectId ?? "site";
   const production = env().NODE_ENV === "production";
+  if (production && options.siteNetwork)
+    throw new Error("createEnidApp siteNetwork is for tests: in production sites are reached over https. Remove the siteNetwork option.");
   if (production && options.modelTransport)
     throw new Error(
       "createEnidApp modelTransport is for tests: in production the gateway calls the provider. Remove the modelTransport option.",
@@ -1383,6 +1400,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     monitorRuns,
     outbox,
     ...(connectors ? { backend: backendStore } : {}),
+    links: {
+      // A storage that keeps no connections has nobody asking.
+      siteLinks: (p) =>
+        linkStore.siteLinks(p).catch((e: unknown) => {
+          if (e instanceof LinkError) return [];
+          throw e;
+        }),
+    },
     delivery: mail.delivery,
     policy,
     ...(options.clock ? { now: options.clock } : {}),
@@ -1444,6 +1469,25 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     control: storage,
     policy,
     audit,
+    ...(options.clock ? { now: options.clock } : {}),
+  });
+  // Connections with other sites (M4-9): their signed messages, and the owner's say over them.
+  const { service: links, store: linkStore } = appLinks({
+    projectId,
+    site: resource,
+    name: seo?.success ? (seo.data.siteName ?? null) : null,
+    storage: readyAttempt,
+    production,
+    actions,
+    sign: siteKeys.sign,
+    network: {
+      ...(options.siteNetwork ?? { resolve: nodeResolve, transport: nodeTransport() }),
+      refuseHosts: siteModels?.providerHosts ?? [],
+    },
+    control: storage,
+    policy,
+    audit,
+    ...(options.links?.sameOrganization ? { sameOrganization: options.links.sameOrganization } : {}),
     ...(options.clock ? { now: options.clock } : {}),
   });
   const door = makeFrontDoor({
@@ -1691,6 +1735,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     ...(connectors ? { connectors } : {}),
     ...(options.frontDoor === false ? {} : { frontDoor: door }),
     siteKeys,
+    links,
     actions: {
       // Actions propose through the API's change-set service, as their caller (ctx.propose).
       runner: actionRunner({
@@ -1703,6 +1748,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         metrics,
         changeSets: apiChangeSets,
         recordAccess: recordActionAccess(appRecords, projectId),
+        linkCover: links.cover,
       }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
     },

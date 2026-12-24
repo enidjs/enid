@@ -71,7 +71,7 @@ Owners and admins must have signed in recently (step-up) to approve or publish c
 
 ## Freeze
 
-`enid freeze` (or `POST /_enid/api/freeze` with `{"frozen": true}`) makes the project refuse every change to the app, on every surface, at once; the site keeps serving, and visitors' forms and own records still work. Freezing needs `policy.manage` and no step-up, so it is fast in an emergency. Unfreezing needs step-up.
+`enid freeze` (or `POST /_enid/api/freeze` with `{"frozen": true}`) makes the project refuse every change to the app, on every surface, at once; the site keeps serving, and visitors' forms and own records still work. Freezing needs `policy.manage` and no step-up, so it is fast in an emergency. Unfreezing needs step-up. You can still [end a connection](connected-sites.md#end-a-connection) with another site while frozen.
 
 ## Development
 
@@ -98,6 +98,10 @@ The proxy also sends `Strict-Transport-Security` when the site is known to be se
 ## The site's own keys
 
 A site signs its requests to other sites with an Ed25519 key. The private key is never stored: it is derived from `ENID_RECORDS_KEY` inside the secret broker, and the database holds a reference. Rotating it needs an owner or admin with step-up; revoking a leaked one needs no step-up. See [Site identity](site-identity.md).
+
+## Connected sites
+
+Another site can use an action of yours only when all of this holds, checked again on every call: its signature is good; both owners approved the connection; the connection is not over; it names that action; and it covers every kind of information the action handles now. It never publishes or changes anything, it cannot pass the connection on, and what it sends counts as untrusted. Making a connection needs an owner or admin with step-up; ending one needs no step-up. See [Connect with another site](connected-sites.md).
 
 ## Outbound requests
 

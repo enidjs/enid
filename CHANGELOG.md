@@ -4,7 +4,7 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
-Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, form deliveries that a slow receiver cannot use up, and backups that hold up on a real server. Run migrations 0028 to 0030 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
+Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, form deliveries that a slow receiver cannot use up, and backups that hold up on a real server. Run migrations 0028 to 0031 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
 
 ### Sign-in
 
@@ -33,7 +33,7 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 - **A publish names its change.** A publish with no classification is refused to people as it is to agents. An action that requires `publish` is therefore refused to everyone: have it propose a change set (`ctx.propose`).
 - **Nobody gives a role above their own**, for every role and every kind of caller. The system does not act as a visitor or as an agent: it may not use `records.own.*` or `memory.write`. A stored role that is not owner, admin, editor, or viewer counts as no role: it writes nothing, and nobody gives it.
 - **Refusals say what to do.** `step_up_required` says to sign in again, and `autonomy_observe_only` that an owner can raise the agent's level.
-- **`SECURITY-MODEL.md` §4 is the complete specification of `decide()`.** A second version written from it is compared with `decide()` in the security tests, on 55 million inputs, and nightly on 44 billion, together with the properties §4 names.
+- **`SECURITY-MODEL.md` §4 is the complete specification of `decide()`.** A second version written from it is compared with `decide()` in the security tests, on 61 million inputs, and nightly on 48 billion, together with the properties §4 names.
 
 ### Agents
 
@@ -77,11 +77,22 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 
 ### Site identity
 
-The first part of connecting sites with each other (M4-8). No route accepts a request from another site yet.
+The first part of connecting sites with each other (M4-8). Connections, below, are the second.
 
 - **A site can prove who it is.** Each site has an Ed25519 key of its own. The public key is at `/_enid/jwks.json`, and the agent card points to it. There is nothing to set up on a site with `ENID_RECORDS_KEY`: the private key is derived from it, and is never stored. No migration.
 - **Rotate and revoke.** `GET /_enid/api/site-keys`, and `POST` to `rotate` and `revoke`. A rotated key stays published for 24 hours; a revoked one ends at once. Changing `ENID_RECORDS_KEY` rotates it by itself.
 - **Signed requests** (`signRequest` and `signedRequests` in `@enidjs/server`): RFC 9421 in one strict form, valid for 300 seconds at most, and accepted once. The sender's keys are read from its own domain, through the egress guard.
+
+### Connected sites
+
+Two sites with different owners can let each other use chosen actions (M4-9). See the guide, "Connect with another site".
+
+- **Both owners approve, in plain words**, at `/_enid/connected-sites`: which site asks, by the domain it proved; what it may use here; what kind of information that is; and until when. A request also shows in "Needs you".
+- **A connected site gets the actions it was given and nothing else.** It never publishes or changes the site, cannot pass the connection on, and everything it sends is untrusted. Each call is decided on the connection as it is at that moment.
+- **Either side ends it with one press**, and the next call is refused, whether or not the other site can be reached, and also while your site is frozen.
+- **Offer an action** with `expose: "linked"`. It must now say its `dataClasses` (`public`, `business`, `personal`), or `defineAction` refuses it.
+- **Personal information does not cross yet**: a call to an action that handles it is refused until a person's consent can be sent with it (M4-10). Calling another site's action from your own code or agents comes with M4-10 too.
+- **Sites of one organization** connect without a press when you set `links: { sameOrganization: "approve" }`. Off by default.
 
 ### Form deliveries
 
@@ -101,6 +112,9 @@ The first part of connecting sites with each other (M4-8). No route accepts a re
 
 - Run migration 0028. It only adds. On a site with a long audit log, see "Migrations that are heavy on a large database" in the `@enidjs/postgres` README.
 - Run migrations 0029 and 0030. They add the `agent_connections` table and a column on each of `operator_tokens` and `audit_log`. New audit entries have hash version 4, which an earlier release's `verifyAudit` reports as an unknown version, so upgrade whatever runs your audit check (a scheduled job, the restore drill's site image) with the site.
+- Run migration 0031. It adds columns to `links`, which no release has written to, and rules that keep a connection's terms as they were approved.
+- An action with `expose: "linked"` needs `dataClasses`.
+- A caller of type `app` is refused by `decide()` unless a live connection covers the call (`linkAccess`).
 - A connected agent's token begins with `enid_agent_`. An earlier release refuses it, so connected agents stop working if you go back, or while a server on the earlier release is still running.
 - A custom `TokenStore`: add `createConnection`, `getConnection`, and `revokeConnection`, and keep a token's `connection`. A `switch` over `ActorType` has a new case, `delegate`.
 - A custom store: add `ChangeSetStore.publishChange`, which publishes in one step; `StorageAdapter.commit` no longer writes to the change set; `changeSetsSince` takes the current version as its third argument; `wasPublished` answers from a record of pointer moves; a change set's `resultVersion` is read from the same record; and `transitionChangeSet` stores `ops` when the update has them.

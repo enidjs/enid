@@ -15,7 +15,6 @@ import {
   type Capability,
   type Classification,
   type Operation,
-  type PolicyContext,
 } from "@enidjs/core";
 import {
   actionRunner,
@@ -45,7 +44,7 @@ import { Directory, MemoryStore } from "./memory";
 
 const P = "site";
 const dir = new Directory();
-const actors: { ref: ActorRef; ctx: Omit<PolicyContext, "actor"> & { role?: "owner" | "admin" | "editor" | "viewer" } }[] = [
+const actors: { ref: ActorRef; ctx: Parameters<Directory["add"]>[1] }[] = [
   { ref: { type: "user", id: "owner" }, ctx: { role: "owner", granted: [...CAPABILITIES], stepUp: true } },
   { ref: { type: "user", id: "admin" }, ctx: { role: "admin", granted: [...CAPABILITIES] } },
   { ref: { type: "user", id: "editor" }, ctx: { role: "editor", granted: ["graph.read", "pages.write", "data.write", "publish"] } },
@@ -55,7 +54,9 @@ const actors: { ref: ActorRef; ctx: Omit<PolicyContext, "actor"> & { role?: "own
     ctx: { granted: ["graph.read", "pages.write", "publish"] as Capability[], autonomy },
   })),
   { ref: { type: "external-agent", id: "visitor" }, ctx: { granted: ["graph.read", "data.write"] } },
-  { ref: { type: "app", id: "partner.example" }, ctx: { granted: ["graph.read", "data.write", "publish"] } },
+  { ref: { type: "app", id: "partner.example" }, ctx: { granted: ["graph.read", "data.write", "publish"], linkAccess: "live" } },
+  // M4-9: the same grants with no live connection hold nothing.
+  { ref: { type: "app", id: "stranger.example" }, ctx: { granted: ["graph.read", "data.write", "publish"] } },
   { ref: { type: "system", id: "watch" }, ctx: { granted: [] } },
   // A visitor's account (Enid Auth, plan P5), granted everything: decide() still refuses every
   // write and every staff read, on every route.
@@ -234,7 +235,9 @@ for (const frozen of [false, true]) {
   for (const ref of [...actors.map((a) => a.ref), unknown]) {
     for (const [i, cap] of caps.entries()) {
       const r = await runner.call(actions[i]?.id ?? "", {}, ref, `matrix-key-${String(keyN++).padStart(6, "0")}`);
-      assert.equal(r.ok, await expected(ref, cap, frozen), `${ref.type}:${ref.id} calling an action that needs ${cap} (frozen: ${frozen})`);
+      // M4-9: a linked site calls an action only through the connection service, which verified it; its name alone never does.
+      const may = ref.type === "app" ? false : await expected(ref, cap, frozen);
+      assert.equal(r.ok, may, `${ref.type}:${ref.id} calling an action that needs ${cap} (frozen: ${frozen})`);
       cells++;
     }
     const history = await versions.history(P, ref).then(

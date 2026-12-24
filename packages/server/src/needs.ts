@@ -27,6 +27,7 @@ import {
   targetName,
   URGENT_JOB,
   VERSIONS_PATH,
+  linkState,
   type ActorRef,
   type BackendOperationStore,
   type ChangeSetRecord,
@@ -41,6 +42,7 @@ import {
   type PolicyContextProvider,
   type RunStatus,
   type RunStore,
+  type SiteLinkStore,
   type UrgentNotice,
   type WatchStore,
 } from "@enidjs/core";
@@ -69,6 +71,8 @@ export interface NeedsDeps {
   outbox: Pick<OutboxStore, "listJobs">;
   /** Backend operations, when the app has connectors. */
   backend?: Pick<BackendOperationStore, "listBackendOperations">;
+  /** Connections with other sites (M4-9): the requests that wait for an answer. */
+  links?: Pick<SiteLinkStore, "siteLinks">;
   delivery: NeedsDelivery;
   policy: PolicyContextProvider;
   now?: () => Date;
@@ -304,6 +308,22 @@ export function needsService(deps: NeedsDeps) {
     return { items };
   }
 
+  /** Other sites that ask to connect. Which site it is stays on the page: this list goes out by email. */
+  async function sites(): Promise<Part> {
+    const asking = ((await deps.links?.siteLinks(P)) ?? []).filter((l) => l.askedBy === "peer" && linkState(l, now()) === "waiting");
+    return {
+      items: asking.map((l) => ({
+        kind: "site_asks",
+        key: `link:${l.id}:${l.request}`,
+        title: "Another site wants to connect with yours",
+        detail:
+          "Look at which site it is and what it wants to use. It can use nothing until you approve, and a request you leave alone ends by itself.",
+        press: { label: "See who asks", link: "/_enid/connected-sites" },
+        at: l.askedAt,
+      })),
+    };
+  }
+
   /** The list, for the system itself (the digest). A person reads it through list(). */
   async function build(): Promise<NeedsList> {
     const since = new Date(now().getTime() - WEEK_MS);
@@ -314,6 +334,7 @@ export function needsService(deps: NeedsDeps) {
       ["what broke after a change", broken(since)],
       ["the repairs", repairs()],
       ["the messages to other systems", backend(since)],
+      ["the sites that ask to connect", sites()],
       ["whether you are told", delivery(since)],
     ];
     const items: NeedsItem[] = [];

@@ -38,6 +38,10 @@ export function actionContractProblems(def: AnyAction): string[] {
     out.push(`${at} is exposed (${def.expose}), so it needs an output schema: add output: z.object({ ... }).strict().`);
   if (exposed && !def.objectives)
     out.push(`${at} is exposed (${def.expose}), so it needs service objectives: add objectives: { p95Ms: 500, errorRate: 0.01 }.`);
+  if (def.expose === "linked" && !def.dataClasses?.length)
+    out.push(
+      `${at} is exposed to connected sites, so it must say what data it handles: add dataClasses: ["public"], ["business"], or ["personal"] (several if it handles several).`,
+    );
   const o = def.objectives;
   if (o !== undefined) {
     if (!o || typeof o !== "object" || Object.keys(o).some((k) => k !== "p95Ms" && k !== "errorRate"))

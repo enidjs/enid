@@ -418,11 +418,37 @@ test("the run's taint and the change set's taint are independent", () => {
 test("external agents and linked apps never publish; their writes need approval", () => {
   for (const type of ["external-agent", "app"] as const) {
     const actor = { type, id: "peer-1", tier: "linked" as const };
-    assert.equal(decide({ actor, granted: ["publish"], capability: "publish", classification: content }).decision, "deny");
-    assert.equal(decide({ actor, granted: ["data.write"], capability: "data.write" }).decision, "require_approval");
-    assert.equal(decide({ actor, granted: ["graph.read"], capability: "graph.read" }).decision, "allow");
-    assert.equal(decide({ actor, granted: ["secrets.use"], capability: "secrets.use" }).decision, "deny");
+    const linkAccess = "live" as const;
+    assert.equal(
+      decide({ actor, linkAccess, granted: ["publish"], capability: "publish", classification: content }).reason,
+      "external_actor",
+    );
+    assert.equal(decide({ actor, linkAccess, granted: ["data.write"], capability: "data.write" }).decision, "require_approval");
+    assert.equal(decide({ actor, linkAccess, granted: ["graph.read"], capability: "graph.read" }).decision, "allow");
+    assert.equal(decide({ actor, linkAccess, granted: ["secrets.use"], capability: "secrets.use" }).reason, "external_actor");
   }
+});
+
+test("a linked site holds nothing without a live connection for the call, whatever it is granted (M4-9)", () => {
+  const actor = { type: "app" as const, id: "hotel.example", tier: "linked" as const };
+  for (const capability of CAPABILITIES)
+    for (const linkAccess of [undefined, "none"] as const)
+      assert.deepEqual(
+        decide({ actor, granted: [...CAPABILITIES], capability, linkAccess, recordAccess: "own", connectorAllowance: true, stepUp: true }),
+        { decision: "deny", reason: "no_live_link" },
+        capability,
+      );
+  // A connection does not grant: the capability must be granted for the call too.
+  assert.equal(decide({ actor, granted: [], capability: "graph.read", linkAccess: "live" }).reason, "capability_not_granted");
+  // Connected, it never publishes, manages connections or agents, or acts as a visitor or an agent.
+  for (const capability of ["publish", "rollback", "links.manage", "agents.manage", "policy.manage", "modules.write", "net.fetch"] as const)
+    assert.equal(decide({ actor, granted: [capability], capability, linkAccess: "live", stepUp: true }).decision, "deny", capability);
+  // It is no one else's: an outside agent is not let in by it, nor refused for want of it.
+  assert.equal(
+    decide({ actor: { type: "external-agent", id: "x" }, granted: [], capability: "graph.read", linkAccess: "live" }).decision,
+    "deny",
+  );
+  assert.equal(decide({ actor: { type: "external-agent", id: "x" }, granted: ["graph.read"], capability: "graph.read" }).decision, "allow");
 });
 
 test("records.create (M3-2): a visitor creates one record through a published form, and nothing more", () => {
@@ -510,7 +536,7 @@ test("records.own.* (Track A): a visitor's own records, only where the collectio
       { type: "app" as const, id: "app", tier: "linked" as const },
     ])
       assert.equal(
-        decide({ actor, granted: [...CAPABILITIES], capability, recordAccess: "own", stepUp: true }).reason,
+        decide({ actor, granted: [...CAPABILITIES], capability, recordAccess: "own", linkAccess: "live", stepUp: true }).reason,
         "records_own_visitors_only",
         `${actor.type} ${capability}`,
       );
@@ -556,7 +582,7 @@ test("backend.read and backend.write (Track B1): granted to nothing, a write wai
       autonomy,
     );
   assert.deepEqual(d(outside, "backend.write"), ["require_approval", "external_backend_write"]);
-  assert.deepEqual(d(app, "backend.write"), ["require_approval", "external_backend_write"]);
+  assert.deepEqual(d(app, "backend.write", { linkAccess: "live" }), ["require_approval", "external_backend_write"]);
   // An editor's waits for an owner or admin; a viewer never writes; an owner or admin who holds it may.
   assert.deepEqual(d(user("editor"), "backend.write"), ["require_approval", "editor_needs_admin"]);
   assert.deepEqual(d(user("viewer"), "backend.write"), ["deny", "role_viewer"]);
@@ -629,7 +655,7 @@ test("connector allowances (Track B1-5): one agent, one write, never a delete, n
     "require_approval",
     "external_backend_write",
   ]);
-  assert.deepEqual(d({ type: "app", id: "app", tier: "linked" }, { connectorAllowance: true }), [
+  assert.deepEqual(d({ type: "app", id: "app", tier: "linked" }, { connectorAllowance: true, linkAccess: "live" }), [
     "require_approval",
     "external_backend_write",
   ]);
@@ -987,7 +1013,7 @@ test("grantsRole: the ceiling holds for every role, and whoever has no role give
   ])
     for (const grantsRole of ranks)
       assert.deepEqual(
-        decide({ actor, granted: [...CAPABILITIES], capability: "policy.manage", grantsRole, stepUp: true }),
+        decide({ actor, granted: [...CAPABILITIES], capability: "policy.manage", grantsRole, linkAccess: "live", stepUp: true }),
         { decision: "deny", reason: "role_above_own" },
         `${actor.type} giving ${grantsRole}`,
       );

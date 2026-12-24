@@ -12,10 +12,13 @@
  *   judge), then the nonce, in that order. Only when all three pass does it hand over the request.
  *   The nonce is recorded last, and only for a request that is truly from that site, so nobody can
  *   use up another site's nonces; of many copies arriving at once, one is accepted.
+ * - A site that is known sends at most LINK_LIMITS.perMinute requests a minute; more are refused
+ *   before policy, and their nonces are not recorded.
  * - Every refusal is audited. Before a request is known to be from its sender, anybody can cause
  *   one, so those rows are bounded: ten a minute, then one row with the count (as T-42).
  */
 import {
+  LINK_LIMITS,
   PEER_KEYS_TTL_MS,
   SitePublicJwk,
   isSiteDomain,
@@ -78,7 +81,11 @@ export async function readKeySet(body: unknown): Promise<Map<string, SitePublicJ
   return keys;
 }
 
-export type PeerKeysDeps = Pick<EgressGuardDeps, "projectId" | "resolve" | "transport" | "audit" | "refuseHosts"> & { now?: () => Date };
+export type PeerKeysDeps = Pick<EgressGuardDeps, "projectId" | "resolve" | "transport" | "audit" | "refuseHosts"> & {
+  now?: () => Date;
+  /** Whether this site has a connection with that one, or asked for one: then strangers cannot use up its first look-up. */
+  known?: (domain: string) => Promise<boolean>;
+};
 
 interface Peer {
   fetch: ReturnType<ReturnType<typeof egressGuard>["fetchFor"]>;
@@ -98,7 +105,8 @@ export function peerKeys(deps: PeerKeysDeps) {
   function peerOf(domain: string): Peer {
     let p = peers.get(domain);
     if (!p) {
-      const { now: clock, ...guard } = deps;
+      const { now: clock, known, ...guard } = deps;
+      void known;
       p = {
         fetch: egressGuard({ ...guard, ...(clock ? { now: clock } : {}), allow: [domain] }).fetchFor(PEER_CALLER),
         keys: new Map(),
@@ -127,7 +135,7 @@ export function peerKeys(deps: PeerKeysDeps) {
     /** A site's public key by id, or null when that site does not publish it. Throws PeerKeysError when its keys cannot be read. */
     async key(domain: string, keyId: string): Promise<SitePublicJwk | null> {
       if (!isSiteDomain(domain)) throw new PeerKeysError("A site is named by its domain, such as hotel.example.");
-      if (!peers.has(domain) && !strangers.hit("*").ok)
+      if (!peers.has(domain) && !(await deps.known?.(domain)) && !strangers.hit("*").ok)
         throw new PeerKeysError("Too many sites asked for the first time in the last minute. Try again in a minute.");
       const p = peerOf(domain);
       const fresh = () => now() - p.readAt < PEER_KEYS_TTL_MS;
@@ -154,7 +162,8 @@ export type PeerKeys = ReturnType<typeof peerKeys>;
 /* Receiving                                                                                  */
 /* ------------------------------------------------------------------------------------------ */
 
-export type RefusalCode = SignatureProblem | "unknown_key" | "wrong_signature" | "keys_unavailable" | "own_site" | "replayed" | "denied";
+export type RefusalCode =
+  SignatureProblem | "unknown_key" | "wrong_signature" | "keys_unavailable" | "own_site" | "replayed" | "denied" | "too_many";
 
 /** What the receiver's policy says about a verified request. It decides only: it must change nothing. */
 export interface Judgement {
@@ -168,8 +177,8 @@ export type Received =
   | { ok: true; request: VerifiedRequest; linkId: string | null }
   | {
       ok: false;
-      /** 401 for a signature, 403 for policy, 409 for a replay, 503 when the sender's keys cannot be read. */
-      status: 401 | 403 | 409 | 503;
+      /** 401 for a signature, 403 for policy, 409 for a replay, 429 for too many, 503 when the sender's keys cannot be read. */
+      status: 401 | 403 | 409 | 429 | 503;
       code: RefusalCode;
       error: string;
     };
@@ -205,6 +214,8 @@ export function signedRequests(deps: SignedRequestsDeps) {
     ...(deps.schedule ? { schedule: deps.schedule } : {}),
     onWindowEnd: summary,
   });
+
+  const perPeer = windowLimiter({ limit: LINK_LIMITS.perMinute, now: () => now().getTime() });
 
   return {
     /**
@@ -258,6 +269,15 @@ export function signedRequests(deps: SignedRequestsDeps) {
       };
       // From here the sender is known.
       const actor: Actor = { type: "app", id: peer, tier: "identified" };
+      if (!perPeer.hit(peer).ok) {
+        if (refusals.refusal(true)) await audit(actor, "site.request", "deny", "too_many", { target: action, inputHash: read.requestHash });
+        return {
+          ok: false,
+          status: 429,
+          code: "too_many",
+          error: `A site may send ${LINK_LIMITS.perMinute} requests a minute. Wait a minute, then sign a new one.`,
+        };
+      }
       const judged = await judge(verified);
       const fresh = await deps.exchanges.recordExchange(deps.projectId, {
         direction: "inbound",

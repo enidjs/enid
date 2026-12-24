@@ -73,6 +73,8 @@ export function reference(input: PolicyInput): PolicyDecision {
 
   // 5. "Capability not granted → deny."
   if (!has(input.granted, capability)) return deny("The capability is not granted.");
+  // "A linked site: without a live connection that covers this call → deny, whatever it is granted."
+  if (actor.type === "app" && input.linkAccess !== "live") return deny("No live connection covers this call.");
 
   // 6. "Deny a role above the decider's own ..., and a value that is not one of these four."
   if (input.grantsRole !== undefined) {
