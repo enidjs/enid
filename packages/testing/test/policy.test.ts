@@ -137,7 +137,7 @@ test("the nightly run's shards compare every input of the full set, each in exac
     const whole = new Set(inputsOf(values, [{ part: 0, of: 1 }]));
     assert.equal(whole.size, sizeOf(values));
     for (const [shards, workers] of [
-      [8, 4],
+      [12, 4],
       [8, 3],
       [3, 2],
     ] as const) {

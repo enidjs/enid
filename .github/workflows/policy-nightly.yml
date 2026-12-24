@@ -2,7 +2,7 @@ name: policy-nightly
 
 # T-02: decide() against the reference written from SECURITY-MODEL.md section 4, and the named
 # properties, on the full set of representative inputs (packages/testing/test/policy). That is
-# about 17 hours of processor time, so it runs nightly and on demand, split over eight
+# about 23 hours of processor time, so it runs nightly and on demand, split over twelve
 # jobs; ci.yml runs a reduced set on every push. It needs no secret and calls nothing outside the runner.
 #
 # Every input is in exactly one shard (policy.test.ts checks the split). `complete` passes only when
@@ -33,7 +33,7 @@ jobs:
       # A difference in one shard does not hide those in the others.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +46,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # One worker for each of the runner's processors. The record is written only when the shard passes.
       - run: pnpm --filter @enidjs/testing test:policy-full --shard "$SHARD" --record "$RUNNER_TEMP/policy/shard.json"
-        # About 35 minutes a shard for 44 billion inputs on four processors (December 2026).
+        # From 20 to 40 minutes a shard for 44 billion inputs (December 2026): some runners are half as fast.
         # When a shard passes 90 minutes, add shards above; nothing else depends on their number.
         timeout-minutes: 150
         env:
