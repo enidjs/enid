@@ -36,7 +36,9 @@ alter table links
   add constraint links_at_most_50_actions check (cardinality(scopes) <= 50 and jsonb_array_length(peer_actions) <= 50) not valid,
   add constraint links_live_is_approved check (status <> 'active' or (approved_at is not null and approved_by is not null)) not valid;
 
-create index links_waiting on links (project_id, asked_at desc) where status = 'requested';
+-- What is live or waits, found whatever the number that is over; and the newest of what is over.
+create index links_open on links (project_id, expires_at) where status in ('requested', 'active');
+create index links_newest on links (project_id, asked_at desc, id desc);
 
 create function enid.links_guard() returns trigger language plpgsql as $$
 begin

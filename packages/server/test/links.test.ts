@@ -320,6 +320,34 @@ await test("one owner looks and asks, the other approves in plain terms, and bot
 
 /* ---------- A4.4: outside the connection ---------- */
 
+await test("a connected site only reads: an action that stores a record or changes the site is refused to it, frozen or not", async () => {
+  const w = world();
+  const writes = ["records.create", "data.write", "pages.write", "backend.write", "memory.write", "records.own.write"] as const;
+  const ids = writes.map((c) => `do.${c}`);
+  const hotel = await site(w, "hotel.example", "H", [
+    action("rooms.check", "Check whether a room is free"),
+    ...writes.map((requires) =>
+      action(`do.${requires}`, `Needs ${requires}`, {
+        requires,
+        dataClasses: ["business", ...(requires === "records.own.write" ? ["personal" as const] : [])],
+      }),
+    ),
+  ]);
+  const table = await site(w, "table.example", "T", []);
+  await connect({ w, hotel, table }, ["rooms.check", ...ids], []);
+  for (const on of [false, true]) {
+    hotel.frozen.on = on;
+    for (const id of ids) assert.equal((await call(w, table, hotel, id)).status, 403, `${id} (frozen: ${on})`);
+    assert.equal((await call(w, table, hotel, "rooms.check")).status, 200);
+    w.clock.t += 60_000;
+  }
+  assert.ok(hotel.audit.some((e) => e.action === "site.request" && e.decision === "deny" && e.reason === "linked_site_reads_only"));
+  assert.ok(
+    hotel.ran.every((r) => r.action === "rooms.check"),
+    "none of them ran",
+  );
+});
+
 await test("a call outside the connection is refused and audited: another action, another class, personal data, a private or missing action", async () => {
   const p = await pair();
   const { w, hotel, table } = p;
@@ -690,6 +718,82 @@ await test("strangers cannot keep a connected site from being heard", async () =
   assert.equal((await p.hotel.links.ask(owner, { site: "late.example", use: ["late.check"], offer: [] })).problem, null);
   assert.equal((await late.links.approve(owner, "hotel.example", (await waiting(late, "hotel.example")).request)).problem, null);
   assert.equal((await waiting(p.hotel, "late.example")).state, "connected");
+});
+
+await test("the list always shows live connections and waiting requests, however many others are over", async () => {
+  const p = await pair();
+  const { w, hotel, table } = p;
+  const { request } = await connect(p);
+  w.clock.t += 1000;
+  await site(w, "spa.example", "Spa", [action("spa.check", "Check the spa")]);
+  assert.equal((await hotel.links.ask(owner, { site: "spa.example", use: ["spa.check"], offer: [] })).problem, null);
+  w.clock.t += 1000;
+  const bar = await site(w, "bar.example", "Bar", []);
+  assert.equal((await bar.links.ask(owner, { site: "hotel.example", use: ["rooms.check"], offer: [] })).problem, null);
+  // Each asks and takes it back, through the signed door and at the pace it allows.
+  const other = await site(w, "others.example", "O", []);
+  const names = LINK_LIMITS.listedOver + 310;
+  for (let i = 0; i < names; i++) {
+    w.clock.t += 12_000;
+    const [as, id] = [`https://s${i}.others.example`, randomUUID()];
+    w.sites.set(`s${i}.others.example`, other);
+    const asked = await message(
+      w,
+      other,
+      hotel,
+      "request",
+      {
+        v: 1,
+        request: id,
+        name: null,
+        asks: ["rooms.check"],
+        offers: [],
+        dataClasses: ["business"],
+        expiresAt: new Date(w.clock.t + DAY).toISOString(),
+      },
+      { as },
+    );
+    assert.equal((await asked.send()).status, 200);
+    assert.equal((await (await message(w, other, hotel, "ended", { v: 1, request: id }, { as })).send()).status, 200);
+  }
+  const { connections } = await hotel.links.list(owner);
+  assert.deepEqual(
+    connections.slice(0, 3).map((c) => [c.site, c.state, c.askedBy]),
+    [
+      ["table.example", "connected", "peer"],
+      ["bar.example", "waiting", "peer"],
+      ["spa.example", "waiting", "us"],
+    ],
+  );
+  assert.equal(connections.length, 3 + LINK_LIMITS.listedOver, "only what is over is cut");
+  assert.equal(connections[3]?.site, `s${names - 1}.others.example`, "to the newest");
+  // So the owner has what ending it needs.
+  assert.equal((await waiting(hotel, "table.example")).request, request);
+  assert.equal((await hotel.links.end(owner, "table.example", request)).connection.state, "ended");
+  assert.equal((await call(w, table, hotel, "rooms.check")).status, 403);
+});
+
+await test("no number of live connections cuts the list of them", async () => {
+  const { w, hotel } = await pair();
+  const at = new Date(w.clock.t);
+  for (let i = 0; i < 600; i++) {
+    const request = randomUUID();
+    const link: NewSiteLink = {
+      peer: `s${i}.example`,
+      request,
+      askedBy: "us",
+      peerName: null,
+      scopes: ["rooms.check"],
+      peerActions: [],
+      dataClasses: ["business"],
+      expiresAt: new Date(w.clock.t + DAY).toISOString(),
+    };
+    assert.equal(await hotel.store.askForLink("hotel.example", link, "user:owner", at), "stored");
+    const id = (await hotel.store.siteLink("hotel.example", link.peer))?.id as string;
+    if (i < 550) assert.equal(await hotel.store.activateLink("hotel.example", { id, request, askedBy: "us" }, null, at), true);
+  }
+  const { connections } = await hotel.links.list(owner);
+  assert.deepEqual([connections.length, connections.filter((c) => c.state === "connected").length], [600, 550]);
 });
 
 /* ---------- sending ---------- */

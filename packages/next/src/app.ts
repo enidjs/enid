@@ -1426,8 +1426,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     ...(connectors ? { backend: backendStore } : {}),
     links: {
       // A storage that keeps no connections has nobody asking.
-      siteLinks: (p) =>
-        linkStore.siteLinks(p).catch((e: unknown) => {
+      siteLinks: (p, at) =>
+        linkStore.siteLinks(p, at).catch((e: unknown) => {
           if (e instanceof LinkError) return [];
           throw e;
         }),

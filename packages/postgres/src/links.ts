@@ -8,7 +8,7 @@
  * - Going live and ending are single updates that name the request they are about: a button pressed
  *   on terms that have changed since changes nothing. The database's trigger holds the same rules.
  */
-import { LINK_LIMITS, LinkedAction, sameLinkTerms, type DataClass, type SiteLink, type SiteLinkStore } from "@enidjs/core";
+import { LINK_LIMITS, LinkedAction, listedLinks, sameLinkTerms, type DataClass, type SiteLink, type SiteLinkStore } from "@enidjs/core";
 import type { Tx } from "./connect";
 
 export class SiteLinkStorageError extends Error {
@@ -40,6 +40,10 @@ const iso = (column: string, as = column) => `to_char(${column} at time zone 'UT
 const COLUMNS = `id, peer, request_id, asked_by, peer_name, scopes, peer_actions, data_classes, status, approved_by, ended_by,
   ${iso("expires_at")}, ${iso("asked_at")}, ${iso("approved_at")}, ${iso("revoked_at", "ended_at")}, ${iso("told_at")}`;
 
+/** Live or waiting at $2, as linkState (core) has it; $3 is how long a request waits, in hours. The first two terms match the index links_open. */
+const OPEN = `status in ('requested', 'active') and links.expires_at > $2::timestamptz
+  and (status = 'active' or links.asked_at > $2::timestamptz - make_interval(hours => $3))`;
+
 const toLink = (r: Row): SiteLink => ({
   id: r.id,
   peer: r.peer,
@@ -65,15 +69,18 @@ function uuid(what: string, value: string): string {
 }
 export function siteLinkMethods(run: Run): SiteLinkStore {
   return {
-    async siteLinks(projectId) {
+    async siteLinks(projectId, at) {
       const project = uuid("projectId", projectId);
-      return run(async (tx) =>
-        (
-          await tx.query<Row>(`select ${COLUMNS} from links where project_id = $1 order by links.asked_at desc, id desc limit 500`, [
-            project,
-          ])
-        ).rows.map(toLink),
-      );
+      return run(async (tx) => {
+        // Only what is over has a limit. One statement, so a connection that changes meanwhile is in one part or the other.
+        const { rows } = await tx.query<Row>(
+          `(select ${COLUMNS} from links where project_id = $1 and ${OPEN})
+           union all
+           (select ${COLUMNS} from links where project_id = $1 and not (${OPEN}) order by links.asked_at desc, links.id desc limit $4)`,
+          [project, at.toISOString(), LINK_LIMITS.waitingDays * 24, LINK_LIMITS.listedOver],
+        );
+        return listedLinks(rows.map(toLink), at);
+      });
     },
 
     async siteLink(projectId, peer) {

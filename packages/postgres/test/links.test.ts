@@ -184,6 +184,44 @@ const connect = async (peer: string, more: Partial<NewSiteLink> = {}) => {
   ok("five requests a day from one site and fifty waiting in all, however many arrive at once");
 }
 
+/* ---------- the list ---------- */
+{
+  const p = await project(A, "links-list");
+  const at = later(DAY);
+  const expiresAt = later(30 * DAY).toISOString();
+  const put = (prefix: string, n: number, set: string, askedAt: Date, more: { expires?: Date; askedBy?: "us" | "peer" } = {}) =>
+    app.withTenant(A, async (tx) => {
+      await tx.query(
+        `insert into links (org_id, project_id, peer, request_id, asked_by, asked_at, expires_at, scopes, data_classes)
+         select $1, $2, $3 || n || '.example', gen_random_uuid(), $7, $5::timestamptz + n * interval '1 millisecond', $6::timestamptz, array['rooms.check'], array['business']
+           from generate_series(1, $4::int) n`,
+        [A, p, prefix, n, askedAt.toISOString(), (more.expires ?? new Date(expiresAt)).toISOString(), more.askedBy ?? "peer"],
+      );
+      if (set) await tx.query(`update links set ${set} where project_id = $1 and peer like $2`, [p, `${prefix}%`]);
+    });
+  const ACTIVE = "status = 'active', approved_by = 'user:o', approved_at = now()";
+  await put("live", 520, ACTIVE, now);
+  await put("asks", 3, "", later(1000));
+  await put("mine", 2, "", later(2000), { askedBy: "us" });
+  // Everything that is over is newer: ended, run out after it was live, and never answered in time.
+  await put("ended", 500, "status = 'revoked', ended_by = 'peer', revoked_at = now()", later(3000));
+  await put("short", 40, "", later(4000), { expires: later(5000) });
+  await put("past", 5, ACTIVE, later(6000), { expires: later(7000) });
+  const list = await store.siteLinks(p, at);
+  const kinds = (from: number, to?: number) => [...new Set(list.slice(from, to).map((l) => l.peer.replace(/\d+\.example$/, "")))];
+  assert.deepEqual(kinds(0, 520), ["live"]);
+  assert.deepEqual(kinds(520, 525), ["mine", "asks"]);
+  assert.deepEqual(kinds(525), ["past", "short", "ended"]);
+  assert.equal(list.length, 525 + LINK_LIMITS.listedOver, "only what is over is cut");
+  assert.deepEqual([list[0]?.peer, list[519]?.peer], ["live520.example", "live1.example"], "newest first");
+  assert.ok(list.some((l) => l.peer === "live7.example" && l.request.length === 36));
+  // What the time decides is read at the time asked about.
+  const lapsed = await store.siteLinks(p, later((LINK_LIMITS.waitingDays + 1) * DAY));
+  assert.equal(lapsed.length, 520 + LINK_LIMITS.listedOver, "a request nobody answered is over");
+  assert.ok(lapsed.slice(0, 520).every((l) => l.status === "active"));
+  ok("live connections and waiting requests are always listed, however many others are over");
+}
+
 /* ---------- the database refuses by itself ---------- */
 {
   const l = await connect("guard.example");
@@ -231,14 +269,14 @@ const connect = async (peer: string, more: Partial<NewSiteLink> = {}) => {
 /* ---------- another organization ---------- */
 {
   const l = await connect("private.example");
-  assert.deepEqual(await storeB.siteLinks(pA), []);
+  assert.deepEqual(await storeB.siteLinks(pA, now), []);
   assert.equal(await storeB.siteLink(pA, "private.example"), null);
   assert.equal(await storeB.endLink(pA, l, "us", now), false);
   assert.equal(await storeB.activateLink(pA, { ...l, askedBy: "peer" }, "user:x", now), false);
   await assert.rejects(storeB.askForLink(pA, terms("x.example"), null, now), /foreign key|row-level security/);
   assert.equal((await one(store, pA, "private.example")).status, "active");
   await assert.rejects(store.siteLink("not-a-uuid", "x"), SiteLinkStorageError);
-  assert.ok((await store.siteLinks(pA)).some((x) => x.peer === "private.example"));
+  assert.ok((await store.siteLinks(pA, now)).some((x) => x.peer === "private.example"));
   ok("another organization sees none of it and changes none of it");
 }
 

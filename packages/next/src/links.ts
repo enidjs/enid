@@ -50,7 +50,7 @@ export function appLinks(deps: AppLinksDeps): { service: LinkService; store: Sit
     return mem;
   };
   const store: Kept = {
-    siteLinks: async (p) => (await open()).siteLinks(p),
+    siteLinks: async (p, at) => (await open()).siteLinks(p, at),
     siteLink: async (p, peer) => (await open()).siteLink(p, peer),
     askForLink: async (p, link, by, at) => (await open()).askForLink(p, link, by, at),
     activateLink: async (p, link, by, at) => (await open()).activateLink(p, link, by, at),

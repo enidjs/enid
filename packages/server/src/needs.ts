@@ -310,7 +310,7 @@ export function needsService(deps: NeedsDeps) {
 
   /** Other sites that ask to connect. Which site it is stays on the page: this list goes out by email. */
   async function sites(): Promise<Part> {
-    const asking = ((await deps.links?.siteLinks(P)) ?? []).filter((l) => l.askedBy === "peer" && linkState(l, now()) === "waiting");
+    const asking = ((await deps.links?.siteLinks(P, now())) ?? []).filter((l) => l.askedBy === "peer" && linkState(l, now()) === "waiting");
     return {
       items: asking.map((l) => ({
         kind: "site_asks",

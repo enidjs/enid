@@ -28,6 +28,7 @@ import {
   linkCovers,
   linkState,
   linkTerms,
+  listedLinks,
   plainWords,
   sameLinkTerms,
   siteDomain,
@@ -574,12 +575,12 @@ export function linkService(deps: LinkServiceDeps) {
       return id ? called(request, id, runner) : null;
     },
 
-    /** Every connection and request, newest first, and what this site offers. Needs graph.read. */
+    /** Every live connection and waiting request, the newest of what is over, and what this site offers. Needs graph.read. */
     async list(by: ActorRef): Promise<{ connections: LinkView[]; offers: LinkedAction[] }> {
       const ctx = await policy.policyContext(projectId, by, QUICK);
       const d = ctx ? decide({ ...ctx, capability: "graph.read" }) : { decision: "deny" as const, reason: "unknown_actor" };
       if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
-      return { connections: (await store.siteLinks(projectId)).map(view), offers: ours() };
+      return { connections: (await store.siteLinks(projectId, now())).map(view), offers: ours() };
     },
 
     /** Asks another site what it offers: its name and actions, in its words. */
@@ -709,11 +710,7 @@ export function memorySiteLinks(): SiteLinkStore {
   const find = (projectId: string, link: { id: string; request: string }) =>
     [...of(projectId).values()].find((r) => r.id === link.id && r.request === link.request);
   return {
-    siteLinks: async (projectId) =>
-      [...of(projectId).values()]
-        .sort((a, b) => (a.askedAt < b.askedAt ? 1 : -1))
-        .slice(0, 500)
-        .map(out),
+    siteLinks: async (projectId, at) => listedLinks([...of(projectId).values()].map(out), at),
     siteLink: async (projectId, peer) => {
       const row = of(projectId).get(peer);
       return row ? out(row) : null;

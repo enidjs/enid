@@ -443,6 +443,17 @@ test("a linked site holds nothing without a live connection for the call, whatev
   // Connected, it never publishes, manages connections or agents, or acts as a visitor or an agent.
   for (const capability of ["publish", "rollback", "links.manage", "agents.manage", "policy.manage", "modules.write", "net.fetch"] as const)
     assert.equal(decide({ actor, granted: [capability], capability, linkAccess: "live", stepUp: true }).decision, "deny", capability);
+  // Nor does it store anything: no write is allowed to it, and a form submission is refused, frozen or not.
+  const reads: readonly string[] = ["graph.read", "data.read", "leads.read", "analytics.read", "backend.read"];
+  for (const capability of CAPABILITIES)
+    for (const projectFrozen of [false, true]) {
+      const d = decide({ actor, granted: [capability], capability, linkAccess: "live", recordAccess: "own", stepUp: true, projectFrozen });
+      assert.equal(d.decision === "allow", reads.includes(capability), capability);
+    }
+  assert.deepEqual(decide({ actor, granted: ["records.create"], capability: "records.create", linkAccess: "live" }), {
+    decision: "deny",
+    reason: "linked_site_reads_only",
+  });
   // It is no one else's: an outside agent is not let in by it, nor refused for want of it.
   assert.equal(
     decide({ actor: { type: "external-agent", id: "x" }, granted: [], capability: "graph.read", linkAccess: "live" }).decision,

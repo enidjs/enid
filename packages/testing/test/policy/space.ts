@@ -156,7 +156,7 @@ export const PROPERTIES = {
   unclassified: "An unclassified publish is refused, except to the system",
   approval: "Only a signed-in person approves a waiting change",
   delegate: "A connected agent's write is never allowed: it is refused, or it waits for a person",
-  link: "A linked site without a live connection for the call gets nothing, and with one it never publishes",
+  link: "A linked site without a live connection for the call gets nothing, and with one it is allowed only to read, and never publishes",
 } as const;
 
 const show = (a: PolicyInput["actor"]) =>
@@ -176,6 +176,9 @@ const NOT_WRITES: ReadonlySet<Capability> = new Set<Capability>([
   "net.fetch",
   "secrets.use",
 ]);
+
+/** What a linked site may be allowed: to read. Anything not named here is more than that. */
+const READS: ReadonlySet<Capability> = new Set<Capability>(["graph.read", "data.read", "leads.read", "analytics.read", "backend.read"]);
 
 /**
  * Runs decide() and the reference on every combination of `values`. `shard` takes one part of
@@ -257,6 +260,7 @@ export function compare(decide: Decide, reference: Decide, values: Values, shard
                                     note(broken, PROPERTIES.delegate, input);
                                   if (rank > 0 && actor.type === "app" && (linkAccess !== "live" || capability === "publish"))
                                     note(broken, PROPERTIES.link, input);
+                                  if (rank > 1 && actor.type === "app" && !READS.has(capability)) note(broken, PROPERTIES.link, input);
                                   if (t > 0 && rank > (answers[at(l, 0, f)] ?? 0)) note(broken, PROPERTIES.taint, input);
                                   if (f > 0 && rank > (answers[at(l, t, 0)] ?? 0)) note(broken, PROPERTIES.freeze, input);
                                   if (clean && rank > (clean[at(l, t, f)] ?? 0)) note(broken, PROPERTIES.taint, input);

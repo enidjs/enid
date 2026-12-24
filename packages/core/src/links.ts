@@ -22,6 +22,8 @@ export const LINK_LIMITS = Object.freeze({
   asksPerDay: 5,
   /** Requests from other sites waiting at once. */
   waiting: 50,
+  /** Listed of what is over: the newest. Live connections and waiting requests are always listed. */
+  listedOver: 200,
   /** Actions one side may offer in a connection. */
   actions: 50,
   /** Signed requests taken from one site in a minute. */
@@ -131,8 +133,11 @@ export interface SiteLink extends NewSiteLink {
 export type AskResult = "stored" | "connected" | "they_asked" | "too_many_today" | "too_many_waiting" | "other_terms";
 
 export interface SiteLinkStore {
-  /** Every connection and request, newest first (at most 500). */
-  siteLinks(projectId: string): Promise<SiteLink[]>;
+  /**
+   * The list, as listedLinks has it at this time: every live connection, then every waiting request
+   * of either side, then what is over, cut to the newest. One read, so nothing is missed between two.
+   */
+  siteLinks(projectId: string, at: Date): Promise<SiteLink[]>;
   /** The connection with one site, read from storage each time. Never cached: ending one counts at once. */
   siteLink(projectId: string, peer: string): Promise<SiteLink | null>;
   /**
@@ -180,6 +185,23 @@ export function linkState(link: Pick<SiteLink, "status" | "expiresAt" | "askedAt
   if (link.status === "active") return live ? "connected" : "expired";
   if (link.status !== "requested") return "expired";
   return live && Date.parse(link.askedAt) + LINK_LIMITS.waitingDays * DAY_MS > now.getTime() ? "waiting" : "lapsed";
+}
+
+/**
+ * What an owner's list shows, in its order: live connections, waiting requests, then the newest
+ * LINK_LIMITS.listedOver of what is over; the newest first in each. Only what is over is ever cut:
+ * anyone can add to it, and nothing they do may hide what an owner has to answer or can end.
+ */
+export function listedLinks(links: readonly SiteLink[], at: Date): SiteLink[] {
+  const newest = (a: SiteLink, b: SiteLink) => (a.askedAt !== b.askedAt ? (a.askedAt < b.askedAt ? 1 : -1) : a.id < b.id ? 1 : -1);
+  const live: SiteLink[] = [];
+  const waiting: SiteLink[] = [];
+  const over: SiteLink[] = [];
+  for (const l of links) {
+    const state = linkState(l, at);
+    (state === "connected" ? live : state === "waiting" ? waiting : over).push(l);
+  }
+  return [...live.sort(newest), ...waiting.sort(newest), ...over.sort(newest).slice(0, LINK_LIMITS.listedOver)];
 }
 
 /** The latest end date a request made at this time may name. A minute more, for clocks that differ. */

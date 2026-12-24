@@ -14,6 +14,7 @@ import {
   linkCovers,
   linkState,
   linkTerms,
+  listedLinks,
   plainWords,
   type SiteLink,
 } from "./links";
@@ -114,6 +115,48 @@ const request = {
   dataClasses: ["business"],
   expiresAt: at(DAY),
 };
+test("the list has every live connection, then every request that waits, then the newest of what is over", () => {
+  const some = (n: number, name: string, age: number, more: Partial<SiteLink>): SiteLink[] =>
+    Array.from({ length: n }, (_, i) => ({
+      id: `${name}${i}`,
+      peer: `${name}${i}.example`,
+      request: R1,
+      askedBy: "peer",
+      peerName: null,
+      scopes: [],
+      peerActions: [],
+      dataClasses: ["business"],
+      expiresAt: at(60 * DAY),
+      askedAt: at(-age - i),
+      status: "requested",
+      approvedBy: null,
+      approvedAt: null,
+      endedBy: null,
+      endedAt: null,
+      toldAt: null,
+      ...more,
+    }));
+  const many = LINK_LIMITS.listedOver + 1;
+  const all = [
+    ...some(many, "ended", 1000, { status: "revoked" }),
+    ...some(2, "lapsed", (LINK_LIMITS.waitingDays + 1) * DAY, {}),
+    ...some(2, "past", 100, { status: "active", expiresAt: at(-1) }),
+    ...some(many, "waits", 5 * DAY, {}),
+    ...some(many, "live", 9 * DAY, { status: "active" }),
+  ];
+  const got = listedLinks(all, now).map((l) => l.id);
+  assert.deepEqual(
+    got.slice(0, many),
+    Array.from({ length: many }, (_, i) => `live${i}`),
+  );
+  assert.deepEqual(
+    got.slice(many, 2 * many),
+    Array.from({ length: many }, (_, i) => `waits${i}`),
+  );
+  assert.deepEqual(got.slice(2 * many, 2 * many + 3), ["past0", "past1", "ended0"]);
+  assert.equal(got.length, 2 * many + LINK_LIMITS.listedOver);
+});
+
 test("what sites send is strict: nothing extra, nothing on behalf of anyone, nothing hidden", () => {
   assert.equal(LinkRequest.safeParse(request).success, true);
   for (const [what, bad] of Object.entries({

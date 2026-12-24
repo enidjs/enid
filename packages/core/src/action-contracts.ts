@@ -12,7 +12,7 @@
  * - Checks: the API Monitor and the SEO scanner record runs of results, each saying what to fix.
  */
 import { z } from "zod";
-import type { ActionDef } from "./contracts";
+import type { ActionDef, Capability } from "./contracts";
 import { maintenanceProblems } from "./maintenance";
 
 /* ------------------------------------------------------------------------------------------ */
@@ -29,6 +29,13 @@ export interface ActionObjectives {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each action has its own types
 type AnyAction = ActionDef<any, any>;
 
+/**
+ * Capabilities that open data about people by what they are: leads with their personal fields, and
+ * a visitor's own records. Not data.read, which withholds personal fields, nor records.create,
+ * where it depends on the form.
+ */
+const OPENS_PERSONAL: ReadonlySet<Capability> = new Set<Capability>(["leads.read", "records.own.read", "records.own.write"]);
+
 /** Problems with an action's contract, each a sentence that says what to add or change. */
 export function actionContractProblems(def: AnyAction): string[] {
   const out: string[] = [];
@@ -41,6 +48,10 @@ export function actionContractProblems(def: AnyAction): string[] {
   if (def.expose === "linked" && !def.dataClasses?.length)
     out.push(
       `${at} is exposed to connected sites, so it must say what data it handles: add dataClasses: ["public"], ["business"], or ["personal"] (several if it handles several).`,
+    );
+  else if (def.expose === "linked" && OPENS_PERSONAL.has(def.requires) && !def.dataClasses?.includes("personal"))
+    out.push(
+      `${at} is exposed to connected sites and requires "${def.requires}", which opens data about people: add "personal" to its dataClasses.`,
     );
   const o = def.objectives;
   if (o !== undefined) {

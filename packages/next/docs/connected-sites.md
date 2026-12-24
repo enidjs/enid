@@ -20,7 +20,7 @@ Asking and approving need an owner or admin who signed in recently.
 
 Only the actions both owners agreed to, and only until the day the connection ends.
 
-- **It never changes your site.** It cannot publish, propose a change, or roll back. An action that writes data is refused to it for now.
+- **It never changes your site.** It cannot publish, propose a change, or roll back. For now it can only read: an action that `requires` a write, or `records.create`, is refused to it. `requires` is what is checked, so an action must name what its code really does.
 - **It speaks only for itself.** A connection is with one site. It cannot be passed on, and a site cannot ask in another's name.
 - **Everything it sends is untrusted.** Your action's own schema checks the input, and the call counts as one that has read outside text.
 - **Personal information does not cross yet.** An action that handles it can be part of a connection, but each call is refused, because it also needs a record of the person's consent, and there is no way to send one yet.
@@ -35,6 +35,10 @@ Press **End this connection**. The very next call is refused, whether or not the
 It needs an owner or admin, and no recent sign-in, because it has to be quick. A connection that was ended does not come back; ask again to start a new one.
 
 A connection also ends by itself, after 30 days, 3 months, or a year, which is the longest. A request that nobody answers ends after 14 days.
+
+The page always shows every live connection and every request that waits. Of those that are over, it shows the latest.
+
+At most 50 requests from other sites wait at once. If another owner is told that too many wait, answer some of them, or ask that site from yours: your own requests do not count.
 
 On a [frozen](security.md#freeze) site you can still end a connection or decline a request, but not ask or approve. Freezing does not end your connections: a connected site can go on using the actions that only read, until you end it.
 
@@ -60,7 +64,7 @@ export default defineAction({
 ```
 
 - `description` is what your owner reads before approving, so write it as a plain sentence.
-- `dataClasses` is one or more of `public` (anyone can see it already), `business` (times, prices, what is free), and `personal` (about a person). It is required.
+- `dataClasses` is one or more of `public` (anyone can see it already), `business` (times, prices, what is free), and `personal` (about a person). It is required. An action that requires `leads.read` must include `personal`.
 - Any Enid site can read the list of what you offer. Only a connected one can use it.
 
 If you later change `dataClasses` to more than the owners agreed to, or stop offering the action, calls to it are refused until the sites connect again.

@@ -1008,8 +1008,9 @@ export function decide(i: PolicyInput): PolicyDecision {
   }
 
   // A form submission (M3-2): one record, through a published form, for whoever it is granted to.
-  // It changes no part of the app, so a freeze does not stop leads; it grants nothing else.
-  if (i.capability === "records.create") return allow("record_create");
+  // It changes no part of the app, so a freeze does not stop leads; it grants nothing else. A linked
+  // site only reads for now: what it may store comes with typed exchanges (M4-10).
+  if (i.capability === "records.create") return i.actor.type === "app" ? deny("linked_site_reads_only") : allow("record_create");
 
   // A visitor's own records: only a visitor (staff use data.read and leads.read; agents and outside
   // callers never act as a customer), and only where the collection's rule for this operation is

@@ -91,9 +91,9 @@ The first part of connecting sites with each other (M4-8). Connections, below, a
 Two sites with different owners can let each other use chosen actions (M4-9). See the guide, "Connect with another site".
 
 - **Both owners approve, in plain words**, at `/_enid/connected-sites`: which site asks, by the domain it proved; what it may use here; what kind of information that is; and until when. A request also shows in "Needs you".
-- **A connected site gets the actions it was given and nothing else.** It never publishes or changes the site, cannot pass the connection on, and everything it sends is untrusted. Each call is decided on the connection as it is at that moment.
-- **Either side ends it with one press**, and the next call is refused, whether or not the other site can be reached, and also while your site is frozen.
-- **Offer an action** with `expose: "linked"`. It must now say its `dataClasses` (`public`, `business`, `personal`), or `defineAction` refuses it.
+- **A connected site gets the actions it was given and nothing else.** It only reads for now: an action that `requires` a write or `records.create` is refused to it. It cannot pass the connection on, and everything it sends is untrusted. Each call is decided on the connection as it is at that moment.
+- **Either side ends it with one press**, and the next call is refused, whether or not the other site can be reached, and also while your site is frozen. The list always shows live connections and waiting requests.
+- **Offer an action** with `expose: "linked"`. It must now say its `dataClasses` (`public`, `business`, `personal`), or the app does not start. An action that requires `leads.read` must include `personal`.
 - **Personal information does not cross yet**: a call to an action that handles it is refused until a person's consent can be sent with it (M4-10). Calling another site's action from your own code or agents comes with M4-10 too.
 - **Sites of one organization** connect without a press when you set `links: { sameOrganization: "approve" }`. Off by default.
 

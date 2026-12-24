@@ -114,7 +114,7 @@ A site signs its requests to other sites with an Ed25519 key. The private key is
 
 ## Connected sites
 
-Another site can use an action of yours only when all of this holds, checked again on every call: its signature is good; both owners approved the connection; the connection is not over; it names that action; and it covers every kind of information the action handles now. It never publishes or changes anything, it cannot pass the connection on, and what it sends counts as untrusted. Making a connection needs an owner or admin with step-up; ending one needs no step-up. See [Connect with another site](connected-sites.md).
+Another site can use an action of yours only when all of this holds, checked again on every call: its signature is good; both owners approved the connection; the connection is not over; it names that action; and it covers every kind of information the action handles now. It never publishes or changes anything: an action that `requires` a write or `records.create` is refused to it. It cannot pass the connection on, and what it sends counts as untrusted. Making a connection needs an owner or admin with step-up; ending one needs no step-up. See [Connect with another site](connected-sites.md).
 
 ## Outbound requests
 
