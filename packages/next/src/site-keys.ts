@@ -2,7 +2,8 @@
  * The site's own keys in a Next app (BUILD_PLAN M4-8): where they are kept, and their routes.
  *
  * - GET /_enid/jwks.json: the public keys, for other sites. Public, and never cached (withEnid),
- *   so a revoked key is gone from it at once.
+ *   so a revoked key is gone from it at once. When it cannot answer it says only that: why is for
+ *   the server's log, since anyone can ask.
  * - GET /_enid/api/site-keys: the keys and their states, for signed-in callers (graph.read).
  * - POST /_enid/api/site-keys/rotate {} and /revoke {"keyId": "..."}: links.manage, decided by the
  *   service (@enidjs/server site-keys.ts).
@@ -20,7 +21,9 @@ import {
   type SiteKeyBroker,
   type SiteKeyService,
   type SiteKeyServiceDeps,
+  windowLimiter,
 } from "@enidjs/server";
+import { recordsSecrets } from "./records-secrets";
 
 export interface AppSiteKeysDeps extends Omit<SiteKeyServiceDeps, "store" | "broker"> {
   /** The app's storage, opened when first needed. */
@@ -37,11 +40,7 @@ const shared = globalThis as { __enidSiteKeys?: WeakMap<object, SiteKeyStore>; _
 export function appSiteKeys(deps: AppSiteKeysDeps): SiteKeyService {
   const { storage, env, production, ephemeral, ...rest } = deps;
   // Read once, when the app is made, as the records key itself is.
-  const current = env.ENID_RECORDS_KEY?.trim();
-  const old = (env.ENID_RECORDS_OLD_KEYS ?? "")
-    .split(",")
-    .map((v) => v.trim())
-    .filter(Boolean);
+  const { current, old } = recordsSecrets(env);
   const kept = async (): Promise<SiteKeyStore | null> => {
     const s = await storage();
     if (typeof (s as Partial<SiteKeyStore>).replaceActiveSiteKey === "function") return s as SiteKeyStore;
@@ -101,9 +100,10 @@ const json = (status: number, body: unknown, type = "application/json") =>
 
 export function siteKeyRoutes(deps: SiteKeyRouteDeps) {
   const { keys } = deps;
-  const answer = async (request: Request, run: () => Promise<unknown>, type?: string): Promise<Response> => {
+  const told = windowLimiter({ limit: 1 });
+  const answer = async (request: Request, run: () => Promise<unknown>): Promise<Response> => {
     try {
-      return json(200, await run(), type);
+      return json(200, await run());
     } catch (e) {
       if (e instanceof PolicyDeniedError) return deps.denied(e, request);
       if (e instanceof SiteKeyError) return json(e.status, { error: e.message });
@@ -114,15 +114,13 @@ export function siteKeyRoutes(deps: SiteKeyRouteDeps) {
     /** The answer to a GET, or null when the route is not one of these. */
     async get(request: Request, route: string): Promise<Response | null> {
       if (route === "jwks.json") {
-        return answer(
-          request,
-          async () => {
-            const set = await keys?.jwks();
-            if (!set) throw new SiteKeyError("This site has no keys of its own.", 404);
-            return set;
-          },
-          "application/jwk-set+json",
-        );
+        try {
+          const set = await keys?.jwks();
+          return set ? json(200, set, "application/jwk-set+json") : json(404, { error: "This site has no keys of its own." });
+        } catch (e) {
+          if (told.hit("*").ok) console.error(`enid: could not publish the site's keys: ${e instanceof Error ? e.message : String(e)}`);
+          return json(503, { error: "This site's keys cannot be read right now. Try again in a minute." });
+        }
       }
       if (route !== "api/site-keys") return null;
       const by = await deps.operator(request, Boolean(keys), "Sign in to see the site's keys.");

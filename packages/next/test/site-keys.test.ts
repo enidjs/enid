@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { devAuth, devStore, memorySiteKeys, readKeySet, siteKeyBroker } from "@enidjs/server";
+import { devAuth, devStore, ephemeralKeys, memorySiteKeys, readKeySet, siteKeyBroker } from "@enidjs/server";
 import { STARTER_EMBEDS, starterGraph } from "@enidjs/starter-marketing";
 import { createEnidApp } from "../src/app";
 
@@ -159,6 +159,80 @@ await test("in production, a storage that keeps no keys, or no root secret, mean
     assert.equal((await get(none, "jwks.json")).status, 404, what);
     const card = (await (await get(none, "agent-card.json")).json()) as { capabilities: { extensions?: unknown } };
     assert.equal(card.capabilities.extensions, undefined, what);
+  }
+});
+
+/** Runs fn and gives back what it wrote to the server's error log. */
+async function logOf(fn: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const real = console.error;
+  console.error = (...args: unknown[]) => void lines.push(args.map(String).join(" "));
+  try {
+    await fn();
+  } finally {
+    console.error = real;
+  }
+  return lines;
+}
+type Card = { name: string; capabilities: { extensions?: unknown[] } };
+
+await test("a records key saved without its = or with a line break inside gives the site the same key", async () => {
+  const store = Object.assign(await devStore(), memorySiteKeys());
+  const seen = [];
+  for (const ENID_RECORDS_KEY of [ROOT, ROOT.replace("=", ""), `${ROOT.slice(0, 12)}\n${ROOT.slice(12)}`]) {
+    const one = await appWith({ ENID_RESOURCE: SITE, ENID_RECORDS_KEY }, { projectId: "written", storage: store, auth });
+    seen.push(...(await kids(one)));
+    const card = (await (await get(one, "agent-card.json")).json()) as Card;
+    assert.equal(card.capabilities.extensions?.length, 1);
+  }
+  assert.equal(seen.length, 3);
+  assert.equal(new Set(seen).size, 1, "one key, never replaced");
+  // As an old key: the key made from it is still published after the change.
+  const next = await appWith(
+    { ENID_RESOURCE: SITE, ENID_RECORDS_KEY: randomBytes(32).toString("base64"), ENID_RECORDS_OLD_KEYS: ` ${ROOT.replace("=", "")} , ` },
+    { projectId: "written", storage: store, auth },
+  );
+  const now = await kids(next);
+  assert.equal(now.length, 2);
+  assert.equal(now[1], seen[0]);
+});
+
+await test("a failure of the site's keys never takes the agent card down, and only the server's log says why", async () => {
+  const broken = Object.assign(await devStore(), memorySiteKeys(), {
+    siteKeys: async () => {
+      throw new Error("relation app_keys is missing on db-7.internal");
+    },
+  });
+  // A site with its own keys option starts whatever ENID_RECORDS_KEY says, so a malformed one gets this far.
+  const cases = [
+    ["the storage", { ENID_RECORDS_KEY: ROOT }, { storage: broken }, "db-7.internal"],
+    [
+      "the secret",
+      { ENID_RECORDS_KEY: "not-a-key" },
+      { storage: Object.assign(await devStore(), memorySiteKeys()), keys: await ephemeralKeys() },
+      "32 random bytes",
+    ],
+  ] as const;
+  for (const [what, vars, options, why] of cases) {
+    const site = await appWith({ ENID_RESOURCE: SITE, ...vars }, { projectId: "broken", auth, ...options });
+    const log = await logOf(async () => {
+      for (let i = 0; i < 20; i++) {
+        const card = await get(site, "agent-card.json");
+        assert.equal(card.status, 200, what);
+        const body = (await card.json()) as Card;
+        assert.ok(body.name, what);
+        assert.equal(body.capabilities.extensions, undefined, what);
+        const res = await get(site, "jwks.json");
+        assert.equal(res.status, 503, what);
+        assert.equal(res.headers.get("cache-control"), "no-store");
+        assert.deepEqual(await res.json(), { error: "This site's keys cannot be read right now. Try again in a minute." }, what);
+      }
+    });
+    assert.equal(log.length, 2, `${what}: one line for each route, however often it is asked`);
+    assert.ok(
+      log.every((l) => l.includes(why) && !l.includes("not-a-key")),
+      what,
+    );
   }
 });
 

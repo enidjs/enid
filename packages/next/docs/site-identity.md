@@ -11,6 +11,7 @@ There is nothing to do on a production site that has `ENID_RECORDS_KEY` and the 
 - **The private key is never stored.** It is worked out from `ENID_RECORDS_KEY` and a random value when the site signs. The database holds only a reference, which is useless without `ENID_RECORDS_KEY`.
 - **The site needs its own `https` domain** (`ENID_RESOURCE`), with no port. That domain is its name to other sites. A site on this machine has keys, but its agent card does not offer them.
 - **With no `ENID_RECORDS_KEY` in production, the site has no keys**, and `/_enid/jwks.json` answers 404.
+- **When the keys cannot be read**, `/_enid/jwks.json` answers 503 and the agent card leaves them out. The server's log says why.
 
 The [agent card](front-door.md) points to the public keys, under `capabilities.extensions`.
 
