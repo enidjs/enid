@@ -184,7 +184,12 @@ function checkShards(text) {
   const problems = [];
   const said = (steps, wanted) => steps.some((s) => typeof s.run === "string" && s.run.includes(wanted));
   if (compare.strategy["fail-fast"] !== "false") problems.push('compare: set "fail-fast: false", so every shard reports what it finds.');
-  if (!compare.steps.some((s) => s.env?.SHARD === "${{ matrix.shard }}/${{ strategy.job-total }}"))
+  const comparison = compare.steps.find((s) => typeof s.run === "string" && s.run.includes("test:policy-full"));
+  if (!(Number(comparison?.["timeout-minutes"]) < Number(compare["timeout-minutes"])))
+    problems.push(
+      "compare: give the comparison step a shorter timeout-minutes than its job. GitHub calls a job that ran out of time cancelled, and the run too.",
+    );
+  if (comparison?.env?.SHARD !== "${{ matrix.shard }}/${{ strategy.job-total }}")
     problems.push("compare: give each job its shard as matrix.shard of strategy.job-total, so the number of shards is stated once.");
   if (complete?.needs !== "compare" || complete?.if !== "always()")
     problems.push('complete: set "needs: compare" and "if: always()", so it also runs, and fails, after a shard that did not pass.');
@@ -201,6 +206,7 @@ const nightly = read(".github/workflows/policy-nightly.yml");
 assert.deepEqual(checkShards(nightly), [], "policy-nightly.yml could pass without comparing every input");
 for (const [from, to] of [
   ["fail-fast: false", "fail-fast: true"],
+  ["        timeout-minutes: 150\n", ""],
   ["/${{ strategy.job-total }}\n", "/8\n"],
   ["    if: always()\n", ""],
   ['!= "success"', '= "failure"'],

@@ -26,9 +26,9 @@ jobs:
   compare:
     name: decide() against the reference, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
     runs-on: ubuntu-latest
-    # About 35 minutes a shard for 44 billion inputs on four processors (December 2026).
-    # When a shard passes 90 minutes, add shards here; nothing else depends on their number.
-    timeout-minutes: 150
+    # Longer than the comparison's own limit, below: GitHub reports a job stopped here as cancelled,
+    # and the whole run with it, not as failed.
+    timeout-minutes: 170
     strategy:
       # A difference in one shard does not hide those in the others.
       fail-fast: false
@@ -46,6 +46,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       # One worker for each of the runner's processors. The record is written only when the shard passes.
       - run: pnpm --filter @enidjs/testing test:policy-full --shard "$SHARD" --record "$RUNNER_TEMP/policy/shard.json"
+        # About 35 minutes a shard for 44 billion inputs on four processors (December 2026).
+        # When a shard passes 90 minutes, add shards above; nothing else depends on their number.
+        timeout-minutes: 150
         env:
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -60,7 +63,7 @@ jobs:
   complete:
     name: decide() against the reference, every input
     needs: compare
-    # Also after a shard failed, or was stopped at its time limit: skipped would not read as failed.
+    # Also after a shard failed or was stopped: skipped would not read as failed.
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
