@@ -9,6 +9,7 @@ export * from "./freeze";
 export * from "./policy";
 export * from "./csrf";
 export * from "./tokens";
+export * from "./agent-sign-in";
 export * from "./mcp";
 export { UNTRUSTED_TEXT } from "./mcp-reads";
 export * from "./graph-api";

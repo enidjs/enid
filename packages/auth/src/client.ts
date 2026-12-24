@@ -105,7 +105,7 @@ export const CLIENT_JS = String.raw`"use strict";
       return navigator.credentials.create({ publicKey: creationOptions(r.body.publicKey) }).then(function (c) {
         var label = document.getElementById("passkey-label");
         return post("passkey/register/verify", { credential: attestationJSON(c), label: label && label.value ? label.value : undefined });
-      }).then(function (v) { if (v.status === 201) { say("Passkey added.", "done"); if (after) after(); } else fail(v); });
+      }).then(function (v) { if (v.status === 201) { say("Passkey added.", "done"); if (after) after(); } else { fail(v); if (after && v.body && v.body.reason === "agents_not_ended") after(); } });
     }).catch(function () { say("The passkey was not made. Try again.", "error"); });
   }
   function takeFragmentToken() {
@@ -209,7 +209,7 @@ export const CLIENT_JS = String.raw`"use strict";
       post("recovery/codes").then(function (r) { if (r.status === 200) showCodes(r.body.recoveryCodes); else if (r.body && r.body.stepUp) go(r.body.stepUp); else fail(r); });
     });
     on("sign-out", "click", function () { post("sign-out").then(function () { go("/"); }); });
-    on("sign-out-all", "click", function () { post("sessions/revoke", { all: true }).then(function () { go("/"); }); });
+    on("sign-out-all", "click", function () { post("sessions/revoke", { all: true }).then(function (r) { if (r.status === 200) go("/"); else fail(r); }, function () { fail(); }); });
   }
 })();
 `;

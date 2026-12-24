@@ -27,8 +27,8 @@ const clean = await checkTenancy(session);
 assert.deepEqual(clean.violations, [], formatTenancyViolations(clean.violations));
 assert.equal(
   clean.tables.length,
-  43,
-  `expected the 20 tenant tables of 0001_core.sql (autonomy_levels replaced by 0021), operator_tokens (0003), form_drafts (0005), blobs (0006), task_runs (0007), budget_limits (0008), action_metrics and monitor_runs (0009), weekly_reports (0010), budget_reservations (0015), digests (0019), watches (0020), the six auth_ tables (0022), maintenance_cases (0023), agent_memory (0025), backend_operations and backend_operation_steps (0027), published_versions (0028), and agent_connections (0029), got ${clean.tables.join(", ")}`,
+  46,
+  `expected the 20 tenant tables of 0001_core.sql (autonomy_levels replaced by 0021), operator_tokens (0003), form_drafts (0005), blobs (0006), task_runs (0007), budget_limits (0008), action_metrics and monitor_runs (0009), weekly_reports (0010), budget_reservations (0015), digests (0019), watches (0020), the six auth_ tables (0022), maintenance_cases (0023), agent_memory (0025), backend_operations and backend_operation_steps (0027), published_versions (0028), agent_connections (0029), and agent_sign_in_people, agent_sign_in_codes, and agent_refresh_tokens (0031), got ${clean.tables.join(", ")}`,
 );
 ok(`all ${clean.tables.length} tables have forced row-level security and an org_id policy; nothing else reaches enid_app`);
 
