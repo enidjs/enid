@@ -1,5 +1,5 @@
 /**
- * Connections with other sites in the PostgreSQL adapter (BUILD_PLAN M4-9; migration 0031; threat
+ * Connections with other sites in the PostgreSQL adapter (BUILD_PLAN M4-9; migration 0032; threat
  * T-22), as the application role: one connection per site, limits that hold when requests arrive
  * together, terms that cannot be changed, an end that is final, the database's own refusals, and
  * nothing of it for another organization. The store in memory (@enidjs/server) is held to the same.

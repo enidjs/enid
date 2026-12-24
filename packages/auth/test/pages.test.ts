@@ -6,7 +6,7 @@
  * Run: tsx test/pages.test.ts
  */
 import assert from "node:assert/strict";
-import { Script } from "node:vm";
+import { Script, createContext } from "node:vm";
 import { CLIENT_JS, PAGE_CSP, isAuthPath } from "../src/index";
 import { STRINGS } from "../../react/test/corpus";
 import { Browser, ORIGIN, site } from "./harness";
@@ -137,6 +137,41 @@ await test("pages answer GET only; isAuthPath names exactly Enid Auth's paths", 
   assert.equal(post, null, "a POST to a page is not Enid Auth's");
   for (const p of ["/_enid/auth/me", "/_enid/sign-in", "/_enid/sign-in/email", "/_enid/account"]) assert.ok(isAuthPath(p), p);
   for (const p of ["/_enid/approvals", "/_enid/sign-inx", "/_enid/accounts", "/sign-in", "/_enid/api/tokens"]) assert.ok(!isAuthPath(p), p);
+});
+
+await test("signing out everywhere leaves the page only when it worked; otherwise the page says what the site said", async () => {
+  for (const [status, body, shown, left] of [
+    [200, { ok: true }, "", ["/"]],
+    [
+      503,
+      { error: "The agents you connected are still connected.", reason: "agents_not_ended" },
+      "The agents you connected are still connected.",
+      [],
+    ],
+    [null, {}, "Something went wrong. Try again.", []],
+  ] as const) {
+    const notice = { textContent: "", className: "" };
+    const pressed: Record<string, () => void> = {};
+    const went: string[] = [];
+    new Script(CLIENT_JS).runInContext(
+      createContext({
+        document: {
+          cookie: "",
+          body: { getAttribute: (name: string) => (name === "data-page" ? "account" : null) },
+          getElementById: (id: string) =>
+            id === "notice" ? notice : { addEventListener: (_: string, fn: () => void) => (pressed[id] = fn) },
+        },
+        location: { search: "", hash: "", pathname: "/_enid/account", assign: (to: string) => went.push(to) },
+        fetch: (path: string) => {
+          if (path.endsWith("/me")) return new Promise(() => undefined); // the page is still loading its lists
+          return status === null ? Promise.reject(new Error("offline")) : Promise.resolve({ status, json: async () => body });
+        },
+      }),
+    );
+    pressed["sign-out-all"]?.();
+    await new Promise((done) => setTimeout(done, 5));
+    assert.deepEqual([notice.textContent, went], [shown, left]);
+  }
 });
 
 console.log(`\n${passed} tests passed`);

@@ -1,4 +1,4 @@
--- Enid migration 0031: connections between sites (M4-9; SPEC §11.4; threat T-22). Security-critical.
+-- Enid migration 0032: connections between sites (M4-9; SPEC §11.4; threat T-22). Security-critical.
 -- Additive only: columns on links (0001), which nothing has written to until now, and two checks.
 --
 --   links.request_id    Names these exact terms on both sites. An answer to other terms has another id.

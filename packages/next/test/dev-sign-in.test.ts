@@ -150,7 +150,7 @@ await test("only a listed user, and only the form's own fields, once each", asyn
     assert.equal(r.status, 400, JSON.stringify(form));
     assert.ok(!signsIn(r), JSON.stringify(form));
   }
-  const big = await post(app, { csrf: TOKEN, user: "owner", next: `/${"x".repeat(5000)}` });
+  const big = await post(app, { csrf: TOKEN, user: "owner", next: `/${"x".repeat(9000)}` });
   assert.equal(big.status, 413);
   assert.ok(!signsIn(big));
 });

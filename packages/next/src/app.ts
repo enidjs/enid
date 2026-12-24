@@ -50,6 +50,7 @@ import {
   type PolicyContextProvider,
   type ProjectControl,
   type StorageAdapter,
+  type AgentSignInStore,
   type TokenStore,
   type VersionHistory,
   type VersionId,
@@ -143,6 +144,10 @@ import {
   connectorOperations,
   memoryBackendOperations,
   type ConnectorOperations,
+  agentSignIn,
+  type EgressCaller,
+  type Resolve,
+  type Transport,
 } from "@enidjs/server";
 import {
   API_MAINTENANCE,
@@ -287,6 +292,15 @@ export interface EnidAppOptions {
   schedules?: Readonly<Record<string, ScheduledTask>>;
   /** Run due work in this process (the inline executor). Default: on in development, off in production. */
   inline?: boolean;
+  /**
+   * Let people connect AI agents by giving them this site's address (/_enid/mcp): the agent sends
+   * the person here to sign in and say what it may do, and everything it changes waits for approval.
+   * Default: true. Turned off, it also stops agents that signed in, within 15 minutes: their tokens
+   * are no longer renewed. Tokens someone minted go on.
+   */
+  agentSignIn?: boolean;
+  /** @internal For tests: the network an agent's document about itself is read from. Refused in production. */
+  documentNetwork?: { resolve: Resolve; transport: Transport };
   /**
    * The visitor's address, for the rate limits (forms, the front door, sign-in, the owner secret).
    * In production, give this or trustedProxies (ENID_TRUSTED_PROXIES): the site refuses to start
@@ -531,6 +545,12 @@ function terminalMailer(): Mailer {
   };
 }
 
+/** What reads an agent's own document while a person connects it: the site itself, with no secret and no grant. */
+const AGENT_DOCUMENT_READER: EgressCaller = Object.freeze({
+  actor: Object.freeze({ type: "system" as const, id: "system:agent-sign-in" }),
+  granted: [],
+});
+
 /** A storage object whose methods wait for the real storage; the services can be built at once. */
 function lazy(ready: () => Promise<AppStorage>): AppStorage {
   return new Proxy({} as AppStorage, {
@@ -601,6 +621,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   const production = env().NODE_ENV === "production";
   if (production && options.siteNetwork)
     throw new Error("createEnidApp siteNetwork is for tests: in production sites are reached over https. Remove the siteNetwork option.");
+  if (production && options.documentNetwork)
+    throw new Error("createEnidApp documentNetwork is for tests: in production agents' documents are read from the internet. Remove it.");
   if (production && options.modelTransport)
     throw new Error(
       "createEnidApp modelTransport is for tests: in production the gateway calls the provider. Remove the modelTransport option.",
@@ -819,6 +841,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   // The hooks both change-set services share: the watch at publish, demotion on "wrong", the run's cost.
   const changeSetHooks = {
     watch: {
+      holds: (...a: Parameters<ReturnType<typeof watchService>["holds"]>) => watch.holds(...a),
       published: async (...a: Parameters<ReturnType<typeof watchService>["published"]>) => {
         try {
           return await watch.published(...a);
@@ -890,6 +913,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         ...(options.visitors ? { visitors: { signUp: options.visitors.signUp === true } } : {}),
         // No owner enrollment in development: the people who run the site use devAuth there.
         ...(ownerSecret && !devVisitors ? { ownerSecret } : {}),
+        // Also with agentSignIn off: agents connected before, or by a minted token, end like the rest.
+        endAgents: async (person) => {
+          if (typeof ((await raw()) as Partial<AgentSignInStore>).endAgentsOf === "function") await agents.endAll(projectId, person);
+        },
         // The email request's lookup and mail run after the response, kept alive on serverless hosts.
         defer: afterResponse,
       });
@@ -1644,6 +1671,38 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   }
 
   const tokens = tokenService({ tokens: storage, policy, control: storage, audience: resource, audit });
+  // Sign-in for outside agents (R1-3). An agent's document about itself is at an address the agent
+  // names, so it is read past the app's allowlist but through a guard of its own, made for that one
+  // host: a public address only, pinned, https, no redirect, a small answer and no secret. It is
+  // read only for a signed-in person who is connecting that agent (threat T-64).
+  const signInOn = options.agentSignIn ?? true;
+  const agents = agentSignIn({
+    store: storage as AppStorage & AgentSignInStore,
+    policy,
+    control: storage,
+    audience: resource,
+    audit,
+    available: async () => signInOn && typeof ((await raw()) as Partial<AgentSignInStore>).createSignInCode === "function",
+    readDocument: async (project, url) => {
+      const { hostname, port } = new URL(url);
+      const guard = egressGuard({
+        projectId: project,
+        allow: [port ? `${hostname}:${port}` : hostname],
+        resolve: options.documentNetwork?.resolve ?? nodeResolve,
+        transport: options.documentNetwork?.transport ?? nodeTransport(),
+        audit,
+      });
+      const r = await guard.fetchFor(AGENT_DOCUMENT_READER)({
+        url,
+        headers: { accept: "application/json" },
+        redirects: 0,
+        maxBytes: 16_384,
+        timeoutMs: 5_000,
+      });
+      if (r.status !== 200) throw new Error(`it answered ${r.status}`);
+      return r.text();
+    },
+  });
   // Only on Enid Auth with the owner secret (no sign-in of the host's): never next to a host's own sign-in.
   const owner = ownerOnly ? ownerSignIn({ secret: ownerSecret, tokens, audit }) : null;
   // The operator API's change sets, and actions' ctx.propose: one service, after the setup.
@@ -1708,6 +1767,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       policy,
     }),
     tokens,
+    agentSignIn: agents,
     ...(owner ? { owner } : {}),
     ...(makeEnid
       ? {

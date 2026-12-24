@@ -1,6 +1,6 @@
 /**
  * Connections with other sites in PostgreSQL (BUILD_PLAN M4-9; table links, migrations 0001 and
- * 0031). Merged into postgresAdapter; every method runs in one withTenant transaction, under
+ * 0032). Merged into postgresAdapter; every method runs in one withTenant transaction, under
  * row-level security. Security-critical.
  *
  * - A request takes a transaction-scoped advisory lock per project, so requests that arrive

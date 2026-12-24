@@ -79,6 +79,10 @@ import {
   type TokenStore,
   type AgentConnection,
   type NewAgentConnection,
+  type AgentSignInStore,
+  type NewAgentTokens,
+  type NewSignInCode,
+  type SignInCode,
   type NewChangeSet,
   type StorageAdapter,
   type VersionEntry,
@@ -194,11 +198,12 @@ interface ConnectionRow {
   actor_id: string;
   name: string;
   scopes: AgentConnection["scopes"];
+  client_id: string | null;
   created_at: string;
   expires_at: string;
   revoked_at: string | null;
 }
-const CONNECTION_COLUMNS = `id::text, project_id::text, actor_id, name, scopes,
+const CONNECTION_COLUMNS = `id::text, project_id::text, actor_id, name, scopes, client_id,
   to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as created_at,
   to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at,
   to_char(revoked_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as revoked_at`;
@@ -208,10 +213,59 @@ const toConnection = (r: ConnectionRow): AgentConnection => ({
   person: { type: "user", id: r.actor_id },
   name: r.name,
   scopes: r.scopes,
+  ...(r.client_id === null ? {} : { clientId: r.client_id }),
   createdAt: r.created_at,
   expiresAt: r.expires_at,
   revokedAt: r.revoked_at,
 });
+
+interface SignInCodeRow {
+  id: string;
+  project_id: string;
+  actor_id: string;
+  client_id: string;
+  name: string;
+  redirect_uri: string;
+  code_challenge: string;
+  scopes: SignInCode["scopes"];
+  audience: string;
+  expires_at: string;
+  used_at: string | null;
+  connection_id: string | null;
+}
+const SIGN_IN_CODE_COLUMNS = `id::text, project_id::text, actor_id, client_id, name, redirect_uri, code_challenge, scopes, audience,
+  to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at,
+  to_char(used_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as used_at, connection_id::text`;
+/**
+ * A connection's next pair of tokens, in the caller's transaction. The refresh token ends with its
+ * connection at the latest; migration 0031 refuses one that would not.
+ */
+/** The person's row in agent_sign_in_people, which what they let an agent do is stored under. */
+async function personRow(tx: Tx, projectId: string, person: string): Promise<void> {
+  await tx.query(`insert into agent_sign_in_people (org_id, project_id, actor_id) values ($1, $2, $3) on conflict do nothing`, [
+    tx.orgId,
+    projectId,
+    person,
+  ]);
+}
+
+async function issueAgentTokens(tx: Tx, connection: string, t: NewAgentTokens): Promise<void> {
+  if (!SHA256_HEX.test(t.access.hash) || !SHA256_HEX.test(t.refresh.hash))
+    throw new StorageError("A token hash is 64 lowercase hex characters (SHA-256).");
+  await tx.query(
+    `insert into agent_refresh_tokens (org_id, project_id, connection_id, token_hash, expires_at, audience)
+     select c.org_id, c.project_id, c.id, $2, least(now() + make_interval(secs => $3), c.expires_at), $4
+       from agent_connections c where c.id = $1`,
+    [connection, t.refresh.hash, t.refresh.ttlSeconds, t.audience],
+  );
+  await tx.query(
+    `insert into operator_tokens (org_id, project_id, actor_type, actor_id, token_hash, scopes, audience, label, expires_at, connection_id)
+     select c.org_id, c.project_id, 'user', c.actor_id, $2, c.scopes, $3, c.name, now() + make_interval(secs => $4), c.id
+       from agent_connections c where c.id = $1`,
+    [connection, t.access.hash, t.audience, t.access.ttlSeconds],
+  );
+}
+const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 interface ChangeSetRow {
   id: string;
@@ -550,6 +604,7 @@ export interface PostgresStorageAdapter
     GraphScanner,
     ProjectControl,
     TokenStore,
+    AgentSignInStore,
     RecordStore,
     OutboxStore,
     DraftStore,
@@ -593,7 +648,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
     ...backendOperationMethods(run),
     // The site's own keys, and its exchanges with other sites (M4-8): site-keys.ts.
     ...siteKeyMethods(run),
-    // Connections with other sites (M4-9; migration 0031): links.ts.
+    // Connections with other sites (M4-9; migration 0032): links.ts.
     ...siteLinkMethods(run),
 
     identity: (projectId) => postgresIdentityStore(storage, orgId, projectId),
@@ -1585,7 +1640,9 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
         async (tx) =>
           (
             await tx.query<TokenRow & Record<string, unknown>>(
-              `select ${TOKEN_COLUMNS} from operator_tokens where project_id = $1 and actor_id = $2 order by created_at desc limit 200`,
+              `select ${TOKEN_COLUMNS} from operator_tokens t where project_id = $1 and actor_id = $2
+                 and not exists (select 1 from agent_connections c where c.id = t.connection_id and c.client_id is not null)
+               order by created_at desc limit 200`,
               [project, actorId],
             )
           ).rows,
@@ -1613,17 +1670,194 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       if (!Number.isInteger(c.ttlSeconds) || c.ttlSeconds < 1 || c.ttlSeconds > MAX_CONNECTION_SECONDS)
         throw new StorageError(`ttlSeconds must be a whole number from 1 to ${MAX_CONNECTION_SECONDS} (90 days).`);
       return run(async (tx) => {
+        await personRow(tx, project, c.person.id);
+        // The share lock decides between this and an endAgentsOf at once, as for a code (createSignInCode).
         const row = (
           await tx.query<ConnectionRow & Record<string, unknown>>(
-            `insert into agent_connections (org_id, project_id, actor_id, name, scopes, expires_at)
-             values ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))
+            `with person as (
+               select org_id, project_id, actor_id from agent_sign_in_people
+                where project_id = $1 and actor_id = $2 and ends = $3 for share
+             )
+             insert into agent_connections (org_id, project_id, actor_id, name, scopes, expires_at)
+             select org_id, project_id, actor_id, $4, $5, now() + make_interval(secs => $6) from person
              returning ${CONNECTION_COLUMNS}`,
-            [tx.orgId, project, c.person.id, c.name, c.scopes, c.ttlSeconds],
+            [project, c.person.id, c.ends, c.name, c.scopes, c.ttlSeconds],
           )
         ).rows[0];
-        if (!row) throw new StorageError("The connection was not stored. Try again.");
+        return row ? toConnection(row) : null;
+      });
+    },
+
+    async signInEnds(projectId, person) {
+      const project = uuid("projectId", projectId);
+      const row = await run(
+        async (tx) =>
+          (
+            await tx.query<{ ends: number }>(`select ends from agent_sign_in_people where project_id = $1 and actor_id = $2`, [
+              project,
+              person,
+            ])
+          ).rows[0],
+      );
+      return row?.ends ?? 0;
+    },
+
+    async createSignInCode(c: NewSignInCode) {
+      if (!SHA256_HEX.test(c.hash)) throw new StorageError("A code hash is 64 lowercase hex characters (SHA-256).");
+      const project = uuid("projectId", c.projectId);
+      return run(async (tx) => {
+        await personRow(tx, project, c.person.id);
+        const stored = await tx.query(
+          `with person as (
+             select org_id, project_id, actor_id, ends from agent_sign_in_people
+              where project_id = $1 and actor_id = $2 and ends = $3 for share
+           )
+           insert into agent_sign_in_codes
+             (org_id, project_id, actor_id, ends, client_id, name, redirect_uri, code_challenge, scopes, code_hash, expires_at, audience)
+           select org_id, project_id, actor_id, ends, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10), $11 from person
+           returning id`,
+          [project, c.person.id, c.ends, c.clientId, c.name, c.redirectUri, c.codeChallenge, c.scopes, c.hash, c.ttlSeconds, c.audience],
+        );
+        return stored.rows.length === 1;
+      });
+    },
+
+    async endAgentsOf(projectId, person) {
+      const project = uuid("projectId", projectId);
+      return run(async (tx) => {
+        // First the count, and with it the person's row: an exchange under way finishes before this
+        // goes on, and its connection is then among those ended; a later one finds the count changed.
+        await tx.query(
+          `insert into agent_sign_in_people as p (org_id, project_id, actor_id, ends) values ($1, $2, $3, 1)
+             on conflict (project_id, org_id, actor_id) do update set ends = p.ends + 1`,
+          [tx.orgId, project, person],
+        );
+        // That exchange may have started after this transaction, so its connection may be the younger.
+        const ended = await tx.query<{ id: string }>(
+          `update agent_connections set revoked_at = greatest(now(), created_at)
+            where project_id = $1 and actor_id = $2 and revoked_at is null and expires_at > now() returning id::text`,
+          [project, person],
+        );
+        return ended.rows.map((r) => r.id);
+      });
+    },
+
+    async findSignInCode(projectId, hash) {
+      const project = uuid("projectId", projectId);
+      if (!SHA256_HEX.test(hash)) return null;
+      const r = await run(
+        async (tx) =>
+          (
+            await tx.query<SignInCodeRow & Record<string, unknown>>(
+              `select ${SIGN_IN_CODE_COLUMNS} from agent_sign_in_codes where code_hash = $1 and project_id = $2`,
+              [hash, project],
+            )
+          ).rows[0],
+      );
+      return r
+        ? {
+            id: r.id,
+            projectId: r.project_id,
+            person: { type: "user", id: r.actor_id },
+            clientId: r.client_id,
+            name: r.name,
+            redirectUri: r.redirect_uri,
+            codeChallenge: r.code_challenge,
+            scopes: r.scopes,
+            audience: r.audience,
+            expiresAt: r.expires_at,
+            usedAt: r.used_at,
+            connection: r.connection_id,
+          }
+        : null;
+    },
+
+    async redeemSignInCode(projectId, id, t) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return null;
+      if (!Number.isInteger(t.connectionTtlSeconds) || t.connectionTtlSeconds < 1 || t.connectionTtlSeconds > MAX_CONNECTION_SECONDS)
+        throw new StorageError(`connectionTtlSeconds must be a whole number from 1 to ${MAX_CONNECTION_SECONDS} (90 days).`);
+      return run(async (tx) => {
+        // The code's lock makes one of two exchanges at once wait, and then find the code used. The
+        // person's does the same for this and an endAgentsOf at once: whichever waits sees the other.
+        const row = (
+          await tx.query<ConnectionRow & Record<string, unknown>>(
+            `with code as (
+               select c.* from agent_sign_in_codes c
+                 join agent_sign_in_people p
+                   on p.project_id = c.project_id and p.org_id = c.org_id and p.actor_id = c.actor_id and p.ends = c.ends
+                where c.id = $1 and c.project_id = $2 and c.used_at is null and c.expires_at > now()
+                  for update of c for share of p
+             )
+             insert into agent_connections (org_id, project_id, actor_id, name, scopes, client_id, expires_at)
+             select org_id, project_id, actor_id, name, scopes, client_id, now() + make_interval(secs => $3) from code
+             returning ${CONNECTION_COLUMNS}`,
+            [id, project, t.connectionTtlSeconds],
+          )
+        ).rows[0];
+        if (!row) return null;
+        await tx.query(`update agent_sign_in_codes set used_at = now(), connection_id = $2 where id = $1`, [id, row.id]);
+        await issueAgentTokens(tx, row.id, t);
         return toConnection(row);
       });
+    },
+
+    async findRefreshToken(projectId, hash) {
+      const project = uuid("projectId", projectId);
+      if (!SHA256_HEX.test(hash)) return null;
+      const r = await run(
+        async (tx) =>
+          (
+            await tx.query<{ id: string; connection_id: string; audience: string; expires_at: string; used_at: string | null }>(
+              `select id::text, connection_id::text, audience,
+                      to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at,
+                      to_char(used_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as used_at
+                 from agent_refresh_tokens where token_hash = $1 and project_id = $2`,
+              [hash, project],
+            )
+          ).rows[0],
+      );
+      return r ? { id: r.id, connection: r.connection_id, audience: r.audience, expiresAt: r.expires_at, usedAt: r.used_at } : null;
+    },
+
+    async rotateRefreshToken(projectId, id, t) {
+      const project = uuid("projectId", projectId);
+      if (!UUID.test(id)) return null;
+      return run(async (tx) => {
+        const used = (
+          await tx.query<{ connection_id: string }>(
+            `update agent_refresh_tokens r set used_at = now()
+              where r.id = $1 and r.project_id = $2 and r.used_at is null and r.expires_at > now()
+                and exists (select 1 from agent_connections c where c.id = r.connection_id and c.revoked_at is null and c.expires_at > now())
+              returning r.connection_id::text`,
+            [id, project],
+          )
+        ).rows[0];
+        if (!used) return null;
+        await issueAgentTokens(tx, used.connection_id, t);
+        const row = (
+          await tx.query<ConnectionRow & Record<string, unknown>>(`select ${CONNECTION_COLUMNS} from agent_connections where id = $1`, [
+            used.connection_id,
+          ])
+        ).rows[0];
+        return row ? toConnection(row) : null;
+      });
+    },
+
+    async listConnections(projectId, person) {
+      const project = uuid("projectId", projectId);
+      const rows = await run(
+        async (tx) =>
+          (
+            await tx.query<ConnectionRow & Record<string, unknown>>(
+              `select ${CONNECTION_COLUMNS} from agent_connections
+                where project_id = $1 and ($2::text is null or actor_id = $2) and revoked_at is null and expires_at > now()
+                order by created_at desc limit 200`,
+              [project, person],
+            )
+          ).rows,
+      );
+      return rows.map(toConnection);
     },
 
     async getConnection(projectId, id) {

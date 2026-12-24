@@ -150,15 +150,17 @@ An install's `autonomy` is a ceiling, not the level it starts at. Each kind of c
 
 ## The watch after a publish
 
-Every publish of an agent's change is watched for 15 minutes, at no token cost (`enid.watch`, every minute):
+Every publish of an agent's change, a connected agent's included, is watched for 15 minutes, at no token cost (`enid.watch`, every minute):
 
 - **What it probes:** the pages the change touched, the routes pointing at them, the pages on a route it touched or that show a form or an image it touched, those forms (a dry run that submits nothing), and the redirects it touched. A change to a component or the theme probes every page. At each check every probe runs on the published version and, at the same moment, on the version before it.
 - **When:** 1, 5, and 15 minutes after the publish.
 - **What breaks it:** a probe that passes on the version before and fails on the new one (or is new and fails); a page that renders in more than twice the time of the version before, and 200 ms more; or, on production, actions failing at more than twice the rate of the hour before, with at least 5 errors. Something that fails on both versions, such as a freeze, is the site's state and does not count.
-- **On a breach,** the change is rolled back to the version before it, and to no other (if something else was published since, nothing is rolled back). The change set becomes `rolled_back`, its class falls to L1, and an urgent notice goes out.
+- **On a breach,** the change is rolled back to the version before it, and to no other. The change set becomes `rolled_back`, its class falls to L1, and an urgent notice goes out.
 - **A clean 15 minutes** keeps it, and the change set's outcome says so.
 - **A person's publish** is watched only with `createEnidApp({ watchPeople: true })`. It is never rolled back automatically: you are told of a breach at once instead.
-- **A later publish, or a rollback by a person,** stops the watch without a rollback, and you are told. If the watch cannot start, or its rollback fails, you are told at once, and a failed rollback still demotes the class.
+- **A later publish** does not stop the watch. It goes on over the new version, and probes the watched version too, so it knows whose change a break is. Nothing is rolled back then, because that would undo the later publish: you are told at once instead, and if the watched change is what broke, its class falls to L1. If the later publish put the break right, the watch ends, and the change does not count as kept. The same when the later publish changed the same part.
+- **One agent publish at a time.** While a watch is open, a change that an agent publishes by itself stays `approved` and can be published when the watch ends (`{ "status": "approved", "busy": true, "watching": true }`). A person's publish never waits, whoever wrote the change. The watch needs the tick: on a site where nothing calls it, a watch never ends, so agents publish nothing more by themselves.
+- **A rollback by a person** stops the watch, and you are told. If the watch cannot start, or its rollback fails, you are told at once, and a failed rollback still demotes the class.
 
 Each change set keeps its history: what prompted it (`evidence`: a monitor run, a scanner finding, a watch, a metric, or your request), what checked it (its findings by step, and the watch's probes), what the proposing run cost, and how it ended (kept, rolled back, rejected, or superseded). The weekly report lists each agent change with them.
 
