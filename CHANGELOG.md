@@ -96,7 +96,7 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 
 - Run migration 0028. It only adds. On a site with a long audit log, see "Migrations that are heavy on a large database" in the `@enidjs/postgres` README.
 - Run migrations 0029 and 0030. They add the `agent_connections` table and a column on each of `operator_tokens` and `audit_log`. New audit entries have hash version 4, which an earlier release's `verifyAudit` reports as an unknown version, so upgrade whatever runs your audit check (a scheduled job, the restore drill's site image) with the site.
-- Run migration 0031. It adds the tables `agent_sign_in_codes` and `agent_refresh_tokens` and a column on `agent_connections`. Until it has run, an agent cannot sign in.
+- Run migration 0031 before this release starts. It adds the tables `agent_sign_in_people`, `agent_sign_in_codes` and `agent_refresh_tokens`, and a column on `agent_connections` that this release reads whenever an agent connects or calls, when tokens are listed, and when someone signs out everywhere. It only adds, so the earlier release goes on working after it has run.
 - An app with its own `next.config` rewrites, or without `withEnid`, has to send `/.well-known/oauth-authorization-server` to `/_enid/connect/metadata` for agents to sign in.
 - A sign-in page's `next` address may now be 2048 characters long (512 before), so that a person comes back to the agent's request.
 - A connected agent's token begins with `enid_agent_`. An earlier release refuses it, so connected agents stop working if you go back, or while a server on the earlier release is still running.

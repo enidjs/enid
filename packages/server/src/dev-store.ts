@@ -208,7 +208,9 @@ export class DevStore
   readonly frozen = new Set<Id>();
   readonly tokens = new Map<Id, OperatorToken & { hash: string }>();
   readonly connections = new Map<Id, AgentConnection>();
-  readonly signInCodes = new Map<Id, SignInCode & { hash: string }>();
+  readonly signInCodes = new Map<Id, SignInCode & { hash: string; ends: number }>();
+  /** How many times a person's agents were ended at once, by project and person. */
+  readonly endsOf = new Map<string, number>();
   readonly refreshTokens = new Map<Id, AgentRefreshToken & { hash: string; projectId: Id }>();
   /**
    * Form submissions (M3-2), their delivery jobs, and drafts (M3-3). Kept in memory only, so
@@ -368,19 +370,43 @@ export class DevStore
     return structuredClone(connection);
   }
 
+  private person = (project: Id, person: Id) => JSON.stringify([project, person]);
+
+  async signInEnds(project: Id, person: Id) {
+    return this.endsOf.get(this.person(project, person)) ?? 0;
+  }
+
+  /** Nothing here awaits, so it is one step, as redeemSignInCode is up to where the connection is kept. */
+  async endAgentsOf(project: Id, person: Id) {
+    const key = this.person(project, person);
+    this.endsOf.set(key, (this.endsOf.get(key) ?? 0) + 1);
+    const now = this.clock();
+    const ended: Id[] = [];
+    for (const c of this.connections.values())
+      if (c.projectId === project && c.person.id === person && !c.revokedAt && Date.parse(c.expiresAt) > now.getTime()) {
+        c.revokedAt = now.toISOString();
+        ended.push(c.id);
+      }
+    this.changed();
+    return ended;
+  }
+
   async createSignInCode(c: NewSignInCode) {
+    if (c.ends !== (this.endsOf.get(this.person(c.projectId, c.person.id)) ?? 0)) return false;
     const { hash, ttlSeconds, ...rest } = structuredClone(c);
     const id = uuid();
     const expiresAt = new Date(this.clock().getTime() + Math.min(ttlSeconds, 60) * 1000).toISOString();
     this.signInCodes.set(id, { ...rest, id, hash, expiresAt, usedAt: null, connection: null });
     this.changed();
+    return true;
   }
 
   async findSignInCode(project: Id, hash: string): Promise<SignInCode | null> {
     const found = [...this.signInCodes.values()].find((c) => c.hash === hash && c.projectId === project);
     if (!found) return null;
-    const code: SignInCode & { hash?: string } = structuredClone(found);
+    const code: SignInCode & { hash?: string; ends?: number } = structuredClone(found);
     delete code.hash;
+    delete code.ends;
     return code;
   }
 
@@ -413,6 +439,7 @@ export class DevStore
     const code = this.signInCodes.get(id);
     const now = this.clock();
     if (!code || code.projectId !== project || code.usedAt || Date.parse(code.expiresAt) <= now.getTime()) return null;
+    if (code.ends !== (this.endsOf.get(this.person(project, code.person.id)) ?? 0)) return null;
     code.usedAt = now.toISOString();
     const connection: AgentConnection = {
       id: uuid(),
@@ -1733,6 +1760,7 @@ export class DevStore
       tokens: [...this.tokens],
       connections: [...this.connections],
       signInCodes: [...this.signInCodes],
+      endsOf: [...this.endsOf],
       refreshTokens: [...this.refreshTokens],
       blobs: [...this.blobs].map(([k, b]) => [k, { ...b, bytes: toBase64(b.bytes) }]),
       limits: [...this.limits],
@@ -1780,7 +1808,8 @@ export class DevStore
       agentsStopped?: Id[];
       tokens: [Id, OperatorToken & { hash: string }][];
       connections?: [Id, AgentConnection][];
-      signInCodes?: [Id, SignInCode & { hash: string }][];
+      signInCodes?: [Id, SignInCode & { hash: string; ends: number }][];
+      endsOf?: [string, number][];
       refreshTokens?: [Id, AgentRefreshToken & { hash: string; projectId: Id }][];
       blobs?: [string, Omit<StoredBlob, "bytes"> & { bytes: string }][];
       limits?: [string, BudgetLimit & { projectId: Id }][];
@@ -1826,6 +1855,8 @@ export class DevStore
     for (const [k, v] of s.connections ?? []) this.connections.set(k, v);
     this.signInCodes.clear();
     for (const [k, v] of s.signInCodes ?? []) this.signInCodes.set(k, v);
+    this.endsOf.clear();
+    for (const [k, v] of s.endsOf ?? []) this.endsOf.set(k, v);
     this.refreshTokens.clear();
     for (const [k, v] of s.refreshTokens ?? []) this.refreshTokens.set(k, v);
     this.blobs.clear();

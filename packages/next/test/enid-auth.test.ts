@@ -63,6 +63,7 @@ const post = async (path: string, body: unknown = {}, extra: Record<string, stri
 const get = async (path: string) =>
   remember(await app.GET(new Request(`${ORIGIN}/_enid/${path}`, { headers: { cookie: cookie() } }), params(path.split("?")[0] as string)));
 const authenticator = new Authenticator("site.example", ORIGIN);
+let recoveryCodes: string[] = [];
 
 await test("the pages are served, and the owner enrolls a passkey from the secret's link", async () => {
   const page = await get("sign-in");
@@ -77,6 +78,7 @@ await test("the pages are served, and the owner enrolls a passkey from the secre
   const made = await authenticator.create(options.publicKey.challenge, fromBase64url(options.publicKey.user.id, 64));
   const done = await post("auth/enroll/verify", { token, credential: made.response });
   assert.equal(done.status, 201);
+  recoveryCodes = ((await done.json()) as { recoveryCodes: string[] }).recoveryCodes;
   (globalThis as { passkey?: unknown }).passkey = made.passkey;
 });
 
@@ -101,63 +103,166 @@ await test("the approvals page knows the owner by the session; a later unfreeze 
   assert.equal((await post("api/freeze", { frozen: false })).status, 200);
 });
 
+/** The passkey added in the recovery below: a passkey signs in ten times a minute, and this file needs more. */
+let added: Parameters<Authenticator["get"]>[0] | undefined;
 const passkeySignIn = async () => {
   const options = (await (await post("auth/passkey/sign-in/options")).json()) as { publicKey: { challenge: string } };
-  const passkey = (globalThis as { passkey?: Parameters<Authenticator["get"]>[0] }).passkey as Parameters<Authenticator["get"]>[0];
+  const passkey =
+    added ?? ((globalThis as { passkey?: Parameters<Authenticator["get"]>[0] }).passkey as Parameters<Authenticator["get"]>[0]);
   const signed = await post("auth/passkey/sign-in/verify", { credential: await authenticator.get(passkey, options.publicKey.challenge) });
   assert.equal(signed.status, 200);
 };
 
-await test("signing out everywhere also ends the agents the owner connected, so nobody stays in through one (T-64)", async () => {
-  const send = async (path: string, body: URLSearchParams) =>
-    remember(
-      await app.POST(
-        new Request(`${ORIGIN}/_enid/${path}`, {
-          method: "POST",
-          headers: headers({ "content-type": "application/x-www-form-urlencoded" }),
-          body,
-        }),
-        params(path),
-      ),
-    );
-  const back = "http://127.0.0.1:4000/callback";
-  const client = (await (await post("connect/register", { client_name: "Helper", redirect_uris: [back] })).json()) as { client_id: string };
-  const verifier = "v".repeat(43);
+const send = async (path: string, body: URLSearchParams, to = app) =>
+  remember(
+    await to.POST(
+      new Request(`${ORIGIN}/_enid/${path}`, {
+        method: "POST",
+        headers: headers({ "content-type": "application/x-www-form-urlencoded" }),
+        body,
+      }),
+      params(path),
+    ),
+  );
+const BACK = "http://127.0.0.1:4000/callback";
+const VERIFIER = "v".repeat(43);
+let clientId = "";
+/** The signed-in owner opens the agent's request and presses Allow: the site's answer. */
+const pressAllow = async () => {
+  if (!clientId)
+    clientId = ((await (await post("connect/register", { client_name: "Helper", redirect_uris: [BACK] })).json()) as { client_id: string })
+      .client_id;
   const query = new URLSearchParams({
     response_type: "code",
-    client_id: client.client_id,
-    redirect_uri: back,
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    client_id: clientId,
+    redirect_uri: BACK,
+    code_challenge: createHash("sha256").update(VERIFIER).digest("base64url"),
     code_challenge_method: "S256",
   }).toString();
   const page = await (await get(`connect/authorize?${query}`)).text();
   const csrf = /name="csrf" value="([^"]+)"/.exec(page)?.[1] as string;
-  const allowed = await send("connect/authorize", new URLSearchParams({ csrf, request: query, answer: "allow" }));
-  const code = new URL(allowed.headers.get("location") as string).searchParams.get("code") as string;
-  const tokens = (await (
-    await send(
-      "connect/token",
-      new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        client_id: client.client_id,
-        redirect_uri: back,
-        code_verifier: verifier,
-      }),
+  return () => send("connect/authorize", new URLSearchParams({ csrf, request: query, answer: "allow" }));
+};
+const allowAgent = async () => new URL((await (await pressAllow())()).headers.get("location") as string).searchParams.get("code") as string;
+/** The agent, with no session of its own, exchanges the code. */
+const exchange = (code: string) =>
+  send(
+    "connect/token",
+    new URLSearchParams({ grant_type: "authorization_code", code, client_id: clientId, redirect_uri: BACK, code_verifier: VERIFIER }),
+  );
+const reads = async (token: string) =>
+  (
+    await app.GET(
+      new Request(`${ORIGIN}/_enid/api/graph/nodes?type=page`, { headers: { authorization: `Bearer ${token}` } }),
+      params("api/graph/nodes"),
     )
-  ).json()) as { access_token: string; refresh_token: string };
-  const reads = async () =>
-    (
-      await app.GET(
-        new Request(`${ORIGIN}/_enid/api/graph/nodes?type=page`, { headers: { authorization: `Bearer ${tokens.access_token}` } }),
-        params("api/graph/nodes"),
-      )
-    ).status;
-  assert.equal(await reads(), 200);
-  assert.equal((await post("auth/sessions/revoke", { all: true })).status, 200);
-  assert.equal(await reads(), 401);
-  const refresh = new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: client.client_id });
+  ).status;
+const everywhere = () => post("auth/sessions/revoke", { all: true });
+const connected = async () => (await store.listConnections("p", null)).length;
+
+await test("signing out everywhere also ends the agents the owner connected, so nobody stays in through one (T-64)", async () => {
+  const tokens = (await (await exchange(await allowAgent())).json()) as { access_token: string; refresh_token: string };
+  assert.equal(await reads(tokens.access_token), 200);
+  assert.equal((await everywhere()).status, 200);
+  assert.equal(await reads(tokens.access_token), 401);
+  const refresh = new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id: clientId });
   assert.equal((await send("connect/token", refresh)).status, 400);
+  await passkeySignIn();
+});
+
+await test("signing out everywhere also ends approvals not used yet (T-64)", async () => {
+  const code = await allowAgent();
+  assert.equal((await everywhere()).status, 200);
+  const r = await exchange(code);
+  assert.deepEqual([r.status, ((await r.json()) as { error: string }).error], [400, "invalid_grant"]);
+  assert.equal(await connected(), 0);
+  await passkeySignIn();
+  assert.equal((await exchange(await allowAgent())).status, 200, "what is allowed after signing in again works");
+});
+
+await test("recovering the account also ends its agents and approvals not used yet (T-64)", async () => {
+  assert.equal(await connected(), 1);
+  const code = await allowAgent();
+  assert.equal((await post("auth/recovery/verify", { code: recoveryCodes[0] })).status, 200);
+  const options = (await (await post("auth/passkey/register/options")).json()) as {
+    publicKey: { challenge: string; user: { id: string } };
+  };
+  const made = await authenticator.create(options.publicKey.challenge, fromBase64url(options.publicKey.user.id, 64));
+  assert.equal((await post("auth/passkey/register/verify", { credential: made.response })).status, 201);
+  added = made.passkey;
+  assert.equal((await exchange(code)).status, 400);
+  assert.equal(await connected(), 0);
+  await passkeySignIn();
+});
+
+await test("an Allow at the moment of a sign-out everywhere connects nothing, wherever the two meet", async () => {
+  // Just before the session is read for the last time, and just before the approval is stored.
+  for (const [step, status] of [
+    ["signInEnds", 403],
+    ["createSignInCode", 403],
+  ] as const) {
+    const press = await pressAllow();
+    const kept = store[step].bind(store) as (...a: unknown[]) => Promise<unknown>;
+    let signedOut = 0;
+    Object.assign(store, {
+      [step]: async (...a: unknown[]) => {
+        const before = step === "signInEnds" ? await kept(...a) : undefined;
+        signedOut = (await everywhere()).status;
+        return step === "signInEnds" ? before : kept(...a);
+      },
+    });
+    const answer = await press();
+    Object.assign(store, { [step]: kept });
+    assert.equal(signedOut, 200);
+    assert.deepEqual([answer.status, answer.headers.get("location")], [status, null], step);
+    assert.match(await answer.text(), /Nothing was allowed/);
+    await passkeySignIn();
+  }
+  assert.equal(await connected(), 0);
+});
+
+await test("when the agents cannot be ended, signing out everywhere does not say it worked, and works when tried again", async () => {
+  const tokens = (await (await exchange(await allowAgent())).json()) as { access_token: string };
+  const kept = store.endAgentsOf.bind(store);
+  const logged = console.error;
+  store.endAgentsOf = async () => {
+    throw new Error("the database is away");
+  };
+  console.error = () => undefined;
+  const failed = await everywhere();
+  console.error = logged;
+  store.endAgentsOf = kept;
+  assert.equal(failed.status, 503);
+  assert.match(((await failed.json()) as { error: string }).error, /still connected\. Sign in and choose "Sign out everywhere" again/);
+  await passkeySignIn();
+  assert.equal((await everywhere()).status, 200);
+  assert.equal(await reads(tokens.access_token), 401);
+  await passkeySignIn();
+});
+
+await test("with agentSignIn off, signing out everywhere still ends an agent connected with a minted token", async () => {
+  const before = { ...process.env };
+  Object.assign(process.env, { NODE_ENV: "production", ENID_OWNER_SECRET: SECRET, ENID_RESOURCE: ORIGIN, ENID_TRUSTED_PROXIES: "1" });
+  const off = createEnidApp({ projectId: "p", storage: store, inline: false, agentSignIn: false });
+  await off.ready;
+  process.env = before;
+  const me = (await (await get("auth/me")).json()) as { account: { id: string } };
+  await store.createConnection({
+    projectId: "p",
+    person: { type: "user", id: me.account.id },
+    name: "Minted",
+    scopes: ["graph.read"],
+    ttlSeconds: 600,
+  });
+  assert.equal(await connected(), 1);
+  const out = remember(
+    await off.POST(
+      new Request(`${ORIGIN}/_enid/auth/sessions/revoke`, { method: "POST", headers: headers(), body: JSON.stringify({ all: true }) }),
+      params("auth/sessions/revoke"),
+    ),
+  );
+  assert.equal(out.status, 200);
+  assert.equal(await connected(), 0);
   await passkeySignIn();
 });
 

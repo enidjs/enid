@@ -894,7 +894,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         ...(options.visitors ? { visitors: { signUp: options.visitors.signUp === true } } : {}),
         // No owner enrollment in development: the people who run the site use devAuth there.
         ...(ownerSecret && !devVisitors ? { ownerSecret } : {}),
-        endAgents: async (person) => void ((await agents.available()) && (await agents.endAll(projectId, person))),
+        // Also with agentSignIn off: agents connected before, or by a minted token, end like the rest.
+        endAgents: async (person) => {
+          if (typeof ((await raw()) as Partial<AgentSignInStore>).endAgentsOf === "function") await agents.endAll(projectId, person);
+        },
         // The email request's lookup and mail run after the response, kept alive on serverless hosts.
         defer: afterResponse,
       });
