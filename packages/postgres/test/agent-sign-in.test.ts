@@ -377,6 +377,37 @@ if (db.engine === "postgres") {
     assert.equal(await storeA.createSignInCode(by("eve", { ends })), false, "nor later");
   });
 
+  await test("an agent added with a token is refused, or ended, by an ending at the same moment", async () => {
+    const add = (who: string, ends: number) =>
+      storeA.createConnection({
+        projectId: pA,
+        person: { type: "user", id: who },
+        name: "Added",
+        scopes: ["graph.read"],
+        ttlSeconds: 600,
+        ends,
+      });
+    const first = await add("fay", 0);
+    assert.ok(first);
+    let adding: Promise<AgentConnection | null> | undefined;
+    let ending: Promise<string[]> | undefined;
+    // The ending has raised the count and stops at the connection it is about to end.
+    await holding(`select 1 from agent_connections where id = $1 for update`, [first.id], async () => {
+      ending = storeA.endAgentsOf(pA, "fay");
+      await waiting(1);
+      adding = add("fay", 0);
+      await waiting(2);
+    });
+    assert.deepEqual(await ending, [first.id]);
+    assert.equal(await adding, null);
+    assert.deepEqual(await live("fay"), []);
+    assert.ok(await add("fay", 1), "what they add afterwards works");
+    for (let i = 0; i < 20; i++) {
+      await Promise.all([add(`adds-${i}`, 0), storeA.endAgentsOf(pA, `adds-${i}`)]);
+      assert.deepEqual(await live(`adds-${i}`), []);
+    }
+  });
+
   await test("in any order at the same moment, a person's first time included, no agent is left", async () => {
     const outcomes = new Set<string>();
     for (let i = 0; i < 40; i++) {

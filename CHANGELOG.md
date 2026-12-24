@@ -100,7 +100,7 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 - An app with its own `next.config` rewrites, or without `withEnid`, has to send `/.well-known/oauth-authorization-server` to `/_enid/connect/metadata` for agents to sign in.
 - A sign-in page's `next` address may now be 2048 characters long (512 before), so that a person comes back to the agent's request.
 - A connected agent's token begins with `enid_agent_`. An earlier release refuses it, so connected agents stop working if you go back, or while a server on the earlier release is still running.
-- A custom `TokenStore`: add `createConnection`, `getConnection`, and `revokeConnection`, and keep a token's `connection`. A `switch` over `ActorType` has a new case, `delegate`.
+- A custom `TokenStore`: add `signInEnds`, `createConnection` (null when the person signed out everywhere meanwhile), `getConnection`, and `revokeConnection`, and keep a token's `connection`. A `switch` over `ActorType` has a new case, `delegate`.
 - A custom store: add `ChangeSetStore.publishChange`, which publishes in one step; `StorageAdapter.commit` no longer writes to the change set; `changeSetsSince` takes the current version as its third argument; `wasPublished` answers from a record of pointer moves; a change set's `resultVersion` is read from the same record; and `transitionChangeSet` stores `ops` when the update has them.
 
 ## 0.2.2
