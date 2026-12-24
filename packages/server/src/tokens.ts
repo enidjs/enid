@@ -196,6 +196,8 @@ export function tokenService(deps: TokenServiceDeps) {
           "token.agent_scope",
           `A connected agent never holds ${never.join(", ")}: it reads and proposes, and a person approves. Ask only for ${CONNECTION_CAPABILITIES.join(", ")}.`,
         );
+      // Before the session is read, as for an agent that signs in: the store refuses it if they signed out everywhere since.
+      const ends = agent === undefined ? 0 : await deps.tokens.signInEnds(projectId, by.id);
       const ctx = await policy.policyContext(projectId, by, DELEGATE);
       for (const capability of scopes) {
         const d = ctx ? decide({ ...ctx, capability, classification: DELEGATE }) : { decision: "deny" as const, reason: "unknown_actor" };
@@ -208,7 +210,14 @@ export function tokenService(deps: TokenServiceDeps) {
       const connection =
         agent === undefined
           ? null
-          : await deps.tokens.createConnection({ projectId, person: { type: "user", id: by.id }, name: agent, scopes, ttlSeconds });
+          : await deps.tokens.createConnection({ projectId, person: { type: "user", id: by.id }, name: agent, scopes, ttlSeconds, ends });
+      if (agent !== undefined && !connection) {
+        await audit(projectId, by, "token.mint", "deny", "signed_out_everywhere");
+        throw new TokenError(
+          "token.signed_out",
+          "You were signed out everywhere, so the agent was not connected. Sign in and add it again.",
+        );
+      }
       if (connection) await audit(projectId, by, "agent.connect", "allow", `${connection.name}: ${scopes.join(" ")}`, connection.id);
       const token = newSecret(connection ? AGENT_TOKEN_PREFIX : TOKEN_PREFIX);
       const info = await deps.tokens.createToken({

@@ -354,6 +354,7 @@ export class DevStore
   }
 
   async createConnection(c: NewAgentConnection) {
+    if (c.ends !== (this.endsOf.get(this.person(c.projectId, c.person.id)) ?? 0)) return null;
     const created = this.clock();
     const connection: AgentConnection = {
       id: uuid(),

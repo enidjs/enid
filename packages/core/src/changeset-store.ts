@@ -343,6 +343,8 @@ export interface NewAgentConnection {
   scopes: Capability[];
   /** Lifetime in seconds, from the store's clock. At most 90 days. */
   ttlSeconds: number;
+  /** The person's signInEnds, read before their session was checked for the last time. */
+  ends: number;
 }
 
 export interface NewOperatorToken {
@@ -409,8 +411,6 @@ export interface NewAgentTokens {
 
 /** Sign-in for outside agents (R1-3). A store without it keeps minted tokens only. */
 export interface AgentSignInStore {
-  /** How many times this person's agents were ended at once (endAgentsOf). */
-  signInEnds(projectId: Id, person: Id): Promise<number>;
   /** Stores a code. False, and nothing stored, when the person's agents were ended since `ends` was read. */
   createSignInCode(code: NewSignInCode): Promise<boolean>;
   /** A code, used or not, or null. */
@@ -442,7 +442,10 @@ export interface TokenStore {
   listTokens(projectId: Id, actorId: Id): Promise<OperatorToken[]>;
   /** Revokes a live token. Returns false if it was already revoked or is not in the project. */
   revokeToken(projectId: Id, id: Id): Promise<boolean>;
-  createConnection(connection: NewAgentConnection): Promise<AgentConnection>;
+  /** How many times this person's agents were ended at once (AgentSignInStore.endAgentsOf); 0 in a store that never does. */
+  signInEnds(projectId: Id, person: Id): Promise<number>;
+  /** Null, and nothing stored, when the person's agents were ended since `ends` was read. */
+  createConnection(connection: NewAgentConnection): Promise<AgentConnection | null>;
   /** A connection, live or ended, or null if it is not in the project. */
   getConnection(projectId: Id, id: Id): Promise<AgentConnection | null>;
   /** Ends a connection, and every token of it. Returns false if it had ended or is not in the project. */

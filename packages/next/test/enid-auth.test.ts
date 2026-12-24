@@ -195,13 +195,16 @@ await test("recovering the account also ends its agents and approvals not used y
   await passkeySignIn();
 });
 
-await test("an Allow at the moment of a sign-out everywhere connects nothing, wherever the two meet", async () => {
-  // Just before the session is read for the last time, and just before the approval is stored.
-  for (const [step, status] of [
-    ["signInEnds", 403],
-    ["createSignInCode", 403],
+await test("an Allow, or an agent added with a token, at the moment of a sign-out everywhere connects nothing, wherever the two meet", async () => {
+  const addWithToken = () => post("api/tokens", { scopes: ["graph.read"], agent: "Helper" });
+  // Just before the session is read for the last time, and just before the approval or the agent is stored.
+  for (const [step, how] of [
+    ["signInEnds", "allow"],
+    ["createSignInCode", "allow"],
+    ["signInEnds", "token"],
+    ["createConnection", "token"],
   ] as const) {
-    const press = await pressAllow();
+    const press = how === "allow" ? await pressAllow() : addWithToken;
     const kept = store[step].bind(store) as (...a: unknown[]) => Promise<unknown>;
     let signedOut = 0;
     Object.assign(store, {
@@ -214,8 +217,10 @@ await test("an Allow at the moment of a sign-out everywhere connects nothing, wh
     const answer = await press();
     Object.assign(store, { [step]: kept });
     assert.equal(signedOut, 200);
-    assert.deepEqual([answer.status, answer.headers.get("location")], [status, null], step);
-    assert.match(await answer.text(), /Nothing was allowed/);
+    assert.deepEqual([answer.status, answer.headers.get("location")], [403, null], `${how}: ${step}`);
+    if (how === "allow") assert.match(await answer.text(), /Nothing was allowed/);
+    else assert.equal(((await answer.json()) as { token?: string }).token, undefined);
+    assert.equal(await connected(), 0, `${how}: ${step}`);
     await passkeySignIn();
   }
   assert.equal(await connected(), 0);
@@ -253,6 +258,7 @@ await test("with agentSignIn off, signing out everywhere still ends an agent con
     name: "Minted",
     scopes: ["graph.read"],
     ttlSeconds: 600,
+    ends: await store.signInEnds("p", me.account.id),
   });
   assert.equal(await connected(), 1);
   const out = remember(

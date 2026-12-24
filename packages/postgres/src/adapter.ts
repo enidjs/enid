@@ -235,6 +235,15 @@ const SIGN_IN_CODE_COLUMNS = `id::text, project_id::text, actor_id, client_id, n
  * A connection's next pair of tokens, in the caller's transaction. The refresh token ends with its
  * connection at the latest; migration 0031 refuses one that would not.
  */
+/** The person's row in agent_sign_in_people, which what they let an agent do is stored under. */
+async function personRow(tx: Tx, projectId: string, person: string): Promise<void> {
+  await tx.query(`insert into agent_sign_in_people (org_id, project_id, actor_id) values ($1, $2, $3) on conflict do nothing`, [
+    tx.orgId,
+    projectId,
+    person,
+  ]);
+}
+
 async function issueAgentTokens(tx: Tx, connection: string, t: NewAgentTokens): Promise<void> {
   if (!SHA256_HEX.test(t.access.hash) || !SHA256_HEX.test(t.refresh.hash))
     throw new StorageError("A token hash is 64 lowercase hex characters (SHA-256).");
@@ -1649,16 +1658,21 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       if (!Number.isInteger(c.ttlSeconds) || c.ttlSeconds < 1 || c.ttlSeconds > MAX_CONNECTION_SECONDS)
         throw new StorageError(`ttlSeconds must be a whole number from 1 to ${MAX_CONNECTION_SECONDS} (90 days).`);
       return run(async (tx) => {
+        await personRow(tx, project, c.person.id);
+        // The share lock decides between this and an endAgentsOf at once, as for a code (createSignInCode).
         const row = (
           await tx.query<ConnectionRow & Record<string, unknown>>(
-            `insert into agent_connections (org_id, project_id, actor_id, name, scopes, expires_at)
-             values ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))
+            `with person as (
+               select org_id, project_id, actor_id from agent_sign_in_people
+                where project_id = $1 and actor_id = $2 and ends = $3 for share
+             )
+             insert into agent_connections (org_id, project_id, actor_id, name, scopes, expires_at)
+             select org_id, project_id, actor_id, $4, $5, now() + make_interval(secs => $6) from person
              returning ${CONNECTION_COLUMNS}`,
-            [tx.orgId, project, c.person.id, c.name, c.scopes, c.ttlSeconds],
+            [project, c.person.id, c.ends, c.name, c.scopes, c.ttlSeconds],
           )
         ).rows[0];
-        if (!row) throw new StorageError("The connection was not stored. Try again.");
-        return toConnection(row);
+        return row ? toConnection(row) : null;
       });
     },
 
@@ -1680,11 +1694,7 @@ export function postgresAdapter(storage: Storage, orgId: string): PostgresStorag
       if (!SHA256_HEX.test(c.hash)) throw new StorageError("A code hash is 64 lowercase hex characters (SHA-256).");
       const project = uuid("projectId", c.projectId);
       return run(async (tx) => {
-        await tx.query(`insert into agent_sign_in_people (org_id, project_id, actor_id) values ($1, $2, $3) on conflict do nothing`, [
-          tx.orgId,
-          project,
-          c.person.id,
-        ]);
+        await personRow(tx, project, c.person.id);
         const stored = await tx.query(
           `with person as (
              select org_id, project_id, actor_id, ends from agent_sign_in_people

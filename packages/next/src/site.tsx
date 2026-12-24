@@ -2800,7 +2800,10 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof TokenError)
-          return json(e.code === "token.missing" ? 404 : e.code === "token.from_token" ? 403 : 400, { error: e.message, code: e.code });
+          return json(e.code === "token.missing" ? 404 : e.code === "token.from_token" || e.code === "token.signed_out" ? 403 : 400, {
+            error: e.message,
+            code: e.code,
+          });
         throw e;
       }
     }
