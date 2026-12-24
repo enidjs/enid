@@ -231,10 +231,7 @@ interface SignInCodeRow {
 const SIGN_IN_CODE_COLUMNS = `id::text, project_id::text, actor_id, client_id, name, redirect_uri, code_challenge, scopes, audience,
   to_char(expires_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as expires_at,
   to_char(used_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as used_at, connection_id::text`;
-/**
- * A connection's next pair of tokens, in the caller's transaction. The refresh token ends with its
- * connection at the latest; migration 0031 refuses one that would not.
- */
+
 /** The person's row in agent_sign_in_people, which what they let an agent do is stored under. */
 async function personRow(tx: Tx, projectId: string, person: string): Promise<void> {
   await tx.query(`insert into agent_sign_in_people (org_id, project_id, actor_id) values ($1, $2, $3) on conflict do nothing`, [
@@ -244,6 +241,10 @@ async function personRow(tx: Tx, projectId: string, person: string): Promise<voi
   ]);
 }
 
+/**
+ * A connection's next pair of tokens, in the caller's transaction. The refresh token ends with its
+ * connection at the latest; migration 0031 refuses one that would not.
+ */
 async function issueAgentTokens(tx: Tx, connection: string, t: NewAgentTokens): Promise<void> {
   if (!SHA256_HEX.test(t.access.hash) || !SHA256_HEX.test(t.refresh.hash))
     throw new StorageError("A token hash is 64 lowercase hex characters (SHA-256).");
