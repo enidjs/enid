@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { PEER_KEYS_TTL_MS, SITE_KEY_OVERLAP_MS, type AuditEvent, type SiteKeyStore } from "@enidjs/core";
 import {
+  KeyError,
   PolicyDeniedError,
   SiteKeyError,
   memorySiteKeys,
@@ -18,6 +19,7 @@ import {
   signatureMatches,
   siteKeyBroker,
   siteKeyService,
+  staticKeys,
 } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
@@ -127,6 +129,44 @@ await test("a stolen database is not enough: the same reference gives other keys
     );
   for (const bad of ["short", "!!!", randomBytes(16).toString("base64"), randomBytes(48).toString("base64")])
     await assert.rejects(siteKeyBroker(P, [bad]), (e: Error) => failed(500)(e) && !e.message.includes(bad), bad);
+});
+
+await test("a key that seals records makes the site's key too, and the same one however it is written", async () => {
+  // Bytes whose base64 has "+" and "/", so the other alphabet differs.
+  const plain = Buffer.concat([Buffer.from([0xfb, 0xff, 0xbe]), randomBytes(29)]).toString("base64");
+  const last = plain[42] as string;
+  const abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const written = {
+    "without its =": plain.slice(0, 43),
+    "with a line break inside": `${plain.slice(0, 20)}\n${plain.slice(20)}`,
+    "with a Windows line break, a tab and a space inside": `${plain.slice(0, 9)}\r\n${plain.slice(9, 30)}\t ${plain.slice(30)}`,
+    "with space around it": `  ${plain}\n`,
+    "with its two unused bits set": `${plain.slice(0, 42)}${abc[abc.indexOf(last) + 1]}=`,
+  };
+  const sealing = (await (await staticKeys([plain])).current()).id;
+  const broker = await siteKeyBroker(P, [plain]);
+  const ref = broker.create() as string;
+  const seed = await broker.use(ref, async (v) => v);
+  for (const [how, text] of Object.entries(written)) {
+    assert.equal((await (await staticKeys([text])).current()).id, sealing, how);
+    const same = await siteKeyBroker(P, [text]);
+    assert.equal(same.isCurrent(ref), true, how);
+    assert.equal(await same.use(ref, async (v) => v), seed, how);
+    // As an old key, with another in use now.
+    const later = await siteKeyBroker(P, [root(), text]);
+    assert.equal(later.isCurrent(ref), false, how);
+    assert.equal(await later.use(ref, async (v) => v), seed, how);
+    assert.ok(await (await staticKeys([root(), text])).byId(sealing), how);
+  }
+  // Written another way after a restart: nothing changes for the sites that know this one.
+  const w = world({ roots: [plain] });
+  const ids = await w.ids();
+  assert.deepEqual(await world({ roots: [written["without its ="]], store: w.store, clock: w.clock }).ids(), ids);
+  // What one refuses, the other refuses.
+  for (const bad of ["", "short", "!!!", plain.replace(/\+/g, "-").replace(/\//g, "_"), plain.slice(0, 40), `${plain}${plain}`]) {
+    await assert.rejects(staticKeys([bad]), KeyError, bad);
+    await assert.rejects(siteKeyBroker(P, [bad]), failed(500), bad);
+  }
 });
 
 await test("rotating: the new key signs, the old one is published for 24 hours, then revoked for good", async () => {

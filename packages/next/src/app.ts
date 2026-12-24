@@ -177,6 +177,7 @@ import { devIdentityFile, snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
 import { buildingWithNext, clientAddressReader, trustedProxiesFromEnv } from "./client-address";
 import { createEnidSite } from "./site";
+import { recordsSecrets } from "./records-secrets";
 import { appSiteKeys } from "./site-keys";
 import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
 import { afterResponse } from "./after-response";
@@ -396,11 +397,7 @@ const JOB_KIND = /^[a-z][a-z0-9._-]{0,63}$/;
 
 /** The records key from the environment; a set but malformed key is an error, never ignored. */
 function keysFrom(vars: Record<string, string | undefined>, dev: boolean): Promise<KeyProvider | null> {
-  const current = vars.ENID_RECORDS_KEY?.trim();
-  const old = (vars.ENID_RECORDS_OLD_KEYS ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const { current, old } = recordsSecrets(vars);
   if (current) return staticKeys([current, ...old]);
   if (old.length)
     return Promise.reject(

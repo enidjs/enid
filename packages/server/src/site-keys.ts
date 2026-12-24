@@ -33,6 +33,7 @@ import {
   type SitePublicJwk,
 } from "@enidjs/core";
 import { PolicyDeniedError } from "./changesets";
+import { decodeKey } from "./keys";
 import { tokenGuard } from "./policy";
 import type { SiteSigner } from "./signatures";
 
@@ -81,9 +82,10 @@ export async function siteKeyBroker(projectId: Id, rootSecrets: readonly string[
   const roots = new Map<string, Parameters<typeof deriveSeed>[0]>();
   let current: string | null = null;
   for (const secret of rootSecrets) {
-    const text = secret.trim();
-    const bytes = /^[A-Za-z0-9+/]{43}=$/.test(text) ? fromB64Url(text) : null;
-    if (!bytes) throw new SiteKeyError("A site's root secret must be 32 random bytes in base64 (openssl rand -base64 32).", 500);
+    // Decoded as the records key is: a value that seals records also makes keys, however it is written.
+    const bytes = decodeKey(secret);
+    if (bytes.length !== 32)
+      throw new SiteKeyError("A site's root secret must be 32 random bytes in base64 (openssl rand -base64 32).", 500);
     const label = encode("enid.site-key.root\n");
     const named = new Uint8Array(label.length + bytes.length);
     named.set(label);

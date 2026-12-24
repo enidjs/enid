@@ -242,6 +242,20 @@ export function frontDoor(deps: FrontDoorDeps) {
     };
   }
 
+  const keysTold = windowLimiter({ limit: 1, ...(deps.now ? { now: deps.now } : {}) });
+  /** Whether the card may point to the site's keys. A failure leaves them out, and is logged once a minute at most: anyone can ask for the card. */
+  async function signsNow(): Promise<boolean> {
+    try {
+      return (await deps.signs?.()) === true;
+    } catch (e) {
+      if (keysTold.hit("*").ok)
+        console.error(
+          `enid: the agent card leaves out the site's keys, which could not be read: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      return false;
+    }
+  }
+
   /** Records a visit; a failure to record never fails the request. */
   async function record(visit: AgentVisit): Promise<void> {
     if (!deps.visits) return;
@@ -296,7 +310,7 @@ export function frontDoor(deps: FrontDoorDeps) {
     async agentCard() {
       const b = await current();
       await record(visit("catalog"));
-      const signs = (await deps.signs?.()) === true;
+      const signs = await signsNow();
       // The card changes when the site gets its keys, so its version (the ETag) does too.
       const version = b ? (signs ? `${b.version}-keys` : b.version) : null;
       return { version, card: agentCard(await identity(b), deps.publicActions?.() ?? [], { signs }) };
