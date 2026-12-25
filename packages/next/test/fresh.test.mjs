@@ -51,6 +51,8 @@ try {
     "enid/starter.json",
     "proxy.ts",
     "enid.gen.ts",
+    ".mcp.json",
+    ".claude/skills/change-an-enid-site/SKILL.md",
   ]) {
     assert.ok(existsSync(join(app, f)), `create-enid-app wrote ${f}`);
   }

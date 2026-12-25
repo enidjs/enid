@@ -34,7 +34,7 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 | `enid generate [--check]` | Writes `enid.gen.ts` from `components/`, `actions/`, and `agents/`. `--check` exits 1 when the file is out of date (for CI). |
 | `enid dev [-- <next dev options>]` | Generates, then runs `next dev`, regenerating when those folders change. Listens on this machine only (http://localhost:3000) unless you name a host: `enid dev -- -H 0.0.0.0`. When another program answers on port 3000, it uses the next free port and says which; a port you chose (`-p`, `PORT`) is never changed. Development sign-in answers only at this machine's own addresses; see [Who can reach a development site](configuration.md#who-can-reach-a-development-site). |
 | `enid docs` | Prints where this version's docs are (start with `llms.txt`). |
-| `enid agents-md [--check]` | Writes or refreshes Enid's section in `AGENTS.md` (only between its markers), naming the installed version. Run it after upgrading; `--check` exits 1 when the section is missing or stale. |
+| `enid agents-md [--check]` | Writes or refreshes Enid's section in `AGENTS.md` (only between its markers) and the skill `.claude/skills/change-an-enid-site/SKILL.md`, naming the installed version. A skill file without Enid's "Managed by" line is yours, and is left alone. Run it after upgrading; `--check` exits 1 when either is missing or stale. |
 
 ## Read the graph
 

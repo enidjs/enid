@@ -103,6 +103,12 @@ export interface EnidAuthConfig {
   /** ENID_OWNER_SECRET: turns on POST /_enid/auth/owner/invite (the first owner's enrollment link). */
   ownerSecret?: string;
   allowedOrigins?: readonly string[];
+  /**
+   * Ends what an account let outside agents do, when it signs out everywhere or is recovered: a
+   * session someone else had may have connected one. It runs after the sessions have ended. When it
+   * throws, the person is told that their agents are still connected, and how to try again.
+   */
+  endAgents?: (accountId: string) => Promise<void>;
   /** Runs work the response must not wait for (the email request's lookup and mail). */
   defer?: (work: Promise<unknown>) => void;
   /** The rate limiters' clock (tests). */
@@ -126,7 +132,7 @@ const cookie = (name: string, value: string, maxAgeS: number, sameSite: "Lax" | 
   `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=${sameSite}; Max-Age=${Math.max(0, Math.floor(maxAgeS))}`;
 const clear = (name: string, sameSite: "Lax" | "Strict") => cookie(name, "", 0, sameSite);
 
-const Next = z.string().max(512).optional();
+const Next = z.string().max(2048).optional();
 const Bodies = {
   empty: z.object({}).strict(),
   signIn: z.object({ credential: z.unknown(), next: Next }).strict(),
@@ -168,6 +174,21 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
   const limiter = (limit: number, windowMs: number) => windowLimiter({ limit, windowMs, ...clock });
   const MINUTE = 60_000;
   const HOUR = 60 * MINUTE;
+  /** Ends every session of an account but one, then the agents it connected: how many sessions, and whether the agents ended. */
+  const endAccess = async (accountId: string, except?: string): Promise<{ sessions: number; agents: boolean }> => {
+    const sessions = await store.revokeAccountSessions(accountId, except);
+    try {
+      await config.endAgents?.(accountId);
+      return { sessions, agents: true };
+    } catch (e) {
+      console.error(`enid: could not disconnect the agents of an account: ${e instanceof Error ? e.message : String(e)}`);
+      return { sessions, agents: false };
+    }
+  };
+  /** The sessions ended and the agents did not: never answered as done. `then` says how to try again. */
+  const agentsRemain = (done: string, then: string, headers: Record<string, string>) =>
+    json(503, { error: `${done}, but the agents you connected are still connected. ${then}`, reason: "agents_not_ended" }, headers);
+  const suffix = (ended: { agents: boolean }) => (ended.agents ? "" : ":agents_not_ended");
   // Per caller first, then overall: a request refused for its own address or identity is not
   // counted overall, so one address cannot use up everyone's allowance. The overall limits sit far
   // above what one address can reach; they bound a flood from many (possibly made-up) addresses.
@@ -559,9 +580,13 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
           throw new Refused(409, { error: "That passkey is already registered here.", reason: "duplicate" });
         throw e;
       }
-      // After a recovery, every other session ends: whoever else was signed in is signed out.
-      if (may.via === "recovery") await store.revokeAccountSessions(account.id, session.id);
-      await audit("auth.passkey.add", "allow", may.via, who(account), passkey.id);
+      // After a recovery, every other session and every agent ends: whoever else was in is out.
+      const ended = may.via === "recovery" ? await endAccess(account.id, session.id) : { agents: true };
+      await audit("auth.passkey.add", "allow", `${may.via}${suffix(ended)}`, who(account), passkey.id);
+      if (!ended.agents)
+        return agentsRemain("Your passkey was added and your other sessions have ended", 'Choose "Sign out everywhere" to try again.', {
+          "Set-Cookie": clear(CHALLENGE_COOKIE, "Strict"),
+        });
       return json(
         201,
         { ok: true, passkey: { id: passkey.id, label: passkey.label, createdAt: passkey.createdAt } },
@@ -726,9 +751,16 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       }
       if (!account || account.disabledAt !== null) return unusable("account");
       const { session, setCookie } = await begin(request, account, method);
-      // A recovery ends every other session of the account.
-      if (method === "email_recovery") await store.revokeAccountSessions(account.id, session.id);
-      await audit("auth.sign_in", "allow", `email:${t.purpose}`, who(account), account.id);
+      // A recovery ends every other session of the account, and its agents.
+      const ended = method === "email_recovery" ? await endAccess(account.id, session.id) : { agents: true };
+      await audit("auth.sign_in", "allow", `email:${t.purpose}${suffix(ended)}`, who(account), account.id);
+      // The link is used up, so the session comes with the answer: the person goes on from it.
+      if (!ended.agents)
+        return agentsRemain(
+          "You are signed in and your other sessions have ended",
+          'Open /_enid/account, add a passkey, then choose "Sign out everywhere" to try again.',
+          { "Set-Cookie": setCookie },
+        );
       const next =
         method === "email_recovery" ||
         (account.kind === "staff" && (await store.listPasskeys(account.id)).every((p) => p.revokedAt !== null))
@@ -795,9 +827,12 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       const b = await body(request, Bodies.sessionRevoke);
       const { session, account } = await signedIn(request);
       if ("all" in b) {
-        const n = await store.revokeAccountSessions(account.id);
-        await audit("auth.sign_out", "allow", `everywhere:${n}`, who(account), account.id);
-        return json(200, { ok: true, revoked: n }, { "Set-Cookie": clear(SESSION_COOKIE, "Lax") });
+        const ended = await endAccess(account.id);
+        await audit("auth.sign_out", "allow", `everywhere:${ended.sessions}${suffix(ended)}`, who(account), account.id);
+        const signedOut = { "Set-Cookie": clear(SESSION_COOKIE, "Lax") };
+        if (!ended.agents)
+          return agentsRemain("You are signed out everywhere", 'Sign in and choose "Sign out everywhere" again.', signedOut);
+        return json(200, { ok: true, revoked: ended.sessions }, signedOut);
       }
       const mine = (await store.listSessions(account.id)).some((s) => s.id === b.id);
       if (!mine) throw new Refused(404, { error: "That session is not one of yours, or it has ended." });

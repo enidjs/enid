@@ -31,6 +31,20 @@
 # The publish algorithm (SPEC §5.4), security-critical in AGENTS.md
 /packages/server/src/changesets.ts   @AntonioKOD
 
+# Site identity: keys, request signing and verification, other sites' keys (T-20, T-21)
+/packages/server/src/site-keys.ts    @AntonioKOD
+/packages/server/src/signatures.ts   @AntonioKOD
+/packages/server/src/peers.ts        @AntonioKOD
+/packages/postgres/src/site-keys.ts  @AntonioKOD
+/packages/next/src/site-keys.ts      @AntonioKOD
+
+# Connections between sites (T-11, T-22, T-23)
+/packages/core/src/links.ts          @AntonioKOD
+/packages/server/src/links.ts        @AntonioKOD
+/packages/postgres/src/links.ts      @AntonioKOD
+/packages/next/src/links.ts          @AntonioKOD
+/packages/next/src/connected-sites-page.ts @AntonioKOD
+
 # The renderer and its Content-Security-Policy (T-05); the rich-text sanitizer is in core
 /packages/react/src/render.tsx       @AntonioKOD
 /packages/react/src/csp.ts           @AntonioKOD

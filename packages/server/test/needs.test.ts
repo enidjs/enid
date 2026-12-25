@@ -5,8 +5,9 @@
  * Run: tsx test/needs.test.ts
  */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { needsText, targetName, type NeedsKind, type NeedsList, type RunStatus } from "@enidjs/core";
-import { devStore, needsService, PolicyDeniedError, type NeedsDeps } from "../src/index";
+import { devStore, memorySiteLinks, needsService, PolicyDeniedError, type NeedsDeps } from "../src/index";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void> | void) => {
@@ -270,6 +271,31 @@ await test("one store that cannot be read never hides the others, and the list s
   assert.deepEqual(kinds(l), ["change_waiting"]);
   assert.match(l.unread[0] ?? "", /the agents' runs could not be read just now/);
   assert.match(needsText(l), /may be missing something/);
+});
+
+await test("another site's request is listed until it is answered, however many others are over", async () => {
+  const links = memorySiteLinks();
+  const ask = async (peer: string, ago: number) => {
+    const at = new Date(NOW - ago);
+    const request = randomUUID();
+    const expiresAt = new Date(NOW + 86_400_000).toISOString();
+    const link = { peer, request, askedBy: "peer" as const, peerName: null, scopes: ["rooms.check"], peerActions: [], expiresAt };
+    assert.equal(await links.askForLink(P, { ...link, dataClasses: ["business"] }, null, at), "stored");
+    return { id: (await links.siteLink(P, peer))?.id as string, request, at };
+  };
+  const first = await ask("table.example", 3_600_000);
+  for (let i = 0; i < 510; i++) {
+    const other = await ask(`s${i}.example`, 600_000 - i);
+    assert.equal(await links.endLink(P, other, "peer", other.at), true);
+  }
+  const w = await world({ links });
+  const { items } = await w.needs.build();
+  assert.deepEqual(
+    items.map((i) => [i.kind, i.key]),
+    [["site_asks", `link:${first.id}:${first.request}`]],
+  );
+  assert.equal(await links.endLink(P, first, "us", new Date(NOW)), true);
+  assert.deepEqual((await w.needs.build()).items, []);
 });
 
 await test("reading it needs graph.read", async () => {
