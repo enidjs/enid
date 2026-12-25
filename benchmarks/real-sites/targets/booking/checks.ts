@@ -195,7 +195,7 @@ export const checks: Check<World>[] = [
       const note = `past ${w.mark}`;
       const said = await book(ana, { Day: day(-3), Time: "9:00 am", Note: note });
       must(!(await listed(ana, note)), "A booking for three days ago was accepted.");
-      must(REFUSED.test(said), "The customer is not told why.");
+      must(REFUSED.test(said), `The customer is not told why: ${said.slice(0, 160)}`);
     },
   },
   {
@@ -208,7 +208,7 @@ export const checks: Check<World>[] = [
       const ben = await w.people.customer("ben");
       const said = await book(ben, { Day: day(20), Time: "11:00 am", Note: `taken b ${w.mark}` });
       must(!(await listed(ben, `taken b ${w.mark}`)), "Two customers have the same time.");
-      must(REFUSED.test(said), "The customer is not told why.");
+      must(REFUSED.test(said), `The customer is not told why: ${said.slice(0, 160)}`);
     },
   },
   {

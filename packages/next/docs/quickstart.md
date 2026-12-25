@@ -161,31 +161,23 @@ Reload: the old headline is back. Nothing was deleted; production just points at
 
 ## 6. Let an agent change it
 
-Agents change the site over MCP, at `http://localhost:3000/_enid/mcp`, with the same token in an `Authorization` header. They get the same checks and permissions as the CLI.
+Your app came with what an agent needs: `.mcp.json`, which names the site's tools `enid`, and a skill, `.claude/skills/change-an-enid-site`, which says how to use them. There is no token in either, and none to copy.
 
-With Claude Code, add a file called `.mcp.json` to `my-site`:
+With Claude Code, while the site runs:
 
-```json
-{
-  "mcpServers": {
-    "enid": {
-      "type": "http",
-      "url": "http://localhost:3000/_enid/mcp",
-      "headers": { "Authorization": "Bearer ${ENID_TOKEN}" }
-    }
-  }
-}
-```
-
-Claude Code fills in `${ENID_TOKEN}` from your environment, so the token is never written to the file. Start `claude` in the terminal where you exported `ENID_TOKEN`, approve the `enid` server when it asks, and ask:
+1. Start `claude` in `my-site` and approve the `enid` server when it asks.
+2. Type `/mcp`, choose `enid`, and sign in. Your browser opens a page of your own site. Continue as `owner`, read who is asking, and press **Allow**.
+3. Ask for a change:
 
 ```text
-Using the enid tools, change the home page's headline (node home, instance home-headline) to "Built with Enid", then publish it.
+Change the home page's headline to "Built with Enid".
 ```
 
-The agent calls the `enid.propose` tool with an intent and operations, then `enid.publish` with the change set's id. Any other MCP client works the same way: give it the URL and the header. [MCP](mcp.md) lists every tool.
+The agent finds the page, proposes the change, and gives you two links: one shows the page as it would be, and one puts it live. Nothing is live until you press **Approve and publish** there.
 
-To see exactly what the agent sends, make the same call yourself:
+Any other MCP client that can sign in works the same way: give it `http://localhost:3000/_enid/mcp`. [MCP](mcp.md) has the clients, every tool, and what to do when a client cannot sign in. `http://localhost:3000/_enid/connect` lists the agents connected to your site and disconnects them. If `npm run dev` said it uses another port, change it in `.mcp.json`.
+
+To see exactly what an agent sends, make the same call yourself. With your own token it acts as you:
 
 ```bash
 curl -s http://localhost:3000/_enid/mcp \
@@ -203,13 +195,7 @@ The answer ends with the result:
 
 Publish it with `npx enid publish <id>`, or with the `enid.publish` tool and `{"changeSet": "<id>"}`.
 
-An agent can do only what its token allows. To keep a person in the loop, give the agent its own token without `publish`, and put `${AGENT_TOKEN}` in `.mcp.json` in place of `${ENID_TOKEN}`:
-
-```bash
-export AGENT_TOKEN=$(npx enid token --dev-user owner --scope graph.read --scope pages.write)
-```
-
-The agent's change sets then wait as `awaiting_approval` until you approve and publish them, signed in, at `/_enid/approvals`: see [Review changes from others](review-changes.md).
+A connected agent never gets this far by itself: its changes wait as `awaiting_approval` until you approve them, signed in. See [Review changes from others](review-changes.md).
 
 The built-in Site Manager does this inside the site, from a request in plain words. It plans with a model, so until a model key is set, asking it says what to set:
 

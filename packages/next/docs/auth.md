@@ -41,7 +41,7 @@ the secret can make another owner, so keep it like a password, in the server's e
 
 - A sign-in sets the `__Host-enid-session` cookie (Secure, HttpOnly, SameSite=Lax). Staff sessions end after 12 hours idle or 7 days; visitors' after 7 days idle or 30 days. Each sign-in starts a new session.
 - **Step-up**: changes that need a recent sign-in (unfreezing, security changes, rung 3 and above) need a passkey sign-in within the last 10 minutes. An email link or a recovery code never counts. A refusal says where to go: `{ "reason": "step_up_required", "stepUp": "/_enid/sign-in?step-up=1&next=..." }`.
-- Signing out, or "sign out everywhere", ends sessions at once: the next request or decision is refused.
+- Signing out, or "sign out everywhere", ends sessions at once: the next request or decision is refused. "Sign out everywhere" and a recovery also disconnect every [agent you connected](mcp.md#connecting), and end any approval an agent has not used yet. If the agents could not be disconnected, the answer is an error (`503`, `"reason": "agents_not_ended"`) that says how to try again.
 
 ## Recovery
 

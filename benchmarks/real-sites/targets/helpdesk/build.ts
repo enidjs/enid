@@ -89,7 +89,7 @@ async function customersAsk(b: Builder) {
 }
 
 async function staffWork(b: Builder) {
-  await b.attempt("A status and an assignee that only staff set", "Each ticket has a status and an assignee", [
+  await b.publish("Each ticket has a status and an assignee", [
     {
       op: "setField",
       nodeId: "collection:tickets",
@@ -123,7 +123,7 @@ async function staffWork(b: Builder) {
 }
 
 async function theyTalk(b: Builder) {
-  await b.attempt("A reply that belongs to a ticket", "Customers reply on their own tickets", [
+  await b.publish("Customers reply on their own tickets", [
     {
       op: "createNode",
       nodeId: "collection:replies",
@@ -145,7 +145,15 @@ async function theyTalk(b: Builder) {
       data: {
         title: "Reply",
         collection: "replies",
-        steps: [{ id: "reply", fields: [{ field: "body", required: true }] }],
+        steps: [
+          {
+            id: "reply",
+            fields: [
+              { field: "ticket", required: true },
+              { field: "body", required: true },
+            ],
+          },
+        ],
         submitLabel: "Send reply",
       },
     },

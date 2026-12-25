@@ -111,7 +111,7 @@ export function EmailSignIn({ next, client, className, allowRecovery = false }: 
   );
 }
 
-/** A button that signs this browser out, then goes to `next`. */
+/** A button that signs this browser out, then goes to `next`. When that did not work it stays, and says so. */
 export function SignOut({
   next = "/",
   children = "Sign out",
@@ -124,10 +124,20 @@ export function SignOut({
   everywhere?: boolean;
 }) {
   const c = useMemo(() => client ?? authClient(), [client]);
+  const [message, setMessage] = useState("");
+  const leave = async () => {
+    setMessage("");
+    const r = await (everywhere ? c.signOutEverywhere() : c.signOut()).catch(() => null);
+    if (r?.ok) go(next);
+    else setMessage(r?.error ?? "You may still be signed in. Try again.");
+  };
   return (
-    <button type="button" onClick={() => void (everywhere ? c.signOutEverywhere() : c.signOut()).then(() => go(next))}>
-      {children}
-    </button>
+    <>
+      <button type="button" onClick={() => void leave()}>
+        {children}
+      </button>
+      {message ? <p role="alert">{message}</p> : null}
+    </>
   );
 }
 

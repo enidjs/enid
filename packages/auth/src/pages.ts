@@ -174,6 +174,7 @@ function account(request: Request, o: PageOptions): Response {
         <ul id="sessions"></ul>
         <button type="button" id="sign-out">Sign out</button>
         <button type="button" id="sign-out-all">Sign out everywhere</button>
+        <p>Signing out everywhere also disconnects the agents you connected.</p>
       </section>`,
   );
 }

@@ -205,6 +205,7 @@ Each change set keeps its history: what prompted it (`evidence`: a monitor run, 
 | That nobody is told when something needs you | Email, or a delivery of your own, is set up |
 | A message to you that could not be sent | A week has passed |
 | A write to a connected system that waits, or may not have arrived | It is decided; for one that may not have arrived, a week |
+| Another site that asks to [connect](connected-sites.md) with yours | It is approved or declined; after 14 days it ends by itself |
 | A change that waits, or is approved and not live | It is decided, or published |
 | An agent whose newest run failed and is not tried again by itself | A later run works; after a week |
 | A change that was undone by itself | A week has passed |

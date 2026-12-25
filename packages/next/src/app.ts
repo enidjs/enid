@@ -22,6 +22,7 @@ import {
   createRegistry,
   SiteSeo,
   pricesProblems,
+  siteDomain,
   type BudgetStore,
   type ActionMetricsStore,
   type MaintenanceStore,
@@ -49,6 +50,7 @@ import {
   type PolicyContextProvider,
   type ProjectControl,
   type StorageAdapter,
+  type AgentSignInStore,
   type TokenStore,
   type VersionHistory,
   type VersionId,
@@ -92,6 +94,8 @@ import {
   egressProblems,
   envSecretBroker,
   noEgress,
+  LinkError,
+  type EgressGuardDeps,
   secretProblems,
   type SecretDeclaration,
   budgetService,
@@ -140,6 +144,10 @@ import {
   connectorOperations,
   memoryBackendOperations,
   type ConnectorOperations,
+  agentSignIn,
+  type EgressCaller,
+  type Resolve,
+  type Transport,
 } from "@enidjs/server";
 import {
   API_MAINTENANCE,
@@ -173,6 +181,9 @@ import { devIdentityFile, snapshotFile } from "./dev-file";
 import { pageProbe } from "./probe";
 import { buildingWithNext, clientAddressReader, trustedProxiesFromEnv } from "./client-address";
 import { createEnidSite } from "./site";
+import { appLinks } from "./links";
+import { recordsSecrets } from "./records-secrets";
+import { appSiteKeys } from "./site-keys";
 import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
 import { afterResponse } from "./after-response";
 import { notifyAddresses, ownerMail } from "./needs-page";
@@ -285,6 +296,15 @@ export interface EnidAppOptions {
   /** Run due work in this process (the inline executor). Default: on in development, off in production. */
   inline?: boolean;
   /**
+   * Let people connect AI agents by giving them this site's address (/_enid/mcp): the agent sends
+   * the person here to sign in and say what it may do, and everything it changes waits for approval.
+   * Default: true. Turned off, it also stops agents that signed in, within 15 minutes: their tokens
+   * are no longer renewed. Tokens someone minted go on.
+   */
+  agentSignIn?: boolean;
+  /** @internal For tests: the network an agent's document about itself is read from. Refused in production. */
+  documentNetwork?: { resolve: Resolve; transport: Transport };
+  /**
    * The visitor's address, for the rate limits (forms, the front door, sign-in, the owner secret).
    * In production, give this or trustedProxies (ENID_TRUSTED_PROXIES): the site refuses to start
    * with neither. The first X-Forwarded-For entry is never used: a client can write anything there.
@@ -351,6 +371,18 @@ export interface EnidAppOptions {
    * this process; in production, in the database (the Postgres adapter).
    */
   connectors?: readonly Connector[];
+  /**
+   * Connections with other sites (M4-9). sameOrganization "approve": a request from another site of
+   * this organization (the same org in the same database), proven by its key, is approved without
+   * asking anyone. Everything else about it is the same: signed, limited to what it names, and
+   * ended with one button. Default: every request waits for a person.
+   */
+  links?: { sameOrganization?: "approve" };
+  /**
+   * @internal For tests: how this site reaches other sites, in place of DNS and https. The egress
+   * guard still checks every address. Refused in production.
+   */
+  siteNetwork?: Pick<EgressGuardDeps, "resolve" | "transport">;
 }
 
 /** What is missing for the app's connectors to call out: hosts not on egress.allow, secrets not declared. */
@@ -382,17 +414,23 @@ const JOB_KIND = /^[a-z][a-z0-9._-]{0,63}$/;
 
 /** The records key from the environment; a set but malformed key is an error, never ignored. */
 function keysFrom(vars: Record<string, string | undefined>, dev: boolean): Promise<KeyProvider | null> {
-  const current = vars.ENID_RECORDS_KEY?.trim();
-  const old = (vars.ENID_RECORDS_OLD_KEYS ?? "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const { current, old } = recordsSecrets(vars);
   if (current) return staticKeys([current, ...old]);
   if (old.length)
     return Promise.reject(
       new KeyError("ENID_RECORDS_OLD_KEYS is set without ENID_RECORDS_KEY. Set ENID_RECORDS_KEY to the key new records use."),
     );
-  return dev ? ephemeralKeys() : Promise.resolve(null);
+  return dev ? sharedDevKeys() : Promise.resolve(null);
+}
+
+/**
+ * Development's key, one for the whole process. next dev builds an app for its pages and another for
+ * its route handlers, over one shared store: with a key each, a page could not open what a form
+ * post sealed (the thank-you message, a visitor's own personal fields).
+ */
+function sharedDevKeys(): Promise<KeyProvider> {
+  const g = globalThis as { __enidDevKeys?: Promise<KeyProvider> };
+  return (g.__enidDevKeys ??= ephemeralKeys());
 }
 
 const env = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};
@@ -516,6 +554,12 @@ function terminalMailer(): Mailer {
   };
 }
 
+/** What reads an agent's own document while a person connects it: the site itself, with no secret and no grant. */
+const AGENT_DOCUMENT_READER: EgressCaller = Object.freeze({
+  actor: Object.freeze({ type: "system" as const, id: "system:agent-sign-in" }),
+  granted: [],
+});
+
 /** A storage object whose methods wait for the real storage; the services can be built at once. */
 function lazy(ready: () => Promise<AppStorage>): AppStorage {
   return new Proxy({} as AppStorage, {
@@ -584,6 +628,10 @@ const WELCOME: Record<Id, { type: "page" | "route"; data: JsonObject }> = {
 export function createEnidApp(options: EnidAppOptions = {}) {
   const projectId = options.projectId ?? "site";
   const production = env().NODE_ENV === "production";
+  if (production && options.siteNetwork)
+    throw new Error("createEnidApp siteNetwork is for tests: in production sites are reached over https. Remove the siteNetwork option.");
+  if (production && options.documentNetwork)
+    throw new Error("createEnidApp documentNetwork is for tests: in production agents' documents are read from the internet. Remove it.");
   if (production && options.modelTransport)
     throw new Error(
       "createEnidApp modelTransport is for tests: in production the gateway calls the provider. Remove the modelTransport option.",
@@ -829,6 +877,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     review: (input: { added: string[]; facts: string[]; published: string[] }) => review.review(input),
   };
   const audit = (e: Parameters<AppStorage["appendAudit"]>[0]) => storage.appendAudit(e);
+  /** A customer's email, for staff who may read personal fields (the records service decides). */
+  let customerEmail: ((accountId: string) => Promise<string | null>) | undefined;
   if (ownerOnly || devVisitors) {
     // Enid Auth's records live in the app's own PostgreSQL (migration 0022), opened with the storage.
     // In development with visitors, on storage that keeps none (the dev store), in a file beside its snapshot.
@@ -860,6 +910,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
               return fn.apply(s, args);
             },
     });
+    customerEmail = async (id) => (await store.getAccount(id))?.email ?? null;
     const host = new URL(resource);
     makeEnid = () =>
       makeEnidAuth({
@@ -874,6 +925,10 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         ...(options.visitors ? { visitors: { signUp: options.visitors.signUp === true } } : {}),
         // No owner enrollment in development: the people who run the site use devAuth there.
         ...(ownerSecret && !devVisitors ? { ownerSecret } : {}),
+        // Also with agentSignIn off: agents connected before, or by a minted token, end like the rest.
+        endAgents: async (person) => {
+          if (typeof ((await raw()) as Partial<AgentSignInStore>).endAgentsOf === "function") await agents.endAll(projectId, person);
+        },
         // The email request's lookup and mail run after the response, kept alive on serverless hosts.
         defer: afterResponse,
       });
@@ -1384,6 +1439,14 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     monitorRuns,
     outbox,
     ...(connectors ? { backend: backendStore } : {}),
+    links: {
+      // A storage that keeps no connections has nobody asking.
+      siteLinks: (p, at) =>
+        linkStore.siteLinks(p, at).catch((e: unknown) => {
+          if (e instanceof LinkError) return [];
+          throw e;
+        }),
+    },
     delivery: mail.delivery,
     policy,
     ...(options.clock ? { now: options.clock } : {}),
@@ -1435,6 +1498,37 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       return s.visitStats(p, from, to);
     },
   };
+  // The site's own keys (M4-8), with which it signs its requests to other sites.
+  const siteKeys = appSiteKeys({
+    projectId,
+    storage: readyAttempt,
+    env: env(),
+    production,
+    ephemeral: !options.storage && !production,
+    control: storage,
+    policy,
+    audit,
+    ...(options.clock ? { now: options.clock } : {}),
+  });
+  // Connections with other sites (M4-9): their signed messages, and the owner's say over them.
+  const { service: links, store: linkStore } = appLinks({
+    projectId,
+    site: resource,
+    name: seo?.success ? (seo.data.siteName ?? null) : null,
+    storage: readyAttempt,
+    production,
+    actions,
+    sign: siteKeys.sign,
+    network: {
+      ...(options.siteNetwork ?? { resolve: nodeResolve, transport: nodeTransport() }),
+      refuseHosts: siteModels?.providerHosts ?? [],
+    },
+    control: storage,
+    policy,
+    audit,
+    ...(options.links?.sameOrganization ? { sameOrganization: options.links.sameOrganization } : {}),
+    ...(options.clock ? { now: options.clock } : {}),
+  });
   const door = makeFrontDoor({
     projectId,
     storage: readyStorage,
@@ -1446,6 +1540,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     },
     publicActions: () => actions.filter((a) => a.expose === "anonymous").map((a) => ({ id: a.id, description: a.description })),
     visits,
+    signs: async () => siteDomain(resource) !== null && (await siteKeys.ready()),
   });
   const reporter = weeklyReporter({
     projectId,
@@ -1456,7 +1551,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     actions,
     visits: { visitStats: async (p, from, to) => ((await visitsOf()) ? visits.visitStats(p, from, to) : null) },
   });
-  const recordsSvc = recordsService({ records, outbox, keys, policy, audit });
+  const recordsSvc = recordsService({ records, outbox, keys, policy, audit, ...(customerEmail ? { customerEmail } : {}) });
   // A signed-in visitor's own records (Track A): pages (list@1, record@1, record forms) and the
   // records.create / update / archive actions, decided per collection rule through decide().
   const appRecords = appRecordsService({ records, storage: readyStorage, policy, audit, keys });
@@ -1611,6 +1706,38 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   }
 
   const tokens = tokenService({ tokens: storage, policy, control: storage, audience: resource, audit });
+  // Sign-in for outside agents (R1-3). An agent's document about itself is at an address the agent
+  // names, so it is read past the app's allowlist but through a guard of its own, made for that one
+  // host: a public address only, pinned, https, no redirect, a small answer and no secret. It is
+  // read only for a signed-in person who is connecting that agent (threat T-64).
+  const signInOn = options.agentSignIn ?? true;
+  const agents = agentSignIn({
+    store: storage as AppStorage & AgentSignInStore,
+    policy,
+    control: storage,
+    audience: resource,
+    audit,
+    available: async () => signInOn && typeof ((await raw()) as Partial<AgentSignInStore>).createSignInCode === "function",
+    readDocument: async (project, url) => {
+      const { hostname, port } = new URL(url);
+      const guard = egressGuard({
+        projectId: project,
+        allow: [port ? `${hostname}:${port}` : hostname],
+        resolve: options.documentNetwork?.resolve ?? nodeResolve,
+        transport: options.documentNetwork?.transport ?? nodeTransport(),
+        audit,
+      });
+      const r = await guard.fetchFor(AGENT_DOCUMENT_READER)({
+        url,
+        headers: { accept: "application/json" },
+        redirects: 0,
+        maxBytes: 16_384,
+        timeoutMs: 5_000,
+      });
+      if (r.status !== 200) throw new Error(`it answered ${r.status}`);
+      return r.text();
+    },
+  });
   // Only on Enid Auth with the owner secret (no sign-in of the host's): never next to a host's own sign-in.
   const owner = ownerOnly ? ownerSignIn({ secret: ownerSecret, tokens, audit }) : null;
   // The operator API's change sets, and actions' ctx.propose: one service, after the setup.
@@ -1675,6 +1802,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       policy,
     }),
     tokens,
+    agentSignIn: agents,
     ...(owner ? { owner } : {}),
     ...(makeEnid
       ? {
@@ -1701,6 +1829,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     needs,
     ...(connectors ? { connectors } : {}),
     ...(options.frontDoor === false ? {} : { frontDoor: door }),
+    siteKeys,
+    links,
     actions: {
       // Actions propose through the API's change-set service, as their caller (ctx.propose).
       runner: actionRunner({
@@ -1713,6 +1843,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         metrics,
         changeSets: apiChangeSets,
         recordAccess: recordActionAccess(appRecords, projectId),
+        linkCover: links.cover,
       }),
       exposure: (id) => actions.find((a) => a.id === id)?.expose,
     },

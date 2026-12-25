@@ -1223,10 +1223,16 @@ await test("M4-2: a tainted run's change set is marked; only a person approves o
   assert.equal((await w.store.getChangeSet(P, r.id))?.tainted, true);
   // From outside: an external agent's or a linked app's proposal is untrusted content, so it is marked.
   for (const type of ["external-agent", "app"] as const) {
-    const peer = w.dir.add({ type, id: `peer.${type}` }, { granted: ["pages.write"] });
+    const peer = w.dir.add({ type, id: `peer.${type}` }, { granted: ["pages.write"], linkAccess: "live" });
     const fromPeer = await w.svc.propose({ projectId: P, intent: "from a peer", ops: edit(`From ${type}`) }, peer);
     assert.equal((await w.store.getChangeSet(P, fromPeer.id))?.tainted, true, `${type}: marked`);
   }
+  // M4-9: without a live connection a linked app's proposal is not even stored, whatever it is granted.
+  const stranger = w.dir.add({ type: "app", id: "stranger.app" }, { granted: ["pages.write"] });
+  await assert.rejects(
+    w.svc.propose({ projectId: P, intent: "from a stranger", ops: edit("From a stranger") }, stranger),
+    (e: unknown) => e instanceof PolicyDeniedError && e.reason === "no_live_link",
+  );
   const clean = await w.svc.propose({ projectId: P, intent: "clean", ops: edit("Clean") }, w.agentL3);
   assert.equal((await w.store.getChangeSet(P, clean.id))?.tainted, false, "an untainted run's change set is not marked");
 
@@ -1855,7 +1861,8 @@ await test("review of 31e1b6e: a security change waiting sends its intent apart 
   // proposer reaches here; the intent still travels apart, and the digest marks a tainted one.
   for (const outsider of [
     w.dir.add({ type: "agent", id: "core.reader", runId: "run-sec" }, { granted: ["policy.manage"], tainted: true }),
-    w.dir.add({ type: "app", id: "peer.app" }, { granted: ["policy.manage"] }),
+    w.dir.add({ type: "app", id: "peer.app" }, { granted: ["policy.manage"], linkAccess: "live" }),
+    w.dir.add({ type: "app", id: "stranger.app" }, { granted: ["policy.manage"] }),
   ])
     await assert.rejects(
       propose(w, outsider, [{ op: "createNode", nodeId: "policy:content", type: "policy", data: { regulatedTerms: ["APR"] } }]),

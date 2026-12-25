@@ -38,6 +38,7 @@ A `collection` node:
 | `date` | | A date, YYYY-MM-DD |
 | `boolean` | | A ticked or unticked box |
 | `enum` | `options` (each a `value` and a `label`) | One of the options |
+| `reference` | `collection` (required): the collection of the record it names | Nothing: the page fills it in. See [Records that belong to a record](#records-that-belong-to-a-record) |
 
 - `name` is where records are stored. It never changes. Field names start with a lowercase letter, then letters and digits.
 - Every field has a `label`. `retentionDays` deletes each record that many days after it arrives.
@@ -48,6 +49,10 @@ A `collection` node:
 Collections only expand, so stored records and forms open in a browser stay valid:
 
 - Adding a field is fine.
+- `"setBy": "staff"` on a field: only the site's staff set it. No form can ask for it, and nothing a customer sends sets it, on their own records too. A customer who may read the record sees it.
+- `"startsAs"` on a field: what a new record starts with when nothing was sent, such as an option's `value`. Forms show it filled in. It must be a value the field can hold, and a personal field has none. Records stored before you add it keep no value.
+- `"notBefore": "today"` on a `date` field: a day that is over is refused, and the customer is told to choose today or later. A day counts as over once it is over everywhere on Earth, so nobody's today is refused.
+- `"oneFor": ["day", "time"]` on the collection: one record at a time for each combination of those fields (1 to 4, none personal). The second person to choose a taken time is told so and nothing is stored, also when two ask at the same moment. Archiving a record frees it. A record that leaves one of the fields empty is not held to it, and records stored before you add it stay as they are. The answer tells a customer that some record has those values, so do not use it for anything private.
 - To retire a field, mark it `"deprecated": true`. Forms stop asking for it; stored records keep it.
 - Removing a field, changing its type, making a personal field non-personal, renaming the collection, or deleting it is refused, with what to do instead.
 
@@ -89,7 +94,7 @@ A `form` node:
 
 - **Consent to publish.** `"publish": true` in the consent means its wording lets the site publish what the visitor writes. The record stores `"publish": true` with the rest of the consent, so it keeps what was agreed whatever the form says later.
 
-A form is checked against its collection when it is proposed: every field must exist and not be deprecated, step ids must be unique, and branches must go forward.
+A form is checked against its collection when it is proposed: every field must exist, not be deprecated, and not be one only staff set; step ids must be unique, and branches must go forward.
 
 ## Testimonials
 
@@ -139,7 +144,7 @@ A visitor may have a form open while you publish a change to it. If they send it
 
 Personal fields are encrypted (AES-256-GCM) before they are stored, and so are the answers in a saved draft. Each value is bound to its record or draft, so it does not open if it is copied onto another one.
 
-- Set `ENID_RECORDS_KEY` on the server to 32 random bytes in base64: `openssl rand -base64 32`. Keep it out of the browser and out of the repository. In development, with the dev store, a key that lives in the process is used.
+- Set `ENID_RECORDS_KEY` on the server to 32 random bytes in base64: `openssl rand -base64 32`. Keep it out of the browser and out of the repository. In development, with the dev store, a key that lives in the process is used, the same one for pages and form posts.
 - Without a key, a form with personal fields stores nothing and tells the visitor the site cannot take it yet. A malformed key stops the app with what to fix.
 - To rotate, set the new key as `ENID_RECORDS_KEY` and the old one in `ENID_RECORDS_OLD_KEYS` (comma-separated). New records use the new key; old ones still open. Keep an old key until nothing sealed with it is left.
 - Losing the key loses the personal fields: records are still listed, with their personal fields marked `unreadable`.
@@ -210,6 +215,23 @@ A collection can also hold records that belong to the app's own signed-in custom
 - Each write is audited, and so is each refusal, never with the values.
 - Staff read these records as they read any other, with `GET /_enid/api/records`.
 
+A booking whose customer sees its status and cannot confirm it:
+
+```json
+"status": {
+  "type": "enum",
+  "label": "Status",
+  "options": [
+    { "value": "requested", "label": "Requested" },
+    { "value": "confirmed", "label": "Confirmed" }
+  ],
+  "setBy": "staff",
+  "startsAs": "requested"
+}
+```
+
+A customer's `records.create` or `records.update` that sends `status` is refused with 403, whatever the value, and stores nothing. Staff cannot change a record from Enid yet, so for now a status changes only in your own code.
+
 ### Pages that show and change them
 
 A page shows a visitor's own records with `list@1` and `record@1`, and changes them with `form@1` and an archive button (see [Components](components.md)). Their props name a collection and fields; they never hold code:
@@ -225,5 +247,24 @@ A page shows a visitor's own records with `list@1` and `record@1`, and changes t
 - **`form@1`** with `"owner": "visitor"` stores what is sent as a record the visitor owns; with `"record": { "$param": "id" }` it is filled from that record and saving changes it. Both show every field of the form on one page.
 - **`button@1`** with `"action": "archive"`, `"collection"`, `"record": { "$param": "id" }` and `"then": "/todos"` archives the record; it is shown only on the visitor's own record.
 - Signed out, each shows a notice to sign in. Everything a record holds is shown as text.
+
+#### Records that belong to a record
+
+A reply belongs to a ticket. Give `replies` a field that names the ticket:
+
+```json
+"ticket": { "type": "reference", "label": "Ticket", "collection": "tickets" }
+```
+
+The reply form asks for `ticket` like any other field, and the ticket's page, `route:/tickets/:id`, fills it in. On that page:
+
+```json
+{ "component": "list@1", "props": { "collection": "replies", "mine": true, "primary": { "$field": "body" }, "where": { "ticket": { "$param": "id" } } } }
+{ "component": "form@1", "props": { "form": "form:reply", "owner": "visitor", "set": { "ticket": { "$param": "id" } } } }
+```
+
+- A customer may name only a record of their own that is not archived. Any other id is refused, and the answer is the same whether or not such a record exists. So the collection it names needs `"read": "own"`.
+- Archiving the ticket leaves its replies as they are.
+- `set` fills in a field to save typing. It does not stop a customer sending another value; to keep a field from customers, use `"setBy": "staff"`.
 
 The forms and the button post to `/_enid/records/create`, `update`, and `archive`, plain HTML posts that need this site's origin and the visitor's session token, so another site cannot post them. The token lives in a `__Host-` cookie, which a browser keeps only over HTTPS: on plain `http://` (other than `localhost`) the cookie is dropped and every post is refused with 403, so serve record pages over HTTPS. Pages that show a visitor's records are sent `Cache-Control: private, no-store`. The same operations are actions, `records.create`, `records.update`, and `records.archive` (`POST /_enid/api/actions/<id>`), for a script on the site or an outside client signed in as the visitor; each is decided by the collection's rule.
