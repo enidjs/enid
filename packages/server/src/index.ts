@@ -64,6 +64,7 @@ export * from "./frontdoor";
 export * from "./signatures";
 export * from "./site-keys";
 export * from "./peers";
+export * from "./links";
 export * from "./owner";
 export * from "./agent-reads";
 export * from "./agent-list";

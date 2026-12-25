@@ -2,7 +2,7 @@
 
 An Enid site can prove who it is to other sites. It has a key pair of its own: it signs with the private key, and publishes the public one on its own domain. Whoever can read `https://hotel.example/_enid/jwks.json` can check that a request really comes from `hotel.example`.
 
-This is the first part of connecting sites. A site has its keys now. Asking another site for something, and approving who may ask yours, come next; until then no route accepts a signed request.
+[Connecting with another site](connected-sites.md) is built on it: every message between two sites is signed this way.
 
 ## Set up
 
@@ -46,7 +46,7 @@ A [frozen](security.md#freeze) project makes, changes and revokes no keys. It go
 Signatures follow [RFC 9421](https://www.rfc-editor.org/rfc/rfc9421) with Ed25519, in one fixed form. Anything else is refused.
 
 ```http
-POST /_enid/a2a HTTP/1.1
+POST /_enid/links/actions/table.check HTTP/1.1
 Host: table.example
 Content-Digest: sha-256=:<the body's SHA-256 in base64>:
 Signature-Agent: "https://hotel.example"

@@ -23,6 +23,8 @@ import {
   type ActionDef,
   type ActionMetricsStore,
   type ActorRef,
+  type LinkCover,
+  type PolicyDecision,
   type ChangeSetStatus,
   type Finding,
   type AuditEvent,
@@ -150,6 +152,11 @@ export interface CallOptions {
   onTaint?: () => Promise<void>;
   /** A dry run (M4-3, T-09): ctx.propose checks and stores nothing. */
   dryRun?: boolean;
+  /**
+   * The caller is another site, and its signature was just verified (M4-9). Only the connection
+   * service sets it. An "app" caller without it is refused: a name is not a proof.
+   */
+  verifiedSite?: true;
 }
 
 /** A stored outcome, replayed for a repeated idempotency key. */
@@ -213,6 +220,11 @@ export interface ActionRunnerDeps {
    * when it answers null, such an action is decided with "none" and refused.
    */
   recordAccess?: (actionId: string, input: unknown) => Promise<RecordAccessRule | null>;
+  /**
+   * For a call by another site (M4-9): whether its connection covers this action now, read from
+   * storage on each call (the connection service's cover). Without it, every such call is refused.
+   */
+  linkCover?: (peer: string, actionId: string) => Promise<LinkCover>;
   changeSets?: {
     propose(input: unknown, by: ActorRef): Promise<ProposeResult>;
     /** A dry run's check (M4-3): without it, a dry run's propose is refused rather than stored. */
@@ -224,8 +236,28 @@ const ACTION_ID = /^[a-z0-9][a-z0-9.-]*$/;
 const IDEMPOTENCY_KEY = /^[A-Za-z0-9_.:-]{16,128}$/;
 const NO_CLASSIFICATION: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
 
+/**
+ * decide() for one action called by another site whose signature was verified (M4-9). The site holds
+ * the action's capability only as far as its connection covers this call, and counts as a run that
+ * read untrusted content: what it sent is another site's words. A refusal for want of a connection
+ * says which part is missing.
+ */
+export function decideSiteCall(call: { peer: string; requires: Capability; cover: LinkCover; frozen: boolean }): PolicyDecision {
+  const d = decide({
+    actor: { type: "app", id: call.peer, tier: "linked" },
+    granted: [call.requires],
+    capability: call.requires,
+    linkAccess: call.cover.access,
+    tainted: true,
+    projectFrozen: call.frozen,
+  });
+  return d.reason === "no_live_link" && call.cover.access === "none" ? { ...d, reason: `${d.reason}:${call.cover.reason}` } : d;
+}
+
 /** A refusal as a fix instruction: what to change depends on why decide() refused. */
 function refusalMessage(reason: string, requires: Capability): string {
+  if (reason.startsWith("no_live_link"))
+    return `Not allowed (${reason}). A connection that both owners approved must cover this action and the data it handles. Ask for one at /_enid/links/request.`;
   if (reason === "unclassified_publish")
     return `Not allowed (unclassified_publish). An action that requires "publish" is decided with no change to classify, so it is always refused. Have the action propose a change set (ctx.propose) and publish it through the change-set service, which classifies it.`;
   if (reason === "tainted_run")
@@ -293,17 +325,25 @@ export function actionRunner(deps: ActionRunnerDeps) {
       };
     }
 
-    const ctx = await policy.policyContext(deps.projectId, actor, NO_CLASSIFICATION);
+    // Another site (M4-9) is decided on its connection, read now, never on what a host grants an "app".
+    const cover = actor.type === "app" && options.verifiedSite && deps.linkCover ? await deps.linkCover(actor.id, actionId) : undefined;
+    const ctx = cover
+      ? { actor: { type: "app" as const, id: actor.id, tier: "linked" as const }, granted: [action.requires], tainted: true }
+      : await policy.policyContext(deps.projectId, actor, NO_CLASSIFICATION);
     // A visitor's own records (Track A2): the collection's rule, computed here, never the caller's.
     const ownRecords = action.requires === "records.own.read" || action.requires === "records.own.write";
     const rule: RecordAccessRule | undefined = ownRecords ? ((await deps.recordAccess?.(actionId, parsed.data)) ?? "none") : undefined;
-    const d = ctx
-      ? decide({
-          ...ctx,
-          capability: action.requires,
-          ...(rule ? { granted: rule === "own" ? [...ctx.granted, action.requires] : ctx.granted, recordAccess: rule } : {}),
-        })
-      : { decision: "deny" as const, reason: "unknown_actor" };
+    const d = cover
+      ? decideSiteCall({ peer: actor.id, requires: action.requires, cover, frozen: await deps.control.isFrozen(deps.projectId) })
+      : ctx
+        ? decide({
+            ...ctx,
+            capability: action.requires,
+            ...(rule ? { granted: rule === "own" ? [...ctx.granted, action.requires] : ctx.granted, recordAccess: rule } : {}),
+            // Only a verified call has a connection, whatever a host's own policy context says.
+            linkAccess: "none",
+          })
+        : { decision: "deny" as const, reason: "unknown_actor" };
     const inputHash = await sha256(canonical(parsed.data));
     const audit = (decision: AuditEvent["decision"], reason: string) =>
       deps.audit({
