@@ -901,6 +901,13 @@ export interface PolicyInput {
    * decides, never accepted from a caller, and never set for a delete.
    */
   connectorAllowance?: boolean;
+  /**
+   * For a linked site (actor "app"): "live" when its connection covers this very call (M4-9): both
+   * owners approved it, it has not ended or expired, and it names this action and every class of
+   * data the action handles. Computed by linkCovers (links.ts) from the stored connection each time
+   * it decides, never accepted from a caller; absent counts as "none". Nobody else's calls read it.
+   */
+  linkAccess?: "live" | "none";
   stepUp?: boolean; // user re-authenticated recently
   projectFrozen?: boolean;
 }
@@ -982,6 +989,9 @@ export function decide(i: PolicyInput): PolicyDecision {
     return givesAboveOwn ? deny("role_above_own") : allow("system");
   }
   if (!i.granted.includes(i.capability)) return deny("capability_not_granted");
+  // A linked site's grant is its connection (M4-9). Without a live one for this call it holds
+  // nothing, whatever a host's policy provider says it was granted.
+  if (i.actor.type === "app" && i.linkAccess !== "live") return deny("no_live_link");
   if (givesAboveOwn) return deny("role_above_own");
 
   // An agent acting for a person (R1-2). It never gets more than that person would without a fresh
@@ -998,8 +1008,9 @@ export function decide(i: PolicyInput): PolicyDecision {
   }
 
   // A form submission (M3-2): one record, through a published form, for whoever it is granted to.
-  // It changes no part of the app, so a freeze does not stop leads; it grants nothing else.
-  if (i.capability === "records.create") return allow("record_create");
+  // It changes no part of the app, so a freeze does not stop leads; it grants nothing else. A linked
+  // site only reads for now: what it may store comes with typed exchanges (M4-10).
+  if (i.capability === "records.create") return i.actor.type === "app" ? deny("linked_site_reads_only") : allow("record_create");
 
   // A visitor's own records: only a visitor (staff use data.read and leads.read; agents and outside
   // callers never act as a customer), and only where the collection's rule for this operation is

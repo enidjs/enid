@@ -17,6 +17,7 @@ export type NeedsKind =
   | "delivery_failed"
   | "backend_unsure"
   | "backend_waiting"
+  | "site_asks"
   | "change_waiting"
   | "change_not_live"
   | "agent_failed"
@@ -30,6 +31,7 @@ export const NEEDS_ORDER: readonly NeedsKind[] = [
   "delivery_failed",
   "backend_unsure",
   "backend_waiting",
+  "site_asks",
   "change_waiting",
   "change_not_live",
   "agent_failed",
