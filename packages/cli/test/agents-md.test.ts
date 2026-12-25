@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BEGIN, END, updateAgentsMd } from "../src/agents-md";
+import { BEGIN, END, SKILL_MARK, SKILL_PATH, updateAgentsMd } from "../src/agents-md";
 import { main } from "../src/main";
 
 let passed = 0;
@@ -63,6 +63,24 @@ try {
     assert.match(await read(), /Enid 0\.3\.1/, "check does not write");
     assert.equal(await main(["agents-md"], io()), 0);
     assert.match(await read(), /Enid 0\.4\.0/);
+    assert.equal(await main(["agents-md", "--check"], io()), 0);
+  });
+
+  await test("the skill is written and refreshed with the section, until the app makes it its own", async () => {
+    const skill = () => readFile(join(root, SKILL_PATH), "utf8");
+    assert.match(await skill(), /^---\nname: change-an-enid-site\ndescription: .+\n---\n/);
+    assert.match(await skill(), /installed version \(0\.4\.0\)/);
+    await writeFile(join(root, SKILL_PATH), `${await skill()}\nold words`);
+    assert.equal(await main(["agents-md", "--check"], io()), 1, "stale");
+    assert.equal(await main(["agents-md"], io()), 0);
+    assert.doesNotMatch(await skill(), /old words/);
+    await rm(join(root, SKILL_PATH));
+    assert.equal(await main(["agents-md", "--check"], io()), 1, "missing");
+    assert.equal(await main(["agents-md"], io()), 0);
+    const mine = (await skill()).replace(SKILL_MARK, "Our own steps.");
+    await writeFile(join(root, SKILL_PATH), mine);
+    assert.equal(await main(["agents-md"], io()), 0);
+    assert.equal(await skill(), mine);
     assert.equal(await main(["agents-md", "--check"], io()), 0);
   });
 

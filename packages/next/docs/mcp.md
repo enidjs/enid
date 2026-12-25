@@ -17,6 +17,8 @@ Give your agent one address, `https://<your site>/_enid/mcp`, and nothing else:
 - **claude.ai:** add a custom connector and paste the address.
 - **Any other MCP client** that signs in with OAuth: wherever it takes a server's address.
 
+A new app needs none of this for its development site: its `.mcp.json` already names it, and the skill in `.claude/skills/change-an-enid-site` tells the agent how to work ([Quickstart](quickstart.md#6-let-an-agent-change-it)). An app from an earlier release gets the skill with `npx enid agents-md`, and the `enid` entry above by hand.
+
 The agent opens a page of your site. You sign in there as you always do, read who is asking and where your answer goes, choose what the agent may do, and press **Allow**. No token is copied. From then on the agent acts for you under its own name: it reads and proposes, and everything it proposes waits for a person (see [Security](security.md#agents-that-sign-in)).
 
 `/_enid/connect` on your site shows the address to give out and the agents connected now. **Disconnect** ends one at once. A connection ends by itself after 90 days, or after 30 days without use; then the agent asks you again.

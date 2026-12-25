@@ -12,6 +12,7 @@ import { CAPABILITIES, classify, decide, type NodeType, type Operation } from "@
 import { PRIMITIVES } from "@enidjs/react";
 import * as server from "@enidjs/server";
 import { operatorTools, ROLE_CAPABILITIES } from "@enidjs/server";
+import { skillText } from "../../cli/src/agents-md";
 import { main as cli } from "../../cli/src/main";
 
 let passed = 0;
@@ -33,6 +34,17 @@ await test("llms.txt follows the format and lists every doc, each with a descrip
   assert.match(llms, /^# Enid\n\n> .+\n/);
   const links = [...llms.matchAll(/^- \[[^\]]+\]\(([^)]+)\): \S.+$/gm)].map((m) => m[1]);
   assert.deepEqual([...links].sort(), mdFiles);
+});
+
+await test("the skill for agents names only tools, docs and links that exist in this version", () => {
+  const skill = skillText("1.2.3");
+  const mcp = doc("mcp.md");
+  const tools = [...skill.matchAll(/`(enid\.[a-z_]+)`/g)].map((m) => m[1] as string);
+  assert.ok(tools.length >= 5);
+  for (const t of tools) assert.notEqual(row(mcp, `\`${t}\``), "", `${t} is an operator tool`);
+  for (const [, f] of skill.matchAll(/`([a-z-]+\.md)`/g)) assert.ok(mdFiles.includes(f as string), `${f} is a doc`);
+  for (const said of ["approvalUrl", "previewUrl"]) assert.ok(skill.includes(said) && mcp.includes(said), said);
+  assert.ok(skill.length < 6_000, "short enough to read every time");
 });
 
 await test("every doc has one title and every relative link resolves", () => {
