@@ -2,6 +2,10 @@
 
 Every package in `packages/` is released together, at one version.
 
+## Unreleased
+
+- **A new marketing site comes with the Site Manager** (`create-enid-app --template marketing`, and the hosted site image). It starts at L1: it drafts what you ask for, and a person approves it. Sites that already have content do not change: install it with a change set ([Agents](packages/next/docs/agents.md#installing-an-agent)).
+
 ## 0.3.0
 
 Signing in works in a browser again. An agent connects by pasting one address, and a person approves what it proposes. Publishing is all or nothing, and changes made at the same moment never undo each other. Records can hold a booking or a support ticket. One list says what needs the owner.

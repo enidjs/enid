@@ -14,6 +14,11 @@
  *   tick   POST /_enid/tick every minute (form deliveries, schedules), over the compose network
  */
 
+import { BUILTIN_INSTALLS, installEntry } from "./agents";
+
+/** The one agent a marketing site starts with: the one its owner talks to. */
+const SITE_MANAGER = BUILTIN_INSTALLS.find((a) => a.node === "agent:site-manager") as (typeof BUILTIN_INSTALLS)[number];
+
 /** The reference site's hero image (apps/example-marketing/public/hero.svg; the template test checks they match). */
 const HERO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640" role="img" aria-label="A water heater">
   <rect width="960" height="640" fill="#e0f2fe"/>
@@ -160,10 +165,30 @@ const imageName = (name: string) => `${name.replace(/[^a-z0-9]+/g, "-").replace(
 
 export function marketingFiles(name: string): Record<string, string> {
   return {
+    "enid/agents.ts": `/**
+ * The Site Manager, installed with the site's first content (create-enid-app --template marketing).
+ *
+ * Ask it for a change in your own words, in the site editor (/_enid/edit) or with enid agents. It
+ * runs at autonomy L1: it proposes, and every change waits for a person at /_enid/approvals. It
+ * calls no model until the site has a model key and a budget, so until then nothing spends tokens.
+ *
+ * This takes effect once, on the first start. To start without it, delete its line before then.
+ * Afterwards an install changes only by a change set an owner approves (a security change). Enid's
+ * other built-in agents are installed the same way. See the docs: agents.md.
+ */
+import type { EnidAppOptions } from "@enidjs/next";
+
+type InitialGraph = ReturnType<NonNullable<EnidAppOptions["initialGraph"]>>;
+
+export const siteAgents: InitialGraph = {
+${installEntry(SITE_MANAGER)}
+};
+`,
     "enid/seed.ts": `/**
  * The site's first content (create-enid-app --template marketing): the marketing starter's pages,
- * components, forms, and calculator, published once, on the first start, in place of the welcome
- * page. After that the site changes only through change sets (enid push, MCP, the operator API).
+ * components, forms, and calculator, and the Site Manager in agents.ts, published once, on the
+ * first start, in place of the welcome page. After that the site changes only through change sets
+ * (enid push, MCP, the operator API, the Site Manager).
  *
  * The copy is placeholder: replace the business, its prices, and its claims before going live.
  * The state pages start noindex, with draft facts and none placed. To index one, in one change
@@ -171,8 +196,9 @@ export function marketingFiles(name: string): Record<string, string> {
  * and set noindex to false. See the docs: facts.md and starter.md.
  */
 import { starterGraph } from "@enidjs/starter-marketing";
+import { siteAgents } from "./agents";
 
-export const initialGraph = () => starterGraph();
+export const initialGraph = () => ({ ...starterGraph(), ...siteAgents });
 `,
     "enid/site.ts": `/**
  * Enid for this site (create-enid-app --template marketing).

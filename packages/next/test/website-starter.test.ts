@@ -12,7 +12,8 @@
 import assert from "node:assert/strict";
 import { BUILTIN_AGENTS } from "@enidjs/agents/builtin";
 import { devStore } from "@enidjs/server";
-import { BUILTIN_INSTALLS, siteNameOf, websiteGraph, WEBSITE_PAGES } from "../../create-enid-app/src/website";
+import { BUILTIN_INSTALLS } from "../../create-enid-app/src/agents";
+import { siteNameOf, websiteGraph, WEBSITE_PAGES } from "../../create-enid-app/src/website";
 import { createEnidApp } from "../src/app";
 
 let passed = 0;

@@ -20,7 +20,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createApp, main } from "../src/main";
 import { APP_HOME, appGraph } from "../src/app";
-import { BUILTIN_INSTALLS, siteNameOf, websiteGraph } from "../src/website";
+import { BUILTIN_INSTALLS } from "../src/agents";
+import { siteNameOf, websiteGraph } from "../src/website";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void> | void) => {
@@ -74,6 +75,7 @@ try {
       "actions/testimonials.ts",
       "compose.yaml",
       "docker/entrypoint.sh",
+      "enid/agents.ts",
       "enid/seed.ts",
       "public/hero.svg",
     ]);
@@ -83,10 +85,15 @@ try {
   });
 
   // That starterGraph() starts the state pages noindex with draft facts is pinned in packages/starter-marketing/test.
-  await test("the seed is starterGraph(); the app uses PostgreSQL and the public address in production only", () => {
+  await test("the seed is starterGraph() and the Site Manager; the app uses PostgreSQL and the public address in production only", () => {
     const seed = read(site, "enid/seed.ts");
     assert.match(seed, /import \{ starterGraph \} from "@enidjs\/starter-marketing";/);
-    assert.match(seed, /export const initialGraph = \(\) => starterGraph\(\);/);
+    assert.match(seed, /import \{ siteAgents \} from "\.\/agents";/);
+    assert.match(seed, /export const initialGraph = \(\) => \(\{ \.\.\.starterGraph\(\), \.\.\.siteAgents \}\);/);
+    // The one agent its owner talks to: it reads and proposes page changes, and publishes nothing.
+    const agents = read(site, "enid/agents.ts");
+    assert.deepEqual(agents.match(/"agent:[a-z-]+"/g), ['"agent:site-manager"']);
+    assert.match(agents, /agent: "enid\.site-manager@1\.0\.0", grants: \["graph\.read","pages\.write"\], autonomy: "L1"/);
     const config = read(site, "enid/site.ts");
     assert.match(config, /initialGraph,/);
     assert.match(config, /embeds: STARTER_EMBEDS/);

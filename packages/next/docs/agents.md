@@ -62,6 +62,8 @@ Three agents come with the framework (`@enidjs/agents/builtin`): `enid.site-mana
 
 **In the website starter** (`npx create-enid-app`, the default), all three are installed on the first start: their agent nodes are part of the starter's first change set, which the app's setup proposes and publishes through the normal validation and audit, before anyone signs in. Each is at L1 with only the grants its work needs: `graph.read` and `pages.write` for the Site Manager and the SEO Manager, and those with `analytics.read` and `data.write` for API Maintenance. None has `publish`, `agents.manage`, `components.write`, or `modules.write`. See [Starters](starter.md#the-built-in-agents).
 
+**In the marketing starter** (`--template marketing`, which the hosted site image is built from), the Site Manager is installed the same way, at L1 with `graph.read` and `pages.write`.
+
 **Anywhere else** (the other templates, and an app made with `enid init`), none is installed until you install it, with a change set that creates its agent node, as for any agent (a security change: an owner with step-up).
 
 **See what is installed** with `npx enid agents`, `GET /_enid/api/agents` (`graph.read`), or on `/_enid/approvals`. Each install shows its grants, its autonomy, when it runs, and whether it can work now:
