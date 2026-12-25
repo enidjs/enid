@@ -223,6 +223,66 @@ await test("security: one live record for each day and time, whoever owns the ot
   stored.data = { ...stored.data, day: "2020-01-01" };
   assert.equal((await change(w.bob, b.id, { title: "Late note", day: "2020-01-01" }))?.fields.title, "Late note");
   await assert.rejects(change(w.bob, b.id, { day: "2020-01-02" }), /in the past/);
+  // Alice changes her note; before that is stored she moves, and Bob takes the time she left. Her note
+  // lands on the booking as it is now, and does not put her back on Bob's time.
+  const c = await book(w.alice, 20, "2099-02-01", "nine");
+  const read = w.store.getRecord.bind(w.store);
+  w.store.getRecord = async (...args) => {
+    const r = await read(...args);
+    w.store.getRecord = read;
+    await change(w.alice, c.id, { time: "ten" });
+    await book(w.bob, 21, "2099-02-01", "nine");
+    return r;
+  };
+  assert.deepEqual((await change(w.alice, c.id, { title: "Short" }))?.fields, { title: "Short", day: "2099-02-01", time: "ten" });
+});
+
+await test("security: a change made while a customer's own is on its way is kept: staff's status, and their other tab's", async () => {
+  const w = await world({ starts: true });
+  const a = await make(w, w.alice, "Haircut", 1, { note: "short" });
+  const stored = w.store.records.find((r) => r.id === a.id);
+  assert.ok(stored);
+  const change = (values: Record<string, unknown>) => w.svc.update(P, w.alice, { collection: "todo-items", id: a.id, values });
+  /** Runs once, or every time, right after a change has read the record and before it writes. */
+  const between = (what: () => Promise<unknown>, always = false) => {
+    const read = w.store.getRecord.bind(w.store);
+    w.store.getRecord = async (...args) => {
+      const r = await read(...args);
+      if (!always) w.store.getRecord = read;
+      await what();
+      return r;
+    };
+    return () => {
+      w.store.getRecord = read;
+    };
+  };
+  const confirm = async () => {
+    stored.data = { ...stored.data, status: "confirmed" };
+  };
+  between(confirm);
+  assert.deepEqual((await change({ title: "Beard" }))?.fields, { title: "Beard", status: "confirmed", note: "short" });
+  between(() => change({ note: "long" }));
+  assert.deepEqual(
+    (await change({ title: "Both" }))?.fields,
+    { title: "Both", status: "confirmed", note: "long" },
+    "a personal field changed in between is kept too",
+  );
+  between(() => w.svc.archive(P, w.alice, { collection: "todo-items", id: a.id }));
+  assert.equal(await change({ title: "Late" }), null, "archived in between: there is nothing to change");
+  // A record that never holds still: the customer is told, and nothing is overwritten.
+  const b = await make(w, w.alice, "Busy", 2);
+  const busy = w.store.records.find((r) => r.id === b.id);
+  assert.ok(busy);
+  let n = 0;
+  const stop = between(async () => {
+    busy.data = { ...busy.data, title: `staff ${++n}` };
+  }, true);
+  await assert.rejects(
+    w.svc.update(P, w.alice, { collection: "todo-items", id: b.id, values: { done: true } }),
+    (e: unknown) => e instanceof AppRecordsError && e.status === 409 && /Try again/.test(e.message),
+  );
+  stop();
+  assert.deepEqual([busy.data.title, busy.data.done], [`staff ${n}`, undefined]);
 });
 
 await test("security: a record refers only to a live record its owner may read; every other id gets one answer", async () => {

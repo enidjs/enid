@@ -1522,6 +1522,7 @@ export class DevStore
   async updateRecord(project: Id, id: string, match: RecordMatch, change: RecordChange) {
     const r = this.matching(project, id, match);
     if (!r) return null;
+    if (change.was && !(jsonEqual(r.data, change.was.data) && r.pii?.ciphertext === change.was.pii?.ciphertext)) return null;
     this.checkTaken(project, r.collection, change.oneFor, r.id);
     r.data = structuredClone(change.data);
     r.pii = change.pii ? structuredClone(change.pii) : null;

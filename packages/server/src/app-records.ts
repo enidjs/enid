@@ -53,10 +53,13 @@ const READ: Classification = { rung: 0, riskClass: "content", destructive: false
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KEY = /^[A-Za-z0-9_-]{16,64}$/;
 
+/** How often a change is tried again when the record changed under it. */
+const UPDATE_TRIES = 5;
+
 export class AppRecordsError extends Error {
   override name = "AppRecordsError";
   constructor(
-    /** 400: the caller's input; 403: a field only staff set; 404: no such collection; 409: another record has it; 429: too many new records; 503: no key for personal fields. */
+    /** 400: the caller's input; 403: a field only staff set; 404: no such collection; 409: another record has it, or it kept changing; 429: too many new records; 503: no key for personal fields. */
     readonly status: 400 | 403 | 404 | 409 | 429 | 503,
     message: string,
   ) {
@@ -433,36 +436,41 @@ export function appRecordsService(deps: AppRecordsDeps) {
       const target = `record:${String(input.id).slice(0, 64)}`;
       const { collection, owner, actor, reason } = await gate(projectId, by, input.collection, "update", target);
       if (!UUID.test(input.id)) return null;
-      const before = await deps.records.getRecord(projectId, input.id);
-      if (!isOwn(before, collection.name, owner)) return null;
-      await refuseStaffFields(projectId, collection, input.values, actor, "update", target);
-      const { data, personal } = checked(collection, input.values, before.data);
-      const current = await opened(projectId, before);
-      if (before.pii && current.record.personal !== "opened")
-        throw new AppRecordsError(503, "This record's personal fields cannot be opened with this site's keys, so it cannot be changed.");
-      const sent = new Set(Object.keys(input.values));
-      const merge = (old: Record<string, FieldValue>, next: Record<string, FieldValue>) => {
-        const out: Record<string, FieldValue> = {};
-        for (const [k, v] of Object.entries(old)) if (!sent.has(k)) out[k] = v;
-        return { ...out, ...next };
-      };
-      const pii = await sealPersonal(projectId, collection.name, before.idempotencyKey, merge(current.personal ?? {}, personal));
-      await checkReferences(projectId, by, collection, { ...data, ...personal }, { ...before.data, ...(current.personal ?? {}) });
-      const merged = merge(before.data, data);
-      const held = heldValues(collection, merged);
-      // Held only when this change moves it: a record stored before the rule can still change the rest.
-      const moves = held !== null && Object.entries(held).some(([k, v]) => before.data[k] !== v);
-      const after = await orTaken(collection, () =>
-        deps.records.updateRecord(
-          projectId,
-          input.id,
-          { collection: collection.name, owner },
-          { data: merged, pii, oneFor: moves ? held : null },
-        ),
-      );
-      if (!isOwn(after, collection.name, owner)) return null;
-      await auditWrite(projectId, actor, "update", `record:${after.id}`, reason);
-      return (await opened(projectId, after)).record;
+      // Something else may change the record between the read and the write (staff, or the same
+      // customer in another tab). That change is kept: the record is read, checked and merged again.
+      for (let tries = 0; tries < UPDATE_TRIES; tries++) {
+        const before = await deps.records.getRecord(projectId, input.id);
+        if (!isOwn(before, collection.name, owner)) return null;
+        await refuseStaffFields(projectId, collection, input.values, actor, "update", target);
+        const { data, personal } = checked(collection, input.values, before.data);
+        const current = await opened(projectId, before);
+        if (before.pii && current.record.personal !== "opened")
+          throw new AppRecordsError(503, "This record's personal fields cannot be opened with this site's keys, so it cannot be changed.");
+        const sent = new Set(Object.keys(input.values));
+        const merge = (old: Record<string, FieldValue>, next: Record<string, FieldValue>) => {
+          const out: Record<string, FieldValue> = {};
+          for (const [k, v] of Object.entries(old)) if (!sent.has(k)) out[k] = v;
+          return { ...out, ...next };
+        };
+        const pii = await sealPersonal(projectId, collection.name, before.idempotencyKey, merge(current.personal ?? {}, personal));
+        await checkReferences(projectId, by, collection, { ...data, ...personal }, { ...before.data, ...(current.personal ?? {}) });
+        const merged = merge(before.data, data);
+        const held = heldValues(collection, merged);
+        // Held only when this change moves it: a record stored before the rule can still change the rest.
+        const moves = held !== null && Object.entries(held).some(([k, v]) => before.data[k] !== v);
+        const after = await orTaken(collection, () =>
+          deps.records.updateRecord(
+            projectId,
+            input.id,
+            { collection: collection.name, owner },
+            { data: merged, pii, oneFor: moves ? held : null, was: { data: before.data, pii: before.pii } },
+          ),
+        );
+        if (!isOwn(after, collection.name, owner)) continue;
+        await auditWrite(projectId, actor, "update", `record:${after.id}`, reason);
+        return (await opened(projectId, after)).record;
+      }
+      throw new AppRecordsError(409, "This record was being changed at the same moment, so your change was not stored. Try again.");
     },
 
     /** Archives one of the caller's records (a soft delete). False when there is none of theirs to archive. */

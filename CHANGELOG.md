@@ -10,14 +10,11 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 
 - **Signing in works in a browser.** The proxy's page policy replaced the one Enid Auth's pages send, and blocked their only script, so the buttons on `/_enid/sign-in` and `/_enid/account` did nothing. The proxy now leaves those pages' own, stricter policy in place, as it does the site editor's.
 
-### Sign-in
-
-- **Signing in works in a browser.** The proxy's page policy replaced the one Enid Auth's pages send, and blocked their only script, so the buttons on `/_enid/sign-in` and `/_enid/account` did nothing. The proxy now leaves those pages' own, stricter policy in place, as it does the site editor's.
-
 ### Records
 
 - **A field can say that only staff set it** (`"setBy": "staff"`). No form may ask for it, and nothing a customer sends sets it, on their own records too: the write is refused with 403 and audited.
 - **A field can say what a new record starts with** (`"startsAs": "requested"`).
+- **A customer's change never undoes one made at the same moment**, by staff or in their other tab. Enid reads the record again and changes only the fields the customer sent. A store of your own keeps this by checking `was` in `updateRecord`.
 - **A date can refuse a day that is over** (`"notBefore": "today"`).
 - **A collection can hold one record for each combination of fields** (`"oneFor": ["day", "time"]`), so a time is booked once, also when two people ask at the same moment. Archiving a record frees it. No migration: PostgreSQL holds the values with a lock for the transaction.
 - **A record can belong to another** (`"type": "reference"`), such as a reply to a ticket. A customer may name only a live record of their own. On the ticket's page, `list@1` lists its replies (`"where": { "ticket": { "$param": "id" } }`) and `form@1` fills the ticket in (`"set"`).
