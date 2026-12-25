@@ -347,7 +347,7 @@ The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names
 An installed agent is a definition, state, and permissions. It is not a running process.
 
 - **Manifest** (`AgentManifest`): id, version, triggers (manual, schedule, event, threshold), requested capabilities, autonomy range, limits (turns, tool calls, seconds, concurrency), and an egress allowlist. An empty allowlist means no outbound network.
-- **Lifecycle:** observe → diagnose → plan → authorize → execute → validate → measure → retain state. Runs are idempotent, checkpointed, and resumable.
+- **Lifecycle:** observe → diagnose → plan → authorize → execute → validate → measure → retain state. Runs are idempotent, checkpointed, and resumable. The start of a tool call is saved with its run before the action runs, so a call that a crash cut short is `uncertain` and is never repeated on its own.
 - **Tools are actions.** An agent's tools are exactly the actions its capabilities allow, each checked by `decide()` on every call.
 - **Cost tiers.** Each task runs at the cheapest reliable tier:
 

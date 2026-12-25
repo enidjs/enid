@@ -150,28 +150,32 @@ async function world(
     ...frameworkReads({ storage: store }),
     ...(opts.actions ?? []),
   ];
-  const runner = actionRunner({
-    projectId: P,
-    actions,
-    policy,
-    control: store,
-    idempotency: memoryIdempotencyStore(),
-    audit: (e) => store.appendAudit(e),
-    ...(opts.changeSets ? { changeSets: opts.changeSets } : {}),
-  });
   const transport = fakeTransport(opts.reply);
-  const agents = agentRunner({
-    projectId: P,
-    runs: store,
-    agentSwitch: store,
-    installs,
-    actions: runner,
-    gateway: modelGateway({ transport, nonce: () => "n0" }),
-    budgetFor: (run, m) => meter({ projectId: P, scope: `agent:${m.id}`, runId: run.id, budgets: store, ledger: store }),
-    sliceMs: opts.sliceMs ?? 60_000,
-    now: () => clock,
-  });
-  return { store, agents, transport, seen, decisions, runner, advance: (ms: number) => void (clock += ms) };
+  /** One process of the site: its own memory, over the same stored data. */
+  const boot = () => {
+    const runner = actionRunner({
+      projectId: P,
+      actions,
+      policy,
+      control: store,
+      idempotency: memoryIdempotencyStore(),
+      audit: (e) => store.appendAudit(e),
+      ...(opts.changeSets ? { changeSets: opts.changeSets } : {}),
+    });
+    const agents = agentRunner({
+      projectId: P,
+      runs: store,
+      agentSwitch: store,
+      installs,
+      actions: runner,
+      gateway: modelGateway({ transport, nonce: () => "n0" }),
+      budgetFor: (run, m) => meter({ projectId: P, scope: `agent:${m.id}`, runId: run.id, budgets: store, ledger: store }),
+      sliceMs: opts.sliceMs ?? 60_000,
+      now: () => clock,
+    });
+    return { runner, agents };
+  };
+  return { store, ...boot(), boot, transport, seen, decisions, advance: (ms: number) => void (clock += ms) };
 }
 const task = { type: "manual" as const, task: "Tidy the home page's copy." };
 
@@ -554,6 +558,155 @@ await test("a run resumed after a crash mid-batch does not run again a call that
   assert.equal(w.seen.length, 1, "only c2 ran: c1's saved result was used");
   const toolTurn = w.transport.requests[0]?.messages.at(-1)?.content ?? [];
   assert.equal(toolTurn.length, 2, "and the model heard both results");
+});
+
+/* ---------- R2-5: a tool call survives a restart ---------- */
+
+/**
+ * A run of three calls (one that changes something, a framework read, another change), in a process
+ * that stops for good at one moment: at a save (before or after it is written), or while an action
+ * is at work. A new process, which remembers nothing, then finishes the run.
+ */
+async function stopsAt(stop: { save: number; written: boolean } | { during: "before" | "after"; n: number }) {
+  const done: number[] = [];
+  let stopped = false;
+  let saves = 0;
+  const never = new Promise<never>(() => undefined);
+  let reached: () => void = () => undefined;
+  const atStop = new Promise<void>((resolve) => (reached = resolve));
+  const halt = () => {
+    stopped = true;
+    reached();
+    return never;
+  };
+  let restarted = false;
+  const w = await world({
+    reply: (r) =>
+      r.messages.length > 1
+        ? say("Done.")
+        : use([
+            { id: "s1", action: "site.send", input: { n: 1 } },
+            { id: "r1", action: "enid.graph.pages" },
+            { id: "s2", action: "site.send", input: { n: 2 } },
+          ]),
+    actions: [
+      defineAction({
+        id: "site.send",
+        description: "Sends a letter.",
+        input: z.object({ n: z.number() }),
+        output: z.object({ sent: z.boolean() }),
+        requires: "graph.read",
+        run: async ({ input }) => {
+          const here = !restarted && "during" in stop && stop.n === input.n ? stop.during : null;
+          if (here === "before") await halt();
+          done.push(input.n);
+          if (here === "after") await halt();
+          return { sent: true };
+        },
+      }),
+    ],
+  });
+  const save = w.store.checkpointRun.bind(w.store);
+  w.store.checkpointRun = async (...a) => {
+    const n = ++saves;
+    const here = !restarted && "save" in stop && stop.save === n;
+    if (here && !stop.written) await halt();
+    const ok = await save(...a);
+    if (here) await halt();
+    return ok;
+  };
+  const r = await w.agents.start("agent:copy", task, key());
+  const ended = await Promise.race([w.agents.runOnce(r.id), atStop.then(() => null)]);
+  if (!stopped) return { reached: false as const, status: ended?.status, done };
+  restarted = true;
+  w.advance(60 * 60_000); // the stopped process's lease expires
+  const [out] = await w.boot().agents.tick();
+  const cp = decodeCheckpoint((await w.store.getRun(P, r.id))?.checkpoint);
+  const results = cp.turns.flatMap((t) => (t.role === "tool" ? t.results : []));
+  return { reached: true as const, status: out?.status, done, cp, results };
+}
+
+await test("R2-5: a process that stops at any save repeats nothing, and the run finishes in the next one", async () => {
+  let moments = 0;
+  let uncertain = 0;
+  for (const written of [false, true])
+    for (let save = 1; ; save++) {
+      const s = await stopsAt({ save, written });
+      if (!s.reached) {
+        assert.equal(s.status, "succeeded");
+        break;
+      }
+      moments++;
+      const at = `save ${save}, ${written ? "written" : "not written"}`;
+      assert.ok(s.status === "succeeded" || s.status === undefined, `${at}: ${s.status}`);
+      assert.equal(new Set(s.done).size, s.done.length, `${at}: a letter was sent twice (${s.done.join(", ")})`);
+      if (s.status === undefined) continue; // the run had already ended
+      // A letter that was not sent is one the model was told about, never one it believes was sent.
+      for (const [id, n] of [
+        ["s1", 1],
+        ["s2", 2],
+      ] as const) {
+        const told = s.results.find((x) => x.callId === id)?.value as { sent?: boolean; error?: string } | undefined;
+        if (told?.sent) assert.ok(s.done.includes(n), `${at}: told that letter ${n} was sent`);
+        else {
+          assert.match(told?.error ?? "", /It is not known whether "site\.send" finished.*It was not run again\./, at);
+          uncertain++;
+        }
+      }
+      const pages = s.results.find((x) => x.callId === "r1")?.value as { error?: string } | undefined;
+      assert.ok(pages && pages.error === undefined, `${at}: a framework read is simply made again`);
+      assert.ok(!JSON.stringify(s.cp.pending).includes("started"), at);
+    }
+  assert.ok(moments >= 16, `the process stopped at ${moments} moments`);
+  assert.ok(uncertain > 0, "some of them leave an outcome unknown");
+});
+
+await test("R2-5: a process that stops while an action is at work: the action is not run again, whether or not it did its work", async () => {
+  for (const during of ["before", "after"] as const)
+    for (const n of [1, 2]) {
+      const s = await stopsAt({ during, n });
+      assert.ok(s.reached);
+      assert.equal(s.status, "succeeded");
+      assert.deepEqual(s.done, during === "after" ? [1, 2] : n === 1 ? [2] : [1], `${during} letter ${n}`);
+      const told = s.results.find((x) => x.callId === `s${n}`)?.value as { status?: number; error?: string };
+      assert.equal(told.status, 409);
+      assert.match(told.error ?? "", /check first whether that change was made/);
+      assert.equal(s.cp.counters.toolCalls, 3, "a call cut short is counted once");
+    }
+});
+
+await test("R2-5: a call whose start cannot be saved is not run", async () => {
+  const w = await world({ reply: () => use([{ id: "c1", action: "site.hours" }]) });
+  const save = w.store.checkpointRun.bind(w.store);
+  // Another process took the run: this one's lease is gone by the time it would start the call.
+  w.store.checkpointRun = async (...a) => (decodeCheckpoint(a[3].checkpoint).pending[0]?.started ? false : save(...a));
+  const r = await w.agents.start("agent:copy", task, key());
+  assert.equal((await w.agents.runOnce(r.id)).status, "busy");
+  assert.equal(w.seen.length, 0, "the action did not run");
+});
+
+await test("R2-5: a lease lost in a process that goes on: the result it still remembers is used, not lost", async () => {
+  let turn = 0;
+  const w = await world({ reply: () => (++turn === 1 ? use([{ id: "c1", action: "site.hours" }]) : say("Done.")) });
+  const save = w.store.checkpointRun.bind(w.store);
+  let lost = false;
+  w.store.checkpointRun = async (...a) => {
+    if (!lost && decodeCheckpoint(a[3].checkpoint).pending[0]?.result) {
+      lost = true;
+      return false;
+    }
+    return save(...a);
+  };
+  const r = await w.agents.start("agent:copy", task, key());
+  assert.equal((await w.agents.runOnce(r.id)).status, "busy");
+  w.advance(60 * 60_000);
+  assert.equal((await w.agents.runOnce(r.id)).status, "succeeded");
+  assert.equal(w.seen.length, 1, "it ran once");
+  const cp = decodeCheckpoint((await w.store.getRun(P, r.id))?.checkpoint);
+  assert.deepEqual(
+    cp.turns.flatMap((t) => (t.role === "tool" ? t.results.map((x) => x.value) : [])),
+    [{ open: true }],
+  );
 });
 
 await test("a tick goes on past a run that cannot be run", async () => {

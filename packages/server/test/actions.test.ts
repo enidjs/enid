@@ -196,6 +196,40 @@ await test("a repeated key with the same input replays the result without runnin
   assert.equal(runs, 1);
 });
 
+await test("R2-5: once: the start is recorded after the decision and before the action; a call started before is not run again", async () => {
+  const { runner, owner, viewer, audit } = setup();
+  runs = 0;
+  const ranAtStart: number[] = [];
+  const once = (started = false) => ({ once: { started, start: async () => void ranAtStart.push(runs) } });
+  // Refused: nothing is recorded as started, so it is decided again next time.
+  const refused = await runner.call("leads.refer", lead, viewer, key(70), once());
+  assert.ok(!refused.ok && refused.status === 403);
+  assert.deepEqual(ranAtStart, []);
+  assert.ok((await runner.call("leads.refer", lead, owner, key(71), once())).ok);
+  assert.deepEqual([ranAtStart, runs], [[0], 1], "recorded once, before the action ran");
+  // The result is known here: it is replayed, even when the caller only knows that the call started.
+  assert.deepEqual(await runner.call("leads.refer", lead, owner, key(71), once(true)), {
+    ok: true,
+    output: { id: "lead-ada-owner" },
+    replayed: true,
+  });
+  // Nothing is known here (a new process): not run, now or on another try.
+  for (let i = 0; i < 2; i++) {
+    const lost = await runner.call("leads.refer", lead, owner, key(72), once(true));
+    assert.ok(!lost.ok && lost.status === 409 && /not known whether "leads\.refer" finished/.test(lost.error));
+    assert.deepEqual([audit.at(-1)?.decision, audit.at(-1)?.reason], ["allow", "uncertain"]);
+  }
+  // Refused by now: the caller still hears that an earlier attempt may have done it.
+  const both = await runner.call("leads.refer", lead, viewer, key(73), once(true));
+  assert.ok(!both.ok && both.status === 403 && /^Not allowed .*not known whether/.test(both.error));
+  assert.equal(runs, 1);
+  // A start that cannot be recorded: the action does not run, and the key is free for the next try.
+  const failing = { once: { started: false, start: () => Promise.reject(new Error("the database is away")) } };
+  await assert.rejects(runner.call("leads.refer", lead, owner, key(74), failing), /database is away/);
+  assert.equal(runs, 1);
+  assert.ok((await runner.call("leads.refer", lead, owner, key(74), once())).ok);
+});
+
 await test("an expected failure is stored and replayed; an unexpected one frees the key", async () => {
   const { runner, owner, audit } = setup();
   runs = 0;

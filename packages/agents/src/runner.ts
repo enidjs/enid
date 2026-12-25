@@ -3,8 +3,11 @@
  *
  * - The gateway answers. Each tool call is an action called through the action runner as
  *   { type: "agent", id, runId }, so decide() rules on every call with the run's grants and its
- *   taint as stored now. Idempotency keys include the run id, so a replay never crosses runs, and
- *   a run resumed after a crash replays its pending calls instead of repeating them.
+ *   taint as stored now. Idempotency keys include the run id, so a replay never crosses runs.
+ * - A tool call survives a restart (R2-5). That it starts is saved with the run, in the database,
+ *   after decide() allows it and before the action runs. A resumed run uses a saved result, makes
+ *   a call that never started, and does not repeat one that started and has no result: the model
+ *   is told that its outcome is not known.
  * - Taint: a batch of tool calls that holds any untrusted action taints the run before any of
  *   them runs, so every call in it is decided as tainted. A read that reports tainted content
  *   (ctx.readTainted) taints it before its result returns. A trigger with a visitor's words taints
@@ -61,7 +64,8 @@ export interface RunnerActions {
     input: unknown,
     actor: ActorRef,
     idempotencyKey: string,
-    options?: { onTaint?: () => Promise<void>; dryRun?: boolean },
+    /** once (R2-5): the call's start is recorded before the action runs, and a call already started is not run again. */
+    options?: { onTaint?: () => Promise<void>; dryRun?: boolean; once?: { started: boolean; start: () => Promise<void> } },
   ): Promise<{ ok: true; output: unknown } | { ok: false; status: number; error: string }>;
   describe(): readonly {
     id: string;
@@ -213,6 +217,8 @@ export function assistantText(raw: unknown): string {
 export const PROPOSE_ACTION = "enid.change.propose";
 /** The tools a dry run is offered: the framework's own reads, which change nothing, and propose (a check there). */
 export const DRY_RUN_TOOLS: ReadonlySet<string> = new Set(["enid.graph.node", "enid.graph.pages", PROPOSE_ACTION]);
+/** The framework's own reads: they change nothing, so one that a restart cut short is simply read again (R2-5). */
+const repeatable = (action: string) => action !== PROPOSE_ACTION && DRY_RUN_TOOLS.has(action);
 /** A tool call's idempotency key: the same on every attempt, so a resumed run replays instead of repeating it. The audit records it. */
 export const runCallKey = (runId: Id, callId: string) => `run:${runId}:${callId}`.replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, 128);
 const keyFor = runCallKey;
@@ -480,21 +486,43 @@ export function agentRunner(deps: RunnerDeps) {
           }
           if (await stopped()) return await finish("stopped");
           if (cp.counters.toolCalls >= limits.maxToolCalls) return await finish("max_tool_calls");
-          cp.counters.toolCalls++;
+          // A call an earlier attempt started was counted then.
+          if (!call.started) cp.counters.toolCalls++;
           let readTainted = false;
+          /** Why the call's start could not be saved: the action did not run, and the run stops here. */
+          let notSaved: { error: unknown } | null = null;
+          const once = {
+            started: call.started === true,
+            // The claim (R2-5): saved with the run, only while this process holds its lease.
+            start: async () => {
+              call.started = true;
+              try {
+                await save(sliceMs + 60_000);
+              } catch (error) {
+                notSaved = { error };
+                throw error;
+              }
+            },
+          };
           let r: Awaited<ReturnType<RunnerActions["call"]>>;
           try {
             r = offered.has(call.action)
               ? await deps.actions.call(call.action, call.input, actor, keyFor(runId, call.id), {
-                  ...(dryRun ? { dryRun: true } : {}),
+                  // A dry run and a framework read change nothing, so making one again does no harm.
+                  ...(dryRun ? { dryRun: true } : repeatable(call.action) ? {} : { once }),
                   onTaint: async () => {
                     readTainted = true;
                     await taint();
                   },
                 })
-              : { ok: false as const, status: 403, error: `"${call.action}" is not one of this agent's tools.` };
+              : {
+                  ok: false as const,
+                  status: 403,
+                  error: `"${call.action}" is not one of this agent's tools.${call.started ? " An earlier attempt at this call had started, and it is not known whether it finished." : ""}`,
+                };
           } catch (e) {
             if (isBudgetStop(e)) throw e;
+            if (notSaved) throw (notSaved as { error: unknown }).error;
             // The action's own failure: the model hears it failed, never its internals.
             r = { ok: false as const, status: 500, error: `The action "${call.action}" failed.` };
           }
@@ -516,6 +544,7 @@ export function agentRunner(deps: RunnerDeps) {
           const value = r.ok ? r.output : { error: r.error, status: r.status };
           cp.calls.push({ id: call.id, action: call.action, untrusted: isUntrusted, ok: r.ok });
           call.result = { value, untrusted: isUntrusted, ok: r.ok };
+          delete call.started;
           results.push({ callId: call.id, value, untrusted: isUntrusted, ...slot(call.action, isUntrusted) });
           await save(sliceMs + 60_000);
         }

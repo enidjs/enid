@@ -73,7 +73,7 @@ export const Checkpoint = z
       )
       .max(100)
       .default([]),
-    /** The last turn's tool calls not yet run: a resumed run replays them under the same idempotency keys. */
+    /** The last turn's tool calls: a resumed run makes the ones that never started, under the same idempotency keys. */
     pending: z
       .array(
         z
@@ -81,6 +81,11 @@ export const Checkpoint = z
             id: z.string().min(1).max(128),
             action: z.string().min(1).max(128),
             input: z.unknown(),
+            /**
+             * Saved just before the action runs, and dropped once its result is saved (R2-5). A resumed
+             * run that finds it does not run the call again: whether it did its work is not known.
+             */
+            started: z.literal(true).optional(),
             /** Saved as soon as the call returns, so a resumed run never runs it again. */
             result: z.object({ value: z.unknown(), untrusted: z.boolean(), ok: z.boolean() }).strict().optional(),
           })

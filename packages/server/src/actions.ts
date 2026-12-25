@@ -8,7 +8,9 @@
  *   2. decide() allows the action's required capability for the caller's current grants;
  *   3. the idempotency key (scoped to project, actor, and action) is claimed: the same key with
  *      the same input replays the stored result, with different input it is refused, and while
- *      the first call runs a second one is told to retry;
+ *      the first call runs a second one is told to retry. An agent run also records in the
+ *      database that the call started, here, before the action runs (CallOptions.once, R2-5): after
+ *      a restart its outcome is "uncertain", and it is not run again;
  *   4. the action runs, and its output is checked against its output schema;
  *   5. every decision is audited, with the input stored only as a SHA-256 hash;
  *   6. each call that ran is added to its action's telemetry (M3-11): time, and whether it failed
@@ -152,12 +154,29 @@ export interface CallOptions {
   onTaint?: () => Promise<void>;
   /** A dry run (M4-3, T-09): ctx.propose checks and stores nothing. */
   dryRun?: boolean;
+  /** A call that must never run twice, whatever stops the process (R2-5): how its start is recorded. */
+  once?: OnceOptions;
   /**
    * The caller is another site, and its signature was just verified (M4-9). Only the connection
    * service sets it. An "app" caller without it is refused: a name is not a proof.
    */
   verifiedSite?: true;
 }
+
+/**
+ * The caller's own durable claim on one call (R2-5). The idempotency store may forget a call when
+ * the process restarts; the caller's record does not.
+ */
+export interface OnceOptions {
+  /** An earlier attempt at this call was recorded as started, and no result of it was saved. */
+  started: boolean;
+  /** Records that the call starts. Awaited after decide() allows it and before the action runs: if it throws, the action does not run. */
+  start: () => Promise<void>;
+}
+
+/** What a caller is told of a call that started, and whose outcome is lost: what to do about it. */
+export const uncertainCall = (actionId: string) =>
+  `It is not known whether "${actionId}" finished: it started, and then the site stopped before its result was saved. It was not run again. If it changes something, check first whether that change was made, and call it again only if it was not.`;
 
 /** A stored outcome, replayed for a repeated idempotency key. */
 export interface StoredResult {
@@ -361,11 +380,19 @@ export function actionRunner(deps: ActionRunnerDeps) {
     if (d.decision !== "allow") {
       await audit(d.decision, d.reason);
       // Actions have no approval queue yet: anything short of allow is refused, with the reason.
-      return { ok: false, status: 403, error: refusalMessage(d.reason, action.requires), reason: d.reason };
+      const refused = refusalMessage(d.reason, action.requires);
+      const error = options.once?.started ? `${refused} An earlier attempt: ${uncertainCall(actionId)}` : refused;
+      return { ok: false, status: 403, error, reason: d.reason };
     }
 
     const scope = `${deps.projectId}|${actor.type}:${actor.id}|${actionId}`;
     const claim = await deps.idempotency.claim(scope, idempotencyKey, inputHash);
+    // Started before, and no result is known here: it may have done its work, so it is not run again (R2-5).
+    if (options.once?.started && claim.state !== "done") {
+      if (claim.state === "claimed") await deps.idempotency.release(scope, idempotencyKey);
+      await audit("allow", "uncertain");
+      return { ok: false, status: 409, error: uncertainCall(actionId) };
+    }
     if (claim.state === "in_progress") {
       return { ok: false, status: 409, error: "A call with this Idempotency-Key is still running. Retry shortly with the same key." };
     }
@@ -378,6 +405,15 @@ export function actionRunner(deps: ActionRunnerDeps) {
       if (claim.stored.tainted) await options.onTaint?.();
       await audit("allow", "replayed");
       return claim.stored.result.ok ? { ...claim.stored.result, replayed: true } : claim.stored.result;
+    }
+    if (options.once) {
+      try {
+        await options.once.start();
+      } catch (e) {
+        // Not recorded, so not run: free the key for the attempt that can record it.
+        await deps.idempotency.release(scope, idempotencyKey);
+        throw e;
+      }
     }
     let readTainted = false;
     const onTaint = options.onTaint;
