@@ -2,9 +2,16 @@
 
 Every package in `packages/` is released together, at one version.
 
-## Unreleased
+## 0.3.0
 
-Approvals that go live in one press, publishing that is all or nothing, changes that never undo each other's work, a development site that starts fast and stays on your machine, form deliveries that a slow receiver cannot use up, and backups that hold up on a real server. Agents connect from one pasted address. Run migrations 0028 to 0032 (additive). The servers' database image must be rebuilt and their PostgreSQL restarted on it (`ops/backup/run-postgres --replace`), which takes the sites' database away for a few seconds. Permissions change in two ways an app can notice: an agent at L0 no longer proposes, and an action that requires `publish` is refused to people too.
+Signing in works in a browser again. An agent connects by pasting one address, and a person approves what it proposes. Publishing is all or nothing, and changes made at the same moment never undo each other. Records can hold a booking or a support ticket. One list says what needs the owner.
+
+This release has breaking changes, so an app on `^0.2.0` does not get it by itself. **To upgrade, read [Upgrading](#upgrading-to-030) first.** What an app can notice:
+
+- An agent at L0 no longer proposes.
+- An action that requires `publish` is refused to people too.
+- No token approves a change: only a signed-in person does.
+- An agent of your own that already has `publish` at L2 or above now puts its approved search fixes live by itself.
 
 ### Sign-in
 
@@ -82,6 +89,7 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 - **The hourly check tells an unreadable repository from an empty one.** `pgbackrest info` succeeds when it cannot read the repository and puts the error in its status; the check said "backups: none. Run enid-backup physical full", which would take a backup for nothing. It now says the repository cannot be read, with pgBackRest's status.
 - **The hourly check reports dropped WAL.** When pgBackRest has dropped WAL (archive queue past its limit), the check fails and names the moment, until a backup finishes after it: point-in-time restore has a gap until then.
 - **The drill says when it cannot check the audit chain.** Without `ENID_AUDIT_VERIFY=image:<site image>` it checks with this repository's code through pnpm; on a machine without pnpm it now says so before restoring anything.
+- **The backup guide says which `age` keys to make.** Since `age` 1.4, a plain `age-keygen` makes a post-quantum key, which the backups refuse. The guide and the error now say to use `age-keygen -pq=false`.
 - **`run-postgres` and `pg_hba.conf`:** the sites server's PostgreSQL as it runs (the host network, listening on 127.0.0.1 and docker0, `pg_hba.conf` outside the data directory, `max_connections=150`), in the repository. The server-loss runbook uses them, so a rebuilt server matches the old one.
 
 ### Approvals
@@ -129,7 +137,15 @@ Two sites with different owners can let each other use chosen actions (M4-9). Se
 - **`enid dev` listens on this machine only.** To listen on your network, name a host: `npx enid dev -- -H 0.0.0.0`. When another program answers on port 3000, it uses the next free port and prints the address; when you chose the port (`-p`, `PORT`) and it is taken, it stops and says so.
 - **Development sign-in answers only at this machine's own addresses**: `localhost`, `*.localhost`, `127.0.0.1`, and `[::1]`. This covers the sign-in page, its cookie, and all it allows, in `createEnidApp` and in `devAuth` used directly. To sign in from a phone or through a tunnel, list the host name in `ENID_DEV_HOSTS`.
 
-### Upgrading
+### Upgrading to 0.3.0
+
+1. In `package.json`, change every `@enidjs/*` range from `^0.2.0` to `^0.3.0`, and install.
+2. Back up the database, then run migrations 0028 to 0032 **before** the new version starts. They only add, and 0.2.2 goes on working after they have run. Run them at a quiet time: 0028 and 0029 touch tables that grow with use.
+3. Upgrade whatever runs your audit check at the same time as the site: a scheduled job, or the restore drill's site image.
+4. Run `npx enid agents-md` once. Until then, `enid agents-md --check` fails.
+5. If you run the servers yourself, rebuild the database image and restart PostgreSQL on it (`ops/backup/run-postgres --replace`). The sites' database is away for a few seconds.
+
+The details:
 
 - Run migration 0028. It only adds. On a site with a long audit log, see "Migrations that are heavy on a large database" in the `@enidjs/postgres` README.
 - Run migrations 0029 and 0030. They add the `agent_connections` table and a column on each of `operator_tokens` and `audit_log`. New audit entries have hash version 4, which an earlier release's `verifyAudit` reports as an unknown version, so upgrade whatever runs your audit check (a scheduled job, the restore drill's site image) with the site.

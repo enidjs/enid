@@ -244,7 +244,7 @@ export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)
   if (!agents.skill.upToDate) (agents.skill.created ? report.created : report.changed).push(SKILL_PATH);
 
   /* ---------- package.json ---------- */
-  const version = options.enidVersion ?? "^0.2.0";
+  const version = options.enidVersion ?? "^0.3.0";
   const indent = /^\{\n(\s+)"/.exec(pkgText)?.[1] ?? "  ";
   const next = JSON.parse(pkgText) as Record<string, unknown>;
   const deps = (next.dependencies ??= {}) as Record<string, string>;
