@@ -84,7 +84,7 @@ recipients() {
   need ENID_BACKUP_AGE_RECIPIENTS "Set it to the age public keys the dumps are encrypted to (age1..., space-separated); the private keys stay off the server."
   local r args=()
   for r in $ENID_BACKUP_AGE_RECIPIENTS; do
-    [[ $r =~ ^age1[0-9a-z]{58}$ ]] || fail "ENID_BACKUP_AGE_RECIPIENTS holds \"$r\", which is not an age public key (age1 and 58 more characters)."
+    [[ $r =~ ^age1[0-9a-z]{58}$ ]] || fail "ENID_BACKUP_AGE_RECIPIENTS holds \"$r\", which is not a classic age public key (age1 and 58 more characters). Make the keys with age-keygen -pq=false: a post-quantum age1pq1... key, the default since age 1.4, is not supported."
     args+=(-r "$r")
   done
   [ ${#args[@]} -gt 0 ] || fail "ENID_BACKUP_AGE_RECIPIENTS is empty."
