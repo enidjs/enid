@@ -32,13 +32,18 @@ Next.js's own error overlay still opens over the page for an error in developmen
 
 ## Agents read errors directly
 
-Next.js 16 serves an MCP endpoint at `/_next/mcp` while `next dev` runs. `get_errors` returns the current errors, source-mapped; `get_routes` lists the routes; `compile_route` checks that a route builds. `enid init` writes a `.mcp.json` that connects coding agents to it through Vercel's `next-devtools-mcp`, pinned to an exact version:
+Next.js 16 serves an MCP endpoint at `/_next/mcp` while `next dev` runs. `get_errors` returns the current errors, source-mapped; `get_routes` lists the routes; `compile_route` checks that a route builds. `enid init` writes a `.mcp.json` that connects coding agents to it through Vercel's `next-devtools-mcp`, pinned to an exact version, beside the site's own tools:
 
 ```json
-{ "mcpServers": { "next-devtools": { "command": "npx", "args": ["-y", "next-devtools-mcp@0.4.2"] } } }
+{
+  "mcpServers": {
+    "enid": { "type": "http", "url": "http://localhost:3000/_enid/mcp" },
+    "next-devtools": { "command": "npx", "args": ["-y", "next-devtools-mcp@0.4.2"] }
+  }
+}
 ```
 
-The loop an agent follows (also in the app's `AGENTS.md`): read the error with `get_errors`; if it is one of Enid's, do what it says (Enid writes errors as fix instructions); fix the code; confirm with `compile_route`; then run `npx enid check --json`. To change the site's pages rather than its code, the agent uses Enid's own MCP at `/_enid/mcp` ([MCP](mcp.md)).
+The loop an agent follows (also in the app's `AGENTS.md`): read the error with `get_errors`; if it is one of Enid's, do what it says (Enid writes errors as fix instructions); fix the code; confirm with `compile_route`; then run `npx enid check --json`. To change the site's pages rather than its code, the agent uses the `enid` tools, which ask you to sign in once ([MCP](mcp.md#connecting)).
 
 ## What development relaxes in the policy
 

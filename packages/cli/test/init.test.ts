@@ -96,6 +96,7 @@ try {
     assert.deepEqual(edited, [".gitignore", "next.config.mjs", "package.json"]);
     assert.deepEqual(report.changed.sort(), [".gitignore", "next.config.mjs", "package.json"]);
     assert.deepEqual(report.created.sort(), [
+      ".claude/skills/change-an-enid-site/SKILL.md",
       ".mcp.json",
       "AGENTS.md",
       "actions/",
@@ -175,14 +176,26 @@ try {
   await test("error and not-found screens in the site's design, and next-devtools-mcp pinned for coding agents", async () => {
     const root = await existingApp();
     await init(root);
-    assert.equal(await readFile(join(root, "app/error.tsx"), "utf8"), '"use client";\nexport { EnidError as default } from "@enidjs/next/errors";\n');
+    assert.equal(
+      await readFile(join(root, "app/error.tsx"), "utf8"),
+      '"use client";\nexport { EnidError as default } from "@enidjs/next/errors";\n',
+    );
     assert.equal(
       await readFile(join(root, "app/global-error.tsx"), "utf8"),
       '"use client";\nexport { EnidGlobalError as default } from "@enidjs/next/errors";\n',
     );
-    assert.equal(await readFile(join(root, "app/not-found.tsx"), "utf8"), 'import { enid } from "../enid/site";\n\nexport default enid.NotFound;\n');
+    assert.equal(
+      await readFile(join(root, "app/not-found.tsx"), "utf8"),
+      'import { enid } from "../enid/site";\n\nexport default enid.NotFound;\n',
+    );
     const mcp = JSON.parse(await readFile(join(root, ".mcp.json"), "utf8"));
-    assert.deepEqual(mcp, { mcpServers: { "next-devtools": { command: "npx", args: ["-y", `next-devtools-mcp@${NEXT_DEVTOOLS_MCP}`] } } });
+    assert.deepEqual(mcp, {
+      mcpServers: {
+        enid: { type: "http", url: "http://localhost:3000/_enid/mcp" },
+        "next-devtools": { command: "npx", args: ["-y", `next-devtools-mcp@${NEXT_DEVTOOLS_MCP}`] },
+      },
+    });
+    assert.doesNotMatch(JSON.stringify(mcp), /token|authorization|bearer|headers/i, "it signs in: nothing to copy, nothing to leak");
     assert.match(NEXT_DEVTOOLS_MCP, /^\d+\.\d+\.\d+$/, "an exact version, never a range or @latest");
   });
 
@@ -194,6 +207,7 @@ try {
     assert.match(report.skipped.find((s) => s.file === "app/error.jsx")?.why ?? "", /its own error page/);
     assert.equal(await readFile(join(root, "app/not-found.tsx"), "utf8"), "// theirs\n");
     assert.equal(await readFile(join(root, ".mcp.json"), "utf8"), "{}\n");
+    assert.match(report.skipped.find((s) => s.file === ".mcp.json")?.why ?? "", /"enid": \{"type":"http"/, "and is told what to add");
   });
 
   await test("running init again changes nothing; existing files are never overwritten", async () => {

@@ -20,6 +20,8 @@
  *     (script injection); pass them through `env:` instead.
  *  8. No job runs on a self-hosted runner.
  *
+ * It also checks that the nightly policy comparison cannot pass when one of its shards did not.
+ *
  * Run: node tools/workflows.test.mjs
  */
 import assert from "node:assert/strict";
@@ -173,6 +175,49 @@ ok(`the maintainer-only workflows exist and pull requests cannot start them: ${M
 assert.ok(triggersOf(ci).includes("pull_request"), "ci.yml must run on pull_request, so contributors' changes are tested");
 assert.ok(!/\$\{\{\s*secrets\./.test(read(".github/workflows/ci.yml")), "ci.yml must not reference secrets");
 ok("ci.yml runs on every pull request, with no secrets");
+
+/* ---------- the nightly policy comparison fails unless every shard passed ---------- */
+
+/** What would let policy-nightly.yml pass with a shard failed, stopped, or missing. */
+function checkShards(text) {
+  const { compare, complete } = parseYaml(text).jobs;
+  const problems = [];
+  const said = (steps, wanted) => steps.some((s) => typeof s.run === "string" && s.run.includes(wanted));
+  if (compare.strategy["fail-fast"] !== "false") problems.push('compare: set "fail-fast: false", so every shard reports what it finds.');
+  const comparison = compare.steps.find((s) => typeof s.run === "string" && s.run.includes("test:policy-full"));
+  if (!(Number(comparison?.["timeout-minutes"]) < Number(compare["timeout-minutes"])))
+    problems.push(
+      "compare: give the comparison step a shorter timeout-minutes than its job. GitHub calls a job that ran out of time cancelled, and the run too.",
+    );
+  if (comparison?.env?.SHARD !== "${{ matrix.shard }}/${{ strategy.job-total }}")
+    problems.push("compare: give each job its shard as matrix.shard of strategy.job-total, so the number of shards is stated once.");
+  if (complete?.needs !== "compare" || complete?.if !== "always()")
+    problems.push('complete: set "needs: compare" and "if: always()", so it also runs, and fails, after a shard that did not pass.');
+  if (complete?.steps[0].env?.RESULT !== "${{ needs.compare.result }}" || !said(complete.steps.slice(0, 1), '[ "$RESULT" != "success" ]'))
+    problems.push("complete: its first step must fail unless needs.compare.result is success.");
+  if (!said(complete?.steps ?? [], "test:policy-full --check"))
+    problems.push("complete: run test:policy-full --check on the shards' records.");
+  for (const [id, job] of Object.entries({ compare, complete }))
+    if (job?.["continue-on-error"] !== undefined || job?.steps.some((s) => s["continue-on-error"] !== undefined))
+      problems.push(`${id}: remove continue-on-error, which reports a failure as success.`);
+  return problems;
+}
+const nightly = read(".github/workflows/policy-nightly.yml");
+assert.deepEqual(checkShards(nightly), [], "policy-nightly.yml could pass without comparing every input");
+for (const [from, to] of [
+  ["fail-fast: false", "fail-fast: true"],
+  ["        timeout-minutes: 150\n", ""],
+  ["/${{ strategy.job-total }}\n", "/8\n"],
+  ["    if: always()\n", ""],
+  ['!= "success"', '= "failure"'],
+  ["--check", "--shard"],
+  ["    needs: compare\n", "    needs: compare\n    continue-on-error: true\n"],
+]) {
+  const broken = nightly.replace(from, to);
+  assert.notEqual(broken, nightly, `the planted mistake "${from}" did not change the workflow; fix the test`);
+  assert.ok(checkShards(broken).length > 0, `the check missed a planted mistake: ${from} became ${to || "nothing"}`);
+}
+ok("the nightly policy comparison fails when a shard failed, was stopped, or is missing");
 
 /* ---------- each rule catches its mistake ---------- */
 
