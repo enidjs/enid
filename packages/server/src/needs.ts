@@ -24,6 +24,7 @@ import {
   FINAL_RUN_STATUSES,
   intentLine,
   NEEDS_ORDER,
+  publishesItself,
   targetName,
   URGENT_JOB,
   VERSIONS_PATH,
@@ -113,14 +114,23 @@ export function needsService(deps: NeedsDeps) {
             at: cs.createdAt,
           };
         }),
-        ...approved.items.map((cs): NeedsItem => ({
-          kind: "change_not_live",
-          key: `change:${cs.id}`,
-          title: named("Approved, but not on your site yet", cs),
-          detail: "Someone said yes to this change, and visitors cannot see it yet. It goes live when you publish it.",
-          press: { label: "Put it on your site", link: changePath(cs.id) },
-          at: cs.createdAt,
-        })),
+        ...approved.items.flatMap((cs): NeedsItem[] => {
+          // A small fix that goes live by itself (R2-1) needs nobody, unless a day has passed and it has not.
+          const itself = publishesItself(cs);
+          if (itself && now().getTime() - Date.parse(cs.createdAt) < 24 * 3_600_000) return [];
+          return [
+            {
+              kind: "change_not_live",
+              key: `change:${cs.id}`,
+              title: named(itself ? "A small fix has not gone live yet" : "Approved, but not on your site yet", cs),
+              detail: itself
+                ? "It should have gone live by itself. It waits while your agents are stopped, your site is frozen, or other fixes are ahead of it: they go live one at a time. You can put it on your site now."
+                : "Someone said yes to this change, and visitors cannot see it yet. It goes live when you publish it.",
+              press: { label: "Put it on your site", link: changePath(cs.id) },
+              at: cs.createdAt,
+            },
+          ];
+        }),
       ],
       more: (waiting.next ? 1 : 0) + (approved.next ? 1 : 0),
     };

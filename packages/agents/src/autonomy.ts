@@ -18,6 +18,7 @@ import {
   CHANGE_CLASS,
   changeClass,
   decide,
+  levelOf,
   lowestLevel,
   type ActorRef,
   type AuditEvent,
@@ -80,7 +81,7 @@ export function classAutonomy(deps: ClassAutonomyDeps) {
     changeSetId?: Id,
   ): Promise<ClassAutonomy> {
     const { before, after } = await deps.store.stepClassAutonomy(projectId, agentNode, cls, ev, now().toISOString());
-    const from = before?.level ?? ev.start;
+    const from = levelOf(before, ev.start);
     if (from !== after.level || (before?.pinned ?? false) !== after.pinned)
       await deps.audit({
         at: now().toISOString(),
@@ -154,14 +155,21 @@ export function classAutonomy(deps: ClassAutonomyDeps) {
       return step(projectId, agentNode, cls, { kind: "pin", start: found.manifest.autonomy.start, level }, ctx?.actor ?? by);
     },
 
-    /** Every class level of the project, for anyone who may read the graph. */
+    /**
+     * Every class level of the project, as it is in force, for anyone who may read the graph. A class
+     * that never moved is at the start of the agent version installed now, whatever its row says.
+     */
     async list(projectId: Id, by: ActorRef): Promise<ClassAutonomy[]> {
       const ctx = await deps.policy.policyContext(projectId, by, NO_CLASSIFICATION);
       const d = ctx
         ? decide({ ...ctx, capability: "graph.read", classification: NO_CLASSIFICATION })
         : { decision: "deny" as const, reason: "unknown_actor" };
       if (d.decision !== "allow") throw denied(d, "Reading autonomy levels needs graph.read");
-      return deps.store.listClassAutonomy(projectId);
+      const rows = await deps.store.listClassAutonomy(projectId);
+      const starts = new Map<string, AutonomyLevel | undefined>();
+      for (const node of new Set(rows.map((r) => r.agentNode)))
+        starts.set(node, (await deps.installs.install(projectId, node))?.manifest.autonomy.start);
+      return rows.map((r) => ({ ...r, level: levelOf(r, starts.get(r.agentNode) ?? r.level) }));
     },
 
     /** Level moves since a time, for the daily digest. */

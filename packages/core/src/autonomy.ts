@@ -67,17 +67,19 @@ export type AutonomyEvent =
   /** An owner pins the class at a level, or unpins it (null). */
   | { kind: "pin"; start: AutonomyLevel; level: AutonomyLevel | null };
 
+/**
+ * The level a class is at. One that never moved (no row, or a row that only counts kept changes) is
+ * at `start`, the start of the agent version installed now: an owner who installs a version that
+ * starts higher or lower gets that. Once it moved or was pinned, the row says.
+ */
+export const levelOf = (row: Pick<ClassAutonomy, "level" | "pinned" | "lastChange"> | null, start: AutonomyLevel): AutonomyLevel =>
+  row && (row.pinned || row.lastChange) ? row.level : start;
+
 /** One event applied to a class's row (null: the class has no row yet, so it is at `start`). Pure. */
 export function applyAutonomy(row: ClassAutonomy | null, agentNode: string, cls: string, ev: AutonomyEvent, at: string): ClassAutonomy {
-  const cur: ClassAutonomy = row ?? {
-    agentNode,
-    changeClass: cls,
-    level: ev.start,
-    cleanStreak: 0,
-    pinned: false,
-    updatedAt: at,
-    lastChange: null,
-    moves: [],
+  const cur: ClassAutonomy = {
+    ...(row ?? { agentNode, changeClass: cls, cleanStreak: 0, pinned: false, updatedAt: at, lastChange: null, moves: [] }),
+    level: levelOf(row, ev.start),
   };
   const moved = (to: AutonomyLevel, why: LevelWhy, streak: number, pinned = cur.pinned): ClassAutonomy => {
     if (to === cur.level && pinned === cur.pinned) return { ...cur, cleanStreak: streak, updatedAt: at };
@@ -103,7 +105,8 @@ export function applyAutonomy(row: ClassAutonomy | null, agentNode: string, cls:
     }
     case "demote":
       if (cur.pinned) return { ...cur, cleanStreak: 0, updatedAt: at };
-      return moved(lowestLevel(cur.level, "L1"), ev.why, 0);
+      // Never above what the row says either: a demotion never raises a class.
+      return moved(lowestLevel(lowestLevel(cur.level, row?.level ?? cur.level), "L1"), ev.why, 0);
     case "pin":
       return ev.level === null ? moved(cur.level, "unpinned", 0, false) : moved(ev.level, "pinned", 0, true);
   }

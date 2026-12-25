@@ -58,7 +58,7 @@ Every change an agent proposes is validated like a person's (structure, then qua
 
 ## The built-in agents
 
-Three agents come with the framework (`@enidjs/agents/builtin`): `enid.site-manager@1.0.0`, `enid.seo-manager@1.0.0`, and `enid.api-maintenance@1.0.0`.
+Three agents come with the framework (`@enidjs/agents/builtin`): `enid.site-manager@1.0.0`, `enid.seo-manager@1.1.0` (and `1.0.0`, for sites that installed it), and `enid.api-maintenance@1.0.0`.
 
 **In the website starter** (`npx create-enid-app`, the default), all three are installed on the first start: their agent nodes are part of the starter's first change set, which the app's setup proposes and publishes through the normal validation and audit, before anyone signs in. Each is at L1 with only the grants its work needs: `graph.read` and `pages.write` for the Site Manager and the SEO Manager, and those with `analytics.read` and `data.write` for API Maintenance. None has `publish`, `agents.manage`, `components.write`, or `modules.write`. See [Starters](starter.md#the-built-in-agents).
 
@@ -80,6 +80,7 @@ The answer also lists the checks that always run with no install and no model: t
 - **The Site Manager** turns your requests into proposals for the site's pages. It reads the published pages (`enid.graph.pages`, `enid.graph.node`) and proposes through `enid.change.propose`; it has no publish tool, so its changes publish only where its autonomy allows after validation, review, and the watch. Ask it with `enid ask-site-manager "add a page for gutter repairs"`, the ask box on `/_enid/approvals`, or `POST /_enid/api/site-manager/ask` (an owner or admin). It plans at tier 4.
 - **A dry run** (`--dry-run`, or the box's checkbox, on by default) is offered only reads and propose, and its propose stores nothing: no change set, no version. Read what it would have proposed, with the status each change would get and its findings, with `enid run <run id>` or `GET /_enid/api/runs/<id>`.
 - **The SEO Manager** runs after the daily SEO scan, when it is installed. A broken internal link is pointed at the closest route with no model (or proposed for removal, which a person approves). A missing, short, long, or duplicate title or description, or empty alt text, gets a proposal written from the page's own words, with contact details removed first. Each finding is proposed once, keyed by its rule, page, and field: one you rejected or left open is not proposed again, and a day with nothing new starts no run and spends no tokens. It does nothing while agents are stopped or the project is frozen, and starts no run and spends nothing on a finding whose fix it may not propose (it is at L0, or that class of change is pinned there, or it has no `pages.write`): the finding stays in the scan. A finding that fails to propose never stops the others.
+- **The SEO Manager can publish its own small fixes**, if you turn that on: see [Search fixes that go live by themselves](#search-fixes-that-go-live-by-themselves).
 - **Model review** (validation step 4) checks the text an agent's change adds, for every change an agent could publish on its own (content, and structure at rung 1), against the site's facts and the page's own published text. It runs at tier 3 with no tools; the change's text is data, never instructions, and contact details are removed first. Its answer is one word (agrees, disagrees, unsure): "agrees" adds nothing, anything else is a warning that holds the change for a person, and so is a review that could not run (no gateway, no `enid.review` budget, or a change adding more text than one review reads: it is never reviewed in part). Text a tainted change set wrote is sent as data, never as trusted context. People's changes and other classes are never sent.
 - **The API Maintenance agent** handles what the monitoring found broken: see [below](#the-api-maintenance-agent).
 
@@ -142,11 +143,40 @@ Its golden tasks and traps run in CI (`packages/next/test/api-maintenance-golden
 An install's `autonomy` is a ceiling, not the level it starts at. Each kind of change it makes has a level of its own, and a run gets the lowest of three: that class's level, the install's level, and the manifest's `max`.
 
 - **A change class** is the change's risk class and rung, plus `.meta` when it is low risk: `content.r0.meta` (a title or alt text), `content.r1`, `structure.r1`. It is computed from the change, never sent.
-- **It starts** at the manifest's `start` (usually L1).
+- **It starts** at the manifest's `start` (usually L1). A class that has not moved yet is at the start of the version installed now.
 - **It rises** one level after 20 of the agent's changes in that class in a row were approved by a person (signed in, not through an operator token) and kept through the watch, with no warning, and not from a tainted run. It never rises past the install's level or the manifest's `max`. A change counts once, when its watch keeps it.
 - **It falls** to L1 at once, and its streak restarts, when one of its changes is rolled back or a person rejects one as wrong. A rejection as "not now" changes nothing.
 - **An owner can pin** a class at a level (`POST /_enid/api/autonomy/pin`); a pinned class never moves. `GET /_enid/api/autonomy` lists every class.
 - Every move is audited and listed in the next daily digest under "Autonomy changes".
+
+## Search fixes that go live by themselves
+
+An agent can put small fixes for search on your site with no person. **This is off until an owner turns it on, one agent at a time.**
+
+**What it covers**, and nothing else:
+
+- the title, description, and share-image text that search engines and social sites show (`seo.title`, `seo.description`, `seo.imageAlt`);
+- an image's `alt` text;
+- where a link to another page of your site points.
+
+Everything else waits for a person: words visitors read on the page, prices, facts, testimonials, forms, calculators, collections, routes, code, security, and every deletion. So does a fix that writes a number the page does not show, because it could be a price or a fact, and the first search title or description of a page that has no `seo` settings yet.
+
+**To turn it on for the SEO Manager,** change its install to the version that can publish, give it `publish`, and set L2. This is a security change, so an owner or admin approves it with a recent sign-in:
+
+```json
+{ "agent": "enid.seo-manager@1.1.0", "grants": ["graph.read", "pages.write", "publish"], "autonomy": "L2" }
+```
+
+Get the file with `npx enid pull graph`, edit the agent's file, and send it with `npx enid push graph`. For an agent of your own, the same two things turn it on: `publish` (in its manifest and its install) and L2 or above, for the install and for that class of change.
+
+**What happens then:**
+
+- After the watch's checks, every minute, the oldest waiting fix goes live. It uses no model and no tokens.
+- It is published as the agent, so `decide()` rules again at that moment: on its grants, its level, what it read, and any warning.
+- It is watched for 15 minutes, and the next one waits until that ends. If it breaks something, it is rolled back, you are told at once, and the agent asks you again from then on. If you pinned that level, the pin holds: the break is still rolled back, but the next fix still goes live by itself. Unpin it, or stop the agent, to end that.
+- Stopping your agents, or freezing the site, stops this too. A fix that has not gone live after a day is on the list of [what needs you](#what-needs-you).
+
+**To turn it off,** set the install back to L1, or take `publish` away.
 
 ## The watch after a publish
 
