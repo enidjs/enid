@@ -391,6 +391,32 @@ await test("a record starts as its collection says now; a form opened before a f
   assert.deepEqual(w.store.records[1]?.data, { status: "new" });
 });
 
+await test("a time that is taken sends the visitor back to the step that asks for it, with their answers and why (R4)", async () => {
+  const w = await world();
+  w.store.sets.set("cs4", { id: "cs4" } as never);
+  const v2 = await w.store.commit(P, w.v1, "cs4", [
+    { op: "setField", nodeId: "collection:leads", path: ["oneFor"], value: ["service", "budget"] },
+  ] as Operation[]);
+  w.store.envs.set(`${P}:production`, v2);
+  const send = async (key: string, budget: string) => {
+    const d = draftOf(await w.post({ _action: "next", _step: "service", _v: v2, _key: key, service: "plumbing" }));
+    draftOf(await w.post({ _action: "next", _step: "budget", budget }, d));
+    draftOf(await w.post({ _action: "next", _step: "contact", _final: "1", _consent: "on", name: "E", email: "e@example.com" }, d));
+    return d;
+  };
+  await send(`${KEY}u`, "10");
+  const d = await send(`${KEY}v`, "10");
+  assert.equal(w.store.records.length, 1, "the second is not stored");
+  const v = await w.svc.view(P, { formId: FORM, version: v2, draftId: d, returnPath: "/quote" });
+  assert.deepEqual(
+    [v?.step.id, v?.done, v?.fields[0]?.value, v?.fields[0]?.error],
+    ["budget", null, "10", "Service and Budget: already taken. Choose another."],
+  );
+  draftOf(await w.post({ _action: "next", _step: "budget", budget: "11" }, d));
+  draftOf(await w.post({ _action: "next", _step: "contact", _final: "1", _consent: "on", name: "E", email: "e@example.com" }, d));
+  assert.equal(w.store.records.length, 2, "another choice is stored");
+});
+
 await test("a frozen project still takes leads; every submission is audited without its input", async () => {
   const w = await world();
   await w.store.setFrozen(P, true);

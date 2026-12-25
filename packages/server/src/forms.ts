@@ -21,15 +21,18 @@
 import {
   buildForms,
   decide,
+  heldValues,
   DEFAULT_GRACE_HOURS,
   DEFAULT_SUCCESS,
   isPersonal,
   nextStep,
   parseAnswer,
+  isRecordTaken,
   startAnswer,
   startingValues,
   syntheticAnswer,
   SUBMIT,
+  takenMessage,
   type Actor,
   type Answers,
   type CollectionData,
@@ -201,7 +204,7 @@ export function formService(deps: FormsDeps) {
     for (const entry of step?.fields ?? []) {
       const spec = collection.fields[entry.field];
       if (!spec) continue;
-      const r = parseAnswer(spec, answers[entry.field]);
+      const r = parseAnswer(spec, answers[entry.field], now());
       if (!r.ok) errors[entry.field] = r.error;
       else if (entry.required && (r.value === undefined || (spec.type === "boolean" && r.value === false)))
         errors[entry.field] = spec.type === "boolean" ? "Tick this box to continue." : "Fill in this field.";
@@ -227,7 +230,7 @@ export function formService(deps: FormsDeps) {
       const { form, collection } = def;
       const problems: string[] = [];
       const answers: Answers = {};
-      for (const [name, spec] of Object.entries(collection.fields)) answers[name] = syntheticAnswer(spec);
+      for (const [name, spec] of Object.entries(collection.fields)) answers[name] = syntheticAnswer(spec, now());
       const seen = new Set<string>();
       let step = (form.steps[0] as FormData["steps"][number]).id;
       for (;;) {
@@ -465,7 +468,7 @@ export function formService(deps: FormsDeps) {
         for (const e of form.steps.find((s) => s.id === id)?.fields ?? []) {
           const spec = collection.fields[e.field];
           if (!spec || live.fields[e.field]?.setBy === "staff") continue;
-          const r = parseAnswer(spec, draft.answers[e.field]);
+          const r = parseAnswer(spec, draft.answers[e.field], now());
           if (!r.ok || r.value === undefined) continue;
           (isPersonal(spec) ? personal : data)[e.field] = r.value;
         }
@@ -529,9 +532,23 @@ export function formService(deps: FormsDeps) {
             idempotencyKey: draft.idempotencyKey,
             deleteAfter: collection.retentionDays ? new Date(at.getTime() + collection.retentionDays * 86_400_000).toISOString() : null,
             jobs,
+            oneFor: heldValues(live, data),
           });
           deliver = stored.created && jobs.length > 0;
-        } catch {
+        } catch (e) {
+          if (isRecordTaken(e)) {
+            // Back to the last step that asks for one of them, with every answer kept.
+            const asks = (id: string) =>
+              form.steps
+                .find((s) => s.id === id)
+                ?.fields.filter((x) => live.oneFor?.includes(x.field))
+                .at(-1);
+            const at = path.reduce((last, id, n) => (asks(id) ? n : last), 0);
+            draft.history = path.slice(0, at);
+            draft.step = path[at] ?? first;
+            draft.errors = { [asks(draft.step)?.field ?? "_consent"]: takenMessage(live) };
+            return save(null);
+          }
           // The visitor's answers stay in the draft; nothing is half-stored (the key makes a retry safe).
           await deps.drafts.putDraft(draft);
           return {

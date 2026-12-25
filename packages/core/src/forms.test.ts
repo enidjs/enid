@@ -12,6 +12,7 @@ import {
   collectionChange,
   FieldSpec,
   formRefs,
+  heldValues,
   holds,
   isPersonal,
   isTestimonialCollection,
@@ -21,6 +22,8 @@ import {
   startAnswer,
   startingValues,
   SUBMIT,
+  syntheticAnswer,
+  takenMessage,
   visitorAccess,
   type FormData,
 } from "./forms";
@@ -131,6 +134,49 @@ test("a field may say that only staff set it, and what it starts as (R4)", () =>
   assert.match(why({ type: "number", startsAs: "3" }), /not a number/);
   assert.match(why({ type: "number", max: 2, startsAs: 3 }), /cannot start as 3\. Enter 2 or less\./);
   assert.match(why({ type: "enum", options: status.options, setBy: "owner" }), /setBy is "staff", or left out/);
+});
+
+test("a day that is over is refused, once it is over everywhere (R4)", () => {
+  const at = new Date("2026-06-10T11:59:00Z"); // still the 9th in UTC-12
+  const day = { type: "date", notBefore: "today" };
+  const judge = (v: string, now = at) => parseAnswer(spec(day), v, now);
+  assert.deepEqual(judge("2026-06-09"), { ok: true, value: "2026-06-09" });
+  assert.deepEqual(judge("2026-06-08"), { ok: false, error: "That day is in the past. Choose today or later." });
+  assert.equal(judge("2026-06-09", new Date("2026-06-10T12:00:00Z")).ok, false, "over everywhere now");
+  assert.equal(parseAnswer(spec({ type: "date" }), "1999-01-01", at).ok, true, "without the rule, any day");
+  assert.equal(judge(syntheticAnswer(spec(day), at)).ok, true, "the monitor's answer is a day to come");
+});
+
+test("one record for each combination of fields (R4): checked when proposed, compared only when all are filled in", () => {
+  const f = {
+    day: { type: "date", label: "Day" },
+    time: { type: "text", label: "Time", personal: false },
+    who: { type: "text", label: "Who" },
+  };
+  const why = (oneFor: unknown, more = {}) =>
+    buildForms([{ id: "c", type: "collection", data: { name: "b", fields: { ...f, ...more }, oneFor } }] as never)
+      .findings.map((x) => x.message)
+      .join();
+  assert.equal(why(["day", "time"]), "");
+  assert.match(why(["day", "nope"]), /"nope", which is not one of its fields/);
+  assert.match(why(["who"]), /"who", which is personal, so it is sealed and cannot be compared/);
+  assert.match(why(["day", "day"]), /names a field twice/);
+  assert.match(why(["old"], { old: { type: "date", label: "Old", deprecated: true } }), /which is deprecated/);
+  const c = CollectionData.parse({ name: "b", fields: f, oneFor: ["day", "time"] });
+  assert.deepEqual(heldValues(c, { day: "2026-06-10", time: "9", extra: 1 }), { day: "2026-06-10", time: "9" });
+  assert.equal(heldValues(c, { day: "2026-06-10" }), null);
+  assert.equal(heldValues({ ...c, oneFor: undefined }, { day: "2026-06-10", time: "9" }), null);
+  assert.equal(takenMessage(c), "Day and Time: already taken. Choose another.");
+  assert.match(
+    buildForms([
+      {
+        id: "c",
+        type: "collection",
+        data: { name: "b", fields: { d: { type: "date", label: "D", notBefore: "today", startsAs: "2099-01-01" } } },
+      },
+    ] as never).findings[0]?.message ?? "",
+    /takes today or later, so it has no fixed starting value/,
+  );
 });
 
 test("branching: the first rule that holds wins; otherwise the next step; the last step submits", () => {

@@ -34,6 +34,7 @@ In the order they stop a build:
 | 1: the sign-in page runs its script | 13 | 10 | 5 | 28 |
 | 2 and 3: pages open what forms sealed; lists show labels | 14 | 11 | 7 | 32 |
 | 4: only staff set a field; it starts as the collection says | 14 | 13 | 8 | 35 |
+| 6 and 7: no day that is over; one booking for each time | 14 | 16 | 8 | 38 |
 
 ## Smaller things that cost time
 

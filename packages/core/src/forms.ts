@@ -66,7 +66,14 @@ export const FieldSpec = z.discriminatedUnion("type", [
       ...fieldCommon,
     })
     .strict(),
-  z.object({ type: z.literal("date"), ...fieldCommon }).strict(),
+  z
+    .object({
+      type: z.literal("date"),
+      /** "today": a day that is over is refused. It counts as over once it is over everywhere on Earth. */
+      notBefore: z.literal("today", { error: 'notBefore is "today", or left out for any day.' }).optional(),
+      ...fieldCommon,
+    })
+    .strict(),
   z.object({ type: z.literal("boolean"), ...fieldCommon }).strict(),
   z
     .object({
@@ -89,6 +96,8 @@ function startsAsProblem(f: FieldSpec): string | null {
   const v = f.startsAs;
   if (v === undefined) return null;
   if (isPersonal(f)) return 'is personal, so it has no starting value. Remove "startsAs", or mark it "personal": false.';
+  // Judged the same on every day: a version that was valid when it was published stays valid.
+  if (f.type === "date" && f.notBefore) return 'takes today or later, so it has no fixed starting value. Remove "startsAs".';
   if (f.type === "boolean") return typeof v === "boolean" ? null : 'has a "startsAs" that is not true or false.';
   if (f.type === "number" ? typeof v !== "number" : typeof v !== "string")
     return `has a "startsAs" that is not a ${f.type === "number" ? "number" : "text"}.`;
@@ -151,6 +160,11 @@ export const CollectionData = z
      * forms ask consent to publish. A testimonial node cites one record; the words stay in it.
      */
     testimonials: z.boolean().optional(),
+    /**
+     * One record at a time for each combination of these fields: ["day", "time"] lets one booking
+     * have a time. An archived record frees it. A record that leaves one of them empty is not held to it.
+     */
+    oneFor: z.array(FieldName).min(1).max(4).optional(),
     /** Who may use this collection's records from the app (records.own.*). Default: nobody. */
     access: CollectionAccess.optional(),
   })
@@ -159,6 +173,37 @@ export type CollectionData = z.infer<typeof CollectionData>;
 
 /** A collection's rule for one operation by a signed-in visitor: "none" unless it says "own". */
 export const visitorAccess = (c: CollectionData, op: RecordOp): RecordAccessRule => (c.access?.visitor?.[op] === "own" ? "own" : "none");
+
+/** Why a collection's oneFor cannot work, as fix instructions. */
+function oneForProblems(c: CollectionData): string[] {
+  const out: string[] = [];
+  const names = c.oneFor ?? [];
+  if (new Set(names).size !== names.length) out.push(`"oneFor" names a field twice. Name each once.`);
+  for (const name of new Set(names)) {
+    const f = Object.hasOwn(c.fields, name) ? c.fields[name] : undefined;
+    if (!f) out.push(`"oneFor" names "${name}", which is not one of its fields.`);
+    else if (f.deprecated) out.push(`"oneFor" names "${name}", which is deprecated. Name a field that forms still ask for.`);
+    else if (isPersonal(f))
+      out.push(`"oneFor" names "${name}", which is personal, so it is sealed and cannot be compared. Name another field.`);
+  }
+  return out;
+}
+
+/** What no other live record of the collection may have too, or null when nothing is held to it. */
+export function heldValues(c: CollectionData, data: Readonly<Record<string, FieldValue>>): Record<string, FieldValue> | null {
+  if (!c.oneFor?.length) return null;
+  const out: Record<string, FieldValue> = {};
+  for (const name of c.oneFor) {
+    const v = Object.hasOwn(data, name) ? data[name] : undefined;
+    if (v === undefined) return null;
+    out[name] = v;
+  }
+  return out;
+}
+
+/** Tells a person that another record has what they chose: "Day and Time: already taken. Choose another." */
+export const takenMessage = (c: CollectionData): string =>
+  `${(c.oneFor ?? []).map((name) => c.fields[name]?.label ?? name).join(" and ")}: already taken. Choose another.`;
 
 /** The fields of a testimonial record: required ones first. */
 export const TESTIMONIAL_FIELDS = { required: ["quote", "displayName"], optional: ["location"] } as const;
@@ -331,10 +376,14 @@ const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]{2,}$/;
 const TEL = /^\+?[0-9 ()\-.]{3,32}$/;
 const WEB = /^https?:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?([/?#][^\s"<>\\`]*)?$/i;
 
+/** The earliest day that is still today somewhere on Earth (UTC-12), as a date field holds it. */
+const earliestToday = (now: Date): string => new Date(now.getTime() - 12 * 3_600_000).toISOString().slice(0, 10);
+
 /** A visitor's answer as a stored value, or why it is not valid. Empty answers are undefined. */
 export function parseAnswer(
   f: FieldSpec,
   raw: string | undefined,
+  now: Date = new Date(),
 ): { ok: true; value: string | number | boolean | undefined } | { ok: false; error: string } {
   if (f.type === "boolean") return { ok: true, value: raw === "on" || raw === "true" };
   const v = (raw ?? "").trim();
@@ -366,7 +415,10 @@ export function parseAnswer(
         /^\d{4}-\d{2}-\d{2}$/.test(v) &&
         !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) &&
         new Date(`${v}T00:00:00Z`).toISOString().startsWith(v);
-      return ok ? { ok: true, value: v } : { ok: false, error: "Enter a date as YYYY-MM-DD." };
+      if (!ok) return { ok: false, error: "Enter a date as YYYY-MM-DD." };
+      return f.notBefore === "today" && v < earliestToday(now)
+        ? { ok: false, error: "That day is in the past. Choose today or later." }
+        : { ok: true, value: v };
     }
     case "enum":
       return f.options.some((o) => o.value === v) ? { ok: true, value: v } : { ok: false, error: "Choose one of the options." };
@@ -378,7 +430,7 @@ export function parseAnswer(
  * type and limits. A field that no answer can satisfy (a number with min above max) shows up as a
  * step that refuses the monitor.
  */
-export function syntheticAnswer(f: FieldSpec): string {
+export function syntheticAnswer(f: FieldSpec, now: Date = new Date()): string {
   switch (f.type) {
     case "text":
     case "longtext":
@@ -394,7 +446,7 @@ export function syntheticAnswer(f: FieldSpec): string {
       return String(f.integer ? Math.ceil(n) : n);
     }
     case "date":
-      return "2026-01-15";
+      return f.notBefore === "today" ? new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10) : "2026-01-15";
     case "boolean":
       return "on";
     case "enum":
@@ -457,6 +509,10 @@ export function buildForms(nodes: readonly { id: Id; type: NodeType; data: unkno
         add(n.id, "collection.invalid", `Collection "${n.id}" field "${name}" ${start}`);
         ok = false;
       }
+    }
+    for (const problem of oneForProblems(p.data)) {
+      add(n.id, "collection.invalid", `Collection "${n.id}" ${problem}`);
+      ok = false;
     }
     for (const problem of testimonialFieldProblems(p.data)) add(n.id, "collection.testimonials", problem);
     if (ok) collections.set(p.data.name, { nodeId: n.id, data: p.data });
@@ -578,7 +634,23 @@ export interface NewRecord {
   jobs: NewJob[];
   /** The visitor account that owns it (records.own.*), or null/absent for a form's or staff's record. */
   ownerAccountId?: string | null;
+  /** Store it only while no other live record of the collection has all these values (heldValues); else RecordTakenError. */
+  oneFor?: Record<string, FieldValue> | null;
 }
+
+/** Another live record has the values this one may be the only one to have. Nothing was stored. */
+export class RecordTakenError extends Error {
+  override name = "RecordTakenError";
+  constructor() {
+    super("Another record has these values, and the collection allows one. Nothing was stored.");
+  }
+}
+
+/**
+ * Whether an error is a store's RecordTakenError. By name, not by class: next dev loads this module
+ * once for pages and once for routes, over one shared store, so the class may be the other copy's.
+ */
+export const isRecordTaken = (e: unknown): boolean => e instanceof Error && e.name === "RecordTakenError";
 
 /** A record as stored. Personal fields stay sealed until a reader with the key opens them. */
 export interface StoredRecord {
@@ -629,6 +701,8 @@ export interface RecordChange {
   data: Record<string, FieldValue>;
   /** Its personal fields, sealed, whole; null when there are none. */
   pii: Sealed | null;
+  /** As NewRecord.oneFor, for the record as changed. */
+  oneFor?: Record<string, FieldValue> | null;
   /**
    * What the record held when the caller read it. A store changes the record only while it still
    * holds exactly this, so a change made in between is never undone; otherwise nothing matches.
@@ -665,7 +739,11 @@ export function checkRecordQuery(q: RecordQuery, max = 500): void {
 }
 
 export interface RecordStore {
-  /** Stores a record and its jobs in one transaction, once per idempotency key; created is false for a repeat. */
+  /**
+   * Stores a record and its jobs in one transaction, once per idempotency key; created is false for a
+   * repeat. With oneFor, of two calls at once for the same values one stores and the other gets
+   * RecordTakenError.
+   */
   insertRecord(record: NewRecord): Promise<{ id: string; created: boolean }>;
   /** Records of a collection, newest first, without archived ones unless asked. */
   listRecords(projectId: Id, query: RecordQuery): Promise<StoredRecord[]>;
@@ -674,7 +752,7 @@ export interface RecordStore {
   /**
    * Replaces a record's fields when it matches (collection, owner) and is not archived, and sets
    * updatedAt. Returns the record as stored, or null when no record matched, or it no longer holds
-   * change.was.
+   * change.was. RecordTakenError as insertRecord's, only for a record that still holds change.was.
    */
   updateRecord(projectId: Id, id: string, match: RecordMatch, change: RecordChange): Promise<StoredRecord | null>;
   /** Archives a record that matches and is not archived yet. True when this call archived it. */

@@ -23,9 +23,12 @@
 import {
   buildForms,
   decide,
+  heldValues,
   isPersonal,
   parseAnswer,
+  isRecordTaken,
   startingValues,
+  takenMessage,
   visitorAccess,
   type ActorRef,
   type AuditEvent,
@@ -56,7 +59,7 @@ const UPDATE_TRIES = 5;
 export class AppRecordsError extends Error {
   override name = "AppRecordsError";
   constructor(
-    /** 400: the caller's input; 403: a field only staff set; 404: no such collection; 409: it kept changing; 429: too many new records; 503: no key for personal fields. */
+    /** 400: the caller's input; 403: a field only staff set; 404: no such collection; 409: another record has it, or it kept changing; 429: too many new records; 503: no key for personal fields. */
     readonly status: 400 | 403 | 404 | 409 | 429 | 503,
     message: string,
   ) {
@@ -108,7 +111,7 @@ async function ownerKey(owner: string, key: string): Promise<string> {
 const capabilityFor = (op: RecordOp): Capability => (op === "read" ? "records.own.read" : "records.own.write");
 
 /** One value as stored, or why not. Strings go through the same parser as a form's answers. */
-function valueOf(spec: FieldSpec, raw: unknown): { ok: true; value: FieldValue | undefined } | { ok: false; error: string } {
+function valueOf(spec: FieldSpec, raw: unknown, now: Date): { ok: true; value: FieldValue | undefined } | { ok: false; error: string } {
   if (raw === null || raw === undefined) return { ok: true, value: undefined };
   if (spec.type === "boolean") {
     if (typeof raw === "boolean") return { ok: true, value: raw };
@@ -118,7 +121,7 @@ function valueOf(spec: FieldSpec, raw: unknown): { ok: true; value: FieldValue |
   }
   const text = typeof raw === "number" && spec.type === "number" ? String(raw) : raw;
   if (typeof text !== "string") return { ok: false, error: "Send text." };
-  return parseAnswer(spec, text);
+  return parseAnswer(spec, text, now);
 }
 
 export function appRecordsService(deps: AppRecordsDeps) {
@@ -215,6 +218,8 @@ export function appRecordsService(deps: AppRecordsDeps) {
   function checked(
     collection: CollectionData,
     values: RecordValues,
+    /** The record's values now. A day that has passed may stay as it is when the rest changes. */
+    current: Record<string, FieldValue> = {},
   ): { data: Record<string, FieldValue>; personal: Record<string, FieldValue> } {
     if (values === null || typeof values !== "object" || Array.isArray(values))
       throw new AppRecordsError(400, "Send the record's fields as an object.");
@@ -231,12 +236,25 @@ export function appRecordsService(deps: AppRecordsDeps) {
         errors.push(`"${field}" is deprecated in "${collection.name}"; it is no longer written.`);
         continue;
       }
-      const r = valueOf(spec, raw);
+      const r =
+        spec.type === "date" && typeof raw === "string" && current[field] === raw
+          ? { ok: true as const, value: raw }
+          : valueOf(spec, raw, now());
       if (!r.ok) errors.push(`${field}: ${r.error}`);
       else if (r.value !== undefined) (isPersonal(spec) ? personal : data)[field] = r.value;
     }
     if (errors.length) throw new AppRecordsError(400, errors.slice(0, 10).join(" "));
     return { data, personal };
+  }
+
+  /** A store's write, with a refusal of values another record has told as the collection's own words. */
+  async function orTaken<T>(collection: CollectionData, write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } catch (e) {
+      if (isRecordTaken(e)) throw new AppRecordsError(409, takenMessage(collection));
+      throw e;
+    }
   }
 
   async function sealPersonal(
@@ -368,18 +386,21 @@ export function appRecordsService(deps: AppRecordsDeps) {
       const storeKey = await ownerKey(owner, input.idempotencyKey);
       const pii = await sealPersonal(projectId, collection.name, storeKey, personal);
       const at = now();
-      const stored = await deps.records.insertRecord({
-        projectId,
-        collection: collection.name,
-        data,
-        pii,
-        consent: null,
-        source: "app",
-        idempotencyKey: storeKey,
-        deleteAfter: collection.retentionDays ? new Date(at.getTime() + collection.retentionDays * 86_400_000).toISOString() : null,
-        jobs: [],
-        ownerAccountId: owner,
-      });
+      const stored = await orTaken(collection, () =>
+        deps.records.insertRecord({
+          projectId,
+          collection: collection.name,
+          data,
+          pii,
+          consent: null,
+          source: "app",
+          idempotencyKey: storeKey,
+          deleteAfter: collection.retentionDays ? new Date(at.getTime() + collection.retentionDays * 86_400_000).toISOString() : null,
+          jobs: [],
+          ownerAccountId: owner,
+          oneFor: heldValues(collection, data),
+        }),
+      );
       if (stored.created) await auditWrite(projectId, actor, "create", `record:${stored.id}`, reason);
       return stored;
     },
@@ -398,7 +419,7 @@ export function appRecordsService(deps: AppRecordsDeps) {
         const before = await deps.records.getRecord(projectId, input.id);
         if (!isOwn(before, collection.name, owner)) return null;
         await refuseStaffFields(projectId, collection, input.values, actor, "update", target);
-        const { data, personal } = checked(collection, input.values);
+        const { data, personal } = checked(collection, input.values, before.data);
         const current = await opened(projectId, before);
         if (before.pii && current.record.personal !== "opened")
           throw new AppRecordsError(503, "This record's personal fields cannot be opened with this site's keys, so it cannot be changed.");
@@ -409,11 +430,17 @@ export function appRecordsService(deps: AppRecordsDeps) {
           return { ...out, ...next };
         };
         const pii = await sealPersonal(projectId, collection.name, before.idempotencyKey, merge(current.personal ?? {}, personal));
-        const after = await deps.records.updateRecord(
-          projectId,
-          input.id,
-          { collection: collection.name, owner },
-          { data: merge(before.data, data), pii, was: { data: before.data, pii: before.pii } },
+        const merged = merge(before.data, data);
+        const held = heldValues(collection, merged);
+        // Held only when this change moves it: a record stored before the rule can still change the rest.
+        const moves = held !== null && Object.entries(held).some(([k, v]) => before.data[k] !== v);
+        const after = await orTaken(collection, () =>
+          deps.records.updateRecord(
+            projectId,
+            input.id,
+            { collection: collection.name, owner },
+            { data: merged, pii, oneFor: moves ? held : null, was: { data: before.data, pii: before.pii } },
+          ),
         );
         if (!isOwn(after, collection.name, owner)) continue;
         await auditWrite(projectId, actor, "update", `record:${after.id}`, reason);
