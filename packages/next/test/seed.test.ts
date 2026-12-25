@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { STARTER_EMBEDS, starterGraph } from "@enidjs/starter-marketing";
+import { BUILTIN_INSTALLS } from "../../create-enid-app/src/agents";
 import { createEnidApp } from "../src/app";
 
 let passed = 0;
@@ -46,6 +47,34 @@ try {
     assert.equal(nodes.get("component:marketing.hero")?.type, "component");
     assert.equal(nodes.get("route:/plumbing/texas")?.type, "route");
     assert.equal(Object.keys(starterGraph({ demo: true })).length, nodes.size, "every node of the graph, and no welcome page");
+  });
+
+  // The marketing template's enid/seed.ts, which the hosted site image is built from (ops/site-image).
+  await test("the marketing template's seed publishes with the Site Manager installed, proposing only", async () => {
+    const file = join(dir, "marketing.json");
+    const manager = BUILTIN_INSTALLS.find((a) => a.node === "agent:site-manager");
+    assert.ok(manager);
+    const app = createEnidApp({
+      projectId: "marketing",
+      devStoreFile: file,
+      inline: false,
+      embeds: STARTER_EMBEDS,
+      initialGraph: () => ({
+        ...starterGraph(),
+        [manager.node]: { type: "agent", data: { agent: manager.agent, grants: [...manager.grants], autonomy: "L1" } },
+      }),
+    });
+    await app.ready;
+    const nodes = published(file, "marketing");
+    assert.equal(nodes.get("home")?.type, "page");
+    assert.deepEqual(nodes.get("agent:site-manager"), {
+      type: "agent",
+      data: { agent: "enid.site-manager@1.0.0", grants: ["graph.read", "pages.write"], autonomy: "L1" },
+    });
+    assert.deepEqual(
+      [...nodes].filter(([, n]) => n.type === "agent").map(([id]) => id),
+      ["agent:site-manager"],
+    );
   });
 
   await test("an initialGraph that does not validate stops the app with what to fix", async () => {

@@ -5,7 +5,7 @@
  * capability dropped, no new privileges, and memory, CPU, and process limits. Then checks:
  *   - start with nothing set refuses, naming every missing value; an unknown ENID_STARTER refuses;
  *   - against a PostgreSQL set up by enid-postgres setup, start serves the marketing starter, and
- *     says AI is off when it has no model key;
+ *     says AI is off when it has no model key, with the Site Manager installed;
  *   - ENID_STARTER=blank serves the welcome page instead, on another project;
  *   - tick posts to the site and is accepted; with a wrong secret, it logs the refusal and keeps going;
  *   - the image holds no tarballs, .env, or compose files, and its code belongs to root.
@@ -104,6 +104,18 @@ const setUp = () => {
   );
   return ids;
 };
+/** The agents a project's first content installed, each with its autonomy level. */
+const agentsOf = (ids) =>
+  must(
+    "exec",
+    db,
+    "psql",
+    "-U",
+    "postgres",
+    "-At",
+    "-c",
+    `select node_id || ' ' || (data->>'autonomy') from node_revs where project_id = '${ids.ENID_PROJECT_ID}' and type = 'agent' order by node_id`,
+  );
 const siteEnv = (ids, port, extra = {}) => ({
   ...ids,
   ENID_DATABASE_URL: appUrl,
@@ -181,22 +193,26 @@ try {
   /* ---------- the marketing starter, as the driver runs it ---------- */
   const port = await freePort();
   const web = `enid-smoke-web-${tag}`;
-  run(web, "web", siteEnv(setUp(), port), port);
+  const marketing = setUp();
+  run(web, "web", siteEnv(marketing, port), port);
   const home = await waitForHome(web, port);
   assert.match(home, /Plumbing fixed right, the first time/, home.slice(0, 1000));
   assert.match(logs(web), /AI is off: this site has no model key/);
   const health = await fetch(`http://127.0.0.1:${port}/_enid/health`);
   assert.equal(health.status, 200, await health.text());
-  ok("start, read-only and unprivileged, serves the marketing starter and says AI is off without a model key");
+  assert.equal(agentsOf(marketing), "agent:site-manager L1", "a new site has the agent its owner talks to, which only proposes");
+  ok("start, read-only and unprivileged, serves the marketing starter with the Site Manager, and says AI is off without a model key");
 
   /* ---------- blank ---------- */
   const blankPort = await freePort();
   const blank = `enid-smoke-blank-${tag}`;
-  run(blank, "web", siteEnv(setUp(), blankPort, { ENID_STARTER: "blank" }), blankPort);
+  const empty = setUp();
+  run(blank, "web", siteEnv(empty, blankPort, { ENID_STARTER: "blank" }), blankPort);
   const welcome = await waitForHome(blank, blankPort);
   assert.match(welcome, /Welcome to your Enid site/, welcome.slice(0, 1000));
   assert.doesNotMatch(welcome, /Plumbing fixed right/);
-  ok("ENID_STARTER=blank serves the welcome page");
+  assert.equal(agentsOf(empty), "", "the welcome page comes with no agent");
+  ok("ENID_STARTER=blank serves the welcome page, with no agent");
 
   /* ---------- the tick ---------- */
   const tick = `enid-smoke-tick-${tag}`;

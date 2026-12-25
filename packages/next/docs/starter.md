@@ -80,11 +80,12 @@ npm run dev                  # http://localhost:3000, on the dev store
 | Components | Sixteen composite components (`component:marketing.*`): hero, trust bar, service card, step, price card, question, call to action, footer, and more. They are graph data, so an agent edits them with change sets like any page. See [Components](components.md). |
 | Forms | `form:quote`, a quote request in steps that branch on the service, and `form:testimonial`, with consent to publish. See [Forms](forms.md). |
 | Calculator | `tool:water-heater`, the cost of a new water heater, with its test vectors. See [Calculators](calculators.md). |
+| Agent | The Site Manager (`agent:site-manager`, in `enid/agents.ts`), at L1: ask it for a change in your own words, and approve what it drafts. It needs a model key and a budget to work. See [Agents](agents.md#the-built-in-agents). |
 | Facts | Each state page shows sourced facts. In the template they are drafts. See [Facts](facts.md). |
 | Embeds | `embed@1` for YouTube (`www.youtube-nocookie.com`) and Vimeo (`player.vimeo.com`), allowed in `enid/site.ts` and `proxy.ts`. The home page's video loads only when a visitor presses play. |
 | Production | `Dockerfile`, `compose.yaml`, `.env.example`, and `docker/entrypoint.sh`. |
 
-The content is published once, on the first start, in place of the welcome page: `enid/seed.ts` passes `starterGraph()` to `createEnidApp({ initialGraph })`. After that the site changes only through change sets, and editing `enid/seed.ts` changes nothing on a site that has content.
+The content is published once, on the first start, in place of the welcome page: `enid/seed.ts` passes `starterGraph()` and the agent in `enid/agents.ts` to `createEnidApp({ initialGraph })`. After that the site changes only through change sets, and editing `enid/seed.ts` changes nothing on a site that has content.
 
 **Replace the placeholder copy before going live.** The business, its address, its prices, and its claims are examples. The template starts without invented claims: its facts are drafts, and it has no testimonials.
 
