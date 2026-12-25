@@ -7,21 +7,61 @@
  * And the emails that carry the same list, sent by the app's mailer when it has no enid.digest or
  * enid.urgent handler of its own.
  */
-import { DIGEST_JOB, needsHeading, needsText, URGENT_JOB, urgentEmail, type Digest, type NeedsList, type UrgentNotice } from "@enidjs/core";
+import {
+  DIGEST_JOB,
+  needsHeading,
+  needsText,
+  URGENT_JOB,
+  urgentEmail,
+  type Digest,
+  type NeedsItem,
+  type NeedsList,
+  type UrgentNotice,
+} from "@enidjs/core";
 import type { DeliveryHandler, NeedsDelivery } from "@enidjs/server";
 import { html, Html } from "./html";
 
-const STYLE = `body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
-main{max-width:720px;margin:0 auto;padding:24px 16px}h1{font-size:26px;margin:0 0 4px}.who{color:#555;margin:0 0 20px;font-size:14px}
-ol{list-style:none;margin:0;padding:0}li{background:#fff;border:1px solid #ddd;border-left:4px solid #888;border-radius:8px;padding:14px 16px;margin:0 0 12px}
-li.now{border-left-color:#b00020}li.news{border-left-color:#ddd}h2{font-size:17px;margin:0 0 4px;overflow-wrap:anywhere}p{margin:0 0 8px;overflow-wrap:anywhere}
-a.press{display:inline-block;background:#1a1a1a;color:#fff;text-decoration:none;border-radius:6px;padding:8px 14px;margin:4px 0}
-a.press:focus-visible{outline:3px solid #0b57d0;outline-offset:2px}.unread{background:#fff4e5;border-radius:6px;padding:10px 12px}`;
+const STYLE = `*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
+main{max-width:760px;margin:0 auto;padding:32px 16px}h1{font-size:26px;line-height:1.25;margin:0 0 4px;overflow-wrap:anywhere}
+.who{color:#555;margin:0 0 20px;font-size:14px}p{margin:0 0 12px;overflow-wrap:anywhere}a{color:#0b57d0}
+ol{list-style:none;margin:0;padding:0}li{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:0 0 12px}li>:last-child{margin-bottom:0}
+li.now{border-left:4px solid #b3261e}.problem{color:#b3261e;font-weight:600;font-size:14px;margin:0 0 4px}h2{font-size:19px;line-height:1.3;margin:0 0 4px;overflow-wrap:anywhere}
+.when{color:#555;font-size:14px;margin:0 0 8px}
+a.press{display:inline-flex;align-items:center;min-height:44px;padding:8px 18px;border:1px solid #767676;border-radius:8px;background:#fff;color:#1a1a1a;text-decoration:none}
+a.press.main{background:#0b57d0;border-color:#0b57d0;color:#fff;font-weight:600}:focus-visible{outline:3px solid #f9a825;outline-offset:2px}
+summary{min-height:44px;padding:10px 0;color:#0b57d0;cursor:pointer}.unread{background:#fff4e5;border-left:4px solid #e65100;padding:12px 16px}`;
 
+/** How many show at once; the rest open under one line. A problem is never behind it, however many there are. */
+const FIRST = 5;
 const NOW: ReadonlySet<string> = new Set(["site_broken", "repair_needed", "no_delivery", "delivery_failed", "backend_unsure"]);
+
+/** "25 December, 13:00 UTC", with the exact time for a machine. */
+const when = (iso: string): Html => {
+  const at = new Date(iso);
+  const day = at.toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "UTC" });
+  return html`<time datetime="${iso}">${day}, ${at.toISOString().slice(11, 16)} UTC</time>`;
+};
 
 export function renderNeeds(list: NeedsList, who: string, nonce: string | undefined): string {
   const total = list.items.length + list.more;
+  // One button stands out: the first that asks for something.
+  const main = list.items.find((i) => i.press && i.kind !== "change_undone");
+  const row = (i: NeedsItem, n: number): Html => {
+    const now = NOW.has(i.kind);
+    return html`<li ${now ? html`class="now"` : ""}>
+      ${now ? html`<p class="problem">Problem</p>` : ""}
+      <h2 id="need-${n}">${i.title}</h2>
+      ${i.kind === "no_delivery" ? "" : html`<p class="when">${when(i.at)}</p>`}
+      <p>${i.detail}</p>
+      ${
+        i.press
+          ? html`<a class="press${i === main ? " main" : ""}" href="${i.press.link}" aria-describedby="need-${n}">${i.press.label}</a>`
+          : ""
+      }
+    </li>`;
+  };
+  const first = Math.max(FIRST, list.items.map((i) => NOW.has(i.kind)).lastIndexOf(true) + 1);
+  const rest = list.items.slice(first);
   return html`<!doctype html>
     <html lang="en">
       <head>
@@ -35,20 +75,33 @@ export function renderNeeds(list: NeedsList, who: string, nonce: string | undefi
       <body>
         <main>
           <h1>${needsHeading(total)}</h1>
-          <p class="who">Signed in as ${who}. <a href="/_enid/edit">Your site</a> · <a href="/_enid/approvals">All approvals</a></p>
+          <p class="who">
+            Signed in as ${who}. <a href="/_enid/edit">Edit your site</a> · <a href="/_enid/approvals">All changes to approve</a>
+          </p>
           ${list.unread.map((u) => html`<p class="unread">${u}</p>`)}
-          ${total || list.unread.length ? "" : html`<p>Your site is looked after. Come back when you like.</p>`}
+          ${
+            total
+              ? html`<p>The most pressing is first. Opening one changes nothing: you decide on the next page.</p>`
+              : list.unread.length
+                ? ""
+                : html`<p>
+                    You are all caught up. When a change waits for your yes, or something on your site stops working, you see it here.
+                  </p>`
+          }
           <ol>
-            ${list.items.map(
-              (i) =>
-                html`<li class="${NOW.has(i.kind) ? "now" : i.kind === "change_undone" ? "news" : ""}">
-                  <h2>${i.title}</h2>
-                  <p>${i.detail}</p>
-                  ${i.press ? html`<a class="press" href="${i.press.link}">${i.press.label}</a>` : ""}
-                </li>`,
-            )}
+            ${list.items.slice(0, first).map(row)}
           </ol>
-          ${list.more ? html`<p>There are ${list.more} more or so. They show here as you settle these.</p>` : ""}
+          ${
+            rest.length
+              ? html`<details>
+                  <summary>Show ${rest.length} more</summary>
+                  <ol>
+                    ${rest.map((i, n) => row(i, n + first))}
+                  </ol>
+                </details>`
+              : ""
+          }
+          ${list.more ? html`<p>There are at least ${list.more} more. They show here as you settle these.</p>` : ""}
         </main>
       </body>
     </html>`.value;

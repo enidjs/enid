@@ -196,9 +196,12 @@ await test("from the pasted address to a proposal that waits, with nothing copie
     "Your answer goes to <strong>agent.example</strong>",
     "“Helper” is the name it gave itself; nobody has checked it",
     "is published at <strong>agent.example</strong>",
+    "Go on only if you just started this yourself",
+    "It will be able to see every page, draft and past version of this site",
     "It cannot put anything live",
   ])
     assert.ok(shown.includes(says), says);
+  assert.doesNotMatch(shown, /<details/, "nothing a person needs to refuse is folded away");
   const t = await connect();
   const list = (await jsonOf(await mcp(t.access_token, "tools/list"))) as { result: { tools: { name: string }[] } };
   assert.ok(list.result.tools.length > 3);
@@ -305,7 +308,7 @@ await test("a request that is wrong stays on this site: it never sends anyone an
   ]) {
     const r = await send(authorizeUrl(newVerifier(), over), { headers: browser("olive") });
     assert.deepEqual([r.status, r.headers.get("location")], [400, null], JSON.stringify(over).slice(0, 80));
-    assert.match(await r.text(), /This agent cannot be connected/);
+    assert.match(await r.text(), /This assistant cannot be connected/);
   }
 });
 

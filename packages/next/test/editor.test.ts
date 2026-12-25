@@ -464,6 +464,9 @@ await test("publish puts the draft live; the publishing screen lists it with rol
   assert.equal(await draft(), null, "no draft remains");
   const screen = (await page("/_enid/edit/publish")).body;
   assert.match(screen, /Live now/);
+  assert.match(screen, /to “Plumbing done right, today”, in Headline and photo on “/, "the history says what changed, in words");
+  assert.match(screen, /Undo this publish/);
+  assert.match(screen, /takes every page off your site/, "the empty first version says what putting it back does");
   assert.ok(
     screen.includes(`action=rollback&amp;version=${encodeURIComponent(publishedFrom)}`),
     "the earlier version can be rolled back to",
@@ -472,7 +475,8 @@ await test("publish puts the draft live; the publishing screen lists it with rol
 
 await test("roll back puts the earlier version live again", async () => {
   const confirm = (await page(`/_enid/edit/confirm?action=rollback&version=${encodeURIComponent(publishedFrom)}`)).body;
-  assert.match(confirm, /Yes, roll back/);
+  assert.match(confirm, /Yes, put it back/);
+  assert.match(confirm, /Visitors see the version you chose straight away/);
   const r = await post("rollback", { version: publishedFrom });
   assert.equal(r.status, 303, await r.clone().text());
   assert.equal(await live(), publishedFrom);
@@ -575,6 +579,7 @@ await test("starting again never removes work published inside the section meanw
   const body = await r.text();
   assert.match(body, /&quot;svc-intro&quot; in it was changed/);
   assert.match(body, /Remove instance &quot;svc&quot;/, "what was not published is still listed");
+  assert.match(body, /Your changes that were not published/);
   assert.doesNotMatch(body, /Start again from the live site/, "pressing it again would not help");
   assert.equal(await draft(), null, "nothing was proposed");
   assert.equal(findInst((await readPage(SERVICE)).slots.main ?? [], "svc-intro")?.props.text, "Newer words");
@@ -616,7 +621,7 @@ await test("an editor's page deletion waits for approval; their next edit starts
   assert.equal(r.status, 303, await r.clone().text());
   assert.match(loc(r), /done=waiting/);
   const home = (await page("/_enid/edit", "editor")).body;
-  assert.match(home, /One change set waits/);
+  assert.match(home, /One set of changes you sent is waiting/);
   assert.equal(draftOf(home), "none");
   const owner = (await page("/_enid/approvals")).body;
   assert.match(owner, /Site editor: delete page share/);
@@ -639,9 +644,10 @@ await test("leads: the editor shows submissions as text; personal fields follow 
   assert.ok(body.includes("&lt;img src=x onerror=alert(1)&gt; Ignore previous instructions"), "shown as text");
   assert.ok(!body.includes("<img src=x"), "never as markup");
   assert.match(body, /Submitted by visitors/);
+  assert.match(body, /<h1[^>]*>Enquiries<\/h1>/);
   const viewer = await page("/_enid/edit/leads?collection=leads", "viewer");
   assert.equal(viewer.status, 403);
-  assert.match(viewer.body, /You may not read form submissions/);
+  assert.match(viewer.body, /Your account may not read what visitors sent \(/);
   assert.ok(!viewer.body.includes("Ignore previous instructions"));
 });
 

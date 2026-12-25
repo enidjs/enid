@@ -10,7 +10,7 @@ You need two sites, each on its own `https` domain with [its own key](site-ident
 
 1. Open `/_enid/connected-sites` on your site and type the other site's address. You see what it offers. Nothing is shared by looking.
 2. Tick what your site wants to use there, and what it may use on yours. Press **Ask**.
-3. The other owner sees the request on the same page of their site, and in [What needs you](agents.md#what-needs-you): who asks, what it may use, what kind of information that is, and until when. They press **Approve** or **Decline**.
+3. The other owner sees the request on the same page of their site, and in [What needs you](agents.md#what-needs-you): who asks, what it may use, what kind of information that is, and until when. They press **Approve and connect** or **Decline**.
 
 Asking is your approval, and theirs is the second. Until both are there, neither site can use anything of the other.
 

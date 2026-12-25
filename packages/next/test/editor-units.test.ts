@@ -9,6 +9,7 @@ import {
   buildComposites,
   createRegistry,
   RichText,
+  type Finding,
   type Graph,
   type GraphNode,
   type Instance,
@@ -17,8 +18,9 @@ import {
 } from "@enidjs/core";
 import { PRIMITIVES } from "@enidjs/react";
 import { starterGraph } from "@enidjs/starter-marketing";
-import { fieldName, fieldsOf, inputValue, labelOf, parseProps } from "../src/editor-forms";
+import { fieldName, fieldsOf, groupFields, inputValue, labelOf, optionLabel, parseProps } from "../src/editor-forms";
 import { docToText, textToDoc } from "../src/editor-richtext";
+import { changeLines, dateWords, instanceName, partName, plainDescription, warningText } from "../src/editor-words";
 import { freshId, idsIn, locate, mergeOps, pagesOf, withFreshIds } from "../src/editor-draft";
 
 let passed = 0;
@@ -38,13 +40,92 @@ const def = (ref: string) => {
 };
 const form = (values: Record<string, string>) => new URLSearchParams(Object.entries(values).map(([k, v]) => [fieldName(k), v]));
 
+/* ---------- words ---------- */
+
+const siteGraph = new Map(nodes.map((n) => [n.id, { type: n.type, data: n.data }])) as unknown as Graph;
+const named = (ref: string) => partName(ref, def(ref));
+
+test("a part is named from what its component is, never as an id", () => {
+  assert.equal(named("marketing.hero@1"), "Headline and photo");
+  assert.equal(named("marketing.cta@1"), "Message with a button");
+  assert.equal(named("marketing.faq-item@1"), "Question and answer");
+  assert.equal(named("text@1"), "Text");
+  assert.equal(partName("acme.opening-hours@2", null), "Opening hours", "an unknown component keeps its own name, as words");
+  assert.equal(instanceName({ id: "f", component: "box@1", props: { as: "footer" } }, registry), "Footer");
+  assert.equal(instanceName({ id: "f", component: "box@1", props: {} }, registry), "Box");
+  assert.equal(
+    plainDescription("Prices, and marketing.service items. See e.g. a.b", registry),
+    "Prices, and “Service” items. See e.g. a.b",
+  );
+});
+
+test("changes read as sentences, and one change is one line", () => {
+  const known = { after: siteGraph, before: siteGraph, registry };
+  const page = (siteGraph.get("home")?.data as { title: string }).title;
+  const set = (prop: string, value: unknown): Operation =>
+    ({ op: "setProp", nodeId: "home", instanceId: "hero", prop, value }) as Operation;
+  assert.deepEqual(changeLines([set("headline", "Open late"), set("primaryHref", "/faq"), set("image", "/a.png")], known), [
+    `Headline changed to “Open late”, in Headline and photo on “${page}”`,
+    `Where the main button leads changed to “/faq”, in Headline and photo on “${page}”`,
+    `Photo changed, in Headline and photo on “${page}”`,
+  ]);
+  const made = [
+    { op: "createNode", nodeId: "about", type: "page", data: { title: "About us", slots: {} } },
+    { op: "createNode", nodeId: "route:/about", type: "route", data: { page: "about" } },
+  ] as unknown as Operation[];
+  assert.deepEqual(changeLines(made, known), ["New page “About us” at /about"]);
+  const gone = [{ op: "removeInstance", nodeId: "home", instanceId: "hero" }] as Operation[];
+  assert.match(changeLines(gone, { ...known, after: new Map() })[0] ?? "", /^Headline and photo \(.+\) removed from “.+”$/);
+  assert.deepEqual(changeLines([], known), []);
+});
+
+test("an operation the editor has no words for is still listed", () => {
+  const other = [{ op: "setField", nodeId: "nowhere", path: ["x"], value: 1 }] as unknown as Operation[];
+  const said = changeLines(other, { after: siteGraph, before: siteGraph, registry });
+  assert.equal(said.length, 1);
+  assert.match(said[0] ?? "", /nowhere/);
+});
+
+test("a warning is said for an owner; one the editor does not know is shown as written", () => {
+  const known = { after: siteGraph, registry };
+  const finding = (code: string, nodeId?: string) => ({ level: "warning", code, message: "as written", nodeId }) as unknown as Finding;
+  assert.match(warningText(finding("visual.review"), known), /^This changes how your pages look\. Preview/);
+  assert.match(warningText(finding("seo.title", "home"), known), /10 to 60 characters/);
+  assert.equal(warningText(finding("something.new", "home"), known), "as written");
+  assert.equal(warningText(finding("seo.title", "nowhere"), known), "as written");
+});
+
+test("dates are UTC, in words, with the year when it is another one", () => {
+  const now = new Date("2026-12-25T12:00:00Z");
+  assert.equal(dateWords("2026-12-25T09:05:00.000Z", now), "25 December, 09:05 UTC");
+  assert.equal(dateWords("2025-01-02T23:59:00.000Z", now), "2 January 2025, 23:59 UTC");
+  assert.equal(dateWords("not a date", now), "not a date");
+});
+
 /* ---------- forms ---------- */
 
+test("words and photos come first, and every field is in exactly one group", () => {
+  for (const ref of registry.refs()) {
+    const fields = fieldsOf(def(ref));
+    const { main, layout } = groupFields(fields);
+    assert.deepEqual([...main, ...layout].map((f) => f.name).sort(), fields.map((f) => f.name).sort(), ref);
+    assert.ok(!layout.some((f) => f.required), `${ref}: a field that must be filled in is never folded away`);
+  }
+  assert.equal(groupFields(fieldsOf(def("box@1"))).main.length, 0);
+  assert.equal(groupFields(fieldsOf(def("text@1"))).main[0]?.name, "text");
+});
+
+test("choices read as words", () => {
+  assert.equal(optionLabel("sm"), "Small");
+  assert.equal(optionLabel("map-pin"), "Map pin");
+  assert.equal(optionLabel("constructor"), "Constructor", "an inherited name is not a label");
+});
+
 test("labels read as words", () => {
-  assert.equal(labelOf("primaryHref"), "Primary link");
-  assert.equal(labelOf("imageAlt"), "Image alt");
-  assert.equal(labelOf("alt"), "Image description (for screen readers)");
-  assert.equal(labelOf("columnsMd"), "Columns md");
+  assert.equal(labelOf("primaryHref"), "Where the main button leads");
+  assert.equal(labelOf("imageAlt"), "Photo description (read aloud to people who cannot see it)");
+  assert.equal(labelOf("alt"), "Photo description (read aloud to people who cannot see it)");
+  assert.equal(labelOf("columnsMd"), "Columns (tablets and larger)");
 });
 
 test("a composite's fields: text, image, link, with its own limits", () => {

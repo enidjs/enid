@@ -166,7 +166,7 @@ try {
   assert.match(await said(), /Desk helper/);
   if (process.env.ENID_SHOTS) await page.screenshot({ path: `${process.env.ENID_SHOTS}/connect-list.png`, fullPage: true });
   await press("Disconnect");
-  assert.match(await said(), /Disconnected\. It can no longer see this site\..*No agent is connected\./);
+  assert.match(await said(), /Disconnected\. It can no longer see this site\..*No AI assistant is connected\./);
   assert.equal((await tools()).status, 401);
   ok("one press disconnects it, at once");
 } catch (e) {
