@@ -416,6 +416,8 @@ test("list@1 and record@1 (Track A2): strict props, bindings as plain objects, l
   assert.equal(list.props.safeParse({ ...ok, primary: { $field: "title", $eval: "x" } }).success, false, "a binding is exactly one key");
   assert.equal(list.props.safeParse({ ...ok, primary: "title" }).success, false);
   assert.equal(list.props.safeParse({ ...ok, collection: "Todos!" }).success, false);
+  assert.ok(list.props.safeParse({ ...ok, where: { ticket: { $param: "id" } } }).success, "the records that belong to this page's record");
+  assert.equal(list.props.safeParse({ ...ok, where: { ticket: { $param: "id", or: 1 } } }).success, false);
   const r = { collection: "todos", id: { $param: "id" }, fields: [{ field: "title" }] };
   assert.ok(record.props.safeParse(r).success);
   assert.equal(record.props.safeParse({ ...r, id: "1234" }).success, false, "the id comes from the route, never a literal");
@@ -487,6 +489,29 @@ await test("a record's value reads as the form shows it: a choice by its label, 
     [recordValueText(true), recordValueText(3), recordValueText(undefined, urgency), recordValueText({})],
     ["Yes", "3", "", ""],
   );
+});
+
+await test("a page fills in a form's field from its address (R4): sent hidden, escaped, and only by a route's parameter", () => {
+  const props = PRIMITIVES.find((p) => p.id === "form")?.props;
+  assert.ok(props);
+  const ok = (set: unknown) => props.safeParse({ form: "form:reply", owner: "visitor", set }).success;
+  assert.equal(ok({ ticket: { $param: "id" } }), true);
+  for (const bad of [{ ticket: "typed" }, { ticket: { $param: "id", x: 1 } }, { ticket: { $field: "id" } }, { "a b": { $param: "id" } }])
+    assert.equal(ok(bad), false, JSON.stringify(bad));
+  const sent = renderToStaticMarkup(
+    renderRecordForm({
+      formId: "form:reply",
+      action: "/x",
+      csrf: "c",
+      mode: "create",
+      key: "k",
+      fields: [{ name: "ticket", label: "Ticket", type: "reference", required: true, value: '"><script>1</script>', fixed: true }],
+      submitLabel: "Send",
+      returnPath: "/",
+    }) as ReactElement,
+  );
+  assert.match(sent, /<input type="hidden" name="ticket" value="&quot;&gt;&lt;script&gt;/);
+  assert.ok(!sent.includes("<label"), "nothing to fill in");
 });
 
 console.log(`\n${passed} tests passed`);

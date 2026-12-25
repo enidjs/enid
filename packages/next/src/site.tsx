@@ -460,7 +460,12 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   /* ---------- a visitor's own records (Track A2) ---------- */
 
-  type FormProps = { form: string; record?: { $param: string }; owner?: "visitor" };
+  type FormProps = {
+    form: string;
+    record?: { $param: string };
+    owner?: "visitor";
+    set?: Record<string, { $param: string }>;
+  };
   type ListProps = Parameters<typeof listPrimitive.render>[0];
   type RecordProps = Parameters<typeof recordPrimitive.render>[0];
   type ButtonProps = Parameters<typeof buttonPrimitive.render>[0];
@@ -485,13 +490,22 @@ export function createEnidSite(config: EnidSiteConfig) {
   async function ListHost({ p }: { p: ListProps }): Promise<ReactNode> {
     const svc = config.appRecords;
     if (!svc) return listPrimitive.render(p, {}) as ReactNode;
-    const visitor = await formRequest().visitor();
+    const req = formRequest();
+    const visitor = await req.visitor();
     if (!visitor) return renderRecordsBlocked("list", signIn()) as ReactNode;
+    const where: Record<string, string | number | boolean> = {};
+    for (const [field, v] of Object.entries(p.where ?? {})) {
+      const value = typeof v === "object" ? req.params[v.$param] : v;
+      // Never the whole list in place of a part of it.
+      if (value === undefined)
+        return renderRecordsBlocked("list", { kind: "unavailable", text: "This list is not available here." }) as ReactNode;
+      where[field] = value;
+    }
     try {
       const [out, collection] = await Promise.all([
         svc.list(config.projectId, visitor, {
           collection: p.collection,
-          ...(p.where ? { where: p.where } : {}),
+          ...(p.where ? { where } : {}),
           limit: p.limit ?? 50,
         }),
         svc.collection(config.projectId, p.collection),
@@ -584,9 +598,20 @@ export function createEnidSite(config: EnidSiteConfig) {
         return blockedBy(e, "form") as ReactNode;
       }
     }
+    const setTo = (field: string): string | undefined => {
+      const from = p.set && Object.hasOwn(p.set, field) ? p.set[field] : undefined;
+      return from ? req.params[from.$param] : undefined;
+    };
+    // A person cannot type a record's id: the page fills it in, or the record already has it.
+    const unset = formFields(form).some(
+      (e) =>
+        (collection.fields[e.field]?.type === "reference" || Object.hasOwn(p.set ?? {}, e.field)) && !setTo(e.field) && !values[e.field],
+    );
+    if (unset) return renderRecordsBlocked("form", { kind: "unavailable", text: "This form is not available here." }) as ReactNode;
     const fields: FieldView[] = formFields(form).flatMap((e) => {
       const spec = collection.fields[e.field];
       if (!spec) return [];
+      const fixed = setTo(e.field) ?? (spec.type === "reference" ? asAnswer(values[e.field]) : undefined);
       return [
         {
           name: e.field,
@@ -595,7 +620,8 @@ export function createEnidSite(config: EnidSiteConfig) {
           required: e.required ?? false,
           ...(e.help ? { help: e.help } : {}),
           ...(e.placeholder ? { placeholder: e.placeholder } : {}),
-          value: recordId ? asAnswer(values[e.field]) : startAnswer(spec),
+          value: fixed ?? (recordId ? asAnswer(values[e.field]) : startAnswer(spec)),
+          ...(fixed !== undefined ? { fixed: true } : {}),
           ...(spec.type === "enum" ? { options: spec.options } : {}),
         },
       ];

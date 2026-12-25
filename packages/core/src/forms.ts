@@ -75,6 +75,8 @@ export const FieldSpec = z.discriminatedUnion("type", [
     })
     .strict(),
   z.object({ type: z.literal("boolean"), ...fieldCommon }).strict(),
+  /** Another record, by its id: the ticket a reply belongs to. A customer may name only a record of their own. */
+  z.object({ type: z.literal("reference"), collection: CollectionName, ...fieldCommon }).strict(),
   z
     .object({
       type: z.literal("enum"),
@@ -96,6 +98,7 @@ function startsAsProblem(f: FieldSpec): string | null {
   const v = f.startsAs;
   if (v === undefined) return null;
   if (isPersonal(f)) return 'is personal, so it has no starting value. Remove "startsAs", or mark it "personal": false.';
+  if (f.type === "reference") return 'names another record, so it has no starting value. Remove "startsAs".';
   // Judged the same on every day: a version that was valid when it was published stays valid.
   if (f.type === "date" && f.notBefore) return 'takes today or later, so it has no fixed starting value. Remove "startsAs".';
   if (f.type === "boolean") return typeof v === "boolean" ? null : 'has a "startsAs" that is not true or false.';
@@ -254,6 +257,10 @@ export function collectionChange(before: CollectionData, after: CollectionData):
       out.push(
         `Changing field "${name}" from ${was.type} to ${now.type} would leave stored records of the old type. Add a new field and deprecate "${name}".`,
       );
+    else if (now.type === "reference" && was.type === "reference" && now.collection !== was.collection)
+      out.push(
+        `Pointing field "${name}" at "${now.collection}" would leave stored records naming records of "${was.collection}". Add a new field and deprecate "${name}".`,
+      );
     else if (isPersonal(was) && !isPersonal(now))
       out.push(`Field "${name}" is personal, and its stored values are kept as personal data. Add a new, non-personal field instead.`);
   }
@@ -374,6 +381,7 @@ export function nextStep(form: FormData, stepId: string, answers: Answers): stri
 
 const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]+\.[^\s@<>"]{2,}$/;
 const TEL = /^\+?[0-9 ()\-.]{3,32}$/;
+const RECORD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WEB = /^https?:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?([/?#][^\s"<>\\`]*)?$/i;
 
 /** The earliest day that is still today somewhere on Earth (UTC-12), as a date field holds it. */
@@ -420,6 +428,8 @@ export function parseAnswer(
         ? { ok: false, error: "That day is in the past. Choose today or later." }
         : { ok: true, value: v };
     }
+    case "reference":
+      return RECORD_ID.test(v) ? { ok: true, value: v.toLowerCase() } : { ok: false, error: "Send the id of a record." };
     case "enum":
       return f.options.some((o) => o.value === v) ? { ok: true, value: v } : { ok: false, error: "Choose one of the options." };
   }
@@ -449,6 +459,8 @@ export function syntheticAnswer(f: FieldSpec, now: Date = new Date()): string {
       return f.notBefore === "today" ? new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10) : "2026-01-15";
     case "boolean":
       return "on";
+    case "reference":
+      return "00000000-0000-4000-8000-000000000000";
     case "enum":
       return f.options[0]?.value ?? "";
   }
@@ -517,6 +529,24 @@ export function buildForms(nodes: readonly { id: Id; type: NodeType; data: unkno
     for (const problem of testimonialFieldProblems(p.data)) add(n.id, "collection.testimonials", problem);
     if (ok) collections.set(p.data.name, { nodeId: n.id, data: p.data });
   }
+
+  // A reference names a collection of this version whose records customers may read, and so may name.
+  // Every problem is found first, so which collection comes first does not matter.
+  const broken: string[] = [];
+  for (const [name, c] of collections)
+    for (const [field, f] of Object.entries(c.data.fields)) {
+      if (f.type !== "reference" || f.deprecated) continue;
+      const target = collections.get(f.collection);
+      const problem = !target
+        ? `names collection "${f.collection}", which does not exist. Create it, or name another.`
+        : visitorAccess(target.data, "read") !== "own"
+          ? `names collection "${f.collection}", whose records customers cannot read. Set its access.visitor.read to "own".`
+          : null;
+      if (!problem) continue;
+      add(c.nodeId, "collection.invalid", `Collection "${c.nodeId}" field "${field}" ${problem}`);
+      broken.push(name);
+    }
+  for (const name of broken) collections.delete(name);
 
   const forms = new Map<Id, FormData>();
   for (const n of sorted.filter((x) => x.type === "form")) {
@@ -857,13 +887,18 @@ export function formRefs(
         Record<string, readonly { id: string; component: string; props: Record<string, unknown>; slots?: Record<string, unknown[]> }[]>
       >
     | undefined,
-): { instanceId: string; formId: string }[] {
-  const out: { instanceId: string; formId: string }[] = [];
+): { instanceId: string; formId: string; set: string[]; own: boolean }[] {
+  const out: ReturnType<typeof formRefs> = [];
   const visit = (list: readonly unknown[]) => {
     for (const raw of list) {
       const inst = raw as { id: string; component: string; props: Record<string, unknown>; slots?: Record<string, unknown[]> };
       if (inst.component === FORM_COMPONENT && typeof inst.props.form === "string")
-        out.push({ instanceId: inst.id, formId: inst.props.form });
+        out.push({
+          instanceId: inst.id,
+          formId: inst.props.form,
+          set: Object.keys((inst.props.set as object | undefined) ?? {}),
+          own: inst.props.owner !== undefined || inst.props.record !== undefined,
+        });
       for (const children of Object.values(inst.slots ?? {})) visit(children);
     }
   };
@@ -871,18 +906,34 @@ export function formRefs(
   return out;
 }
 
-/** A page instance that places a form the version does not have. */
-export function missingForms(pageId: Id, slots: Parameters<typeof formRefs>[0], forms: ReadonlyMap<Id, unknown>): Finding[] {
-  return formRefs(slots)
-    .filter((r) => !forms.has(r.formId))
-    .map((r) => ({
-      level: "error" as const,
-      step: "structural" as const,
-      code: "form.unknown",
-      message: `Instance "${r.instanceId}" places form "${r.formId}", which is not a valid form in this version. Create it, or point "form" at an existing one.`,
+/** A page instance that places a form the version does not have, or sets a field its form does not ask for. */
+export function missingForms(pageId: Id, slots: Parameters<typeof formRefs>[0], forms: ReadonlyMap<Id, FormData>): Finding[] {
+  return formRefs(slots).flatMap((r) => {
+    const finding = (code: string, message: string): Finding => ({
+      level: "error",
+      step: "structural",
+      code,
+      message: `Instance "${r.instanceId}" ${message}`,
       nodeId: pageId,
       instanceId: r.instanceId,
-    }));
+    });
+    const form = forms.get(r.formId);
+    if (!form)
+      return [
+        finding(
+          "form.unknown",
+          `places form "${r.formId}", which is not a valid form in this version. Create it, or point "form" at an existing one.`,
+        ),
+      ];
+    if (r.set.length && !r.own)
+      return [finding("form.set", `has "set", which works only on a customer's own record. Add "owner": "visitor", or remove "set".`)];
+    const asked = new Set(form.steps.flatMap((s) => s.fields.map((f) => f.field)));
+    return r.set
+      .filter((f) => !asked.has(f))
+      .map((f) =>
+        finding("form.set", `sets "${f}", which form "${r.formId}" does not ask for. Add the field to the form; the page fills it in.`),
+      );
+  });
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -900,6 +951,8 @@ export interface FieldView {
   value: string;
   error?: string;
   options?: { value: string; label: string }[];
+  /** The page fills it in, so it is sent with the form and not shown. */
+  fixed?: boolean;
 }
 
 export interface FormView {
