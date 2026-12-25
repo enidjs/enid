@@ -31,7 +31,7 @@ import { readSnapshot, SnapshotError, writeSnapshot, type SnapshotNode } from ".
 import { generate, GenerateError, GENERATED_FILE } from "./generate";
 import { init, InitError } from "./init";
 import { CloudExit, DEFAULT_HOSTING, deploy, login, logout, siteAccess } from "./cloud";
-import { DOCS_PATH, installedEnid, updateAgentsMd } from "./agents-md";
+import { DOCS_PATH, installedEnid, SKILL_PATH, updateAgentsMd } from "./agents-md";
 import { visualDiff, VisualError } from "./visual";
 
 /** What enid eval --model may spend on the injection corpus, USD. A local model spends nothing. */
@@ -100,7 +100,7 @@ Set up
 
 Develop
   docs                                         where this version's docs are (start with llms.txt)
-  agents-md [--check]                          refresh Enid's section in AGENTS.md after an upgrade
+  agents-md [--check]                          refresh Enid's section in AGENTS.md, and its skill, after an upgrade
   generate [--check]                           write enid.gen.ts from components/, actions/, agents/
   eval [agent] [--fake|--live|--record] [--budget <usd>]
                                                run an agent's golden tasks (agents/<name>/evals) on a
@@ -633,12 +633,20 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
       const r = await updateAgentsMd(io.cwd, { check: Boolean(o.check) });
       if (o.check) {
         print(
-          r.upToDate ? "AGENTS.md has the current Enid section." : "AGENTS.md's Enid section is missing or stale. Run enid agents-md.",
+          !r.upToDate
+            ? "AGENTS.md's Enid section is missing or stale. Run enid agents-md."
+            : !r.skill.upToDate
+              ? `${SKILL_PATH} is missing or stale. Run enid agents-md.`
+              : "AGENTS.md has the current Enid section, and the skill is current.",
           r,
         );
-        return r.upToDate ? 0 : 1;
+        return r.upToDate && r.skill.upToDate ? 0 : 1;
       }
-      print(r.upToDate ? "AGENTS.md is up to date." : `${r.existed ? "Updated" : "Created"} AGENTS.md (Enid section).`, r);
+      const said = [
+        r.upToDate ? "AGENTS.md is up to date." : `${r.existed ? "Updated" : "Created"} AGENTS.md (Enid section).`,
+        ...(r.skill.upToDate ? [] : [`${r.skill.created ? "Created" : "Updated"} ${SKILL_PATH}.`]),
+      ];
+      print(said.join("\n"), r);
       return 0;
     }
 

@@ -11,6 +11,7 @@ It is on by default. `createEnidApp({ frontDoor: false })` turns it off.
 | `/llms.txt` | The site's name and description, every indexed page with a link to its Markdown version, and how to ask. |
 | `/<path>.md` | A page as Markdown: its title, description, and content in order. `/index.md` is the home page. |
 | `/.well-known/agent-card.json` | The agent card: the site's skills (ask, and each action exposed to anonymous callers). |
+| `/_enid/jwks.json` | The site's public keys, with which other sites check its requests. See [Site identity](site-identity.md). It works with the front door off too. |
 | `/.well-known/ai-catalog.json` | Where an agent finds the card, the public MCP endpoint, and llms.txt. |
 | `/_enid/ask` | Ask a question: `GET ?q=<question>` or `POST {"question": "..."}`, 1 to 500 characters. |
 | `/_enid/mcp/public` | The public MCP endpoint gains an `ask` tool. See [MCP](mcp.md). |

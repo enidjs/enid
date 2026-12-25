@@ -81,6 +81,8 @@ export function hstsHeader(hsts: EnidProxyOptions["hsts"], resource: string | un
  * nonces only, would block.
  */
 const OWN_POLICY = /^\/_enid\/(?:(?:edit|sign-in)(?:\/|$)|account$)/;
+/** And the pages that connect an agent: a form there leads back to the agent, which 'self' alone forbids. */
+const CONNECT_POLICY = /^\/_enid\/connect(\/|$)/;
 
 export function enidProxy(options: EnidProxyOptions = {}) {
   const env = envOf();
@@ -118,7 +120,8 @@ export function enidProxy(options: EnidProxyOptions = {}) {
     const response = NextResponse.next({ request: { headers: requestHeaders } });
     // The site editor (no script at all; its styles carry this nonce) and Enid Auth's pages (one
     // script, from this site) send their own, stricter policies: one set here would replace them.
-    if (!OWN_POLICY.test(request.nextUrl.pathname)) response.headers.set("Content-Security-Policy", csp);
+    const { pathname } = request.nextUrl;
+    if (!OWN_POLICY.test(pathname) && !CONNECT_POLICY.test(pathname)) response.headers.set("Content-Security-Policy", csp);
     if (csrf) response.cookies.set(CSRF_COOKIE, csrf, { path: "/", secure: true, sameSite: "strict" });
     return secure(response);
   };

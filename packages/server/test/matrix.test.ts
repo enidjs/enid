@@ -15,7 +15,6 @@ import {
   type Capability,
   type Classification,
   type Operation,
-  type PolicyContext,
 } from "@enidjs/core";
 import {
   actionRunner,
@@ -28,6 +27,7 @@ import {
   freezeService,
   graphService,
   memoryIdempotencyStore,
+  memorySiteKeys,
   PolicyDeniedError,
   recordsService,
   TokenError,
@@ -36,13 +36,15 @@ import {
   tokenService,
   ownerTokenAuth,
   ROLE_CAPABILITIES,
+  siteKeyBroker,
+  siteKeyService,
   versionService,
 } from "../src/index";
 import { Directory, MemoryStore } from "./memory";
 
 const P = "site";
 const dir = new Directory();
-const actors: { ref: ActorRef; ctx: Omit<PolicyContext, "actor"> & { role?: "owner" | "admin" | "editor" | "viewer" } }[] = [
+const actors: { ref: ActorRef; ctx: Parameters<Directory["add"]>[1] }[] = [
   { ref: { type: "user", id: "owner" }, ctx: { role: "owner", granted: [...CAPABILITIES], stepUp: true } },
   { ref: { type: "user", id: "admin" }, ctx: { role: "admin", granted: [...CAPABILITIES] } },
   { ref: { type: "user", id: "editor" }, ctx: { role: "editor", granted: ["graph.read", "pages.write", "data.write", "publish"] } },
@@ -52,7 +54,9 @@ const actors: { ref: ActorRef; ctx: Omit<PolicyContext, "actor"> & { role?: "own
     ctx: { granted: ["graph.read", "pages.write", "publish"] as Capability[], autonomy },
   })),
   { ref: { type: "external-agent", id: "visitor" }, ctx: { granted: ["graph.read", "data.write"] } },
-  { ref: { type: "app", id: "partner.example" }, ctx: { granted: ["graph.read", "data.write", "publish"] } },
+  { ref: { type: "app", id: "partner.example" }, ctx: { granted: ["graph.read", "data.write", "publish"], linkAccess: "live" } },
+  // M4-9: the same grants with no live connection hold nothing.
+  { ref: { type: "app", id: "stranger.example" }, ctx: { granted: ["graph.read", "data.write", "publish"] } },
   { ref: { type: "system", id: "watch" }, ctx: { granted: [] } },
   // A visitor's account (Enid Auth, plan P5), granted everything: decide() still refuses every
   // write and every staff read, on every route.
@@ -101,6 +105,26 @@ const expectedSwitch = async (ref: ActorRef, unfreeze: boolean) => {
     return false;
   }
   return allowed;
+};
+/** The site's own keys (M4-8): rotating is a security change; revoking a leaked key is quick, like the switch. */
+const expectedKeys = async (ref: ActorRef, action: "rotate" | "revoke", frozen: boolean) => {
+  const ctx = await dir.policyContext(P, ref);
+  if (!ctx) return false;
+  const classification: Classification = action === "rotate" ? SECURITY : { ...SECURITY, riskClass: "content" };
+  const allowed = decide({ ...ctx, projectFrozen: frozen, capability: "links.manage", classification }).decision === "allow";
+  if (ref.type === "visitor") assert.equal(allowed, false, `decide() must refuse a visitor to ${action} a site key`);
+  return allowed;
+};
+const siteKeysFor = async () => {
+  const keys = siteKeyService({
+    projectId: P,
+    store: memorySiteKeys(),
+    broker: () => siteKeyBroker(P, [btoa("k".repeat(32))]),
+    control: { isFrozen: async () => false }, // the freeze comes from the policy context here
+    policy: dir,
+    audit: async () => undefined,
+  });
+  return { keys, active: (await keys.jwks())?.keys[0]?.kid as string };
 };
 const expected = async (ref: ActorRef, capability: Capability, frozen = false) => {
   const ctx = await dir.policyContext(P, ref);
@@ -211,7 +235,9 @@ for (const frozen of [false, true]) {
   for (const ref of [...actors.map((a) => a.ref), unknown]) {
     for (const [i, cap] of caps.entries()) {
       const r = await runner.call(actions[i]?.id ?? "", {}, ref, `matrix-key-${String(keyN++).padStart(6, "0")}`);
-      assert.equal(r.ok, await expected(ref, cap, frozen), `${ref.type}:${ref.id} calling an action that needs ${cap} (frozen: ${frozen})`);
+      // M4-9: a linked site calls an action only through the connection service, which verified it; its name alone never does.
+      const may = ref.type === "app" ? false : await expected(ref, cap, frozen);
+      assert.equal(r.ok, may, `${ref.type}:${ref.id} calling an action that needs ${cap} (frozen: ${frozen})`);
       cells++;
     }
     const history = await versions.history(P, ref).then(
@@ -241,6 +267,18 @@ for (const frozen of [false, true]) {
         `${ref.type}:${ref.id} ${unfreeze ? "unfreezing" : "freezing"} (frozen: ${frozen})`,
       );
     }
+    const own = await siteKeysFor();
+    assert.equal(
+      await refused(own.keys.list(ref)),
+      await expected(ref, "graph.read", frozen),
+      `${ref.type}:${ref.id} listing the site's keys`,
+    );
+    for (const action of ["rotate", "revoke"] as const)
+      assert.equal(
+        await refused(action === "rotate" ? own.keys.rotate(ref) : own.keys.revoke(ref, own.active)),
+        await expectedKeys(ref, action, frozen),
+        `${ref.type}:${ref.id} trying to ${action} a site key (frozen: ${frozen})`,
+      );
     for (const scope of ["graph.read", "pages.write"] as const) {
       const minted = await tokens.mint(P, ref, { scopes: [scope] }).then(
         () => true,

@@ -16,21 +16,25 @@
  *   app/sitemap.ts, app/robots.ts                   the sitemap and robots.txt (unless the app has its own)
  *   app/error.tsx, app/global-error.tsx,            error and not-found screens in the site's design
  *   app/not-found.tsx                               (unless the app has its own)
- *   .mcp.json                                       next-devtools-mcp for coding agents (unless present)
+ *   .mcp.json                                       the site's own tools and next-devtools-mcp, for coding
+ *                                                   agents; no token in it (unless present)
  *   components/ actions/ agents/  and enid.gen.ts   the file conventions (enid generate)
  *   AGENTS.md                                       Enid's managed section for coding agents (only
  *                                                   between its markers; created if missing)
+ *   .claude/skills/change-an-enid-site/SKILL.md     how an agent changes the site (unless the app's own)
  *   proxy.ts                                        only with --with-proxy: the CSP and per-session
  *                                                   token for every route, which can affect the
  *                                                   app's own inline scripts
  */
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-import { updateAgentsMd } from "./agents-md";
+import { SKILL_PATH, updateAgentsMd } from "./agents-md";
 import { generate } from "./generate";
 
 /** The version of Vercel's next-devtools-mcp that .mcp.json pins: exact, never @latest. */
 export const NEXT_DEVTOOLS_MCP = "0.4.2";
+/** The operator MCP endpoint of a site running on this machine, as `enid dev` starts it. */
+export const SITE_MCP = "http://localhost:3000/_enid/mcp";
 
 export class InitError extends Error {
   override name = "InitError";
@@ -162,10 +166,21 @@ export const GET = enid.protectedResource;
   }
   // Coding agents (Claude Code and others that read .mcp.json) get the dev server's own MCP: live
   // errors, routes, and compile checks (Next's /_next/mcp, through next-devtools-mcp, pinned).
-  await create(
-    join(root, ".mcp.json"),
-    `${JSON.stringify({ mcpServers: { "next-devtools": { command: "npx", args: ["-y", `next-devtools-mcp@${NEXT_DEVTOOLS_MCP}`] } } }, null, 2)}\n`,
-  );
+  // The site's own tools need no token here: the agent sends its person to a page of the site to sign in.
+  const mcp = {
+    mcpServers: {
+      enid: { type: "http", url: SITE_MCP },
+      "next-devtools": { command: "npx", args: ["-y", `next-devtools-mcp@${NEXT_DEVTOOLS_MCP}`] },
+    },
+  };
+  const mcpFile = join(root, ".mcp.json");
+  const theirs = await readFile(mcpFile, "utf8").catch(() => null);
+  if (theirs !== null && !theirs.includes("/_enid/mcp"))
+    report.skipped.push({
+      file: ".mcp.json",
+      why: `the app has its own. To let a coding agent change the site, add this under mcpServers: "enid": ${JSON.stringify(mcp.mcpServers.enid)}`,
+    });
+  await create(mcpFile, `${JSON.stringify(mcp, null, 2)}\n`);
   const catchAll = entries.find((e) => /^\[\[?\.\.\./.test(e));
   if (catchAll) {
     report.skipped.push({
@@ -226,6 +241,7 @@ export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)
   /* ---------- AGENTS.md: the managed section for coding agents ---------- */
   const agents = await updateAgentsMd(root);
   if (!agents.upToDate) (agents.existed ? report.changed : report.created).push("AGENTS.md");
+  if (!agents.skill.upToDate) (agents.skill.created ? report.created : report.changed).push(SKILL_PATH);
 
   /* ---------- package.json ---------- */
   const version = options.enidVersion ?? "^0.2.0";

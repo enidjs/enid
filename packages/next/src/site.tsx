@@ -209,11 +209,15 @@ import {
   type UploadService,
   type Executor,
   type GraphService,
+  type LinkService,
+  type SiteKeyService,
   type TokenService,
   type VersionService,
   type FrontDoor,
   type OwnerSignIn,
   refusalAudits,
+  DEFAULT_CONNECTION_SCOPES,
+  type AgentSignIn,
 } from "@enidjs/server";
 import { AutonomyError, type ClassAutonomyService } from "@enidjs/agents";
 import { AskError, type SiteManagerAsk } from "@enidjs/agents/builtin";
@@ -231,6 +235,9 @@ import { changedParts } from "./change-parts";
 import { clientAddressReader } from "./client-address";
 import { createEditor, NONCE, type PageTemplate } from "./editor";
 import { previewCookies, type PreviewBinding, type PreviewClaim } from "./preview-cookie";
+import { linkRoutes } from "./links";
+import { siteKeyRoutes } from "./site-keys";
+import { connectRoutes } from "./connect";
 import { devSignInHref, devSignInLink, devSignInRoutes, type DevSignInUser } from "./dev-sign-in";
 
 export const PREVIEW_COOKIE = "enid_preview_version";
@@ -337,6 +344,11 @@ export interface EnidSiteConfig {
    * audience is this deployment's resource URL, e.g. "https://site.example".
    */
   tokens?: TokenService;
+  /**
+   * Sign-in for outside agents (R1-3): an agent given this site's MCP address sends its person to
+   * /_enid/connect/authorize and gets short tokens for what they allowed. Needs tokens and auth.
+   */
+  agentSignIn?: AgentSignIn;
   /** Stored daily digests (M4-5): GET /_enid/api/digests and /_enid/api/digests/<day>. */
   digests?: DigestReader;
   /** Autonomy per change class (M4-6): GET /_enid/api/autonomy and POST /_enid/api/autonomy/pin. */
@@ -385,6 +397,10 @@ export interface EnidSiteConfig {
   enidAuth?: { handle(request: Request, context: { address: string }): Promise<Response | null> };
   /** The front door (M3-13): llms.txt, Markdown pages, the agent card and catalog, ask, and the public MCP ask tool. */
   frontDoor?: FrontDoor;
+  /** The site's own keys (M4-8): GET /_enid/jwks.json, and /_enid/api/site-keys for signed-in callers. See site-keys.ts. */
+  siteKeys?: SiteKeyService;
+  /** Connections with other sites (M4-9): signed messages under /_enid/links, /_enid/api/links, and the owner's page. See links.ts. */
+  links?: LinkService;
   /** Starting points the site editor offers for a new page (/_enid/edit/new-page), besides a blank page and copies. */
   pageTemplates?: readonly PageTemplate[];
   /**
@@ -1136,11 +1152,12 @@ export function createEnidSite(config: EnidSiteConfig) {
   };
   /** Where an MCP client finds how to authenticate (RFC 9728), when tokens are configured. */
   const metadataUrl = config.tokens ? `${config.tokens.audience}/.well-known/oauth-protected-resource/_enid/mcp` : null;
-  /** 401 with a Bearer challenge (RFC 6750; MCP authorization). */
-  const unauthorized = (message: string, error?: "invalid_token" | "invalid_request", description?: string) => {
+  /** 401 with a Bearer challenge (RFC 6750; MCP authorization): `scope` is what an agent should ask for. */
+  const unauthorized = (message: string, error?: "invalid_token" | "invalid_request", description?: string, scope?: string) => {
     const challenge = [
       'Bearer realm="enid"',
       ...(metadataUrl ? [`resource_metadata="${metadataUrl}"`] : []),
+      ...(scope ? [`scope="${scope}"`] : []),
       ...(error ? [`error="${error}"`] : []),
       ...(description ? [`error_description="${description.replace(/["\\]/g, "")}"`] : []),
     ].join(", ");
@@ -1189,6 +1206,24 @@ export function createEnidSite(config: EnidSiteConfig) {
     return Object.keys(body).every((k) => keys.includes(k)) ? (body as Record<string, unknown>) : null;
   };
 
+  const siteKeys = siteKeyRoutes({ keys: config.siteKeys, operator, strictBody, denied: (e, request) => denied(e, request) });
+
+  const links = linkRoutes({
+    links: config.links,
+    runner: config.actions?.runner,
+    operator,
+    strictBody,
+    denied: (e, request) => denied(e, request),
+    readCapped: (request, max) => readCapped(request, max),
+    person: (request, page) => approvalsPerson(request, page),
+    formToken: (request) => formToken(request),
+    checkToken: (request, token) => checkFormToken(request, token, { allowedOrigins: config.allowedOrigins ?? [] }),
+    stepUpUrl: (page) => config.auth?.stepUpUrl?.(page) ?? null,
+    nonce: (request) => styleNonce(request),
+    textPage: (status, text) => textPage(status, text),
+    headers: APPROVALS_HEADERS,
+  });
+
   /** Whether a presented secret equals the configured one, compared in constant time (by digest). */
   async function sameSecret(given: string | null, expected: string): Promise<boolean> {
     if (given === null) return false;
@@ -1221,6 +1256,7 @@ export function createEnidSite(config: EnidSiteConfig) {
   const approvalsPerson = async (
     request: Request,
     page = approvalsPageOf(request),
+    signInFirst = "Sign in to this site to see what waits for approval, then open this page again.",
   ): Promise<{ by: ActorRef; who: string } | { response: Response }> => {
     if (!config.changeSets || !config.auth)
       return { response: json(404, { error: "No Enid handler here. The approvals page needs change sets and sign-in." }) };
@@ -1234,12 +1270,7 @@ export function createEnidSite(config: EnidSiteConfig) {
       return {
         response: to
           ? new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } })
-          : textPage(
-              401,
-              "Sign in to this site to see what waits for approval, then open this page again.",
-              {},
-              devSignIn.on() ? devSignInLink(page) : undefined,
-            ),
+          : textPage(401, signInFirst, {}, devSignIn.on() ? devSignInLink(page) : undefined),
       };
     }
     if (session.actor.type === "system") return { response: textPage(403, "A request cannot act as the system. Sign in as a person.") };
@@ -1651,6 +1682,16 @@ export function createEnidSite(config: EnidSiteConfig) {
     readCapped: (request, max) => readCapped(request, max),
     allowedOrigins: config.allowedOrigins ?? [],
   });
+  /** Connecting agents (R1-3): the pages at /_enid/connect, and what agents call under it. */
+  const connect = connectRoutes({
+    projectId: config.projectId,
+    signIn: config.auth && config.tokens ? config.agentSignIn : undefined,
+    person: (request) => approvalsPerson(request, request, "Sign in to this site to connect an agent, then open this page again."),
+    formToken,
+    readCapped: (request, max) => readCapped(request, max),
+    addressOf: (request) => addressOf(request),
+    allowedOrigins: config.allowedOrigins ?? [],
+  });
   /**
    * The site editor at /_enid/edit: a client of the change-set, graph, version, upload, records,
    * and ask services above, for a signed-in person. Its posts carry the approvals page's token.
@@ -1847,6 +1888,10 @@ export function createEnidSite(config: EnidSiteConfig) {
 
     const door = frontDoorRoute(request, route, url);
     if (door) return door;
+    const keys = await siteKeys.get(request, route);
+    if (keys) return keys;
+    const connections = await links.get(request, route);
+    if (connections) return connections;
 
     if (route.startsWith("assets/")) return assetRoute(request, route.slice("assets/".length));
 
@@ -1871,6 +1916,7 @@ export function createEnidSite(config: EnidSiteConfig) {
     const onePreview = /^approvals\/([^/]+)\/preview$/.exec(route)?.[1];
     if (onePreview) return approvalPreview(request, onePreview, url);
     if (route === "edit" || route.startsWith("edit/")) return editor.get(request, route.split("/").slice(1));
+    if (route === "connect" || route.startsWith("connect/")) return connect.get(request, route.slice("connect/".length), url);
 
     if (route === "theme.css") {
       // The version comes from the request, as for a page: the preview version in draft mode,
@@ -2455,7 +2501,14 @@ export function createEnidSite(config: EnidSiteConfig) {
     const who = await callerFor(request, true);
     if ("response" in who) return who.response;
     if (!who.ref)
-      return unauthorized("The operator MCP endpoint needs Authorization: Bearer <operator token>. Mint one at POST /_enid/api/tokens.");
+      return (await connect.service())
+        ? unauthorized(
+            "Sign in to connect: follow this answer's WWW-Authenticate header, as MCP clients do. Or send Authorization: Bearer <operator token>.",
+            undefined,
+            undefined,
+            DEFAULT_CONNECTION_SCOPES.join(" "),
+          )
+        : unauthorized("The operator MCP endpoint needs Authorization: Bearer <operator token>. Mint one at POST /_enid/api/tokens.");
     return operatorMcp.handle(request, who.ref);
   }
 
@@ -2568,6 +2621,10 @@ export function createEnidSite(config: EnidSiteConfig) {
     // The tick (M3-8) comes from cron or enid worker, with a secret and no cookies; it is checked
     // here, before the browser rules below, and is off unless the site has an executor and a secret.
     if (route0 === "tick" && ((await context.params).path ?? []).length === 1) return tickRoute(request);
+    // Another site's signed message (M4-9): no browser sends it, and only its signature counts.
+    if (route0 === "links") return links.signed(request, ((await context.params).path ?? []).slice(1).join("/"));
+    // The connections page's forms carry the page's token in a field; their check is checkFormToken.
+    if (route0 === "connected-sites") return links.form(request, ((await context.params).path ?? []).slice(1));
     // Plain HTML forms cannot send the session token header; their check is checkFormPost.
     if (route0 === "forms") return formRoute(request, ((await context.params).path ?? []).slice(1).join("/") || undefined);
     // A visitor's record forms carry the session token in a field; their check is checkRecordPost.
@@ -2585,6 +2642,8 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (route0 === "dev-sign-in" && ((await context.params).path ?? []).length === 1) return devSignIn.post(request);
     // So do the site editor's forms (multipart when they carry an image).
     if (route0 === "edit") return editor.post(request, ((await context.params).path ?? []).slice(1));
+    // A person's answer carries the page's form token; an agent's own requests carry its secrets, and no cookie counts.
+    if (route0 === "connect") return connect.post(request, ((await context.params).path ?? []).slice(1).join("/"));
     const crossSite = checkCrossSite(request, { allowedOrigins: config.allowedOrigins ?? [] });
     if (!crossSite.ok) return json(403, { error: crossSite.message, reason: crossSite.reason });
     const parts = (await context.params).path ?? [];
@@ -2806,7 +2865,10 @@ export function createEnidSite(config: EnidSiteConfig) {
       } catch (e) {
         if (e instanceof PolicyDeniedError) return denied(e, request);
         if (e instanceof TokenError)
-          return json(e.code === "token.missing" ? 404 : e.code === "token.from_token" ? 403 : 400, { error: e.message, code: e.code });
+          return json(e.code === "token.missing" ? 404 : e.code === "token.from_token" || e.code === "token.signed_out" ? 403 : 400, {
+            error: e.message,
+            code: e.code,
+          });
         throw e;
       }
     }
@@ -2873,6 +2935,8 @@ export function createEnidSite(config: EnidSiteConfig) {
         throw e;
       }
     }
+    if (first === "site-keys" && rest.length === 0) return siteKeys.post(request, id);
+    if (first === "links" && rest.length === 0) return links.post(request, id);
     if (first === "freeze" && !id && config.freeze) {
       const by = await operator(request, true, "Sign in to freeze or unfreeze the project.");
       if (by instanceof Response) return by;
@@ -2905,17 +2969,22 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   /**
    * OAuth 2.0 Protected Resource Metadata (RFC 9728) for the operator MCP endpoint. Mount at
-   * app/.well-known/oauth-protected-resource/[...path]/route.ts. No authorization server is listed
-   * yet: tokens are minted by signed-in users at POST /_enid/api/tokens.
+   * app/.well-known/oauth-protected-resource/[...path]/route.ts. The authorization server is this
+   * site itself (R1-3), where it signs agents in; signed-in people also mint tokens at
+   * POST /_enid/api/tokens.
    */
   async function protectedResource(_request: Request, context: { params: Promise<{ path?: string[] }> }): Promise<Response> {
     const path = ((await context.params).path ?? []).join("/");
     if (!config.tokens || path !== "_enid/mcp") return json(404, { error: "No protected resource here." });
+    const signIn = await connect.service();
     return Response.json(
       {
         resource: `${config.tokens.audience}/_enid/mcp`,
+        ...(signIn ? { authorization_servers: [signIn.issuer] } : {}),
         bearer_methods_supported: ["header"],
-        scopes_supported: [...CAPABILITIES],
+        // What an agent asks for when it takes this list as it is, so it is only what basic use needs:
+        // the person may tick more on the page that asks.
+        scopes_supported: signIn ? [...DEFAULT_CONNECTION_SCOPES] : [...CAPABILITIES],
         resource_name: "Enid operator MCP",
       },
       { headers: { "Cache-Control": "public, max-age=300" } },

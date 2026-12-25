@@ -169,7 +169,7 @@ await test("an agent never gets personal fields, whatever it is granted; nothing
   const all: Capability[] = ["graph.read", "data.read", "data.write", "leads.read"];
   const ours = people.add({ type: "agent", id: "core.copy" }, { granted: all });
   const outside = people.add({ type: "external-agent", id: "peer.example" }, { granted: all });
-  const linked = people.add({ type: "app", id: "partner.example" }, { granted: all });
+  const linked = people.add({ type: "app", id: "partner.example" }, { granted: all, linkAccess: "live" });
   const leadsOnly = people.add({ type: "agent", id: "core.leads" }, { granted: ["leads.read"] });
   const human = people.add({ type: "user", id: "ed2" }, { role: "editor", granted: all });
   const svc = recordsService({ records: w.store, outbox: w.store, keys, policy: people, audit: (e) => w.store.appendAudit(e) });
@@ -194,6 +194,12 @@ await test("an agent never gets personal fields, whatever it is granted; nothing
   await assert.rejects(
     svc.list(P, people.add({ type: "agent", id: "core.none" }, { granted: ["graph.read"] }), { collection: "leads" }),
     PolicyDeniedError,
+  );
+  // M4-9: without a live connection a linked app gets no record at all.
+  const stranger = people.add({ type: "app", id: "stranger.example" }, { granted: all });
+  await assert.rejects(
+    svc.list(P, stranger, { collection: "leads" }),
+    (e: unknown) => e instanceof PolicyDeniedError && e.reason === "no_live_link",
   );
   // Outbox errors can quote a lead: an agent does not list jobs, a person with the grant does.
   for (const by of [ours, outside, linked, leadsOnly])
