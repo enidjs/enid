@@ -970,6 +970,7 @@ ${val("description", p.description)}</textarea>
     const cell = (v: unknown) => clip(v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v), 2000);
     const withheld = records.some((r) => r.personal === "withheld");
     const unreadable = records.some((r) => r.personal === "unreadable");
+    const customers = records.some((r) => r.customer);
     return html`<div class="visitor">
       <p class="meta">Submitted by visitors: their words, shown as text. Newest first.</p>
       ${withheld ? html`<p class="meta">Personal details are withheld: reading them needs the leads.read permission.</p>` : html``}
@@ -978,7 +979,7 @@ ${val("description", p.description)}</textarea>
         <thead>
           <tr>
             <th scope="col">Received</th>
-            ${keys.map((k) => html`<th scope="col">${k}</th>`)}
+            ${customers ? html`<th scope="col">Customer</th>` : html``} ${keys.map((k) => html`<th scope="col">${k}</th>`)}
           </tr>
         </thead>
         <tbody>
@@ -986,7 +987,7 @@ ${val("description", p.description)}</textarea>
             (r) =>
               html`<tr>
                 <td>${r.createdAt.replace("T", " ").slice(0, 16)} UTC</td>
-                ${keys.map((k) => html`<td>${cell(r.fields[k])}</td>`)}
+                ${customers ? html`<td>${cell(r.customer)}</td>` : html``} ${keys.map((k) => html`<td>${cell(r.fields[k])}</td>`)}
               </tr>`,
           )}
         </tbody>
