@@ -797,8 +797,15 @@ try {
     /operator_tokens_lifetime/,
   );
   /* connected agents (R1-2, T-63): a token row belongs to its connection, read back with it */
-  const conn = { projectId: pA, person: { type: "user" as const, id: "owner.a" }, name: "Claude Code", scopes: ["graph.read" as const] };
+  const conn = {
+    projectId: pA,
+    person: { type: "user" as const, id: "owner.a" },
+    name: "Claude Code",
+    scopes: ["graph.read" as const],
+    ends: 0,
+  };
   const c1 = await store.createConnection({ ...conn, ttlSeconds: 90 * 86_400 });
+  assert.ok(c1);
   assert.deepEqual([c1.person, c1.name, c1.scopes, c1.revokedAt], [conn.person, "Claude Code", ["graph.read"], null]);
   await assert.rejects(store.createConnection({ ...conn, ttlSeconds: 90 * 86_400 + 1 }), /90 days/);
   await assert.rejects(store.createConnection({ ...conn, scopes: ["publish"], ttlSeconds: 60 }), /check constraint|violates/);

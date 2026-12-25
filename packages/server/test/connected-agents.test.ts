@@ -87,6 +87,26 @@ await test("a connected agent is its own actor, never the person who connected i
   assert.equal(await w.policy.policyContext(P, { type: "delegate", id: a.connection.id, token: plain.info.id }, CONTENT), null);
 });
 
+await test("a person signed out everywhere while they add an agent adds none, wherever the two meet; afterwards they can", async () => {
+  for (const step of ["signInEnds", "createConnection"] as const) {
+    const w = world();
+    const kept = w.store[step].bind(w.store) as (...a: unknown[]) => Promise<unknown>;
+    Object.assign(w.store, {
+      [step]: async (...a: unknown[]) => {
+        const before = step === "signInEnds" ? await kept(...a) : undefined;
+        await w.store.endAgentsOf(P, "owner");
+        return step === "signInEnds" ? before : kept(...a);
+      },
+    });
+    await assert.rejects(w.connect(w.owner), tokenError("token.signed_out"));
+    assert.equal(w.store.connections.size, 0, step);
+    assert.equal(w.store.audit.at(-1)?.reason, "signed_out_everywhere");
+    Object.assign(w.store, { [step]: kept });
+    await w.connect(w.owner);
+    assert.equal((await w.store.listConnections(P, "owner")).length, 1);
+  }
+});
+
 await test("nothing it proposes goes live without a person, even for an owner who could publish it alone", async () => {
   const w = world();
   const a = await w.connect(w.owner);
@@ -265,7 +285,9 @@ await test("it cannot be given what a connected agent never holds", async () => 
     name: "x",
     scopes: ["graph.read", "publish"],
     ttlSeconds: 600,
+    ends: 0,
   });
+  assert.ok(c);
   const t = await w.store.createToken({
     projectId: P,
     actor: { type: "user", id: "owner" },

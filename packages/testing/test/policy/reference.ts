@@ -73,6 +73,8 @@ export function reference(input: PolicyInput): PolicyDecision {
 
   // 5. "Capability not granted → deny."
   if (!has(input.granted, capability)) return deny("The capability is not granted.");
+  // "A linked site: without a live connection that covers this call → deny, whatever it is granted."
+  if (actor.type === "app" && input.linkAccess !== "live") return deny("No live connection covers this call.");
 
   // 6. "Deny a role above the decider's own ..., and a value that is not one of these four."
   if (input.grantsRole !== undefined) {
@@ -85,8 +87,10 @@ export function reference(input: PolicyInput): PolicyDecision {
   // 7. "Connected agent. It answers here for every capability."
   if (actor.type === "delegate") return forConnectedAgent(input);
 
-  // 8. "A form submission (records.create) → allow."
-  if (capability === "records.create") return allow("A form submission, granted by the published form.");
+  // 8. "A form submission (records.create) → allow, but deny it to a linked site, which only reads for now."
+  if (capability === "records.create") {
+    return actor.type === "app" ? deny("A linked site only reads.") : allow("A form submission, granted by the published form.");
+  }
   // "Allow only for a visitor and only where the collection's access rule ... is "own"; anyone else is denied."
   if (capability === "records.own.read" || capability === "records.own.write") {
     return actor.type === "visitor" && input.recordAccess === "own"

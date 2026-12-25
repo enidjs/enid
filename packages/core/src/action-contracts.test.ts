@@ -32,6 +32,7 @@ const refer: AnyAction = {
   output: z.object({ id: z.string() }).strict(),
   requires: "data.write",
   expose: "linked",
+  dataClasses: ["business"],
   objectives: { p95Ms: 300, errorRate: 0.01 },
   monitor: { input: { name: "Ada", vip: false } },
   run: () => ({ id: "x" }),
@@ -53,6 +54,22 @@ test("an exposed action needs an output schema and objectives; a private one doe
   const bare = { ...refer, output: undefined, objectives: undefined };
   assert.match(actionContractProblems(bare).join(" "), /exposed \(linked\), so it needs an output schema.*needs service objectives/);
   assert.deepEqual(actionContractProblems({ ...bare, expose: "private" }), []);
+  // A connection is limited by class of data, so an action open to connected sites names its own.
+  for (const dataClasses of [undefined, []])
+    assert.match(actionContractProblems({ ...refer, dataClasses }).join(" "), /must say what data it handles: add dataClasses/);
+  // What a capability opens about people is personal, whatever else the action says it handles.
+  for (const requires of ["leads.read", "records.own.read", "records.own.write"] as const) {
+    for (const dataClasses of [["business"], ["public", "business"]] as const)
+      assert.match(
+        actionContractProblems({ ...refer, requires, dataClasses: [...dataClasses] }).join(" "),
+        new RegExp(`requires "${requires}".*add "personal" to its dataClasses`),
+      );
+    assert.deepEqual(actionContractProblems({ ...refer, requires, dataClasses: ["business", "personal"] }), []);
+    assert.deepEqual(actionContractProblems({ ...refer, requires, expose: "private", dataClasses: undefined }), []);
+  }
+  for (const requires of ["graph.read", "data.read", "analytics.read"] as const)
+    assert.deepEqual(actionContractProblems({ ...refer, requires }), [], requires);
+  assert.deepEqual(actionContractProblems({ ...refer, expose: "identified", dataClasses: undefined }), []);
   assert.deepEqual(actionContractProblems({ ...bare, expose: undefined }), [], "private by default");
   const bad = actionContractProblems({ ...refer, objectives: { p95Ms: 0.5, errorRate: 2 }, monitor: { input: { name: 1 } } });
   assert.match(bad.join(" "), /p95Ms is a whole number.*errorRate is a share from 0 to 1.*monitor\.input does not pass/);

@@ -7,7 +7,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 ## Start
 
 - [What Enid is](index.md): what Enid is and why it exists, what you get, what you need, where to go next, and the rules that always hold
-- [Quickstart](quickstart.md): create an app (or add Enid to an existing Next.js app), mint a token, change the site from files, preview, publish, roll back, sign in to the browser in development, and let an agent change it over MCP (Claude Code with .mcp.json, or curl)
+- [Quickstart](quickstart.md): create an app (or add Enid to an existing Next.js app), mint a token, change the site from files, preview, publish, roll back, sign in to the browser in development, and let an agent change it over MCP (Claude Code signs in, with no token to copy; or curl)
 
 ## Tutorials
 
@@ -48,6 +48,8 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Models](models.md): the ModelGateway, ENID_ANTHROPIC_API_KEY, tiers and their models and prices, choosing a model in enid/models.ts (Anthropic, OpenAI-compatible servers), bringing your own key, self-hosting a model at the one local endpoint, enid eval --model, reserving a call's worst case and refunding the rest, what never reaches a model (instructions from outside, personal data), the gateway's own egress, errors, and outages
 - [Budgets](budgets.md): the cost ledger, budget limits by scope and period, the run meter and budget_stopped, estimates that wait for approval, and prices
 - [Front door](front-door.md): what outside agents read (llms.txt, pages as Markdown, the agent card and AI catalog), ask with quoted sources and no model, rate limits, and visits
+- [Site identity](site-identity.md): the site's own keys, how to rotate and revoke them, and how requests between sites are signed and refused
+- [Connect with another site](connected-sites.md): two sites let each other use chosen actions, with both owners' approval: asking, approving, what a connected site can and cannot do, ending it, offering an action with expose "linked", and the messages between sites
 - [Weekly report](report.md): what the weekly report says (checks, changes and what followed them, leads, spend, actions against objectives), when it is built, and reading it
 - [Monitoring](monitor.md): the API Monitor (pages, calculators, form dry runs, actions), the SEO scanner, action contracts with objectives and generated contract tests, and per-action telemetry
 - [Errors and not-found pages](errors.md): the error and not-found screens in the site's design, the developer panel and its prompt for coding agents, the dev server's MCP (/_next/mcp) through next-devtools-mcp, and what development relaxes in the Content-Security-Policy
@@ -57,7 +59,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [CLI](cli.md): every enid command, its options, environment variables, and exit codes
 - [JavaScript API](api.md): the exports apps use from @enidjs/core, @enidjs/next, @enidjs/next/config, @enidjs/next/errors, @enidjs/postgres, and @enidjs/server, each checked against the packages
 - [Operator API](operator-api.md): the HTTP routes under /_enid/api, their bodies, responses, and status codes
-- [MCP](mcp.md): the operator and public MCP endpoints, connecting a client, the tools, and a typical agent flow
+- [MCP](mcp.md): the operator and public MCP endpoints, connecting an agent by pasting one address and signing in, what a client has to support, the tools, and a typical agent flow
 - [Configuration](configuration.md): enid/site.ts, createEnidApp options, development defaults, production with PostgreSQL and your own sign-in, scheduled work, and outbound requests with secrets
 - [Security](security.md): operator tokens, capabilities, step-up, freeze, cross-site protection, the Content-Security-Policy proxy, and outbound requests
 - [Sign-in](auth.md): Enid Auth, built in: passkeys, the owner's first passkey from enid owner invite, email links, recovery codes, sessions and step-up, staff invites, and visitors' accounts
