@@ -96,6 +96,7 @@ async function world(caps: { install?: AutonomyLevel; max?: AutonomyLevel } = {}
     level,
     owner: { type: "user", id: "owner" } as ActorRef,
     editor: { type: "user", id: "editor" } as ActorRef,
+    manifest,
     setInstall: (i: Partial<AgentInstall>) => void (install = { ...install, ...i }),
     keep: async (times: number, extra: Partial<ChangeSetRecord> = {}) => {
       for (let i = 0; i < times; i++) await svc.kept(P, change(extra));
@@ -268,6 +269,17 @@ await test("R2-1: a class that never moved is at the start of the version instal
   assert.equal(levelOf(fell, "L2"), "L1");
   const pinned = applyAutonomy(kept, "agent:copy", "content.r0.meta", { kind: "pin", start: "L2", level: "L1" }, AT);
   assert.equal(levelOf(pinned, "L2"), "L1", "an owner's pin holds");
+});
+
+await test("R2-1: the list says the level in force: the installed version's start for a class that never moved", async () => {
+  const w = await world();
+  const listed = async () => (await w.svc.list(P, w.owner)).map((r) => [r.changeClass, r.level]);
+  await w.keep(1);
+  assert.deepEqual(await listed(), [["content.r1", "L1"]]);
+  w.manifest.autonomy = { start: "L2", max: "L3" };
+  assert.deepEqual(await listed(), [["content.r1", "L2"]], "the owner installed a version that starts higher");
+  await w.svc.demote(P, w.change(), "rolled_back");
+  assert.deepEqual(await listed(), [["content.r1", "L1"]], "it moved, so the row says");
 });
 
 console.log(`\n${passed} tests passed`);

@@ -173,7 +173,7 @@ Get the file with `npx enid pull graph`, edit the agent's file, and send it with
 
 - After the watch's checks, every minute, the oldest waiting fix goes live. It uses no model and no tokens.
 - It is published as the agent, so `decide()` rules again at that moment: on its grants, its level, what it read, and any warning.
-- It is watched for 15 minutes, and the next one waits until that ends. If it breaks something, it is rolled back, you are told at once, and the agent asks you again from then on.
+- It is watched for 15 minutes, and the next one waits until that ends. If it breaks something, it is rolled back, you are told at once, and the agent asks you again from then on. If you pinned that level, the pin holds: the break is still rolled back, but the next fix still goes live by itself. Unpin it, or stop the agent, to end that.
 - Stopping your agents, or freezing the site, stops this too. A fix that has not gone live after a day is on the list of [what needs you](#what-needs-you).
 
 **To turn it off,** set the install back to L1, or take `publish` away.
