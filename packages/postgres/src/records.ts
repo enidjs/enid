@@ -350,8 +350,7 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
       const data = fieldsOf(change.data);
       const pii = sealed(change.pii, "Personal fields");
       const row = await run(async (tx) => {
-        await holdValues(tx, p, match.collection, change.oneFor, { id });
-        return (
+        const updated = (
           await tx.query<RecordRow & Record<string, unknown>>(
             `update records set data = $5::jsonb, pii_ciphertext = decode($6, 'base64'), pii_key_id = $7, updated_at = greatest(now(), created_at)
                 where id = $1 and project_id = $2 and collection = $3 and archived_at is null
@@ -371,6 +370,9 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
             ],
           )
         ).rows[0];
+        // After the update, so values worked out from an old read are never judged; a refusal undoes it.
+        if (updated) await holdValues(tx, p, match.collection, change.oneFor, { id });
+        return updated;
       });
       return row ? toStored(row) : null;
     },

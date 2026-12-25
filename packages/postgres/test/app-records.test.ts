@@ -229,6 +229,30 @@ try {
     const move = (v: Record<string, string>) =>
       a.updateRecord(pA, ten.id, { collection: "bookings", owner: bob }, { data: { ...v, note: "y" }, pii: null, oneFor: v });
     await assert.rejects(move(slot("2099-01-05", "nine")), isTaken);
+    assert.deepEqual(
+      (await a.getRecord(pA, ten.id))?.data,
+      { ...slot("2099-01-05", "ten"), note: "x" },
+      "a refused change leaves nothing behind",
+    );
+    // Worked out from an old read, it is not judged at all: the caller reads again.
+    const old = { data: { ...slot("2099-01-04", "ten"), note: "x" }, pii: null };
+    const late = { data: { ...slot("2099-01-05", "nine"), note: "y" }, pii: null, oneFor: slot("2099-01-05", "nine"), was: old };
+    assert.equal(await a.updateRecord(pA, ten.id, { collection: "bookings", owner: bob }, late), null);
+    // Two bookings moved onto one time at once, many times over: one gets it, the other stays where it was.
+    const [p1, p2] = [await a.insertRecord(book(alice, slot("2099-03-01", "a"))), await a.insertRecord(book(bob, slot("2099-03-01", "b")))];
+    for (let i = 0; i < 20; i++) {
+      const to = slot("2099-03-02", `t${i}`);
+      const go = (id: string, owner: string) =>
+        a.updateRecord(pA, id, { collection: "bookings", owner }, { data: { ...to, note: "x" }, pii: null, oneFor: to });
+      const both = await Promise.allSettled([go(p1.id, alice), go(p2.id, bob)]);
+      assert.deepEqual(both.map((r) => r.status).sort(), ["fulfilled", "rejected"], `round ${i}`);
+      assert.ok(
+        both.every((r) => r.status === "fulfilled" || isTaken(r.reason)),
+        `round ${i}`,
+      );
+      const there = await Promise.all([p1, p2].map(async (r) => (await a.getRecord(pA, r.id))?.data.time === to.time));
+      assert.equal(there.filter(Boolean).length, 1, `round ${i}: one record holds it`);
+    }
     assert.equal((await move(slot("2099-01-05", "ten")))?.data.note, "y", "its own time is not taken by itself");
     assert.equal(await a.archiveRecord(pA, kept.id, { collection: "bookings", owner: alice }), true);
     assert.equal((await move(slot("2099-01-05", "nine")))?.data.time, "nine", "an archived record frees its time");
