@@ -97,6 +97,25 @@ try {
   );
   assert.deepEqual(changed?.data, { title: "uno", done: false });
   assert.ok(changed?.updatedAt && changed.updatedAt >= changed.createdAt);
+  // With what it was when it was read, a change lands only while that is still so: of two at once, one.
+  const mine = { collection: "todo-items", owner: alice };
+  const tryOn = (was: { data: Record<string, string | boolean>; pii: null }, title: string) =>
+    a.updateRecord(pA, a1.id, mine, { data: { title }, pii: null, was });
+  assert.equal(await tryOn({ data: { title: "one", done: true }, pii: null }, "stale"), null);
+  for (let i = 0; i < 20; i++) {
+    const now = await a.getRecord(pA, a1.id);
+    assert.ok(now);
+    const was = { data: now.data as Record<string, string | boolean>, pii: null };
+    const both = await Promise.all([tryOn(was, `x${i}`), tryOn(was, `y${i}`)]);
+    assert.equal(both.filter(Boolean).length, 1, `round ${i}`);
+  }
+  const pii = (s: string) => ({ ciphertext: Buffer.from(s.repeat(60)).toString("base64"), keyId: "k_0123456789abcdef" });
+  const uno = { title: "uno", done: false };
+  assert.ok(await a.updateRecord(pA, a1.id, mine, { data: uno, pii: pii("a") }));
+  const sealedNow = (await a.getRecord(pA, a1.id))?.pii ?? null;
+  assert.equal(await a.updateRecord(pA, a1.id, mine, { data: uno, pii: null, was: { data: uno, pii: pii("b") } }), null);
+  assert.equal(await a.updateRecord(pA, a1.id, mine, { data: uno, pii: null, was: { data: uno, pii: null } }), null);
+  assert.ok(await a.updateRecord(pA, a1.id, mine, { data: uno, pii: null, was: { data: uno, pii: sealedNow } }));
   assert.equal(await a.archiveRecord(pA, a1.id, { collection: "todo-items", owner: alice }), true);
   assert.equal(await a.archiveRecord(pA, a1.id, { collection: "todo-items", owner: alice }), false, "once");
   assert.equal(await a.updateRecord(pA, a1.id, { collection: "todo-items", owner: alice }, { data: { title: "back" }, pii: null }), null);
@@ -213,6 +232,15 @@ try {
     assert.equal((await move(slot("2099-01-05", "ten")))?.data.note, "y", "its own time is not taken by itself");
     assert.equal(await a.archiveRecord(pA, kept.id, { collection: "bookings", owner: alice }), true);
     assert.equal((await move(slot("2099-01-05", "nine")))?.data.time, "nine", "an archived record frees its time");
+    // Read at nine, moved to eleven, nine taken by another: the change that was read at nine is not stored.
+    const was = { data: { ...slot("2099-01-05", "nine"), note: "y" }, pii: null };
+    assert.ok(await move(slot("2099-01-05", "eleven")));
+    await a.insertRecord(book(alice, slot("2099-01-05", "nine")));
+    assert.equal(
+      await a.updateRecord(pA, ten.id, { collection: "bookings", owner: bob }, { data: { ...was.data, note: "z" }, pii: null, was }),
+      null,
+    );
+    assert.equal((await a.getRecord(pA, ten.id))?.data.time, "eleven");
     // Another collection, project or organization holds nothing here.
     await a.insertRecord({ ...book(alice, slot("2099-01-05", "nine")), collection: "tables" });
     await a.insertRecord({ ...book(carol, slot("2099-01-05", "nine")), projectId: pA2 });
