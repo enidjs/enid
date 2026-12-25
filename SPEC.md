@@ -334,9 +334,9 @@ The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names
 - **Never automatic at any level:** rung 3 and above, code, security-class nodes (agents, policy, links), and anything destructive.
 - **Removing most of a page** waits for a person at every level, though a removal alone is not destructive. An agent's change is held when it leaves a page with no sections, or when more than half of the page's sections, or more than half of its pieces, are gone from the page. A section is a component at the top of the page; a piece is a component with nothing nested in it, so the content of one wrapping section counts. A component moved within the page is not gone, and one put in its place does not make up for it. The change is measured against the version it would be published on, at proposal and again at publish. One held at publish is stored as it was held: on the version then live, with its operations as they apply there and its warnings, so the approver sees them and previews the page as it would be left. It is a validation warning (`page.emptied`, `page.mostly_removed`), so a person sees it and is not held by it. Several small removals, each under half, are not added up; the one that would leave nothing is held.
 - **Promotion** is per site and per change class after 20 consecutive proposals approved without edits. **Demotion** is immediate on a rollback or a rejection marked wrong. An owner can pin a level.
-- **Outside callers** (external agents, linked apps) never publish. Their writes create records or proposals that need approval.
+- **Outside callers** (external agents, linked apps) never publish. Their writes create records or proposals that need approval. A linked app only reads until typed exchanges (M4-10) say what it may store.
 - **A publish names its change.** `decide()` refuses a publish that comes with no classification to everyone but the system.
-- **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
+- **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Its owner can still end a link with another site (§11.4), which only takes access away. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
 - **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, value by value, old and new, why, and a preview. One press approves and publishes, each step decided with the person's live session; what is approved and not published stays listed until someone publishes it. Only urgent items interrupt. **Only a signed-in person approves a change that waits**, never an operator token, an agent, or the system. A proposal answers with two links to give that person: `/_enid/approvals/<id>`, and `/_enid/approvals/<id>/preview`, which opens the first page the change touches with the change applied.
 - **What needs a person is one list** (`/_enid/needs`): changes that wait or are approved and not live, failed runs that are not tried again, rollbacks, breakage still live, repairs left to a person, and backend writes that wait. It is computed from the stores on each read, says in plain words what to press, never shows the words of an untrusted author, and is emailed by default. A site that tells nobody lists that as a problem.
 
@@ -406,20 +406,21 @@ Each standard is implemented through its official SDK where one exists, behind E
 
 ### 11.3 Identity and signing
 
-- Each app has an Ed25519 key pair. The private key is held by the secret store; the database holds a reference. Public keys are served at `/_enid/jwks.json` and referenced from the agent card.
+- Each app has an Ed25519 key pair. The private key is held by the secret store; the database holds a reference. Public keys are served at `/_enid/jwks.json` and referenced from the agent card. The key is made on first need, derived in the secret broker from the site's root secret (`ENID_RECORDS_KEY`) and a random salt, so there is nothing to set up.
+- An app is named by its domain: `https`, the usual port, no path. Its keys count only when read from that domain, and are kept for 5 minutes at most; when they cannot be read, its requests are refused.
 - App-to-app requests are signed with HTTP Message Signatures (RFC 9421). Covered: method, target URI, content digest, created, expires, nonce, key id. Maximum validity 300 seconds; allowed clock skew 60 seconds.
 - The receiver verifies the signature against the peer's published keys, checks the time window, and inserts the nonce. A duplicate nonce is a replay and is refused.
-- Keys rotate with an overlap period: `active` → `retiring` → `revoked`.
+- Keys rotate with an overlap period: `active` → `retiring` → `revoked`. The overlap is 24 hours. Rotating needs step-up; revoking a key that may have leaked is immediate and needs none.
 
 ### 11.4 Links
 
-1. Owner A requests a link to B's domain with a list of scopes (action ids) and data classes.
-2. A fetches B's agent card and keys over HTTPS and sends a signed link request.
+1. Owner A names B's domain, sees what B offers (a signed question, answered from B's actions with `expose: "linked"`), and chooses the scopes (action ids) each side gets. The data classes follow from the actions chosen. Asking is A's approval, and needs step-up.
+2. A sends B a signed link request over HTTPS, through the egress guard.
 3. B records it as `requested` and shows B's owner the request in business language.
-4. On approval both sides hold an `active` link with scopes, data classes, and an expiry.
-5. Either side can revoke with one action. Revocation is immediate.
+4. On approval (step-up) both sides hold an `active` link with scopes, data classes, and an expiry of at most a year. A's side becomes active when B's signed approval arrives, and only for the terms A asked for. A request nobody answers lapses after 14 days.
+5. Either side can revoke with one action, without step-up. Revocation is immediate on the side that revokes, whether or not the other can be told. A link that ended never becomes active again; a new request is needed.
 
-**Three rings.** Within an app, agents coordinate through events and change sets. Within an organization, links between its own projects are approved automatically by organization policy but are still signed and scoped. Across owners, both must approve.
+**Three rings.** Within an app, agents coordinate through events and change sets. Within an organization, links between its own projects are approved automatically by organization policy, when the owner turned it on (`links: { sameOrganization: "approve" }`), but are still signed and scoped. Across owners, both must approve.
 
 ### 11.5 Exchanges
 

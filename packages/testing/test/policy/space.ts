@@ -58,7 +58,7 @@ for (const rung of RUNGS)
       for (const routing of both)
         for (const lowRisk of both) everyClassification.push(classification(rung, riskClass, { destructive, routing, lowRisk }));
 
-/** The full set: 44 billion inputs, every value of the reduced sets among them. It runs nightly, split over workers (policy-full.ts). */
+/** The full set: 48 billion inputs, every value of the reduced sets among them. It runs nightly, split over workers (policy-full.ts). */
 export const FULL: Values = {
   actor: actors,
   capability: CAPABILITIES,
@@ -74,12 +74,13 @@ export const FULL: Values = {
   recordAccess: [undefined, "none", "own"],
   connectorFreeText: [undefined, false, true],
   connectorAllowance: both,
+  linkAccess: [undefined, "none", "live"],
   stepUp: both,
   projectFrozen: both,
 };
 
 /**
- * The reduced sets, for every pull request: 55 million inputs, the same ones every time. `changes`
+ * The reduced sets, for every pull request: 61 million inputs, the same ones every time. `changes`
  * takes every classification with what decides a proposal or a publish; `callers` takes the other
  * inputs, with the classifications the rules tell apart.
  */
@@ -110,7 +111,19 @@ export const REDUCED: Readonly<Record<"changes" | "callers", Values>> = {
   },
 };
 
-export const sizeOf = (v: Values): number => Object.values(v).reduce((n, values) => n * values.length, 1);
+/**
+ * Each actor, with each value of linkAccess where it is a linked site. Only a linked site's calls
+ * read it (policy.test.ts checks that apart), so the others have it once: absent.
+ */
+const callersOf = (v: Values): [PolicyInput["actor"], PolicyInput["linkAccess"]][] =>
+  v.actor.flatMap((actor) =>
+    (actor.type === "app" ? v.linkAccess : [undefined]).map((l): ReturnType<typeof callersOf>[number] => [actor, l]),
+  );
+
+export const sizeOf = (v: Values): number => {
+  const others = Object.entries(v).filter(([name]) => name !== "actor" && name !== "linkAccess");
+  return others.reduce((n, [, values]) => n * values.length, callersOf(v).length);
+};
 
 /* ---------------- the comparison ---------------- */
 
@@ -143,6 +156,7 @@ export const PROPERTIES = {
   unclassified: "An unclassified publish is refused, except to the system",
   approval: "Only a signed-in person approves a waiting change",
   delegate: "A connected agent's write is never allowed: it is refused, or it waits for a person",
+  link: "A linked site without a live connection for the call gets nothing, and with one it is allowed only to read, and never publishes",
 } as const;
 
 const show = (a: PolicyInput["actor"]) =>
@@ -162,6 +176,9 @@ const NOT_WRITES: ReadonlySet<Capability> = new Set<Capability>([
   "net.fetch",
   "secrets.use",
 ]);
+
+/** What a linked site may be allowed: to read. Anything not named here is more than that. */
+const READS: ReadonlySet<Capability> = new Set<Capability>(["graph.read", "data.read", "leads.read", "analytics.read", "backend.read"]);
 
 /**
  * Runs decide() and the reference on every combination of `values`. `shard` takes one part of
@@ -184,7 +201,7 @@ export function compare(decide: Decide, reference: Decide, values: Values, shard
 
   let inputs = 0;
   let part = 0;
-  for (const actor of values.actor)
+  for (const [actor, linkAccess] of callersOf(values))
     for (const classification of values.classification)
       for (const capability of values.capability) {
         if (part++ % of !== shard) continue;
@@ -217,6 +234,7 @@ export function compare(decide: Decide, reference: Decide, values: Values, shard
                               recordAccess,
                               connectorFreeText,
                               connectorAllowance,
+                              linkAccess,
                               stepUp,
                               projectFrozen: false,
                             };
@@ -240,6 +258,9 @@ export function compare(decide: Decide, reference: Decide, values: Values, shard
                                   if (rank > 0 && approvalWithoutSignIn) note(broken, PROPERTIES.approval, input);
                                   if (rank > 1 && actor.type === "delegate" && !NOT_WRITES.has(capability))
                                     note(broken, PROPERTIES.delegate, input);
+                                  if (rank > 0 && actor.type === "app" && (linkAccess !== "live" || capability === "publish"))
+                                    note(broken, PROPERTIES.link, input);
+                                  if (rank > 1 && actor.type === "app" && !READS.has(capability)) note(broken, PROPERTIES.link, input);
                                   if (t > 0 && rank > (answers[at(l, 0, f)] ?? 0)) note(broken, PROPERTIES.taint, input);
                                   if (f > 0 && rank > (answers[at(l, t, 0)] ?? 0)) note(broken, PROPERTIES.freeze, input);
                                   if (clean && rank > (clean[at(l, t, f)] ?? 0)) note(broken, PROPERTIES.taint, input);

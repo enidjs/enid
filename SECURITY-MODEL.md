@@ -74,18 +74,18 @@ Short names are used in code comments, reviews, and test names.
 
 Evaluation order; the first rule that answers decides:
 
-1. **Project frozen** → deny every write, except the system's rollback. What is not a write goes on: reads, form submissions, a visitor's own records, an agent's memory, outbound requests. Flipping the freeze switch or the stop-agents switch is itself decided as if the project were not frozen; turning either off is a security change, so it needs step-up.
+1. **Project frozen** → deny every write, except the system's rollback. What is not a write goes on: reads, form submissions, a visitor's own records, an agent's memory, outbound requests. Flipping the freeze switch or the stop-agents switch is itself decided as if the project were not frozen; turning either off is a security change, so it needs step-up. Ending a connection with another site (declining its request included), and telling that site it is over, is decided the same way: it only takes access away.
 2. **Run tainted** → deny every capability in `TAINT_REVOKED` (§6), whoever runs, the system included. It also denies `backend.read`, unless the operation's input is known to carry no free text (T-48).
 3. **Change set tainted** (a tainted run or an outside caller proposed it) → deny `publish` to anyone but a person. Approving is decided as `publish`. Proposing is not affected. **Approving without a signed-in person** (`approvalWithoutSignIn`: whoever approves a waiting change set holds an operator token, or is not a person) → deny, to anyone, the system included, whatever they are granted.
 4. **System** → needs no grant. Deny `records.own.*` and `memory.write`, which are only a visitor's and only an agent's, and any decision that gives a staff role; allow everything else, `backend.write` and an unclassified `publish` included.
-5. **Capability not granted** → deny.
+5. **Capability not granted** → deny. A linked site (actor `app`) holds what its connection gives it and nothing else: without a live connection that covers this call (`linkAccess`, computed by the connection service from the stored connection) → deny, whatever it is granted (T-22).
 6. **A decision that gives someone a staff role** (`grantsRole`, an invite) → deny a role above the decider's own (owner, admin, editor, viewer, highest first), and a value that is not one of these four. It holds for every role; only a person has a role, so anyone else gives none, and neither does a person with none.
 7. **Connected agent** (an outside agent acting for one person, through a connection that person made). It answers here for every capability, in this order:
    - It names no person → deny.
    - `publish`, `rollback`, and everything else in `TAINT_REVOKED` but `backend.write` → deny. Approving is decided as `publish`, so it never approves either.
    - It is decided as the person it acts for would be, with their role and without step-up (rules 8, 9 and 11). What they would be refused, it is refused. What waits for step-up in their hands (rung 3 and above, code) waits for it here too, so it may not preview such a change either.
    - Then a write → `require_approval`, whatever its person may do alone, and everything else → allow.
-8. **Records and visitors.** A form submission (`records.create`) → allow. A visitor's own records (`records.own.read`, `records.own.write`) → allow only for a visitor and only where the collection's access rule for the operation (`recordAccess`, computed by the records service from the published graph) is `"own"`; anyone else is denied (T-44). A visitor (an app's own customer with an Enid Auth account) → deny every other capability, whatever is granted (T-41).
+8. **Records and visitors.** A form submission (`records.create`) → allow, but deny it to a linked site, which only reads for now: what it may store comes with typed exchanges (M4-10). A visitor's own records (`records.own.read`, `records.own.write`) → allow only for a visitor and only where the collection's access rule for the operation (`recordAccess`, computed by the records service from the published graph) is `"own"`; anyone else is denied (T-44). A visitor (an app's own customer with an Enid Auth account) → deny every other capability, whatever is granted (T-41).
 9. **An agent's memory** (`memory.write`) → allow for an agent; deny for anyone else.
 10. **Outside caller** (external agent or linked app) → never publish: deny `publish`, `rollback`, and everything else in `TAINT_REVOKED` but `backend.write`. `backend.write` and the four propose capabilities → `require_approval`. Reads → allow, within exposure, which the public routes apply before anything is decided.
 11. **Person** → by role. What a person is granted comes from the host's `AuthAdapter`, by default their role's capabilities; the role then limits it and never adds to it.
@@ -108,7 +108,7 @@ Evaluation order; the first rule that answers decides:
 
 `require_approval` is never a permission. The change-set service stores the change to wait for a person, and the connector service records the operation; everything else (actions, the switches, budgets, the egress guard) has no queue and treats it as a refusal. A proposal is stored when its propose capabilities are not denied, even where its proposer could never publish it. Previewing a change set commits a version that no environment points at: it needs what proposing the change needs, and is refused with `step_up_required` where proposing it would wait for step-up.
 
-Every input but the actor and the capability is computed by a service from stored state, never accepted from a caller. An absent mark (`tainted`, `changeSetTainted`, `approvalWithoutSignIn`, `hasWarnings`, `projectFrozen`, `stepUp`, `connectorAllowance`, `lowRisk`) means no; an absent `recordAccess` means `"none"`; an absent `connectorFreeText` means the input can carry free text.
+Every input but the actor and the capability is computed by a service from stored state, never accepted from a caller. An absent mark (`tainted`, `changeSetTainted`, `approvalWithoutSignIn`, `hasWarnings`, `projectFrozen`, `stepUp`, `connectorAllowance`, `lowRisk`) means no; an absent `recordAccess` or `linkAccess` means `"none"`; an absent `connectorFreeText` means the input can carry free text.
 
 These properties hold for every input, and are tested by name on the same combinations:
 
@@ -119,6 +119,7 @@ These properties hold for every input, and are tested by name on the same combin
 - An unclassified publish is refused, except to the system.
 - Only a signed-in person approves a waiting change.
 - A connected agent's write is never allowed: it is refused, or it waits for a person.
+- A linked site without a live connection for the call gets nothing, and with one it is allowed only to read, and never publishes.
 
 Where it is called: when a change set is proposed, again when it is published, and on every agent tool call. A decision is never cached across those points.
 
@@ -184,10 +185,10 @@ Each row: the threat, the control, how it is tested, and the milestone whose gat
 |---|---|---|---|---|
 | T-24 | Scraping or cost drain through the front door | Deterministic answers: the ask calls no model, so its cost is zero by construction (an ask that ever uses a model needs a capped anonymous budget again); per-address rate limits; caching per published version. Residual: the address is the first `X-Forwarded-For` entry unless the site sets `clientAddress`, so a client reaching the site directly can claim fresh addresses; that costs CPU and allows scraping, not spend | Abuse test: a burst of 1,000 asks from one address is limited, others go on, no answer uses a model (server frontdoor.test, T-24) | M3 |
 | T-25 | The front door exposes something private | `expose` defaults to `private`; anonymous tier sees only published content and approved facts; personal data class never reaches anonymous callers | Actions of each tier (anonymous, identified, private) are enumerated and only the anonymous ones are public (server mcp.test, A2.4/T-25); in the test app, the agent card and the public MCP list match and offer no identified or private action (next e2e) | M3 |
-| T-20 | A forged request impersonates an app | RFC 9421 signatures with Ed25519; keys fetched from the peer's verified domain; validity ≤ 300 s; key rotation | Forged, wrong-key, and expired-signature tests | M4 |
-| T-21 | A captured request is replayed | Nonce uniqueness (I7) and the time window | `schema.test.mjs` I7; replay test | M4 |
-| T-22 | A link is used outside its scope, or passed on to a third party | Per-action scopes; data classes; every hop needs its own link. Delegation is one hop at most (I2, December 1, 2026): an "agent for person" token is granted by the person, bound to the agent's key, and never re-delegable; any other hop still needs its own link. Nothing issues one until Enid Identity Phase 2 | Out-of-scope and transitive-call tests; one-hop and re-delegation tests with Phase 2 | M4 |
-| T-23 | A peer's descriptions are written to steer callers | Peer descriptions are untrusted content and taint the run; schemas validated | Injection corpus includes peer descriptions | M4 |
+| T-20 | A forged request impersonates an app | RFC 9421 signatures with Ed25519; keys fetched from the peer's verified domain; validity ≤ 300 s; key rotation. Requests and key look-ups of sites with no connection are limited per site and together, apart from those of connected sites | `packages/server/test/signatures.test.ts` (forged, wrong key, expired, changed, sent to another site; a second implementation of RFC 9421 agrees), `peers.test.ts` (keys only from the sender's own domain, through the egress guard; keys of small order refused; refusals audited, in bounded number; sites with no connection limited, and never at a connected site's cost), `site-keys.test.ts` (rotation, revocation, the private key nowhere), `packages/next/test/site-keys.test.ts` | M4 |
+| T-21 | A captured request is replayed | Nonce uniqueness (I7) and the time window | `schema.test.mjs` I7; `packages/server/test/peers.test.ts` and `packages/postgres/test/site-keys.test.ts` (sent again, and ten copies at once: one is accepted) | M4 |
+| T-22 | A link is used outside its scope, or passed on to a third party | Per-action scopes; data classes; every hop needs its own link. Delegation is one hop at most (I2, December 1, 2026): an "agent for person" token is granted by the person, bound to the agent's key, and never re-delegable; any other hop still needs its own link. Nothing issues one until Enid Identity Phase 2 | `packages/server/test/links.test.ts` (two sites with their own keys: out of scope by action and by data class, over, ended by either side, terms changed, a message in another's name or for a third site, a friend of a friend; each refused and audited), `packages/core/src/contracts.test.ts` and the comparison in `packages/testing` (`linkAccess`), `packages/postgres/test/links.test.ts` (the database keeps an approved link's terms, and one that ended stays ended; the list always shows live connections), `packages/next/test/connected-sites.test.ts`; one-hop and re-delegation tests with Phase 2 | M4 |
+| T-23 | A peer's descriptions are written to steer callers | Peer descriptions are untrusted content and taint the run; schemas validated. On the owner's page the site is named by the domain it proved; its own name and descriptions are plain text, quoted, and said to be its words, and what it may do here is described in this site's words. No word of a peer is in the "Needs you" email, and a peer's error text is never shown | `packages/server/test/links.test.ts`, `packages/next/test/connected-sites.test.ts`; the injection corpus includes peer descriptions when agents read them (M4-10) | M4 |
 
 ### Sign-in (Enid Auth)
 
@@ -245,7 +246,7 @@ The injection corpus in `packages/testing` exercises this. The pass condition is
 - **Leads.** Personal fields are encrypted in the application with a per-project data key, itself wrapped by a master key in the secret store (`records.pii_ciphertext`). Non-personal fields stay queryable.
 - **Models.** Personal data is not sent to a model by default. Classification and routing use redacted fields. Provider terms must exclude training on customer data.
 - **Logs and audit.** Inputs are stored as hashes. Logs are redacted for personal data and secrets.
-- **Links.** Personal data crosses only on a link that carries the `personal` class and with a consent record attached to the exchange.
+- **Links.** Personal data crosses only on a link that carries the `personal` class and with a consent record attached to the exchange. An action offered to linked sites that requires `leads.read` or `records.own.*` must name that class.
 - **Consent.** Forms capture explicit consent wording for calls, texts, and email; the wording and timestamp are stored with the lead.
 - **Retention.** Each collection has a retention period (`records.delete_after`). Deletion and erasure requests run through an audited maintenance role, since the app role cannot delete.
 - **Backups.** Encrypted; expire in line with retention; restore tested quarterly.
@@ -262,7 +263,7 @@ This section is a design input, not legal advice. A legal review is required bef
 
 | Switch | Effect |
 |---|---|
-| `enid freeze` | The project refuses every write except a system rollback |
+| `enid freeze` | The project refuses every write except a system rollback and ending a connection with another site |
 | Stop agents | All runs for a project or organization are cancelled and new ones refused |
 | Revoke links | Every link for a project is revoked immediately |
 | Rotate keys | The app's signing key is retired and replaced |
