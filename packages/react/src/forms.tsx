@@ -16,7 +16,7 @@
  */
 import { createElement, type ReactNode } from "react";
 import { z } from "zod";
-import { defineComponent, Id, ParamBinding, type FieldView, type FormView } from "@enidjs/core";
+import { FieldNameSchema, defineComponent, Id, ParamBinding, type FieldView, type FormView } from "@enidjs/core";
 
 const h = createElement;
 
@@ -38,6 +38,15 @@ export const form = defineComponent({
      * collection must allow create "own"). Without record or owner, the form is a lead form.
      */
     owner: z.literal("visitor").optional(),
+    /**
+     * Fields the page fills in, not the visitor: { "ticket": { "$param": "id" } } on a ticket's page.
+     * The form asks for the field; it is sent hidden, so it saves typing and is not a rule about
+     * what may be sent. A reference is checked when it is stored.
+     */
+    set: z
+      .record(FieldNameSchema, ParamBinding)
+      .refine((s) => Object.keys(s).length <= 4, "At most 4 fields.")
+      .optional(),
   }),
   render: (p) =>
     h(
@@ -50,6 +59,7 @@ export const form = defineComponent({
 const fieldId = (formId: string, name: string) => `enid-field-${formId}-${name}`.replace(/[^A-Za-z0-9_:.-]/g, "-");
 
 function control(view: FormView, f: FieldView): ReactNode {
+  if (f.fixed) return h("input", { type: "hidden", name: f.name, value: f.value, key: f.name });
   const id = fieldId(view.formId, f.name);
   const describedBy = [f.help ? `${id}-help` : "", f.error ? `${id}-error` : ""].filter(Boolean).join(" ");
   const common = {
@@ -91,10 +101,11 @@ function control(view: FormView, f: FieldView): ReactNode {
       ...(f.options ?? []).map((o) => h("option", { key: o.value, value: o.value }, o.label)),
     );
   } else {
+    const type = f.type === "reference" ? "text" : f.type;
     const autoComplete = f.type === "email" ? "email" : f.type === "tel" ? "tel" : f.type === "url" ? "url" : undefined;
     input = h("input", {
       ...common,
-      type: f.type,
+      type,
       className: "enid-input-control",
       defaultValue: f.value,
       ...(autoComplete ? { autoComplete } : {}),

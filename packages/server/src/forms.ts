@@ -21,13 +21,18 @@
 import {
   buildForms,
   decide,
+  heldValues,
   DEFAULT_GRACE_HOURS,
   DEFAULT_SUCCESS,
   isPersonal,
   nextStep,
   parseAnswer,
+  isRecordTaken,
+  startAnswer,
+  startingValues,
   syntheticAnswer,
   SUBMIT,
+  takenMessage,
   type Actor,
   type Answers,
   type CollectionData,
@@ -136,8 +141,8 @@ export function formService(deps: FormsDeps) {
   const draftMs = (deps.draftDays ?? 7) * 86_400_000;
   const sets = new Map<string, ReturnType<typeof buildForms>>();
 
-  /** A form and its collection as of a version, or null. Versions never change, so it is cached. */
-  async function definition(projectId: Id, version: string, formId: Id): Promise<{ form: FormData; collection: CollectionData } | null> {
+  /** A version's forms and collections, or null. Versions never change, so they are cached. */
+  async function builtOf(projectId: Id, version: string): Promise<ReturnType<typeof buildForms> | null> {
     const cacheKey = `${projectId}:${version}`;
     let set = sets.get(cacheKey);
     if (!set) {
@@ -151,10 +156,21 @@ export function formService(deps: FormsDeps) {
       if (sets.size >= 200) sets.delete(sets.keys().next().value as string);
       sets.set(cacheKey, set);
     }
+    return set;
+  }
+
+  /** A form and its collection as of a version, or null. */
+  async function definition(projectId: Id, version: string, formId: Id): Promise<{ form: FormData; collection: CollectionData } | null> {
+    const set = await builtOf(projectId, version);
+    if (!set) return null;
     const form = set.forms.get(formId);
     const collection = form ? set.collections.get(form.collection)?.data : undefined;
     return form && collection ? { form, collection } : null;
   }
+
+  /** A collection as it is published now, or null. */
+  const collectionNow = async (projectId: Id, published: string, name: string): Promise<CollectionData | null> =>
+    (await builtOf(projectId, published))?.collections.get(name)?.data ?? null;
 
   async function loadDraft(projectId: Id, formId: Id, draftId: string | null): Promise<FormDraft | null> {
     if (!draftId || !KEY.test(draftId)) return null;
@@ -188,7 +204,7 @@ export function formService(deps: FormsDeps) {
     for (const entry of step?.fields ?? []) {
       const spec = collection.fields[entry.field];
       if (!spec) continue;
-      const r = parseAnswer(spec, answers[entry.field]);
+      const r = parseAnswer(spec, answers[entry.field], now());
       if (!r.ok) errors[entry.field] = r.error;
       else if (entry.required && (r.value === undefined || (spec.type === "boolean" && r.value === false)))
         errors[entry.field] = spec.type === "boolean" ? "Tick this box to continue." : "Fill in this field.";
@@ -214,7 +230,7 @@ export function formService(deps: FormsDeps) {
       const { form, collection } = def;
       const problems: string[] = [];
       const answers: Answers = {};
-      for (const [name, spec] of Object.entries(collection.fields)) answers[name] = syntheticAnswer(spec);
+      for (const [name, spec] of Object.entries(collection.fields)) answers[name] = syntheticAnswer(spec, now());
       const seen = new Set<string>();
       let step = (form.steps[0] as FormData["steps"][number]).id;
       for (;;) {
@@ -315,7 +331,7 @@ export function formService(deps: FormsDeps) {
             required: e.required ?? false,
             ...(e.help ? { help: e.help } : {}),
             ...(e.placeholder ? { placeholder: e.placeholder } : {}),
-            value: answers[e.field] ?? "",
+            value: answers[e.field] ?? startAnswer(spec),
             ...(error ? { error } : {}),
             ...(spec.type === "enum" ? { options: spec.options } : {}),
           };
@@ -355,6 +371,12 @@ export function formService(deps: FormsDeps) {
       const def = await definition(projectId, judged.version, input.formId);
       if (!def) return { status: 404, error: "This form is not on the site any more." };
       const { form, collection } = def;
+      if (form.steps.some((s) => s.fields.some((e) => collection.fields[e.field]?.type === "reference")))
+        return {
+          status: 400,
+          error:
+            'This form belongs to a customer\'s own record, so it is sent signed in. Place it with "owner": "visitor" (see Forms in the docs).',
+        };
       const at = now();
       const first = (form.steps[0] as FormData["steps"][number]).id;
       const draft: FormDraft = existing ?? {
@@ -444,13 +466,15 @@ export function formService(deps: FormsDeps) {
           return save(null);
         }
       }
-      const data: Record<string, FieldValue> = {};
+      // Staff's fields and starting values are the live collection's, also for a form opened before they were set.
+      const live = (previewing ? null : await collectionNow(projectId, input.published, collection.name)) ?? collection;
+      const data: Record<string, FieldValue> = startingValues(live);
       const personal: Record<string, FieldValue> = {};
       for (const id of path) {
         for (const e of form.steps.find((s) => s.id === id)?.fields ?? []) {
           const spec = collection.fields[e.field];
-          if (!spec) continue;
-          const r = parseAnswer(spec, draft.answers[e.field]);
+          if (!spec || live.fields[e.field]?.setBy === "staff") continue;
+          const r = parseAnswer(spec, draft.answers[e.field], now());
           if (!r.ok || r.value === undefined) continue;
           (isPersonal(spec) ? personal : data)[e.field] = r.value;
         }
@@ -514,9 +538,23 @@ export function formService(deps: FormsDeps) {
             idempotencyKey: draft.idempotencyKey,
             deleteAfter: collection.retentionDays ? new Date(at.getTime() + collection.retentionDays * 86_400_000).toISOString() : null,
             jobs,
+            oneFor: heldValues(live, data),
           });
           deliver = stored.created && jobs.length > 0;
-        } catch {
+        } catch (e) {
+          if (isRecordTaken(e)) {
+            // Back to the last step that asks for one of them, with every answer kept.
+            const asks = (id: string) =>
+              form.steps
+                .find((s) => s.id === id)
+                ?.fields.filter((x) => live.oneFor?.includes(x.field))
+                .at(-1);
+            const at = path.reduce((last, id, n) => (asks(id) ? n : last), 0);
+            draft.history = path.slice(0, at);
+            draft.step = path[at] ?? first;
+            draft.errors = { [asks(draft.step)?.field ?? "_consent"]: takenMessage(live) };
+            return save(null);
+          }
           // The visitor's answers stay in the draft; nothing is half-stored (the key makes a retry safe).
           await deps.drafts.putDraft(draft);
           return {

@@ -81,7 +81,13 @@ Not allowed (capability_not_granted). Ask an owner or admin for the capability, 
 
 ## An agent without publish waits for you
 
-Give an agent `AGENT_TOKEN` (put `${AGENT_TOKEN}` in its `.mcp.json`, as in [the quickstart](quickstart.md#6-let-an-agent-change-it)). It is the owner's token without `publish`, so whatever it proposes waits, however small. Try it from the CLI with this `agent-title.json`:
+An agent that [connected by signing in](quickstart.md#6-let-an-agent-change-it) can never publish. For a script, a token without `publish` does the same: whatever it proposes waits, however small.
+
+```bash
+export AGENT_TOKEN=$(npx enid token --dev-user owner --scope graph.read --scope pages.write)
+```
+
+Try it from the CLI with this `agent-title.json`:
 
 ```json
 {

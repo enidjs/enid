@@ -12,13 +12,18 @@ import {
   collectionChange,
   FieldSpec,
   formRefs,
+  heldValues,
   holds,
   isPersonal,
   isTestimonialCollection,
   missingForms,
   nextStep,
   parseAnswer,
+  startAnswer,
+  startingValues,
   SUBMIT,
+  syntheticAnswer,
+  takenMessage,
   visitorAccess,
   type FormData,
 } from "./forms";
@@ -83,6 +88,136 @@ const form: FormData = {
     { id: "d", fields: [{ field: "n" }] },
   ],
 };
+
+test("a field may say that only staff set it, and what it starts as (R4)", () => {
+  const status = {
+    type: "enum",
+    label: "Status",
+    options: [
+      { value: "new", label: "New" },
+      { value: "done", label: "Done" },
+    ],
+    setBy: "staff",
+    startsAs: "new",
+  };
+  const at = (fields: Record<string, unknown>, asks = "name") =>
+    buildForms([
+      { id: "c", type: "collection", data: { name: "leads", fields: { name: { type: "text", label: "Name" }, ...fields } } },
+      { id: "f", type: "form", data: { collection: "leads", steps: [{ id: "a", fields: [{ field: asks }] }] } },
+    ] as never);
+  const good = at({ status, done: { type: "boolean", label: "Done", startsAs: false }, n: { type: "number", label: "N", startsAs: 3 } });
+  assert.deepEqual(good.findings, []);
+  const c = good.collections.get("leads")?.data;
+  assert.ok(c);
+  assert.deepEqual(startingValues(c), { status: "new", done: false, n: 3 });
+  assert.deepEqual(startingValues({ ...c, fields: { ...c.fields, status: { ...c.fields.status, deprecated: true } as never } }), {
+    done: false,
+    n: 3,
+  });
+  assert.deepEqual(
+    [startAnswer(spec(status)), startAnswer(spec({ type: "boolean", startsAs: true })), startAnswer(spec({ type: "text" }))],
+    ["new", "on", ""],
+  );
+  // A form never asks for a field only staff set.
+  assert.match(
+    at({ status }, "status")
+      .findings.map((f) => f.message)
+      .join(),
+    /asks for "status", which only staff set\. Remove it from the form/,
+  );
+  assert.equal(at({ status }, "status").forms.size, 0);
+  // A starting value the field could not hold, or personal data, is refused with what to do.
+  const why = (field: Record<string, unknown>) => at({ x: { label: "X", ...field } }).findings.map((f) => f.message)[0] ?? "";
+  assert.match(why({ ...status, startsAs: "open" }), /cannot start as "open"\. Use one of its options: new, done\./);
+  assert.match(why({ type: "text", startsAs: "Kim" }), /is personal, so it has no starting value/);
+  assert.match(why({ type: "boolean", startsAs: "yes" }), /not true or false/);
+  assert.match(why({ type: "number", startsAs: "3" }), /not a number/);
+  assert.match(why({ type: "number", max: 2, startsAs: 3 }), /cannot start as 3\. Enter 2 or less\./);
+  assert.match(why({ type: "enum", options: status.options, setBy: "owner" }), /setBy is "staff", or left out/);
+});
+
+test("a day that is over is refused, once it is over everywhere (R4)", () => {
+  const at = new Date("2026-06-10T11:59:00Z"); // still the 9th in UTC-12
+  const day = { type: "date", notBefore: "today" };
+  const judge = (v: string, now = at) => parseAnswer(spec(day), v, now);
+  assert.deepEqual(judge("2026-06-09"), { ok: true, value: "2026-06-09" });
+  assert.deepEqual(judge("2026-06-08"), { ok: false, error: "That day is in the past. Choose today or later." });
+  assert.equal(judge("2026-06-09", new Date("2026-06-10T12:00:00Z")).ok, false, "over everywhere now");
+  assert.equal(parseAnswer(spec({ type: "date" }), "1999-01-01", at).ok, true, "without the rule, any day");
+  assert.equal(judge(syntheticAnswer(spec(day), at)).ok, true, "the monitor's answer is a day to come");
+});
+
+test("one record for each combination of fields (R4): checked when proposed, compared only when all are filled in", () => {
+  const f = {
+    day: { type: "date", label: "Day" },
+    time: { type: "text", label: "Time", personal: false },
+    who: { type: "text", label: "Who" },
+  };
+  const why = (oneFor: unknown, more = {}) =>
+    buildForms([{ id: "c", type: "collection", data: { name: "b", fields: { ...f, ...more }, oneFor } }] as never)
+      .findings.map((x) => x.message)
+      .join();
+  assert.equal(why(["day", "time"]), "");
+  assert.match(why(["day", "nope"]), /"nope", which is not one of its fields/);
+  assert.match(why(["who"]), /"who", which is personal, so it is sealed and cannot be compared/);
+  assert.match(why(["day", "day"]), /names a field twice/);
+  assert.match(why(["old"], { old: { type: "date", label: "Old", deprecated: true } }), /which is deprecated/);
+  const c = CollectionData.parse({ name: "b", fields: f, oneFor: ["day", "time"] });
+  assert.deepEqual(heldValues(c, { day: "2026-06-10", time: "9", extra: 1 }), { day: "2026-06-10", time: "9" });
+  assert.equal(heldValues(c, { day: "2026-06-10" }), null);
+  assert.equal(heldValues({ ...c, oneFor: undefined }, { day: "2026-06-10", time: "9" }), null);
+  assert.equal(takenMessage(c), "Day and Time: already taken. Choose another.");
+  assert.match(
+    buildForms([
+      {
+        id: "c",
+        type: "collection",
+        data: { name: "b", fields: { d: { type: "date", label: "D", notBefore: "today", startsAs: "2099-01-01" } } },
+      },
+    ] as never).findings[0]?.message ?? "",
+    /takes today or later, so it has no fixed starting value/,
+  );
+});
+
+test("a field may name another record (R4): its collection must be one customers read; the page fills it in", () => {
+  const own = { visitor: { create: "own", read: "own" } };
+  const at = (ticket: Record<string, unknown>, tickets: Record<string, unknown> = { access: own }) =>
+    buildForms([
+      // Out of order on purpose: "a" sorts before the collection it names.
+      {
+        id: "a",
+        type: "collection",
+        data: { name: "replies", fields: { ticket: { type: "reference", label: "Ticket", ...ticket } }, access: own },
+      },
+      { id: "b", type: "collection", data: { name: "tickets", fields: { title: { type: "text", label: "T" } }, ...tickets } },
+      { id: "f", type: "form", data: { collection: "replies", steps: [{ id: "r", fields: [{ field: "ticket" }] }] } },
+    ] as never);
+  const good = at({ collection: "tickets" });
+  assert.deepEqual(good.findings, []);
+  assert.match(at({ collection: "nope" }).findings[0]?.message ?? "", /names collection "nope", which does not exist/);
+  assert.match(
+    at({ collection: "tickets" }, {}).findings[0]?.message ?? "",
+    /whose records customers cannot read\. Set its access\.visitor\.read to "own"/,
+  );
+  assert.equal(at({ collection: "tickets" }, {}).collections.has("replies"), false);
+  const id = "0F0F0F0F-1111-4111-8111-111111111111";
+  assert.deepEqual(value({ type: "reference", collection: "tickets" }, id), { ok: true, value: id.toLowerCase() });
+  for (const bad of ["1", "../x", `${id}x`]) assert.equal(value({ type: "reference", collection: "tickets" }, bad).ok, false, bad);
+  // What a page fills in must be a field its form asks for, on a customer's own record.
+  const why = (props: Record<string, unknown>) =>
+    missingForms("page", { main: [{ id: "i", component: "form@1", props: { form: "f", ...props } }] }, good.forms)
+      .map((x) => x.message)
+      .join();
+  const set = { ticket: { $param: "id" } };
+  assert.equal(why({ owner: "visitor", set }), "");
+  assert.match(why({ owner: "visitor", set: { other: { $param: "id" } } }), /sets "other", which form "f" does not ask for/);
+  assert.match(why({ set }), /works only on a customer's own record\. Add "owner": "visitor"/);
+  const ref = (collection: string) => CollectionData.parse({ name: "r", fields: { t: { type: "reference", label: "T", collection } } });
+  assert.match(
+    collectionChange(ref("tickets"), ref("orders")).join(),
+    /Pointing field "t" at "orders" would leave stored records naming records of "tickets"/,
+  );
+});
 
 test("branching: the first rule that holds wins; otherwise the next step; the last step submits", () => {
   assert.equal(nextStep(form, "a", { kind: "x" }), "c");
@@ -252,8 +387,9 @@ test("pages place forms by id; a form the version lacks is a finding", () => {
       { id: "box", component: "box@1", props: {}, slots: { children: [{ id: "f1", component: "form@1", props: { form: "form:quote" } }] } },
     ],
   };
-  assert.deepEqual(formRefs(slots), [{ instanceId: "f1", formId: "form:quote" }]);
-  assert.deepEqual(missingForms("home", slots, new Map([["form:quote", {}]])), []);
+  assert.deepEqual(formRefs(slots), [{ instanceId: "f1", formId: "form:quote", set: [], own: false }]);
+  const quote: FormData = { ...form, collection: "leads" };
+  assert.deepEqual(missingForms("home", slots, new Map([["form:quote", quote]])), []);
   assert.deepEqual(
     missingForms("home", slots, new Map()).map((f) => [f.nodeId, f.instanceId, f.code]),
     [["home", "f1", "form.unknown"]],

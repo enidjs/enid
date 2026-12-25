@@ -163,6 +163,8 @@ Mounted by the adapter under one prefix:
 | `/_enid/mcp/public` | Front-door MCP server: exposed actions and `ask` only | Any agent, by tier |
 | `GET, POST /_enid/tokens`, `POST /_enid/tokens/revoke` | List, mint, and revoke operator tokens: one project, one deployment (audience), scopes within the user's current grants, 24 hours at most, stored as a hash | Signed-in session (minting); session or the token's own user (revoking) |
 | `/.well-known/oauth-protected-resource/_enid/mcp` | Protected-resource metadata (RFC 9728) for the operator MCP endpoint | Public |
+| `/_enid/connect`, `/_enid/connect/authorize` | Agents connected to the site, and the page where a person allows one: who asks, where the answer goes, what it may do | Signed-in session |
+| `POST /_enid/connect/token`, `/register`, `/revoke`; `/.well-known/oauth-authorization-server` | The authorization server for outside agents (MCP authorization 2025-11-25): authorization code with PKCE, client ID metadata documents or dynamic registration, 15-minute bearer tokens for this site only, refresh tokens that work once | Outside agents (public clients) |
 | `/_enid/ask` | Natural-language question endpoint | Any agent, by tier |
 | `/_enid/a2a` | A2A endpoint for delegated tasks | Identified or linked |
 | `/_enid/links/*` | Link requests and signed app-to-app calls | Other apps |
@@ -316,6 +318,7 @@ All authorization goes through `decide()` (reference implementation and tests in
 - **Invites** (Enid Auth) are decided by `decide()` as `policy.manage` on a security change, with `grantsRole`: nobody gives a role above their own, whatever their role, and only a person gives one. A role that is not one of the four is no role: it writes nothing, and nobody gives it.
 - **Visitors** are an app's own customers with accounts (Enid Auth, actor type `visitor`). They are never staff: `decide()` allows a visitor `records.create` (a form) when granted, and their own records (`records.own.read`, `records.own.write`) only where the collection's `access` rule for that operation is `"own"`; it refuses every other capability, whatever is granted. No role or token holds `records.own.*`, and `decide()` refuses it to anyone but a visitor. The records service names the visitor as the owner in every query, so another visitor's record is never read, changed, or archived.
 - **Connected agents** (actor type `delegate`) are outside agents a person connects to the site, such as a coding assistant over MCP. Each is its own actor and acts for that person (`Actor.for`). `decide()` refuses it what its person would be refused without step-up, refuses it publishing, rolling back, and approving whatever its person may do, and holds every other write for a person. A connection may hold only `CONNECTION_CAPABILITIES`, lasts at most 90 days, and ends when it is revoked. The audit log names the person beside the agent.
+- **How an agent connects.** A person gives it the operator MCP endpoint's address. The site is its own authorization server, so nothing central is involved and a hosted site works like any other. The person signs in, sees the agent's name as its claim, the host that published it and the host the answer goes to, and picks from what they may do themselves; publishing and personal data are never offered. No token is copied. A code or refresh token that comes back after its use ends the connection. `agentSignIn: false` turns it off.
 - **Capabilities** for agents: the owner grants a subset of what the manifest requests. The list is `CAPABILITIES` in `contracts.ts`.
 - **Autonomy levels** per agent and per change class:
 
@@ -331,9 +334,9 @@ The owner is the **Publisher**. Code uses the level ids (`L0`–`L3`); the names
 - **Never automatic at any level:** rung 3 and above, code, security-class nodes (agents, policy, links), and anything destructive.
 - **Removing most of a page** waits for a person at every level, though a removal alone is not destructive. An agent's change is held when it leaves a page with no sections, or when more than half of the page's sections, or more than half of its pieces, are gone from the page. A section is a component at the top of the page; a piece is a component with nothing nested in it, so the content of one wrapping section counts. A component moved within the page is not gone, and one put in its place does not make up for it. The change is measured against the version it would be published on, at proposal and again at publish. One held at publish is stored as it was held: on the version then live, with its operations as they apply there and its warnings, so the approver sees them and previews the page as it would be left. It is a validation warning (`page.emptied`, `page.mostly_removed`), so a person sees it and is not held by it. Several small removals, each under half, are not added up; the one that would leave nothing is held.
 - **Promotion** is per site and per change class after 20 consecutive proposals approved without edits. **Demotion** is immediate on a rollback or a rejection marked wrong. An owner can pin a level.
-- **Outside callers** (external agents, linked apps) never publish. Their writes create records or proposals that need approval.
+- **Outside callers** (external agents, linked apps) never publish. Their writes create records or proposals that need approval. A linked app only reads until typed exchanges (M4-10) say what it may store.
 - **A publish names its change.** `decide()` refuses a publish that comes with no classification to everyone but the system.
-- **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
+- **A frozen project** refuses every write to the app except a system rollback. Freezing is the kill switch. Its owner can still end a link with another site (§11.4), which only takes access away. Form submissions, visitors' own records, and agents' memory are not writes to the app, and go on.
 - **Approvals** are batched into a daily digest for low-risk items. Each shows what changes, value by value, old and new, why, and a preview. One press approves and publishes, each step decided with the person's live session; what is approved and not published stays listed until someone publishes it. Only urgent items interrupt. **Only a signed-in person approves a change that waits**, never an operator token, an agent, or the system. A proposal answers with two links to give that person: `/_enid/approvals/<id>`, and `/_enid/approvals/<id>/preview`, which opens the first page the change touches with the change applied.
 - **What needs a person is one list** (`/_enid/needs`): changes that wait or are approved and not live, failed runs that are not tried again, rollbacks, breakage still live, repairs left to a person, and backend writes that wait. It is computed from the stores on each read, says in plain words what to press, never shows the words of an untrusted author, and is emailed by default. A site that tells nobody lists that as a problem.
 
@@ -385,6 +388,7 @@ Generated from the graph for every app, with no developer work:
 | Read the site | Structured data, `/llms.txt`, a Markdown version of every page | schema.org; `llms.txt` |
 | Ask a question | `/_enid/ask`, also a tool on the public MCP server | NLWeb-style ask |
 | Use a capability | `/_enid/mcp/public` listing exposed actions | MCP |
+| Work on the site for a person | `/_enid/mcp`, after that person allows it | MCP authorization (OAuth 2.1) |
 | Delegate a task | `/.well-known/agent-card.json` and `/_enid/a2a` | A2A 1.x |
 | Find the site | `/.well-known/ai-catalog.json` | ARD (draft) |
 
@@ -402,20 +406,21 @@ Each standard is implemented through its official SDK where one exists, behind E
 
 ### 11.3 Identity and signing
 
-- Each app has an Ed25519 key pair. The private key is held by the secret store; the database holds a reference. Public keys are served at `/_enid/jwks.json` and referenced from the agent card.
+- Each app has an Ed25519 key pair. The private key is held by the secret store; the database holds a reference. Public keys are served at `/_enid/jwks.json` and referenced from the agent card. The key is made on first need, derived in the secret broker from the site's root secret (`ENID_RECORDS_KEY`) and a random salt, so there is nothing to set up.
+- An app is named by its domain: `https`, the usual port, no path. Its keys count only when read from that domain, and are kept for 5 minutes at most; when they cannot be read, its requests are refused.
 - App-to-app requests are signed with HTTP Message Signatures (RFC 9421). Covered: method, target URI, content digest, created, expires, nonce, key id. Maximum validity 300 seconds; allowed clock skew 60 seconds.
 - The receiver verifies the signature against the peer's published keys, checks the time window, and inserts the nonce. A duplicate nonce is a replay and is refused.
-- Keys rotate with an overlap period: `active` → `retiring` → `revoked`.
+- Keys rotate with an overlap period: `active` → `retiring` → `revoked`. The overlap is 24 hours. Rotating needs step-up; revoking a key that may have leaked is immediate and needs none.
 
 ### 11.4 Links
 
-1. Owner A requests a link to B's domain with a list of scopes (action ids) and data classes.
-2. A fetches B's agent card and keys over HTTPS and sends a signed link request.
+1. Owner A names B's domain, sees what B offers (a signed question, answered from B's actions with `expose: "linked"`), and chooses the scopes (action ids) each side gets. The data classes follow from the actions chosen. Asking is A's approval, and needs step-up.
+2. A sends B a signed link request over HTTPS, through the egress guard.
 3. B records it as `requested` and shows B's owner the request in business language.
-4. On approval both sides hold an `active` link with scopes, data classes, and an expiry.
-5. Either side can revoke with one action. Revocation is immediate.
+4. On approval (step-up) both sides hold an `active` link with scopes, data classes, and an expiry of at most a year. A's side becomes active when B's signed approval arrives, and only for the terms A asked for. A request nobody answers lapses after 14 days.
+5. Either side can revoke with one action, without step-up. Revocation is immediate on the side that revokes, whether or not the other can be told. A link that ended never becomes active again; a new request is needed.
 
-**Three rings.** Within an app, agents coordinate through events and change sets. Within an organization, links between its own projects are approved automatically by organization policy but are still signed and scoped. Across owners, both must approve.
+**Three rings.** Within an app, agents coordinate through events and change sets. Within an organization, links between its own projects are approved automatically by organization policy, when the owner turned it on (`links: { sameOrganization: "approve" }`), but are still signed and scoped. Across owners, both must approve.
 
 ### 11.5 Exchanges
 
@@ -461,6 +466,8 @@ my-site/
 │                             and host manifest from it
 ├── collections/  tools/  facts/  evals/
 ├── policy.ts
+├── .mcp.json                 the site's own tools, for coding agents; no token in it
+├── .claude/skills/change-an-enid-site/SKILL.md   managed skill: how an agent changes the site
 └── AGENTS.md                 managed section for coding agents
 ```
 
@@ -471,7 +478,7 @@ my-site/
 | `enid token --dev-user <id> [--agent <name>]` | Mint an operator token on a local development site (development sign-in only) |
 | `enid generate [--check]` | Write `enid.gen.ts` from the convention folders; `--check` fails CI when it is stale |
 | `enid docs` | Print where the installed version's docs are (`node_modules/@enidjs/next/docs/`, indexed by `llms.txt`) |
-| `enid agents-md [--check]` | Write or refresh Enid's managed section in `AGENTS.md`, naming the installed version; `--check` fails CI when it is stale |
+| `enid agents-md [--check]` | Write or refresh Enid's managed section in `AGENTS.md` and its managed skill, naming the installed version; `--check` fails CI when either is missing or stale |
 | `enid graph inspect \| query \| diff` | Read the graph |
 | `enid propose \| approve \| reject \| preview \| publish \| rollback \| history` | Change-set lifecycle |
 | `enid pull \| push` | Snapshot the graph to files; turn file edits into a change set |
@@ -483,7 +490,7 @@ my-site/
 | `enid freeze \| unfreeze` | Kill switch |
 | `enid worker` | Run the executor as a process |
 
-**Documentation for two readers.** Every page is available as Markdown with an `llms.txt` index. Version-matched docs ship in the package, and `enid init` writes a managed section into the project's `AGENTS.md`. A docs eval runs in CI: a coding agent given only the bundled docs must complete the quickstart. A failure blocks release.
+**Documentation for two readers.** Every page is available as Markdown with an `llms.txt` index. Version-matched docs ship in the package, and `enid init` writes a managed section into the project's `AGENTS.md`, and a skill that says how to change the site through its own tools. A docs eval runs in CI: a coding agent given only the bundled docs must complete the quickstart. A failure blocks release.
 
 **Versioning.** Semantic versioning. Public from the first usable alpha as `0.x` with no stability promise. The four contracts (graph schema, action, component, agent manifest) carry their own versions; each app pins them. Upgrades ship with codemods.
 

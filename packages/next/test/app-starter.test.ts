@@ -450,6 +450,33 @@ try {
   assert.match((await ben.get("/todos/done")).html, /Nothing done yet/, "the new page shows each visitor only their own");
   ok("an agent proposes a new page (a list of done todos) as a change set over MCP, and it is live with no build");
 
+  // A list of the part that belongs to the page's address, on a page whose address names nothing:
+  // the notice, never all of her todos in its place.
+  const partList = {
+    id: "part-list",
+    component: "list@1",
+    props: { ...donePage.slots.main[0]?.props, where: { title: { $param: "id" } }, title: "Part" },
+  };
+  const part = await call("enid.propose", {
+    intent: "A list by the page's address",
+    ops: [
+      { op: "createNode", nodeId: "part", type: "page", data: { title: "Part", noindex: true, slots: { main: [partList] } } },
+      { op: "createNode", nodeId: "route:/part", type: "route", data: { page: "part" } },
+      { op: "createNode", nodeId: "route:/part/:id", type: "route", data: { page: "part" } },
+    ],
+  });
+  assert.equal(part.structuredContent.status, "approved", JSON.stringify(part.structuredContent));
+  const partLive = await call("enid.publish", { changeSet: part.structuredContent.id });
+  assert.equal(partLive.structuredContent.status, "published", JSON.stringify(partLive));
+  const bare = await ann.get("/part");
+  assert.equal(bare.status, 200);
+  assert.match(bare.html, /This list is not available here/);
+  assert.doesNotMatch(bare.html, /Call the plumber/, "never the whole list");
+  const other = await ann.get("/part/nothing-by-this-name");
+  assert.match(other.html, /Nothing done yet/, "with a value in the address, only what matches it");
+  assert.doesNotMatch(other.html, /Call the plumber/);
+  ok("a list by the page's address shows a notice where the address has no value, never the whole list");
+
   /* ---------- a new field: a schema change, approved by a person ---------- */
   // The agent's token may not change a collection (data.write is not in it), and a person's token
   // never counts as a recent sign-in, which a collection change (rung 3) needs. So the owner makes

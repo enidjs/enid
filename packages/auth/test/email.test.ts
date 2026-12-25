@@ -235,6 +235,38 @@ await test("a staff sign-in link is decided again when used: refused once the ac
   assert.ok(owner);
 });
 
+await test("email recovery ends the account's agents; when it cannot, it says so and still signs the person in to try again", async () => {
+  for (const broken of [false, true]) {
+    let calls = 0;
+    const s = site({
+      endAgents: async () => {
+        calls++;
+        if (broken) throw new Error("the database is away");
+      },
+    });
+    const { browser } = await enrollOwner(s);
+    await status(await browser.post("invite", { email: "ada@example.com", role: "editor" }), 201);
+    const ada = new Browser(s);
+    await enrollWith(s, ada, linkToken(s, "ada@example.com"));
+    const lost = new Browser(s, "192.0.2.71");
+    await lost.post("email/start", { email: "ada@example.com", intent: "recover" });
+    await s.settle();
+    s.advance(24 * 3_600_000 + 1000);
+    const logged = console.error;
+    console.error = () => undefined;
+    const r = await lost.post("email/verify", { token: linkToken(s, "ada@example.com") });
+    console.error = logged;
+    await status(r, broken ? 503 : 200);
+    if (broken) {
+      const b = (await r.json()) as { error: string; reason: string };
+      assert.equal(b.reason, "agents_not_ended");
+      assert.match(b.error, /still connected\. Open \/_enid\/account, add a passkey, then choose "Sign out everywhere"/);
+    }
+    assert.equal(calls, 1);
+    assert.ok(await s.auth.adapter.authenticate(lost.asRequest()), "the link is used up, so the session is given either way");
+  }
+});
+
 await test("a recovery code, like a passkey, cancels a pending email recovery", async () => {
   const s = site();
   const owner = await enrollOwner(s);

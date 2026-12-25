@@ -50,7 +50,7 @@ Follow [secret-rotation.md](secret-rotation.md), in this order:
 
 1. **The owner secret** (in the secret broker on a hosted site, never in the env file by hand), then **revoke every token** except yours, with your token from step 1. Rotating the secret alone is not enough: a token minted before it stays good until it expires, up to 24 hours. While the project is frozen, the new secret mints only read-only tokens, which is enough to check it works.
 2. **The database login.**
-3. **The tick secret**, and the records key if the container or its environment may have been read.
+3. **The tick secret**, and the records key if the container or its environment may have been read. The site's own keys come from the records key: revoke the old one too, as soon as the freeze is lifted ([the records key](secret-rotation.md#the-records-key)).
 
 If the server itself may be compromised (a shell on it, not only a site's secret), stop here and follow [server-loss.md](server-loss.md): rebuild on a new server from backups, rotate every site's secrets, and the backup keys too.
 
