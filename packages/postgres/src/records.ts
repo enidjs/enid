@@ -356,8 +356,19 @@ export function recordMethods(run: Run): RecordStore & OutboxStore & DraftStore 
             `update records set data = $5::jsonb, pii_ciphertext = decode($6, 'base64'), pii_key_id = $7, updated_at = greatest(now(), created_at)
                 where id = $1 and project_id = $2 and collection = $3 and archived_at is null
                   and owner_account_id = $4::uuid
+                  and ($8::jsonb is null or (data = $8::jsonb and pii_ciphertext is not distinct from decode($9, 'base64')))
                returning ${RECORD_COLUMNS}`,
-            [id, p, match.collection, owner, JSON.stringify(data), pii?.ciphertext ?? null, pii?.keyId ?? null],
+            [
+              id,
+              p,
+              match.collection,
+              owner,
+              JSON.stringify(data),
+              pii?.ciphertext ?? null,
+              pii?.keyId ?? null,
+              change.was ? JSON.stringify(change.was.data) : null,
+              change.was?.pii?.ciphertext ?? null,
+            ],
           )
         ).rows[0];
       });

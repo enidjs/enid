@@ -417,6 +417,30 @@ await test("a time that is taken sends the visitor back to the step that asks fo
   assert.equal(w.store.records.length, 2, "another choice is stored");
 });
 
+await test("security: a public form never stores a reference to a customer's record, whoever sends it (R4)", async () => {
+  const w = await world();
+  w.store.sets.set("cs5", { id: "cs5" } as never);
+  const tickets = { name: "tickets", fields: { subject: { type: "text", label: "Subject" } }, access: { visitor: { read: "own" } } };
+  const v2 = await w.store.commit(P, w.v1, "cs5", [
+    { op: "createNode", nodeId: "collection:tickets", type: "collection", data: tickets },
+    {
+      op: "setField",
+      nodeId: "collection:leads",
+      path: ["fields", "ticket"],
+      value: { type: "reference", label: "Ticket", collection: "tickets" },
+    },
+    { op: "setField", nodeId: FORM, path: ["steps"], value: [{ id: "reply", fields: [{ field: "ticket" }] }] },
+  ] as Operation[]);
+  w.store.envs.set(`${P}:production`, v2);
+  const sent = { _action: "next", _step: "reply", _final: "1", _consent: "on", _v: v2, _key: KEY };
+  for (const ticket of ["99999999-9999-4999-8999-999999999999", ""]) {
+    const out = await w.post({ ...sent, ticket });
+    assert.equal(out.status, 400);
+    assert.match((out as { error?: string }).error ?? "", /sent signed in\. Place it with "owner": "visitor"/);
+  }
+  assert.equal(w.store.records.length, 0, "nothing stored");
+});
+
 await test("a frozen project still takes leads; every submission is audited without its input", async () => {
   const w = await world();
   await w.store.setFrozen(P, true);
