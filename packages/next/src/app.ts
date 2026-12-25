@@ -418,7 +418,17 @@ function keysFrom(vars: Record<string, string | undefined>, dev: boolean): Promi
     return Promise.reject(
       new KeyError("ENID_RECORDS_OLD_KEYS is set without ENID_RECORDS_KEY. Set ENID_RECORDS_KEY to the key new records use."),
     );
-  return dev ? ephemeralKeys() : Promise.resolve(null);
+  return dev ? sharedDevKeys() : Promise.resolve(null);
+}
+
+/**
+ * Development's key, one for the whole process. next dev builds an app for its pages and another for
+ * its route handlers, over one shared store: with a key each, a page could not open what a form
+ * post sealed (the thank-you message, a visitor's own personal fields).
+ */
+function sharedDevKeys(): Promise<KeyProvider> {
+  const g = globalThis as { __enidDevKeys?: Promise<KeyProvider> };
+  return (g.__enidDevKeys ??= ephemeralKeys());
 }
 
 const env = () => (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env ?? {};

@@ -139,7 +139,7 @@ A visitor may have a form open while you publish a change to it. If they send it
 
 Personal fields are encrypted (AES-256-GCM) before they are stored, and so are the answers in a saved draft. Each value is bound to its record or draft, so it does not open if it is copied onto another one.
 
-- Set `ENID_RECORDS_KEY` on the server to 32 random bytes in base64: `openssl rand -base64 32`. Keep it out of the browser and out of the repository. In development, with the dev store, a key that lives in the process is used.
+- Set `ENID_RECORDS_KEY` on the server to 32 random bytes in base64: `openssl rand -base64 32`. Keep it out of the browser and out of the repository. In development, with the dev store, a key that lives in the process is used, the same one for pages and form posts.
 - Without a key, a form with personal fields stores nothing and tells the visitor the site cannot take it yet. A malformed key stops the app with what to fix.
 - To rotate, set the new key as `ENID_RECORDS_KEY` and the old one in `ENID_RECORDS_OLD_KEYS` (comma-separated). New records use the new key; old ones still open. Keep an old key until nothing sealed with it is left.
 - Losing the key loses the personal fields: records are still listed, with their personal fields marked `unreadable`.

@@ -14,7 +14,16 @@
  */
 import { createElement, type ReactNode } from "react";
 import { z } from "zod";
-import { CollectionNameSchema, defineComponent, FieldBinding, FieldNameSchema, ParamBinding, PlainText, RecordLink } from "@enidjs/core";
+import {
+  CollectionNameSchema,
+  defineComponent,
+  FieldBinding,
+  FieldNameSchema,
+  ParamBinding,
+  PlainText,
+  RecordLink,
+  type FieldSpec,
+} from "@enidjs/core";
 
 const h = createElement;
 
@@ -173,9 +182,16 @@ export function renderArchiveButton(view: ArchiveButtonView): ReactNode {
   );
 }
 
-/** A value as text: "Yes" or "No" for a boolean, the number, or the text itself. */
-export function recordValueText(v: unknown): string {
+/**
+ * A value as text: "Yes" or "No" for a boolean, the number, the label of a choice as the form shows
+ * it, or the text itself. A stored choice that is no longer an option is shown as stored.
+ */
+export function recordValueText(
+  v: unknown,
+  field?: Pick<FieldSpec, "type"> & { options?: readonly { value: string; label: string }[] },
+): string {
   if (typeof v === "boolean") return v ? "Yes" : "No";
   if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
-  return typeof v === "string" ? v : "";
+  if (typeof v !== "string") return "";
+  return (field?.type === "enum" ? field.options?.find((o) => o.value === v)?.label : undefined) ?? v;
 }

@@ -30,6 +30,7 @@ import {
   renderRecordForm,
   renderRecordList,
   renderRecordsBlocked,
+  recordValueText,
   stack,
   text,
 } from "../src/index";
@@ -474,6 +475,18 @@ test("records render visitor input as text only: no markup, no script, no URL fr
   assert.doesNotMatch(archive, /<img|<script/);
   assert.match(archive, /action="\/_enid\/records\/archive" method="post"/);
   assert.match(out(renderRecordsBlocked("list", { kind: "signin", signInUrl: null })), /Sign in to see your own/);
+});
+
+await test("a record's value reads as the form shows it: a choice by its label, true as Yes", () => {
+  const urgency = { type: "enum" as const, options: [{ value: "asap", label: "As soon as you can" }] };
+  assert.equal(recordValueText("asap", urgency), "As soon as you can");
+  assert.equal(recordValueText("gone", urgency), "gone", "a choice that is no longer an option is shown as stored");
+  assert.equal(recordValueText("asap"), "asap", "no definition: as stored");
+  assert.equal(recordValueText("asap", { type: "text" }), "asap");
+  assert.deepEqual(
+    [recordValueText(true), recordValueText(3), recordValueText(undefined, urgency), recordValueText({})],
+    ["Yes", "3", "", ""],
+  );
 });
 
 console.log(`\n${passed} tests passed`);

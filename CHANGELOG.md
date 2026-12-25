@@ -10,6 +10,15 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 
 - **Signing in works in a browser.** The proxy's page policy replaced the one Enid Auth's pages send, and blocked their only script, so the buttons on `/_enid/sign-in` and `/_enid/account` did nothing. The proxy now leaves those pages' own, stricter policy in place, as it does the site editor's.
 
+### Sign-in
+
+- **Signing in works in a browser.** The proxy's page policy replaced the one Enid Auth's pages send, and blocked their only script, so the buttons on `/_enid/sign-in` and `/_enid/account` did nothing. The proxy now leaves those pages' own, stricter policy in place, as it does the site editor's.
+
+### Pages that show records
+
+- **A list and a record show a choice by its label**, as the form does, and not by its stored value.
+- **In development, a page can read what a form post just stored.** Each had a key of its own, so a form's thank-you message never appeared and a visitor's own personal fields were blank.
+
 ### Publishing
 
 - **A publish is one step.** Writing the version, moving the environment to it, marking the change set `published` and writing the audit entry happen in one database transaction. A server that stops at any point leaves the change live and published, or still `approved` and ready to publish again.

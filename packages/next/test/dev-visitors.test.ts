@@ -224,6 +224,48 @@ try {
     await assert.rejects(() => broken.getAccount("x"), /not valid \(unknown key extra\).*delete the file/);
   });
 
+  await test("development has one records key for the whole process: what one app seals, another opens (next dev builds one for pages, one for routes)", async () => {
+    const savedKey = process.env.ENID_RECORDS_KEY;
+    delete process.env.ENID_RECORDS_KEY;
+    try {
+      const graph = () => {
+        const g = structuredClone(appGraph()) as unknown as Record<string, { data: { name?: string; fields?: Record<string, object> } }>;
+        const todos = Object.values(g).find((n) => n.data.name === "todos");
+        assert.ok(todos?.data.fields?.notes, "the template's to-do list has notes");
+        todos.data.fields.notes = { type: "longtext", label: "Notes" }; // personal, as a field is by default
+        return g as never;
+      };
+      const two = () =>
+        createEnidApp({
+          projectId: "sealed",
+          devStoreFile: join(dir, "sealed.json"),
+          resource: ORIGIN,
+          inline: false,
+          initialGraph: graph,
+          visitors: { signUp: true },
+        });
+      const [routes, pages] = [two(), two()];
+      await Promise.all([routes.ready, pages.ready]);
+      const jar = new Jar();
+      assert.equal((await post(routes, jar, "auth/email/start", { email: "sam@example.com" })).status, 202);
+      assert.equal((await post(routes, jar, "auth/email/verify", { token: await linkFor("sam@example.com") })).status, 200);
+      const made = await post(
+        routes,
+        jar,
+        "api/actions/records.create",
+        { input: { collection: "todos", values: { title: "Call", notes: "Ask for Kim" } } },
+        { "idempotency-key": "key-sam-0000000001" },
+      );
+      assert.equal(made.status, 200, await made.clone().text());
+      const owner = new Jar();
+      owner.cookies.set("enid_dev_user", "owner");
+      const read = await (await get(pages, owner, "api/records?collection=todos")).text();
+      assert.match(read, /Ask for Kim/, `the other app opens the personal field: ${read}`);
+    } finally {
+      if (savedKey !== undefined) process.env.ENID_RECORDS_KEY = savedKey;
+    }
+  });
+
   await test("the terminal mailer prints sign-in links in development only: outside it, it prints nothing", async () => {
     const savedDev = process.env.ENID_DEV;
     delete process.env.ENID_DEV;
