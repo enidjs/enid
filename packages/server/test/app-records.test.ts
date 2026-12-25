@@ -24,19 +24,31 @@ const ALICE = "11111111-1111-4111-8111-111111111111";
 const BOB = "22222222-2222-4222-8222-222222222222";
 const own = { create: "own", read: "own", update: "own", archive: "own" } as const;
 /** The test collection; access null means it has no access rule at all. */
-const todos = (access: Record<string, string> | null) => ({
+const todos = (access: Record<string, string> | null, starts = false) => ({
   name: "todo-items",
   fields: {
     title: { type: "text", label: "Title", personal: false },
     done: { type: "boolean", label: "Done" },
     note: { type: "longtext", label: "Private note" }, // personal by default
     old: { type: "text", label: "Old", personal: false, deprecated: true },
+    status: {
+      type: "enum",
+      label: "Status",
+      options: [
+        { value: "requested", label: "Requested" },
+        { value: "confirmed", label: "Confirmed" },
+      ],
+      setBy: "staff",
+      ...(starts ? { startsAs: "requested" } : {}),
+    },
   },
   ...(access !== null ? { access: { visitor: access } } : {}),
 });
 const key = (n: number) => `key-${String(n).padStart(16, "0")}`;
 
-async function world(options: { access?: Record<string, string> | null; noKeys?: boolean; policy?: PolicyContextProvider } = {}) {
+async function world(
+  options: { access?: Record<string, string> | null; starts?: boolean; noKeys?: boolean; policy?: PolicyContextProvider } = {},
+) {
   const store = new MemoryStore();
   const keys = await ephemeralKeys();
   for (const project of [P, OTHER]) {
@@ -47,7 +59,7 @@ async function world(options: { access?: Record<string, string> | null; noKeys?:
         op: "createNode",
         nodeId: "collection:todos",
         type: "collection",
-        data: todos(options.access === undefined ? own : options.access),
+        data: todos(options.access === undefined ? own : options.access, options.starts),
       },
       { op: "createNode", nodeId: "collection:notes", type: "collection", data: { ...todos(null), name: "notes" } },
     ] as Operation[]);
@@ -119,6 +131,85 @@ await test("matching on non-personal fields, never on sealed ones", async () => 
   );
   await assert.rejects(w.svc.list(P, w.alice, { collection: "todo-items", where: { note: "x" } }), /personal, so it is sealed/);
   await assert.rejects(w.svc.list(P, w.alice, { collection: "todo-items", where: { nope: 1 } }), /not a field/);
+});
+
+await test("security: a field only staff set is never the visitor's to set, on a new record or their own; it starts as the collection says", async () => {
+  const w = await world({ starts: true });
+  const a = await make(w, w.alice, "Haircut", 1);
+  const read = async () => (await w.svc.get(P, w.alice, { collection: "todo-items", id: a.id }))?.fields;
+  assert.deepEqual(await read(), { title: "Haircut", status: "requested" }, "it starts as requested, and its owner sees that");
+  const refused = (p: Promise<unknown>) =>
+    assert.rejects(p, (e: unknown) => {
+      assert.ok(e instanceof AppRecordsError);
+      assert.equal(e.status, 403);
+      assert.match(e.message, /Only staff set "status" in "todo-items"\. Send the record without it\./);
+      return true;
+    });
+  // Any value: another option, the one it has, one that is not an option, empty, null.
+  let n = 10;
+  for (const status of ["confirmed", "requested", "nonsense", "", null, true]) {
+    await refused(make(w, w.alice, "Mine", n++, { status }));
+    await refused(w.svc.update(P, w.alice, { collection: "todo-items", id: a.id, values: { title: "Changed", status } }));
+  }
+  assert.deepEqual(await read(), { title: "Haircut", status: "requested" }, "nothing of a refused change is stored");
+  assert.equal(w.store.records.length, 1, "no refused record is stored");
+  const denied = w.store.audit.filter((e) => e.decision === "deny" && e.reason === "field_set_by_staff: status");
+  assert.equal(denied.length, 12, "each refusal is audited, by field name");
+  assert.ok(!JSON.stringify(w.store.audit).includes("nonsense"), "never with the value");
+  // What staff set stays when the visitor changes the rest.
+  const stored = w.store.records.find((r) => r.id === a.id);
+  assert.ok(stored);
+  stored.data = { ...stored.data, status: "confirmed" };
+  const after = await w.svc.update(P, w.alice, { collection: "todo-items", id: a.id, values: { title: "Haircut and beard" } });
+  assert.deepEqual(after?.fields, { title: "Haircut and beard", status: "confirmed" });
+});
+
+await test("security: a change made while a customer's own is on its way is kept: staff's status, and their other tab's", async () => {
+  const w = await world({ starts: true });
+  const a = await make(w, w.alice, "Haircut", 1, { note: "short" });
+  const stored = w.store.records.find((r) => r.id === a.id);
+  assert.ok(stored);
+  const change = (values: Record<string, unknown>) => w.svc.update(P, w.alice, { collection: "todo-items", id: a.id, values });
+  /** Runs once, or every time, right after a change has read the record and before it writes. */
+  const between = (what: () => Promise<unknown>, always = false) => {
+    const read = w.store.getRecord.bind(w.store);
+    w.store.getRecord = async (...args) => {
+      const r = await read(...args);
+      if (!always) w.store.getRecord = read;
+      await what();
+      return r;
+    };
+    return () => {
+      w.store.getRecord = read;
+    };
+  };
+  const confirm = async () => {
+    stored.data = { ...stored.data, status: "confirmed" };
+  };
+  between(confirm);
+  assert.deepEqual((await change({ title: "Beard" }))?.fields, { title: "Beard", status: "confirmed", note: "short" });
+  between(() => change({ note: "long" }));
+  assert.deepEqual(
+    (await change({ title: "Both" }))?.fields,
+    { title: "Both", status: "confirmed", note: "long" },
+    "a personal field changed in between is kept too",
+  );
+  between(() => w.svc.archive(P, w.alice, { collection: "todo-items", id: a.id }));
+  assert.equal(await change({ title: "Late" }), null, "archived in between: there is nothing to change");
+  // A record that never holds still: the customer is told, and nothing is overwritten.
+  const b = await make(w, w.alice, "Busy", 2);
+  const busy = w.store.records.find((r) => r.id === b.id);
+  assert.ok(busy);
+  let n = 0;
+  const stop = between(async () => {
+    busy.data = { ...busy.data, title: `staff ${++n}` };
+  }, true);
+  await assert.rejects(
+    w.svc.update(P, w.alice, { collection: "todo-items", id: b.id, values: { done: true } }),
+    (e: unknown) => e instanceof AppRecordsError && e.status === 409 && /Try again/.test(e.message),
+  );
+  stop();
+  assert.deepEqual([busy.data.title, busy.data.done], [`staff ${n}`, undefined]);
 });
 
 await test("security: a visitor cannot read, change or archive another visitor's record", async () => {

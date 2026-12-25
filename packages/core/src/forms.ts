@@ -14,6 +14,9 @@
  * deprecated (forms stop asking for it; stored records keep it), but not removed, retyped, or
  * made non-personal, and a collection is not renamed. collectionChange says what to do instead.
  *
+ * A field may say who sets it ("setBy": "staff") and what it starts as ("startsAs"), so a booking
+ * starts as requested and its customer cannot confirm it.
+ *
  * Storage goes through RecordStore and DraftStore, implemented by each host's storage.
  */
 import { z } from "zod";
@@ -39,6 +42,13 @@ const fieldCommon = {
   personal: z.boolean().optional(),
   /** No longer asked for by forms; stored records keep it. The way to retire a field. */
   deprecated: z.boolean().optional(),
+  /**
+   * Who sets it. "staff": no form asks for it, and nothing a customer sends sets it, on their own
+   * records too (a booking's status). Without it, whoever may write the record sets it.
+   */
+  setBy: z.literal("staff", { error: 'setBy is "staff", or left out when whoever writes the record may set the field.' }).optional(),
+  /** What a new record starts with where nothing was sent: an option's value, a text, a number, or true or false. */
+  startsAs: z.union([z.string().min(1).max(2000), z.number().finite(), z.boolean()]).optional(),
 };
 
 export const FieldSpec = z.discriminatedUnion("type", [
@@ -73,6 +83,31 @@ export type FieldSpec = z.infer<typeof FieldSpec>;
 
 /** Whether a field holds personal data: as marked, else true for free text, email, phone, and URL. */
 export const isPersonal = (f: FieldSpec): boolean => f.personal ?? ["text", "longtext", "email", "tel", "url"].includes(f.type);
+
+/** Why a field's startsAs is not a value it can hold, or null. */
+function startsAsProblem(f: FieldSpec): string | null {
+  const v = f.startsAs;
+  if (v === undefined) return null;
+  if (isPersonal(f)) return 'is personal, so it has no starting value. Remove "startsAs", or mark it "personal": false.';
+  if (f.type === "boolean") return typeof v === "boolean" ? null : 'has a "startsAs" that is not true or false.';
+  if (f.type === "number" ? typeof v !== "number" : typeof v !== "string")
+    return `has a "startsAs" that is not a ${f.type === "number" ? "number" : "text"}.`;
+  const r = parseAnswer(f, String(v));
+  if (r.ok) return null;
+  return `cannot start as ${JSON.stringify(v).slice(0, 80)}. ${f.type === "enum" ? `Use one of its options: ${f.options.map((o) => o.value).join(", ")}.` : r.error}`;
+}
+
+/** What a new record of a collection starts with, by field. Never a personal or a deprecated field. */
+export function startingValues(c: CollectionData): Record<string, FieldValue> {
+  const out: Record<string, FieldValue> = {};
+  for (const [name, f] of Object.entries(c.fields))
+    if (f.startsAs !== undefined && !f.deprecated && startsAsProblem(f) === null) out[name] = f.startsAs;
+  return out;
+}
+
+/** A field's starting value as a form shows it: "on" for a ticked box, else its text. "" when it has none. */
+export const startAnswer = (f: FieldSpec): string =>
+  f.startsAs === undefined || f.deprecated ? "" : typeof f.startsAs === "boolean" ? (f.startsAs ? "on" : "") : String(f.startsAs);
 
 /** Who may do what to a collection's records from the app itself: "own" (their own records) or "none". */
 export const RecordAccessRule = z.enum(["own", "none"]);
@@ -417,6 +452,11 @@ export function buildForms(nodes: readonly { id: Id; type: NodeType; data: unkno
         add(n.id, "collection.invalid", `Collection "${n.id}" field "${name}": option values repeat.`);
         ok = false;
       }
+      const start = startsAsProblem(f);
+      if (start) {
+        add(n.id, "collection.invalid", `Collection "${n.id}" field "${name}" ${start}`);
+        ok = false;
+      }
     }
     for (const problem of testimonialFieldProblems(p.data)) add(n.id, "collection.testimonials", problem);
     if (ok) collections.set(p.data.name, { nodeId: n.id, data: p.data });
@@ -463,6 +503,12 @@ export function buildForms(nodes: readonly { id: Id; type: NodeType; data: unkno
             n.id,
             "form.field",
             `Form "${n.id}" step "${step.id}" asks for "${entry.field}", which is deprecated. Remove it from the form.`,
+          );
+        else if (f.setBy === "staff")
+          add(
+            n.id,
+            "form.field",
+            `Form "${n.id}" step "${step.id}" asks for "${entry.field}", which only staff set. Remove it from the form, or remove "setBy" from the field.`,
           );
         if (seen.has(entry.field)) add(n.id, "form.field", `Form "${n.id}" asks for "${entry.field}" twice. Ask once.`);
         seen.add(entry.field);
@@ -583,6 +629,11 @@ export interface RecordChange {
   data: Record<string, FieldValue>;
   /** Its personal fields, sealed, whole; null when there are none. */
   pii: Sealed | null;
+  /**
+   * What the record held when the caller read it. A store changes the record only while it still
+   * holds exactly this, so a change made in between is never undone; otherwise nothing matches.
+   */
+  was?: Pick<StoredRecord, "data" | "pii">;
 }
 
 export class RecordQueryError extends Error {
@@ -622,7 +673,8 @@ export interface RecordStore {
   getRecord(projectId: Id, id: string): Promise<StoredRecord | null>;
   /**
    * Replaces a record's fields when it matches (collection, owner) and is not archived, and sets
-   * updatedAt. Returns the record as stored, or null when no record matched.
+   * updatedAt. Returns the record as stored, or null when no record matched, or it no longer holds
+   * change.was.
    */
   updateRecord(projectId: Id, id: string, match: RecordMatch, change: RecordChange): Promise<StoredRecord | null>;
   /** Archives a record that matches and is not archived yet. True when this call archived it. */

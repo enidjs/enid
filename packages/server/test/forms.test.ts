@@ -346,6 +346,51 @@ await test("A3.7: a form opened before a change still submits within the grace w
   assert.equal(w.store.records.length, 1, "nothing stored from the stale form");
 });
 
+await test("a record starts as its collection says now; a form opened before a field became staff's no longer sets it (R4)", async () => {
+  const w = await world();
+  const send = async (key: string, service = "plumbing") => {
+    const d = draftOf(await w.post({ _action: "next", _step: "service", _v: w.v1, _key: key, service }));
+    draftOf(await w.post({ _action: "next", _step: "budget", budget: "10" }, d));
+    return () => w.post({ _action: "next", _step: "contact", _final: "1", _consent: "on", name: "E", email: "e@example.com" }, d);
+  };
+  const finish = await send(`${KEY}s`);
+  // Now staff set the service, and each lead has a status that starts as new.
+  w.store.sets.set("cs3", { id: "cs3" } as never);
+  w.clock.t += 60_000;
+  const status = { type: "enum", label: "Status", options: [{ value: "new", label: "New" }], setBy: "staff", startsAs: "new" };
+  const v2 = await w.store.commit(P, w.v1, "cs3", [
+    {
+      op: "setField",
+      nodeId: "collection:leads",
+      path: [],
+      value: { ...leads, fields: { ...leads.fields, service: { ...leads.fields.service, setBy: "staff" }, status } },
+    },
+    { op: "setField", nodeId: FORM, path: [], value: { ...quote, steps: [{ id: "contact", fields: [{ field: "name" }] }] } },
+  ] as Operation[]);
+  w.store.envs.set(`${P}:production`, v2);
+  draftOf(await finish());
+  assert.equal(w.store.records[0]?.source, `form:${FORM}@${w.v1}`, "judged by the form it was opened with");
+  assert.deepEqual(
+    w.store.records[0]?.data,
+    { budget: 10, newsletter: false, status: "new" },
+    "no service from the visitor; the status it starts with",
+  );
+  // A posted value the form does not ask for is never stored.
+  draftOf(
+    await w.post({
+      _action: "next",
+      _step: "contact",
+      _final: "1",
+      _consent: "on",
+      _key: `${KEY}t`,
+      name: "E",
+      status: "done",
+      service: "other",
+    }),
+  );
+  assert.deepEqual(w.store.records[1]?.data, { status: "new" });
+});
+
 await test("a frozen project still takes leads; every submission is audited without its input", async () => {
   const w = await world();
   await w.store.setFrozen(P, true);

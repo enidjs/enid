@@ -25,6 +25,7 @@ import {
   decide,
   isPersonal,
   parseAnswer,
+  startingValues,
   visitorAccess,
   type ActorRef,
   type AuditEvent,
@@ -49,11 +50,14 @@ const READ: Classification = { rung: 0, riskClass: "content", destructive: false
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KEY = /^[A-Za-z0-9_-]{16,64}$/;
 
+/** How often a change is tried again when the record changed under it. */
+const UPDATE_TRIES = 5;
+
 export class AppRecordsError extends Error {
   override name = "AppRecordsError";
   constructor(
-    /** 400: the caller's input; 404: no such collection; 429: too many new records; 503: no key for personal fields. */
-    readonly status: 400 | 404 | 429 | 503,
+    /** 400: the caller's input; 403: a field only staff set; 404: no such collection; 409: it kept changing; 429: too many new records; 503: no key for personal fields. */
+    readonly status: 400 | 403 | 404 | 409 | 429 | 503,
     message: string,
   ) {
     super(message);
@@ -175,6 +179,36 @@ export function appRecordsService(deps: AppRecordsDeps) {
     }
     // Audited as who they are: the visitor's account, nothing the request carried.
     return { collection, owner: ctx.actor.id.toLowerCase(), actor: { type: "visitor" as const, id: ctx.actor.id }, reason };
+  }
+
+  /**
+   * Refuses, audited, a value for a field only staff set. Nothing on this path is staff's: every
+   * caller here is a visitor writing their own record. The audit names the fields, never a value.
+   */
+  async function refuseStaffFields(
+    projectId: Id,
+    collection: CollectionData,
+    values: RecordValues,
+    by: AuditEvent["actor"],
+    op: RecordOp,
+    target: string,
+  ) {
+    if (values === null || typeof values !== "object") return; // checked() says what to send
+    const staffs = Object.keys(values).filter((f) => Object.hasOwn(collection.fields, f) && collection.fields[f]?.setBy === "staff");
+    if (!staffs.length) return;
+    await deps.audit({
+      at: now().toISOString(),
+      projectId,
+      actor: by,
+      action: `records.${op}`,
+      target,
+      decision: "deny",
+      reason: `field_set_by_staff: ${staffs.join(", ")}`,
+    });
+    throw new AppRecordsError(
+      403,
+      `Only staff set ${staffs.map((f) => `"${f}"`).join(", ")} in "${collection.name}". Send the record without ${staffs.length > 1 ? "them" : "it"}.`,
+    );
   }
 
   /** Values checked against the collection: known, current fields, each valid for its type. */
@@ -309,7 +343,9 @@ export function appRecordsService(deps: AppRecordsDeps) {
       if (!KEY.test(input.idempotencyKey))
         throw new AppRecordsError(400, "idempotencyKey must be 16 to 64 characters of A-Z, a-z, 0-9, _ and -.");
       const { collection, owner, actor, reason } = await gate(projectId, by, input.collection, "create");
-      const { data, personal } = checked(collection, input.values);
+      await refuseStaffFields(projectId, collection, input.values, actor, "create", `collection:${collection.name}`);
+      const { data: sent, personal } = checked(collection, input.values);
+      const data = { ...startingValues(collection), ...sent };
       // A per-visitor cap (security review of A1): the newest records this visitor made here, archived
       // too; if the cap-th newest is under an hour old, the hour is full.
       const cap = deps.createsPerHour ?? DEFAULT_CREATES_PER_HOUR;
@@ -356,28 +392,34 @@ export function appRecordsService(deps: AppRecordsDeps) {
       const target = `record:${String(input.id).slice(0, 64)}`;
       const { collection, owner, actor, reason } = await gate(projectId, by, input.collection, "update", target);
       if (!UUID.test(input.id)) return null;
-      const before = await deps.records.getRecord(projectId, input.id);
-      if (!isOwn(before, collection.name, owner)) return null;
-      const { data, personal } = checked(collection, input.values);
-      const current = await opened(projectId, before);
-      if (before.pii && current.record.personal !== "opened")
-        throw new AppRecordsError(503, "This record's personal fields cannot be opened with this site's keys, so it cannot be changed.");
-      const sent = new Set(Object.keys(input.values));
-      const merge = (old: Record<string, FieldValue>, next: Record<string, FieldValue>) => {
-        const out: Record<string, FieldValue> = {};
-        for (const [k, v] of Object.entries(old)) if (!sent.has(k)) out[k] = v;
-        return { ...out, ...next };
-      };
-      const pii = await sealPersonal(projectId, collection.name, before.idempotencyKey, merge(current.personal ?? {}, personal));
-      const after = await deps.records.updateRecord(
-        projectId,
-        input.id,
-        { collection: collection.name, owner },
-        { data: merge(before.data, data), pii },
-      );
-      if (!isOwn(after, collection.name, owner)) return null;
-      await auditWrite(projectId, actor, "update", `record:${after.id}`, reason);
-      return (await opened(projectId, after)).record;
+      // Something else may change the record between the read and the write (staff, or the same
+      // customer in another tab). That change is kept: the record is read, checked and merged again.
+      for (let tries = 0; tries < UPDATE_TRIES; tries++) {
+        const before = await deps.records.getRecord(projectId, input.id);
+        if (!isOwn(before, collection.name, owner)) return null;
+        await refuseStaffFields(projectId, collection, input.values, actor, "update", target);
+        const { data, personal } = checked(collection, input.values);
+        const current = await opened(projectId, before);
+        if (before.pii && current.record.personal !== "opened")
+          throw new AppRecordsError(503, "This record's personal fields cannot be opened with this site's keys, so it cannot be changed.");
+        const sent = new Set(Object.keys(input.values));
+        const merge = (old: Record<string, FieldValue>, next: Record<string, FieldValue>) => {
+          const out: Record<string, FieldValue> = {};
+          for (const [k, v] of Object.entries(old)) if (!sent.has(k)) out[k] = v;
+          return { ...out, ...next };
+        };
+        const pii = await sealPersonal(projectId, collection.name, before.idempotencyKey, merge(current.personal ?? {}, personal));
+        const after = await deps.records.updateRecord(
+          projectId,
+          input.id,
+          { collection: collection.name, owner },
+          { data: merge(before.data, data), pii, was: { data: before.data, pii: before.pii } },
+        );
+        if (!isOwn(after, collection.name, owner)) continue;
+        await auditWrite(projectId, actor, "update", `record:${after.id}`, reason);
+        return (await opened(projectId, after)).record;
+      }
+      throw new AppRecordsError(409, "This record was being changed at the same moment, so your change was not stored. Try again.");
     },
 
     /** Archives one of the caller's records (a soft delete). False when there is none of theirs to archive. */

@@ -18,6 +18,8 @@ import {
   missingForms,
   nextStep,
   parseAnswer,
+  startAnswer,
+  startingValues,
   SUBMIT,
   visitorAccess,
   type FormData,
@@ -83,6 +85,53 @@ const form: FormData = {
     { id: "d", fields: [{ field: "n" }] },
   ],
 };
+
+test("a field may say that only staff set it, and what it starts as (R4)", () => {
+  const status = {
+    type: "enum",
+    label: "Status",
+    options: [
+      { value: "new", label: "New" },
+      { value: "done", label: "Done" },
+    ],
+    setBy: "staff",
+    startsAs: "new",
+  };
+  const at = (fields: Record<string, unknown>, asks = "name") =>
+    buildForms([
+      { id: "c", type: "collection", data: { name: "leads", fields: { name: { type: "text", label: "Name" }, ...fields } } },
+      { id: "f", type: "form", data: { collection: "leads", steps: [{ id: "a", fields: [{ field: asks }] }] } },
+    ] as never);
+  const good = at({ status, done: { type: "boolean", label: "Done", startsAs: false }, n: { type: "number", label: "N", startsAs: 3 } });
+  assert.deepEqual(good.findings, []);
+  const c = good.collections.get("leads")?.data;
+  assert.ok(c);
+  assert.deepEqual(startingValues(c), { status: "new", done: false, n: 3 });
+  assert.deepEqual(startingValues({ ...c, fields: { ...c.fields, status: { ...c.fields.status, deprecated: true } as never } }), {
+    done: false,
+    n: 3,
+  });
+  assert.deepEqual(
+    [startAnswer(spec(status)), startAnswer(spec({ type: "boolean", startsAs: true })), startAnswer(spec({ type: "text" }))],
+    ["new", "on", ""],
+  );
+  // A form never asks for a field only staff set.
+  assert.match(
+    at({ status }, "status")
+      .findings.map((f) => f.message)
+      .join(),
+    /asks for "status", which only staff set\. Remove it from the form/,
+  );
+  assert.equal(at({ status }, "status").forms.size, 0);
+  // A starting value the field could not hold, or personal data, is refused with what to do.
+  const why = (field: Record<string, unknown>) => at({ x: { label: "X", ...field } }).findings.map((f) => f.message)[0] ?? "";
+  assert.match(why({ ...status, startsAs: "open" }), /cannot start as "open"\. Use one of its options: new, done\./);
+  assert.match(why({ type: "text", startsAs: "Kim" }), /is personal, so it has no starting value/);
+  assert.match(why({ type: "boolean", startsAs: "yes" }), /not true or false/);
+  assert.match(why({ type: "number", startsAs: "3" }), /not a number/);
+  assert.match(why({ type: "number", max: 2, startsAs: 3 }), /cannot start as 3\. Enter 2 or less\./);
+  assert.match(why({ type: "enum", options: status.options, setBy: "owner" }), /setBy is "staff", or left out/);
+});
 
 test("branching: the first rule that holds wins; otherwise the next step; the last step submits", () => {
   assert.equal(nextStep(form, "a", { kind: "x" }), "c");
