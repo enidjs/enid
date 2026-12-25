@@ -7,15 +7,21 @@
  *   metadata endpoint, or a model provider goes nowhere. No redirects, 64 KiB, 5 seconds.
  *   Keys are used for five minutes, then read again; when they cannot be read, nothing from that
  *   site is accepted. A key id that is not there is looked for again at most every 30 seconds,
- *   and at most 30 domains never read before are looked up a minute, whoever names them.
+ *   and domains this site has no connection with are read at most 30 times a minute in all, whoever
+ *   names them. A connected site does not share that, and its keys are the last to be dropped.
  * - signedRequests is the one way in for a signed request: signature, then policy (the caller's
  *   judge), then the nonce, in that order. Only when all three pass does it hand over the request.
  *   The nonce is recorded last, and only for a request that is truly from that site, so nobody can
  *   use up another site's nonces; of many copies arriving at once, one is accepted.
+ * - A site sends at most LINK_LIMITS.perMinute requests a minute. One this site has no connection
+ *   with sends strangerPerMinute, and all of those together strangersPerMinute, since each request
+ *   that gets further writes rows. More are refused before policy, and their nonces are not recorded.
+ * - A refusal says what the sender can fix, and nothing of this site's network or settings.
  * - Every refusal is audited. Before a request is known to be from its sender, anybody can cause
  *   one, so those rows are bounded: ten a minute, then one row with the count (as T-42).
  */
 import {
+  LINK_LIMITS,
   PEER_KEYS_TTL_MS,
   SitePublicJwk,
   isSiteDomain,
@@ -34,8 +40,8 @@ import { keyThumbprint } from "./site-keys";
 
 const RETRY_MS = 30_000;
 const MAX_PEERS = 1000;
-/** Sites whose keys were never read, looked up per minute: a request can name any domain, so this bounds what one can cause. */
-const NEW_PEERS_PER_MINUTE = 30;
+/** Reads a minute of the keys of sites with no connection here: a request can name any domain, so this bounds what one can cause. */
+const STRANGER_READS_PER_MINUTE = 30;
 const PEER_CALLER: EgressCaller = Object.freeze({
   ...APP_CALLER,
   actor: Object.freeze({ type: "system", id: "system:peer-keys" }) as Actor,
@@ -78,7 +84,11 @@ export async function readKeySet(body: unknown): Promise<Map<string, SitePublicJ
   return keys;
 }
 
-export type PeerKeysDeps = Pick<EgressGuardDeps, "projectId" | "resolve" | "transport" | "audit" | "refuseHosts"> & { now?: () => Date };
+export type PeerKeysDeps = Pick<EgressGuardDeps, "projectId" | "resolve" | "transport" | "audit" | "refuseHosts"> & {
+  now?: () => Date;
+  /** Whether this site has a connection with that one, or asked for one: then strangers cannot use up its look-ups. */
+  known?: (domain: string) => Promise<boolean>;
+};
 
 interface Peer {
   fetch: ReturnType<ReturnType<typeof egressGuard>["fetchFor"]>;
@@ -87,31 +97,45 @@ interface Peer {
   triedAt: number;
   failed: boolean;
   reading: Promise<void> | null;
+  /** Whether it was connected when its keys were last read. */
+  connected: boolean;
 }
 
 /** Other sites' public keys, read from their own domains and kept for a few minutes. */
 export function peerKeys(deps: PeerKeysDeps) {
   const now = () => (deps.now?.() ?? new Date()).getTime();
   const peers = new Map<string, Peer>();
-  const strangers = windowLimiter({ limit: NEW_PEERS_PER_MINUTE, now });
+  const strangers = windowLimiter({ limit: STRANGER_READS_PER_MINUTE, now });
 
-  function peerOf(domain: string): Peer {
-    let p = peers.get(domain);
-    if (!p) {
-      const { now: clock, ...guard } = deps;
-      p = {
-        fetch: egressGuard({ ...guard, ...(clock ? { now: clock } : {}), allow: [domain] }).fetchFor(PEER_CALLER),
-        keys: new Map(),
-        readAt: Number.NEGATIVE_INFINITY,
-        triedAt: Number.NEGATIVE_INFINITY,
-        failed: false,
-        reading: null,
-      };
-      if (peers.size >= MAX_PEERS) peers.delete(peers.keys().next().value as string);
-      peers.set(domain, p);
+  function add(domain: string): Peer {
+    const { now: clock, known, ...guard } = deps;
+    void known;
+    const p: Peer = {
+      fetch: egressGuard({ ...guard, ...(clock ? { now: clock } : {}), allow: [domain] }).fetchFor(PEER_CALLER),
+      keys: new Map(),
+      readAt: Number.NEGATIVE_INFINITY,
+      triedAt: Number.NEGATIVE_INFINITY,
+      failed: false,
+      reading: null,
+      connected: false,
+    };
+    // Full: the oldest goes, a site with no connection before a connected one.
+    if (peers.size >= MAX_PEERS) {
+      let oldest: string | undefined;
+      for (const [name, q] of peers) {
+        oldest ??= name;
+        if (q.connected) continue;
+        oldest = name;
+        break;
+      }
+      if (oldest !== undefined) peers.delete(oldest);
     }
+    peers.set(domain, p);
     return p;
   }
+  const fresh = (p: Peer) => now() - p.readAt < PEER_KEYS_TTL_MS;
+  /** Whether its keys may be read again now. */
+  const due = (p: Peer | undefined) => !p || now() - p.triedAt >= RETRY_MS || (!fresh(p) && !p.failed);
 
   async function read(domain: string, p: Peer): Promise<void> {
     p.triedAt = now();
@@ -127,21 +151,36 @@ export function peerKeys(deps: PeerKeysDeps) {
     /** A site's public key by id, or null when that site does not publish it. Throws PeerKeysError when its keys cannot be read. */
     async key(domain: string, keyId: string): Promise<SitePublicJwk | null> {
       if (!isSiteDomain(domain)) throw new PeerKeysError("A site is named by its domain, such as hotel.example.");
-      if (!peers.has(domain) && !strangers.hit("*").ok)
-        throw new PeerKeysError("Too many sites asked for the first time in the last minute. Try again in a minute.");
-      const p = peerOf(domain);
-      const fresh = () => now() - p.readAt < PEER_KEYS_TTL_MS;
-      if (!(fresh() && p.keys.has(keyId))) {
-        if (now() - p.triedAt >= RETRY_MS || (!fresh() && !p.failed)) {
-          p.reading ??= read(domain, p).finally(() => (p.reading = null));
+      let p = peers.get(domain);
+      if (!(p && fresh(p) && p.keys.has(keyId))) {
+        if (!p?.reading && due(p)) {
+          const connected = (await deps.known?.(domain)) === true;
+          // Another request may have begun the same read meanwhile.
+          p = peers.get(domain);
+          if (!p?.reading && due(p)) {
+            if (!connected && !strangers.hit("*").ok)
+              throw new PeerKeysError(
+                "Too many sites this one is not connected with were looked up in the last minute. Try again in a minute.",
+              );
+            const reading = (p ??= add(domain));
+            reading.connected = connected;
+            reading.reading = read(domain, reading).finally(() => (reading.reading = null));
+          }
         }
         try {
-          await p.reading;
+          await p?.reading;
         } catch (e) {
-          const why = e instanceof EgressError || e instanceof PeerKeysError ? e.message : "its answer is not a key set.";
-          throw new PeerKeysError(`The public keys of ${domain} could not be read: ${why}`);
+          // Whoever sent the request reads this: what the guard found (an address, say) is for the audit log only.
+          const why =
+            e instanceof PeerKeysError
+              ? e.message
+              : e instanceof EgressError
+                ? "it could not be reached at a public address."
+                : "its answer is not a key set.";
+          throw new PeerKeysError(`The public keys of ${domain} could not be read: ${why}`, { cause: e });
         }
-        if (!fresh()) throw new PeerKeysError(`The public keys of ${domain} could not be read a moment ago. Try again in 30 seconds.`);
+        if (!p || !fresh(p))
+          throw new PeerKeysError(`The public keys of ${domain} could not be read a moment ago. Try again in 30 seconds.`);
       }
       return p.keys.get(keyId) ?? null;
     },
@@ -154,7 +193,8 @@ export type PeerKeys = ReturnType<typeof peerKeys>;
 /* Receiving                                                                                  */
 /* ------------------------------------------------------------------------------------------ */
 
-export type RefusalCode = SignatureProblem | "unknown_key" | "wrong_signature" | "keys_unavailable" | "own_site" | "replayed" | "denied";
+export type RefusalCode =
+  SignatureProblem | "unknown_key" | "wrong_signature" | "keys_unavailable" | "own_site" | "replayed" | "denied" | "too_many";
 
 /** What the receiver's policy says about a verified request. It decides only: it must change nothing. */
 export interface Judgement {
@@ -168,8 +208,8 @@ export type Received =
   | { ok: true; request: VerifiedRequest; linkId: string | null }
   | {
       ok: false;
-      /** 401 for a signature, 403 for policy, 409 for a replay, 503 when the sender's keys cannot be read. */
-      status: 401 | 403 | 409 | 503;
+      /** 401 for a signature, 403 for policy, 409 for a replay, 429 for too many, 503 when the sender's keys cannot be read. */
+      status: 401 | 403 | 409 | 429 | 503;
       code: RefusalCode;
       error: string;
     };
@@ -180,6 +220,8 @@ export interface SignedRequestsDeps {
   site: string;
   keys: PeerKeys;
   exchanges: ExchangeStore;
+  /** Whether this site has a connection with that one, or asked for one. Without this, no site has. */
+  known?: (domain: string) => Promise<boolean>;
   audit: (event: AuditEvent) => Promise<void>;
   now?: () => Date;
   /** Runs fn after ms (default: an unref'd setTimeout). For tests. */
@@ -205,6 +247,11 @@ export function signedRequests(deps: SignedRequestsDeps) {
     ...(deps.schedule ? { schedule: deps.schedule } : {}),
     onWindowEnd: summary,
   });
+
+  const limiter = (limit: number) => windowLimiter({ limit, now: () => now().getTime() });
+  const perPeer = limiter(LINK_LIMITS.perMinute);
+  const perStranger = limiter(LINK_LIMITS.strangerPerMinute);
+  const allStrangers = limiter(LINK_LIMITS.strangersPerMinute);
 
   return {
     /**
@@ -258,6 +305,21 @@ export function signedRequests(deps: SignedRequestsDeps) {
       };
       // From here the sender is known.
       const actor: Actor = { type: "app", id: peer, tier: "identified" };
+      // What one sender asks past its own share does not count against the others.
+      const tooMany = !perPeer.hit(peer).ok
+        ? `A site may send ${LINK_LIMITS.perMinute} requests a minute.`
+        : (await deps.known?.(peer)) === true || (perStranger.hit(peer).ok && allStrangers.hit("*").ok)
+          ? null
+          : "This site takes only a few requests a minute from sites it is not connected with.";
+      if (tooMany) {
+        if (refusals.refusal(true)) await audit(actor, "site.request", "deny", "too_many", { target: action, inputHash: read.requestHash });
+        return {
+          ok: false,
+          status: 429,
+          code: "too_many",
+          error: `${tooMany} Wait a minute, then sign a new one.`,
+        };
+      }
       const judged = await judge(verified);
       const fresh = await deps.exchanges.recordExchange(deps.projectId, {
         direction: "inbound",

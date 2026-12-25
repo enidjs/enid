@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as nodeSign, type KeyObject } from "node:crypto";
-import { PEER_KEYS_TTL_MS, type AuditEvent, type ExchangeStore, type NewExchange, type VerifiedRequest } from "@enidjs/core";
+import { LINK_LIMITS, PEER_KEYS_TTL_MS, type AuditEvent, type ExchangeStore, type NewExchange, type VerifiedRequest } from "@enidjs/core";
 import {
   PeerKeysError,
   keyThumbprint,
@@ -39,7 +39,8 @@ async function keyPair() {
 }
 const hotelKey = await keyPair();
 
-function world() {
+/** A site and what reaches it. It is connected with the sites in `connected`; the others are strangers to it. */
+function world(connected: readonly string[] = [HOTEL]) {
   const clock = { t: Date.parse("2026-12-22T12:00:00Z") };
   const now = () => new Date(clock.t);
   const audit: AuditEvent[] = [];
@@ -59,6 +60,7 @@ function world() {
     },
   };
   const log = async (e: AuditEvent) => void audit.push(e);
+  const known = async (domain: string) => connected.includes(domain);
   const keys = peerKeys({
     projectId: "table",
     resolve: async (host) => {
@@ -73,12 +75,14 @@ function world() {
     },
     audit: log,
     now,
+    known,
   });
   const door = signedRequests({
     projectId: "table",
     site: TABLE,
     keys,
     exchanges: store,
+    known,
     audit: log,
     now,
     schedule: (fn) => void timers.push(fn),
@@ -257,6 +261,86 @@ await test("naming many made-up sites causes a bounded number of reads", async (
   w.net.answer = () => ({ status: 404 });
   for (let i = 0; i < 100; i++) await refused(w, await w.sign({ from: `https://s${i}.strangers.example` }), 503, "keys_unavailable");
   assert.equal(w.sent.length, 30);
+});
+
+await test("sites with no connection here write a bounded number of rows, each and together, and hold up no connected one", async () => {
+  // Each has its own domain and publishes a real key, so every request is truly from its sender.
+  const from = (i: number) => `https://s${i}.strangers.example`;
+  const alone = world([]);
+  for (let i = 0; i < LINK_LIMITS.strangerPerMinute; i++) assert.equal((await alone.receive(await alone.sign())).ok, true);
+  for (let i = 0; i < 50; i++) await refused(alone, await alone.sign(), 429, "too_many");
+  assert.equal(alone.exchanges.length, LINK_LIMITS.strangerPerMinute);
+  assert.equal(alone.audit.length, LINK_LIMITS.strangerPerMinute + 10, "and its refusals are bounded as all are");
+  assert.equal((await alone.receive(await alone.sign({ from: from(1) }))).ok, true, "one that asks too much takes nothing from another");
+
+  const w = world();
+  for (let round = 0; round < 5; round++) for (let i = 0; i < 20; i++) await w.receive(await w.sign({ from: from(i) }));
+  assert.equal(w.exchanges.length, LINK_LIMITS.strangersPerMinute);
+  assert.equal(w.audit.length, LINK_LIMITS.strangersPerMinute + 10);
+  for (let i = 0; i < LINK_LIMITS.perMinute; i++)
+    assert.equal((await w.receive(await w.sign())).ok, true, "the connected site has its own share");
+  await refused(w, await w.sign(), 429, "too_many");
+  w.clock.t += 60_000;
+  assert.equal((await w.receive(await w.sign({ from: from(19) }))).ok, true, "and a new site is heard a minute later");
+});
+
+await test("looking the same strangers up again is bounded too", async () => {
+  const w = world();
+  w.net.answer = () => ({ status: 404 });
+  const round = async () => {
+    for (let i = 0; i < 40; i++) await refused(w, await w.sign({ from: `https://s${i}.strangers.example` }), 503, "keys_unavailable");
+  };
+  await round();
+  assert.equal(w.sent.length, 30);
+  w.clock.t += 30_000;
+  await round();
+  assert.equal(w.sent.length, 30, "in the same minute");
+  w.clock.t += 30_000;
+  await round();
+  assert.equal(w.sent.length, 60);
+});
+
+await test("made-up sites never keep a connected site's keys from being read, after a restart or when the list is full", async () => {
+  // A site that just started, asked first by a crowd.
+  const w = world();
+  const stranger = async (i: number) => void (await w.receive(await w.sign({ from: `https://s${i}.strangers.example` })));
+  const readsOfHotel = () => w.sent.filter((r) => r.host === HOTEL).length;
+  for (let i = 0; i < 200; i++) await stranger(i);
+  assert.equal((await w.receive(await w.sign())).ok, true);
+  assert.equal(readsOfHotel(), 1);
+  // The hotel's keys and those of 999 strangers: full. Only the first 30 strangers are older than the hotel's.
+  for (let i = 1000, kept = 30; kept < 999; i++, kept++) {
+    if (kept % 30 === 0) w.clock.t += 60_000;
+    await stranger(i);
+  }
+  assert.equal((await w.receive(await w.sign())).ok, true);
+  const reads = readsOfHotel();
+  const before = w.sent.length;
+  for (let i = 5000; i < 5060; i++) {
+    if (i % 30 === 20) w.clock.t += 60_000;
+    await stranger(i);
+  }
+  assert.equal(w.sent.length, before + 60, "sixty more were read, so sixty had to go, the hotel's turn among them");
+  // Its keys are still here: it is heard even when it cannot be asked for them.
+  w.net.answer = () => ({ status: 503 });
+  assert.equal((await w.receive(await w.sign())).ok, true);
+  assert.equal(readsOfHotel(), reads);
+});
+
+await test("a refusal tells the sender nothing of this site's network", async () => {
+  const w = world([]);
+  w.net.dns["inside.strangers.example"] = ["10.0.0.5"];
+  const r = await refused(w, await w.sign({ from: "https://inside.strangers.example" }), 503, "keys_unavailable");
+  assert.ok(!r.ok && !/10\.0\.0\.5|private|blocked/i.test(r.error), !r.ok ? r.error : "");
+  assert.ok(
+    w.audit.some((e) => e.action === "net.fetch" && e.decision === "deny"),
+    "the audit log has it",
+  );
+  w.net.answer = () => {
+    throw new Error("connect ECONNREFUSED 10.9.8.7:443");
+  };
+  const down = await refused(w, await w.sign(), 503, "keys_unavailable");
+  assert.ok(!down.ok && !/10\.9|ECONN/.test(down.error));
 });
 
 await test("a flood of refusals writes a bounded number of audit rows, then one with the count", async () => {

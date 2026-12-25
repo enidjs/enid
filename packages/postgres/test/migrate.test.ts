@@ -68,6 +68,7 @@ assert.deepEqual(
     "0029_agent_connections.sql",
     "0030_agent_connections_validate.sql",
     "0031_agent_sign_in.sql",
+    "0032_site_links.sql",
   ],
 );
 const core = shipped[0];

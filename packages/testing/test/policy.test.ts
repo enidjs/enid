@@ -90,6 +90,17 @@ for (const [name, values] of Object.entries(REDUCED)) {
   });
 }
 
+test("only a linked site's calls read whether a connection is live", () => {
+  const others = {
+    ...REDUCED.callers,
+    actor: FULL.actor.filter((a) => a.type !== "app"),
+    grantsRole: [undefined],
+    budgetRemainingUsd: [undefined],
+  };
+  for (const linkAccess of ["none", "live"] as const)
+    assert.deepEqual(compare((i) => decide({ ...i, linkAccess }), reference, others).differences, [], linkAccess);
+});
+
 test("the parts of a split comparison are disjoint and together are the whole", () => {
   const small: Values = { ...REDUCED.callers, budgetRemainingUsd: [undefined], grantsRole: [undefined], stepUp: [false] };
   const parts = [0, 1, 2].map((k) => compare(decide, reference, small, k, 3).inputs);
@@ -223,6 +234,12 @@ test("the comparison notices each rule breaking, and the properties notice their
       (i) => decide(i.actor.for ? { ...i, actor: { ...i.actor, for: { ...i.actor.for, role: "owner" } } } : i),
     ],
     ["a token approves", (i) => decide({ ...i, approvalWithoutSignIn: false }), "approval"],
+    ["an unconnected site is a connected one", (i) => decide({ ...i, linkAccess: "live" }), "link"],
+    [
+      "a connected site submits a form",
+      (i) => (i.actor.type === "app" && i.linkAccess === "live" && i.capability === "records.create" ? { decision: "allow" } : decide(i)),
+      "link",
+    ],
     ["L0 allows", (i) => (i.autonomy === "L0" ? { decision: "allow" } : decide(i)), "autonomy"],
   ];
   for (const [name, mutant, property] of mutants) {

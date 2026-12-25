@@ -49,6 +49,7 @@ Read the files below from the same directory (node_modules/@enidjs/next/docs/). 
 - [Budgets](budgets.md): the cost ledger, budget limits by scope and period, the run meter and budget_stopped, estimates that wait for approval, and prices
 - [Front door](front-door.md): what outside agents read (llms.txt, pages as Markdown, the agent card and AI catalog), ask with quoted sources and no model, rate limits, and visits
 - [Site identity](site-identity.md): the site's own keys, how to rotate and revoke them, and how requests between sites are signed and refused
+- [Connect with another site](connected-sites.md): two sites let each other use chosen actions, with both owners' approval: asking, approving, what a connected site can and cannot do, ending it, offering an action with expose "linked", and the messages between sites
 - [Weekly report](report.md): what the weekly report says (checks, changes and what followed them, leads, spend, actions against objectives), when it is built, and reading it
 - [Monitoring](monitor.md): the API Monitor (pages, calculators, form dry runs, actions), the SEO scanner, action contracts with objectives and generated contract tests, and per-action telemetry
 - [Errors and not-found pages](errors.md): the error and not-found screens in the site's design, the developer panel and its prompt for coding agents, the dev server's MCP (/_next/mcp) through next-devtools-mcp, and what development relaxes in the Content-Security-Policy
