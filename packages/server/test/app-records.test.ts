@@ -224,6 +224,39 @@ await test("security: one live record for each day and time, whoever owns the ot
   assert.deepEqual((await change(w.alice, c.id, { title: "Short" }))?.fields, { title: "Short", day: "2099-02-01", time: "ten" });
 });
 
+await test("security: a time is judged by what the record holds now, not by what it held when the change was read", async () => {
+  const w = await world({ diary: true });
+  const book = (by: ActorRef, n: number, day: string, time: string) =>
+    w.svc.create(P, by, { collection: "todo-items", values: { title: "Cut", day, time }, idempotencyKey: key(n) });
+  const [day, other] = ["2099-01-05", "2099-01-06"];
+  await book(w.alice, 1, day, "nine");
+  const b = await book(w.bob, 2, day, "ten");
+  const stored = w.store.records.find((r) => r.id === b.id);
+  assert.ok(stored);
+  /** Changes Bob's booking, with something else happening right after it was read. */
+  const change = (values: Record<string, unknown>, meanwhile: () => Promise<unknown>) => {
+    const read = w.store.getRecord.bind(w.store);
+    w.store.getRecord = async (...args) => {
+      const r = await read(...args);
+      w.store.getRecord = read;
+      await meanwhile();
+      return r;
+    };
+    return w.svc.update(P, w.bob, { collection: "todo-items", id: b.id, values });
+  };
+  // Staff move it to another day: nine is taken on the old day and free on the new one.
+  const moved = await change({ time: "nine" }, async () => {
+    stored.data = { ...stored.data, day: other };
+  });
+  assert.deepEqual([moved?.fields.day, moved?.fields.time], [other, "nine"]);
+  // Someone takes the time first: refused, and the booking stays as it was.
+  await assert.rejects(
+    change({ time: "noon" }, () => book(w.alice, 3, other, "noon")),
+    (e: unknown) => e instanceof AppRecordsError && e.status === 409 && e.message === "Day and Time: already taken. Choose another.",
+  );
+  assert.deepEqual([stored.data.day, stored.data.time], [other, "nine"]);
+});
+
 await test("security: a change made while a customer's own is on its way is kept: staff's status, and their other tab's", async () => {
   const w = await world({ starts: true });
   const a = await make(w, w.alice, "Haircut", 1, { note: "short" });
