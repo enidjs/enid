@@ -629,6 +629,11 @@ export interface RecordChange {
   data: Record<string, FieldValue>;
   /** Its personal fields, sealed, whole; null when there are none. */
   pii: Sealed | null;
+  /**
+   * What the record held when the caller read it. A store changes the record only while it still
+   * holds exactly this, so a change made in between is never undone; otherwise nothing matches.
+   */
+  was?: Pick<StoredRecord, "data" | "pii">;
 }
 
 export class RecordQueryError extends Error {
@@ -668,7 +673,8 @@ export interface RecordStore {
   getRecord(projectId: Id, id: string): Promise<StoredRecord | null>;
   /**
    * Replaces a record's fields when it matches (collection, owner) and is not archived, and sets
-   * updatedAt. Returns the record as stored, or null when no record matched.
+   * updatedAt. Returns the record as stored, or null when no record matched, or it no longer holds
+   * change.was.
    */
   updateRecord(projectId: Id, id: string, match: RecordMatch, change: RecordChange): Promise<StoredRecord | null>;
   /** Archives a record that matches and is not archived yet. True when this call archived it. */

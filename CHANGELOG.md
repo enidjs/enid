@@ -10,14 +10,11 @@ Approvals that go live in one press, publishing that is all or nothing, changes 
 
 - **Signing in works in a browser.** The proxy's page policy replaced the one Enid Auth's pages send, and blocked their only script, so the buttons on `/_enid/sign-in` and `/_enid/account` did nothing. The proxy now leaves those pages' own, stricter policy in place, as it does the site editor's.
 
-### Sign-in
-
-- **Signing in works in a browser.** The proxy's page policy replaced the one Enid Auth's pages send, and blocked their only script, so the buttons on `/_enid/sign-in` and `/_enid/account` did nothing. The proxy now leaves those pages' own, stricter policy in place, as it does the site editor's.
-
 ### Records
 
 - **A field can say that only staff set it** (`"setBy": "staff"`). No form may ask for it, and nothing a customer sends sets it, on their own records too: the write is refused with 403 and audited.
 - **A field can say what a new record starts with** (`"startsAs": "requested"`).
+- **A customer's change never undoes one made at the same moment**, by staff or in their other tab. Enid reads the record again and changes only the fields the customer sent. A store of your own keeps this by checking `was` in `updateRecord`.
 
 ### Pages that show records
 
