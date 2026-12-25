@@ -133,8 +133,8 @@ try {
   await sound(owner, "the change's page");
   let text = await said(owner);
   assert.ok(text.includes(OLD) && text.includes(NEW), "the old and the new headline");
-  assert.match(text, /headline changed Before .* After /);
-  assert.match(text, /proposed by user editor, with an operator token/);
+  assert.match(text, /Headline changed Before .* After /);
+  assert.match(text, /From editor, sent by a tool or assistant that uses their key/);
   assert.ok(!(await visitor("/")).includes(NEW), "not live yet");
   await press(owner, "Approve and publish", headline.id);
   await sound(owner, "the list");
@@ -158,7 +158,7 @@ try {
   await phone.goto(asked.approvalUrl, { waitUntil: "load" });
   await sound(phone, "a connected agent's change");
   text = await said(phone);
-  assert.match(text, /proposed by a connected agent that calls itself “Claude Code”, for owner/);
+  assert.match(text, /From an AI assistant that calls itself “Claude Code”, connected by owner/);
   assert.ok(text.includes(WORDS));
   await press(phone, "Approve and publish", asked.id);
   assert.match(await said(phone), /it is live now/);
@@ -198,12 +198,13 @@ try {
   await olive.goto(tool.approvalUrl, { waitUntil: "load" });
   await sound(olive, "the calculator's page");
   text = await said(olive);
-  assert.match(text, /Calculator tool:water-heater changed/);
-  assert.match(text, /rung 3/);
-  assert.match(text, /outputs › unit › formula changed/);
+  assert.match(text, /Calculator water-heater changed/);
+  assert.ok(!text.includes("rung 3"), "the technical words are folded away");
+  assert.match((await olive.locator("main").textContent()).replace(/\s+/g, " "), /rung 3/, "and are there");
+  assert.match(text, /Outputs › Unit › Formula changed/);
   assert.ok(text.includes("450 + gallons * 9") && text.includes("550 + gallons * 9"), "the formula, old and new");
-  assert.match(text, /outputs › total › label changed/);
-  assert.match(text, /needs a recent sign-in/);
+  assert.match(text, /Outputs › Total › Label changed/);
+  assert.match(text, /You will be asked to sign in again first/);
   await press(olive, "Approve and publish", tool.id);
   assert.equal(olive.url(), `${base}/_enid/approvals/${tool.id}?again=1`, "signed in again, and back at the change");
   assert.match(await said(olive), /Press it again to finish/);
@@ -218,7 +219,9 @@ try {
     { op: "setProp", nodeId: "guide", instanceId: "guide-h", prop: "text", value: "Picking a water heater" },
   ]);
   await owner.goto(`${base}/_enid/approvals`, { waitUntil: "load" });
-  await press(owner, "Approve", later.id);
+  await tabTo(owner, "Reject it, or approve it for later");
+  await owner.keyboard.press("Enter");
+  await press(owner, "Approve, publish later", later.id);
   text = await said(owner);
   assert.match(text, /It is not live yet/);
   assert.match(text, /Approved, not live yet .*The guide's title/);
@@ -282,7 +285,7 @@ try {
   await sound(owner, "the first page of a long change");
   text = await said(owner);
   assert.match(text, /Page 1 of 2\. The buttons to approve and publish are on the last page/);
-  assert.match(text, /Page guide changed: 1 value on page 2/, "what is on the next page is named on this one");
+  assert.match(text, /Page Choosing a water heater changed: 1 value on page 2/, "what is on the next page is named on this one");
   assert.equal(await publishing(), 0, "nothing to press before the end");
   await press(owner, "Next page");
   await sound(owner, "the last page of a long change");

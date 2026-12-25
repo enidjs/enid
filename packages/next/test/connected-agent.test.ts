@@ -133,8 +133,8 @@ await test("an agent an owner connected proposes in its own name, and no route p
 
   // A person sees who asked, for whom, and that the words are an outsider's; one press puts it live.
   const body = (await approvalPage(id)).replace(/\s+/g, " ");
-  assert.match(body, /proposed by a connected agent that calls itself “Claude Code”, for owner/);
-  assert.match(body, /Written by an outside agent/);
+  assert.match(body, /From an AI assistant that calls itself “Claude Code”, connected by owner/);
+  assert.match(body, /Written by an assistant from outside this site/);
   assert.equal((await press(id, "approve-and-publish", "owner")).status, 303);
   assert.notEqual(await live(), before);
   assert.equal(await description(), words);

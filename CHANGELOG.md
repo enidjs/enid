@@ -6,6 +6,9 @@ Every package in `packages/` is released together, at one version.
 
 - **A new marketing site comes with the Site Manager** (`create-enid-app --template marketing`, and the hosted site image). It starts at L1: it drafts what you ask for, and a person approves it. Sites that already have content do not change: install it with a change set ([Agents](packages/next/docs/agents.md#installing-an-agent)).
 
+- **The approvals page says what a change does in plain words**, worked out from its values: which pages, photos, colours and forms, and what to check, such as links to other websites, contact details, and what goes away. Every edit to a page visitors already have is shown before and after, above the buttons. A long change is summed up in the list and decided on its own page, where the words of new pages are behind "The words on each page" and every value is behind "Every single value"; anything the page does not know is still shown in full ([Security](packages/next/docs/security.md#the-approvals-page)).
+- **The other pages for a site's owner are in plain words too:** the site editor (parts and settings have everyday names), signing in, "What needs you", connected sites, and the page where an AI assistant asks to connect.
+
 ## 0.3.0
 
 Signing in works in a browser again. An agent connects by pasting one address, and a person approves what it proposes. Publishing is all or nothing, and changes made at the same moment never undo each other. Records can hold a booking or a support ticket. One list says what needs the owner.

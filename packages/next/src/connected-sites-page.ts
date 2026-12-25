@@ -22,16 +22,19 @@ export interface PageContext {
   notice?: ConnectedSitesNotice;
 }
 
-const STYLE = `body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
-main{max-width:720px;margin:0 auto;padding:24px 16px}h1{font-size:26px;margin:0 0 4px}h2{font-size:20px;margin:28px 0 10px}
-.who{color:#555;margin:0 0 20px;font-size:14px}.card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:14px 16px;margin:0 0 12px}
-.card.asks{border-left:4px solid #0b57d0}h3{font-size:17px;margin:0 0 6px;overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}p{margin:0 0 8px}
-ul{margin:0 0 10px;padding-left:22px}.note{color:#555;font-size:14px}.said{color:#555}
-form{display:inline-block;margin:4px 8px 0 0}form.wide{display:block;margin:0 0 10px}button{font:inherit;border:1px solid #1a1a1a;border-radius:6px;padding:8px 14px;background:#fff;color:#1a1a1a;cursor:pointer}
-button.main{background:#1a1a1a;color:#fff}a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #0b57d0;outline-offset:2px}
-label{display:block;margin:0 0 8px}label.tick{display:flex;gap:10px;align-items:flex-start}label.tick input{margin-top:6px}
-input[type=text],select{font:inherit;padding:8px 10px;border:1px solid #767676;border-radius:6px;width:100%;max-width:360px;box-sizing:border-box;display:block;margin:4px 0 12px}
-.notice{border-radius:6px;padding:10px 12px;margin:0 0 16px;background:#e7f4e8}.notice.error{background:#fdecea}fieldset{border:0;margin:0 0 16px;padding:0}legend{font-weight:600;margin:0 0 8px;padding:0}`;
+const STYLE = `*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
+main{max-width:760px;margin:0 auto;padding:32px 16px}h1{font-size:26px;line-height:1.25;margin:0 0 12px;overflow-wrap:anywhere}
+h2{font-size:19px;line-height:1.3;margin:28px 0 12px}h3{font-size:16px;margin:0 0 8px;overflow-wrap:anywhere}p,li{overflow-wrap:anywhere}p{margin:0 0 12px}a{color:#0b57d0}
+.who{color:#555;margin:0 0 20px;font-size:14px}.card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:0 0 12px}.card>:last-child{margin-bottom:0}
+.card.asks{border-left:4px solid #0b57d0}.warn{background:#fff4e5;border-left:4px solid #e65100;padding:12px 16px}
+ul{margin:0 0 12px;padding-left:22px}.note{color:#555;font-size:14px}.said{color:#555}
+form{display:inline-block;margin:0 8px 8px 0}form.wide{display:block;margin:0 0 12px}
+button{font:inherit;min-height:44px;padding:8px 18px;border:1px solid #767676;border-radius:8px;background:#fff;color:#1a1a1a;cursor:pointer;overflow-wrap:anywhere}
+button.main{background:#0b57d0;border-color:#0b57d0;color:#fff;font-weight:600}button.end{border-color:#b3261e;color:#b3261e}:focus-visible{outline:3px solid #f9a825;outline-offset:2px}
+label{display:block;margin:0 0 8px}label.tick{display:flex;gap:10px;align-items:flex-start;min-height:44px;margin:0;padding:9px 0;cursor:pointer}label.tick input{flex:none;width:20px;height:20px;margin:2px 0 0}
+input[type=text],select{font:inherit;color:inherit;min-height:44px;padding:8px 12px;border:1px solid #767676;border-radius:8px;background:#fff;width:100%;max-width:360px;display:block;margin:4px 0 12px}
+.notice{border:1px solid #2e7d32;border-left-width:4px;border-radius:10px;padding:12px 16px;margin:0 0 16px;background:#e7f4e8}.notice.error{border-color:#b3261e;background:#fdecea}
+fieldset{border:0;margin:0 0 16px;padding:0;min-width:0}legend{font-weight:600;margin:0 0 4px;padding:0}summary{min-height:44px;padding:10px 0;cursor:pointer}`;
 
 const CLASSES: Readonly<Record<DataClass, string>> = {
   public: "what anyone can already see",
@@ -55,7 +58,7 @@ const shell = (title: string, ctx: PageContext, body: Html): string =>
       <body>
         <main>
           <h1>${title}</h1>
-          <p class="who">Signed in as ${ctx.who}. <a href="/_enid/edit">Your site</a> · <a href="/_enid/needs">What needs you</a></p>
+          <p class="who">Signed in as ${ctx.who}. <a href="/_enid/edit">Edit your site</a> · <a href="/_enid/needs">What needs you</a></p>
           ${
             ctx.notice
               ? html`<p class="notice ${ctx.notice.kind}" role="status">
@@ -69,11 +72,11 @@ const shell = (title: string, ctx: PageContext, body: Html): string =>
     </html>`.value;
 
 /** One button: a form of its own, with the page's token. */
-const button = (ctx: PageContext, verb: string, label: string, fields: Record<string, string>, main = false) =>
+const button = (ctx: PageContext, verb: string, label: string, fields: Record<string, string>, look?: "main" | "end") =>
   html`<form method="post" action="/_enid/connected-sites/${verb}">
     <input type="hidden" name="csrf" value="${ctx.csrf}" />
     ${Object.entries(fields).map(([k, v]) => html`<input type="hidden" name="${k}" value="${v}" />`)}
-    <button ${main ? html`class="main"` : ""}>${label}</button>
+    <button ${look ? html`class="${look}"` : ""}>${label}</button>
   </form>`;
 
 const said = (l: LinkView) =>
@@ -82,7 +85,7 @@ const theyMay = (l: LinkView, lead: string) =>
   l.theyMay.length
     ? html`<p>${lead}</p>
         <ul>
-          ${l.theyMay.map((a) => html`<li>${a.description ?? `${a.id} (your site no longer offers this, so it does nothing)`}</li>`)}
+          ${l.theyMay.map((a) => html`<li>${a.description ?? `Something your site no longer offers, so it does nothing (${a.id})`}</li>`)}
         </ul>`
     : html`<p>It can use nothing on your site.</p>`;
 const weMay = (l: LinkView, lead: string) =>
@@ -94,23 +97,22 @@ const weMay = (l: LinkView, lead: string) =>
         <p class="note">Those are the words of ${l.site}.</p>`
     : "";
 const terms = (l: LinkView) =>
-  html`<p class="note">
-    Kind of information: ${dataSentence(l.dataClasses)}. Until ${day(l.expiresAt)}. Neither site can change the other.
-  </p>`;
+  html`<p>Kind of information: ${dataSentence(l.dataClasses)}. Until ${day(l.expiresAt)}. Neither site can change the other.</p>`;
 const tellAgain = (l: LinkView, ctx: PageContext) =>
   l.notTold
     ? html`<p>${l.site} has not heard this yet.</p>
         ${button(ctx, "tell", "Tell them again", { site: l.site })}`
     : "";
 
-function card(l: LinkView, ctx: PageContext): Html {
+/** `first`: the request at the top, whose button is the page's main one. */
+function card(l: LinkView, ctx: PageContext, first = false): Html {
   const act = { site: l.site, request: l.request };
   if (l.state === "waiting" && l.askedBy === "peer")
     return html`<div class="card asks">
       <h3>${l.site} wants to connect with your site</h3>
       ${said(l)} ${theyMay(l, "If you approve, it can use this on your site:")} ${weMay(l, "And your site can use this there:")} ${terms(l)}
-      <p class="note">Approve only if you know who runs ${l.site}. You can end it at any time.</p>
-      ${button(ctx, "approve", "Approve", act, true)}${button(ctx, "end", "Decline", act)}
+      <p class="warn"><strong>Approve only if you know who runs ${l.site}.</strong> You can end it at any time.</p>
+      ${button(ctx, "approve", "Approve and connect", act, first ? "main" : undefined)}${button(ctx, "end", "Decline", act)}
     </div>`;
   if (l.state === "waiting")
     return html`<div class="card">
@@ -120,14 +122,14 @@ function card(l: LinkView, ctx: PageContext): Html {
         ${day(new Date(Math.min(Date.parse(l.askedAt) + 14 * 86_400_000, Date.parse(l.expiresAt))).toISOString())}.
       </p>
       ${theyMay(l, "Once approved, it can use this on your site:")} ${weMay(l, "And your site can use this there:")} ${terms(l)}
-      ${tellAgain(l, ctx)} ${button(ctx, "end", "Take it back", act)}
+      ${tellAgain(l, ctx)} ${button(ctx, "end", "Take back your request", act)}
     </div>`;
   if (l.state === "connected")
     return html`<div class="card">
       <h3>${l.site}</h3>
       ${said(l)} ${theyMay(l, "It can use this on your site:")} ${weMay(l, "Your site can use this there:")} ${terms(l)}
       ${l.approvedBy?.startsWith("policy:") ? html`<p class="note">Approved by itself, because ${l.site} is another site of yours.</p>` : ""}
-      ${tellAgain(l, ctx)} ${button(ctx, "end", "End this connection", act)}
+      ${tellAgain(l, ctx)} ${button(ctx, "end", "End this connection", act, "end")}
     </div>`;
   const how =
     l.state === "expired"
@@ -161,20 +163,27 @@ export function renderConnectedSites(list: { connections: LinkView[]; offers: Li
   const section = (title: string, links: LinkView[]) =>
     links.length
       ? html`<h2>${title}</h2>
-          ${links.map((l) => card(l, ctx))}`
+          ${links.map((l, i) => card(l, ctx, i === 0))}`
       : "";
   return shell(
     "Connected sites",
     ctx,
-    html`${section("Waiting for you", asks)}
+    html`<p>Another website can use a few chosen features of yours, and yours can use some of theirs. Both owners have to agree first.</p>
+      ${section("Waiting for you", asks)}
       <h2>Connected</h2>
-      ${live.length ? live.map((l) => card(l, ctx)) : html`<p>Your site is not connected with any other site.</p>`}
+      ${
+        live.length
+          ? live.map((l) => card(l, ctx))
+          : html`<p>Your site is not connected with any other site. To start, type the address of one below.</p>`
+      }
       ${section("Waiting for them", asked)}
       <h2>Connect with another site</h2>
       <form class="wide" method="post" action="/_enid/connected-sites/look">
         <input type="hidden" name="csrf" value="${ctx.csrf}" />
-        <label>Its address <input type="text" name="site" required maxlength="140" placeholder="table.example" autocomplete="off" /></label>
-        <button class="main">See what it offers</button>
+        <label
+          >The other site's address <input type="text" name="site" required maxlength="140" placeholder="table.example" autocomplete="off"
+        /></label>
+        <button ${asks.length ? "" : html`class="main"`}>See what it offers</button>
       </form>
       <p class="note">Nothing is shared by looking. Its owner has to approve before anything works.</p>
       <h2>What your site offers to connected sites</h2>
@@ -184,9 +193,13 @@ export function renderConnectedSites(list: { connections: LinkView[]; offers: Li
                 ${list.offers.map((a) => html`<li>${a.description} <span class="note">(${dataSentence(a.dataClasses)})</span></li>`)}
               </ul>
               <p class="note">Any Enid site can see this list. Only the ones you connect with can use it.</p>`
-          : html`<p>Nothing yet. An action is offered when its code says expose: "linked".</p>`
+          : html`<p>Nothing yet. Whoever builds your site can add something to offer.</p>
+              <details>
+                <summary>Technical details</summary>
+                <p>An action is offered when its code says expose: "linked".</p>
+              </details>`
       }
-      ${section("Over", over)}`,
+      ${section("No longer connected", over)}`,
   );
 }
 

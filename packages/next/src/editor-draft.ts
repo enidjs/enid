@@ -105,6 +105,8 @@ export function mergeOps(existing: readonly Operation[], added: readonly Operati
 export interface WorkingSite {
   base: VersionId;
   graph: Graph;
+  /** That version without the draft, to name what the draft removes or renames. */
+  before: Graph;
   registry: Registry;
   /** The draft's operations no longer apply to its base (should not happen); the base is shown. */
   broken: boolean;
@@ -129,7 +131,7 @@ export async function workingSite(
     else broken = true;
   }
   const nodes = [...g].map(([id, n]) => ({ id, type: n.type, data: n.data }));
-  return { base: read.version, graph: g, registry: buildComposites(registry, nodes).registry, broken };
+  return { base: read.version, graph: g, before: baseGraph, registry: buildComposites(registry, nodes).registry, broken };
 }
 
 /* ------------------------------------------------------------------------------------------ */

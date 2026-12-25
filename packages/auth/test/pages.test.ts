@@ -7,9 +7,9 @@
  */
 import assert from "node:assert/strict";
 import { Script, createContext } from "node:vm";
-import { CLIENT_JS, PAGE_CSP, isAuthPath } from "../src/index";
+import { CLIENT_JS, PAGE_CSP, SESSION_COOKIE, isAuthPath } from "../src/index";
 import { STRINGS } from "../../react/test/corpus";
-import { Browser, ORIGIN, site } from "./harness";
+import { Browser, enrollOwner, ORIGIN, site } from "./harness";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void> | void) => {
@@ -96,10 +96,23 @@ await test("the step-up page offers only a passkey; without a mailer there is no
   const s = site();
   const stepUp = await (await get(s, "/_enid/sign-in?step-up=1")).text();
   assert.ok(stepUp.includes("Confirm it is you") && !stepUp.includes('id="email-form"') && !stepUp.includes('id="code-form"'));
+  // It says where a passkey comes from and how to get in without one, in the same words for everyone.
   const plain = await (await get(s, "/_enid/sign-in")).text();
+  for (const page of [stepUp, plain]) assert.ok(page.includes("Never made one?") && page.includes("No link, or it stopped working?"));
+  const next = encodeURIComponent("/_enid/approvals?x=1");
+  const asked = `/_enid/sign-in?step-up=1&next=${next}`;
+  const signedOut = await (await get(s, asked)).text();
+  assert.ok(signedOut.includes(`<a href="/_enid/sign-in?next=${next}">Sign in another way</a>`));
+  await enrollOwner(s);
+  const known = await (await get(s, asked, `${SESSION_COOKIE}=enid_s_${"x".repeat(43)}`)).text();
+  assert.equal(known, signedOut, "the page is the same whether or not an account or a passkey exists");
+  const elsewhere = await (await get(s, `/_enid/sign-in?step-up=1&next=${encodeURIComponent("//evil.example")}`)).text();
+  assert.ok(!elsewhere.includes("evil.example") && elsewhere.includes('href="/_enid/sign-in?next=%2F"'));
   assert.ok(plain.includes('id="email-form"') && plain.includes('id="code-form"'));
   const noMail = await (await get(site({ mailer: undefined }), "/_enid/sign-in")).text();
   assert.ok(!noMail.includes('id="email-form"') && noMail.includes('id="code-form"'));
+  const noMailStepUp = await (await get(site({ mailer: undefined }), "/_enid/sign-in?step-up=1")).text();
+  assert.ok(stepUp.includes("a link by email") && !noMailStepUp.includes("a link by email"), "email is offered only where it works");
 });
 
 await test("the script: valid JavaScript, data written only as text, tokens read from the fragment and removed", async () => {

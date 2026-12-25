@@ -231,6 +231,7 @@ import {
 } from "./approvals";
 import { renderNeeds } from "./needs-page";
 import { approveAndPublish, approveOnly, publishApproved } from "./approvals-publish";
+import type { PageNow } from "./change-summary";
 import { changedParts } from "./change-parts";
 import { clientAddressReader } from "./client-address";
 import { createEditor, NONCE, type PageTemplate } from "./editor";
@@ -1328,7 +1329,13 @@ export function createEnidSite(config: EnidSiteConfig) {
           const { node } = await config.graph.node(config.projectId, by, id, at);
           if (node) base.set(id, { type: node.type, data: node.data });
         }
-      return { cs, changed: changedParts(base, record.ops), byToken: record.actor.token !== undefined, agent };
+      // Its pages by name, and which is the home page: "home" means more to a person than an id.
+      const pages = new Map<string, PageNow>();
+      const front = (await config.graph?.node(config.projectId, by, "route:/", at).catch(() => null))?.node?.data;
+      for (const [id, n] of base)
+        if (n.type === "page")
+          pages.set(id, { ...(typeof n.data.title === "string" ? { title: n.data.title } : {}), home: front?.page === id });
+      return { cs, changed: changedParts(base, record.ops), pages, byToken: record.actor.token !== undefined, agent };
     } catch (e) {
       console.error(`enid: the approvals page could not read the values of change set ${cs.id}`, e);
       return { cs, changed: null, byToken: false, agent };
