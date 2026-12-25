@@ -124,7 +124,7 @@ export function needsService(deps: NeedsDeps) {
               key: `change:${cs.id}`,
               title: named(itself ? "A small fix has not gone live yet" : "Approved, but not on your site yet", cs),
               detail: itself
-                ? "It should have gone live by itself. It waits while your agents are stopped, or your site is frozen. You can put it on your site now."
+                ? "It should have gone live by itself. It waits while your agents are stopped, your site is frozen, or other fixes are ahead of it: they go live one at a time. You can put it on your site now."
                 : "Someone said yes to this change, and visitors cannot see it yet. It goes live when you publish it.",
               press: { label: "Put it on your site", link: changePath(cs.id) },
               at: cs.createdAt,
