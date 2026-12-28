@@ -20,3 +20,7 @@ export { names, platformHostname, SiteRecord, MAX_HOSTNAMES, PORT_BASE, UID_BASE
 export { caddySupportsPerHostMetrics, serverDriver, SCRIPTS, type ServerDriverOptions } from "./server-driver";
 export { databaseNames, postgresDriver, type PostgresDriverOptions } from "./postgres-driver";
 export { parseUnits, serverChecks, type DrillResult, type UnitStatus } from "./server-checks";
+export { FlySiteRecord, flyDriver, memorySiteStore, type FlyDriverOptions, type SiteStore } from "./fly-driver";
+export type { Fetch, FlyApiOptions } from "./fly-api";
+export { flyBuilder, type BuildRequest, type BuildResult, type FlyBuilder, type FlyBuilderOptions } from "./fly-builder";
+export type { SiteRuntime } from "./image-assemble";

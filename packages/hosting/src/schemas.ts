@@ -154,10 +154,10 @@ export const SiteHandle = z
     id: SiteId,
     /** The site's platform hostname, <id>.<platform domain>. */
     hostname: Hostname,
-    /** The site's Linux user and group id on the server. */
-    uid: z.number().int().positive(),
-    /** The web container's port on the server's loopback interface. */
-    port: z.number().int().min(1024).max(65535),
+    /** The site's Linux user and group id on the server. Only from a driver that has a server. */
+    uid: z.number().int().positive().optional(),
+    /** The web container's port on the server's loopback interface. Only from a driver that has a server. */
+    port: z.number().int().min(1024).max(65535).optional(),
   })
   .strict();
 export type SiteHandle = z.infer<typeof SiteHandle>;
@@ -189,12 +189,17 @@ export const DomainStatus = z
   .object({
     hostname: Hostname,
     site: SiteId,
-    /** Whether the ask endpoint approves certificates for it: true while the site holds it. */
+    /** Whether a certificate may be requested for it: true while the site holds it. */
     approved: z.boolean(),
-    /** Whether the hostname resolves to one of the server's public addresses. */
+    /** Whether the hostname resolves to where the site is served. */
     dns: z.enum(["points_here", "elsewhere", "missing", "unknown"]),
-    /** Whether Caddy holds a certificate for it. */
+    /** Whether a certificate has been issued for it. */
     certificate: z.boolean(),
+    /** The DNS records its owner sets, where they differ from site to site (the Fly driver). */
+    records: z
+      .array(z.object({ type: z.enum(["A", "AAAA", "CNAME", "TXT"]), name: z.string().max(253), value: z.string().max(1024) }).strict())
+      .max(16)
+      .optional(),
   })
   .strict();
 export type DomainStatus = z.infer<typeof DomainStatus>;
