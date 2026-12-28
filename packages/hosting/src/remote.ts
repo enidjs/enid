@@ -296,6 +296,7 @@ const isMasterOf = (pid: number, path: string): Promise<boolean> =>
  *   One that does not answer is ended and replaced; a command is never sent into it. A master
  *   whose check timed out (wedged) is killed, after checking that its process is still this
  *   socket's master. One that is simply gone (it ends 60 seconds after its last command) is not.
+ * - A command whose connection ends between that check and its start connects on its own.
  * - A command that fails is reported exactly as before. Its connection is ended only if it no
  *   longer answers, so one command's failure (its own timeout, its output limit) never ends the
  *   others sharing it.
@@ -445,7 +446,12 @@ export function sshRemote(options: SshOptions): SshRemote {
           }, 25)
         : undefined;
       try {
-        const result = await exec(argv, stdin, ["-o", "ControlMaster=auto", "-o", `ControlPath=${g.path}`, "-o", "ControlPersist=60"]);
+        // Only the first command may open the shared connection. Between a later one's check and its
+        // start the connection can end (it aged out, or was idle for 60 seconds), and its directory
+        // with it: with ControlMaster=auto that command would fail opening a socket there. With
+        // "no" it connects on its own, checking the host key and the login's key as always.
+        const sharing = first ? ["-o", "ControlMaster=auto", "-o", "ControlPersist=60"] : ["-o", "ControlMaster=no"];
+        const result = await exec(argv, stdin, [...sharing, "-o", `ControlPath=${g.path}`]);
         g.established = true;
         return result;
       } catch (e) {

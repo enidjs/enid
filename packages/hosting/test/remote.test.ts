@@ -85,11 +85,12 @@ case " $* " in *" -O "*)
   printf '%s\\n' "$*" >> "$out/control"
   [ -e "$out/master-wedged" ] && sleep 10
   [ -e "$out/master-gone" ] && { echo "Control socket connect: No such file or directory" >&2; exit 255; }
+  [ -e "$out/master-ends" ] && case " $* " in *" check "*) for a in "$@"; do case "$a" in ControlPath=*) rm -r "$(dirname "\${a#ControlPath=}")";; esac; done;; esac
   echo "Master running (pid=$(cat "$out/master-pid" 2>/dev/null || echo 999999999))" >&2; exit 0;;
 esac
 printf '%s\\n' "$@" > "$out/args"
 cat > "$out/stdin"
-for a in "$@"; do case "$a" in IdentityFile=*) f="\${a#IdentityFile=}"; stat -c %a "$f" 2>/dev/null > "$out/keymode" || stat -f %Lp "$f" > "$out/keymode"; cp "$f" "$out/keyseen"; echo "$f" > "$out/keypath";; UserKnownHostsFile=*) cp "\${a#UserKnownHostsFile=}" "$out/known";; ControlPath=*) p="\${a#ControlPath=}"; [ -e "$p" ] || : > "$p";; esac; done
+for a in "$@"; do case "$a" in IdentityFile=*) f="\${a#IdentityFile=}"; stat -c %a "$f" 2>/dev/null > "$out/keymode" || stat -f %Lp "$f" > "$out/keymode"; cp "$f" "$out/keyseen"; echo "$f" > "$out/keypath";; UserKnownHostsFile=*) cp "\${a#UserKnownHostsFile=}" "$out/known";; ControlPath=*) p="\${a#ControlPath=}"; case "$*" in *ControlMaster=auto*) [ -e "$p" ] || : > "$p" || { echo "unix_listener: cannot bind to path $p" >&2; exit 255; };; esac;; esac; done
 case "$*" in *"'sleep'"*) sleep 2;; esac
 case "$*" in *"'unreachable'"*) echo "ssh: connect to host: Connection reset" >&2; exit 255;; esac
 printf 'remote out'
@@ -183,6 +184,24 @@ assert.notEqual(optionOf(lastArgs(), "ControlPath"), young, "and a new one opens
 assert.equal(existsSync(dirname(young ?? "")), false);
 await aging.close();
 ok("a shared connection is used for a limited time, then a new one checks the host key and the key again");
+
+// A connection can end just after it answered (it aged out in another command, or was idle). The
+// command that asked then connects on its own: it must not try to open a socket in a directory
+// that is gone. Seen live on 2026-12-28.
+const racing = sshRemote({ ...base, ssh: fake });
+await racing.run({ argv: ["true"] });
+const ended = racing.controlPath ?? "";
+writeFileSync(join(dir, "master-ends"), "");
+try {
+  assert.deepEqual(await racing.run({ argv: ["true"] }), { code: 0, stdout: "remote out", stderr: "" });
+} finally {
+  rmSync(join(dir, "master-ends"));
+}
+assert.equal(existsSync(dirname(ended)), false, "the connection was gone when the command started");
+assert.equal(optionOf(lastArgs(), "ControlMaster"), "no", "only the first command may open the shared connection");
+assert.equal(optionOf(lastArgs(), "StrictHostKeyChecking"), "yes", "and it checks the host key itself");
+await racing.close();
+ok("a command whose shared connection ends as it starts connects on its own");
 
 // A connection that does not answer its check is ended and replaced; the command never goes into it.
 const checked = sshRemote({ ...base, ssh: fake });
