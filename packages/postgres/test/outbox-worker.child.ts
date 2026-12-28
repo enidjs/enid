@@ -3,6 +3,8 @@
  * delivery prints STOPPING and hangs, so the test can kill it with SIGKILL mid-delivery.
  * Every delivery is appended (synchronously) to the receiver file before anything else, so
  * what the "receiver" got survives the kill.
+ * The first two deliveries take a moment, so the third job's lease, renewed when its delivery starts,
+ * always ends clearly later than the leases of the jobs still waiting: the test covers that on every run.
  */
 import { appendFileSync } from "node:fs";
 import { outboxWorker } from "@enidjs/server";
@@ -23,8 +25,9 @@ const receive = async (d: { idempotencyKey: string }) => {
     process.stdout.write("STOPPING\n");
     await new Promise(() => undefined); // never returns: the test kills this process here
   }
+  await new Promise((r) => setTimeout(r, 200));
 };
-// The lease covers a whole delivery with 2 s to spare, so a slow machine (a fresh process, a first
+// The lease covers a whole delivery with more than a second to spare, so a slow machine (a fresh process, a first
 // connection) cannot make the worker skip the third job as stale before it stops there.
 await outboxWorker({ outbox: store, records: store, handlers: { notify: receive, crm: receive }, leaseMs: 6000, timeoutMs: 4000 }).runDue(
   project,

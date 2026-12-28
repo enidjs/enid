@@ -85,24 +85,53 @@ try {
     ],
     "an attempt is counted for the delivery it was killed in, not for the jobs waiting behind it",
   );
-  const arrive = (d: { idempotencyKey: string }) => appendFileSync(receiver, `${d.idempotencyKey}\n`);
-  const receive: DeliveryHandler = async (d) => arrive(d);
+  // The killed worker claimed its batch at once, then gave the job it was delivering a new lease when
+  // that delivery started. So seven leases end together, and that job's a little later.
+  const held = new Map((await store.listJobs(project, { status: "pending", limit: 20 })).map((j) => [j.id, j]));
+  const inFlight = [...held.values()].filter((j) => j.attempts === 1);
+  const waiting = [...held.values()].filter((j) => j.attempts === 0);
+  assert.equal(new Set(waiting.map((j) => j.nextAttemptAt)).size, 1, "the waiting jobs' leases end together");
+  assert.ok(
+    Date.parse(inFlight[0]?.nextAttemptAt ?? "") > Date.parse(waiting[0]?.nextAttemptAt ?? ""),
+    "the lease of the job in flight was renewed when its delivery started",
+  );
   // The taking-over worker has a long lease of its own, so a slow machine cannot cut its batch short.
+  const TAKEOVER_LEASE = 60_000;
+  const early: string[] = [];
+  const receive: DeliveryHandler = async (d) => {
+    appendFileSync(receiver, `${d.idempotencyKey}\n`);
+    // Its new lease runs from the start of this delivery, so this is that start, by the database's clock.
+    const startedAt = Date.parse(d.job.nextAttemptAt) - TAKEOVER_LEASE;
+    if (!(startedAt >= Date.parse(held.get(d.job.id)?.nextAttemptAt ?? ""))) early.push(d.job.id);
+  };
   const next = outboxWorker({
     outbox: store,
     records: store,
     handlers: { notify: receive, crm: receive },
-    leaseMs: 60_000,
+    leaseMs: TAKEOVER_LEASE,
     timeoutMs: 1500,
   });
   assert.equal((await next.runDue(project, { limit: 20 })).sent, 0, "the killed worker's claims hold until the lease runs out");
-  // Wait for the killed worker's lease (6 s) to run out, by asking, not by a fixed sleep.
+  // Wait for the killed worker's leases (6 s) to run out, by asking, not by a fixed sleep. A pass may
+  // land between the two lease ends, so the jobs are counted over passes; each pass must take all that are due.
   let taken = 0;
-  for (const until = Date.now() + 20_000; taken === 0 && Date.now() < until;) {
+  for (const until = Date.now() + 20_000; taken < 8 && Date.now() < until;) {
     await new Promise((r) => setTimeout(r, 250));
-    taken = (await next.runDue(project, { limit: 20 })).sent;
+    const due: string[] = (
+      await db.query(`select id::text as id from outbox where project_id = $1 and status = 'pending' and next_attempt_at <= now()`, [
+        project,
+      ])
+    ).rows.map((r) => (r as { id: string }).id);
+    taken += (await next.runDue(project, { limit: 20 })).sent;
+    const left = new Set((await store.listJobs(project, { status: "pending", limit: 20 })).map((j) => j.id));
+    assert.deepEqual(
+      due.filter((id) => left.has(id)),
+      [],
+      "a pass takes every job whose lease is over, all at once",
+    );
   }
-  assert.equal(taken, 8, "then another worker takes every unfinished job, all at once");
+  assert.equal(taken, 8, "then another worker takes every unfinished job");
+  assert.deepEqual(early, [], "and none before its own lease ran out");
 
   assert.deepEqual(await statuses(), [{ status: "sent", n: 10 }], "every job delivered");
   assert.equal(
