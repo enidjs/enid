@@ -7,6 +7,7 @@ Every package in `packages/` is released together, at one version.
 - **A new marketing site comes with the Site Manager** (`create-enid-app --template marketing`, and the hosted site image). It starts at L1: it drafts what you ask for, and a person approves it. Sites that already have content do not change: install it with a change set ([Agents](packages/next/docs/agents.md#installing-an-agent)).
 - **`@enidjs/hosting` can run sites on Fly.io** (`flyDriver`), and build an app that has its own code (`flyBuilder`). Run only your own apps on it until the code has had an outside security review ([Apps on Fly.io](packages/hosting/README.md#apps-on-flyio)). `uid` and `port` in `SiteHandle` are now optional: only a driver with a server of its own returns them.
 - **Restoring one site works on a server that hosts several** (`ops/backup/restore-drill`). The restore stopped with "WAL contains references to invalid pages" once another site's tables had been vacuumed since the backup; the backups were good. It now gets past other sites' blank files, and fails if it skipped any page that is not theirs. Update `ops/backup/` on your server.
+- **Hosting: a command no longer fails when the shared SSH connection is renewed at the same moment** ("unix_listener: cannot bind to path"). It connects on its own instead.
 
 ## 0.3.0
 
