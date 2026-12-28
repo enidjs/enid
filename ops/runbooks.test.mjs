@@ -5,12 +5,14 @@
  *   - every `enid-backup <command>` is one ops/backup/enid-backup has;
  *   - every option given to restore-drill, swap-in, or run-local is one the script reads;
  *   - every path under ops/ that they name exists, and every relative link and #anchor resolves;
- *   - every shell script under ops/ parses (bash -n).
+ *   - every shell script under ops/ parses (bash -n);
+ *   - a restore of one site fails when its replay skipped a page that is not another site's.
  * Run: node ops/runbooks.test.mjs (pnpm test:ops)
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -119,6 +121,54 @@ for (const p of shells) {
   assert.ok(statSync(join(root, p)).mode & 0o100, `${p} is not executable: chmod +x ${p}`);
 }
 ok(`the ${shells.length} shell scripts under ops/ parse and are executable`);
+
+/* ---------- a restore of one site skips only other sites' pages ---------- */
+// Seen live on 2026-12-27: the replay stopped at a blank page of a site that was not restored.
+{
+  const dir = mkdtempSync(join(tmpdir(), "enid-skipped-"));
+  try {
+    const at = "2026-12-27 00:00:19.097 UTC [34] ";
+    const page = (n, path, how = "is uninitialized") => `${at}WARNING:  page ${n} of relation ${path} ${how}`;
+    const skipped = (...lines) => {
+      writeFileSync(
+        join(dir, "log"),
+        [`${at}LOG:  redo starts at 1F/20000028`, ...lines, `${at}WARNING:  WAL contains references to invalid pages`, ""].join("\n"),
+      );
+      const r = spawnSync("bash", [join(root, "ops/backup/skipped-pages"), "18132", join(dir, "log")], { encoding: "utf8" });
+      return { code: r.status, out: r.stdout.trim(), err: r.stderr };
+    };
+    assert.deepEqual(skipped(), { code: 0, out: "0 0", err: "" }, "nothing skipped");
+    const others = [
+      page(179, "base/16390/16781"),
+      page(179, "base/16390/16781"),
+      page(3, "base/16390/16781_vm"),
+      page(0, "base/17001/16900", "does not exist"),
+    ];
+    assert.deepEqual(skipped(...others), { code: 0, out: "3 2", err: "" }, "other sites' pages, each counted once");
+    for (const [why, line] of [
+      ["the restored site's own", page(0, "base/18132/19775")],
+      ["the restored site's own, missing", page(7, "base/18132/19775", "does not exist")],
+      ["PostgreSQL's own database", page(2, "base/5/1259")],
+      ["a shared table", page(0, "global/1260")],
+      ["a tablespace", page(0, "pg_tblspc/16999/PG_17_202406281/16390/16781")],
+      ["a form it does not know", `${at}WARNING:  page verification failed, calculated checksum 1 but expected 2`],
+    ]) {
+      const r = skipped(...others, line);
+      assert.equal(r.code, 1, `skipped-pages let ${why} page through: ${line}`);
+      assert.ok(r.err.includes(line.split("WARNING:  ")[1]), `skipped-pages did not name the page: ${r.err}`);
+    }
+    const none = spawnSync("bash", [join(root, "ops/backup/skipped-pages"), "", join(dir, "log")], { encoding: "utf8" });
+    assert.equal(none.status, 2, "a database it cannot name is not a pass");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const drill = read("ops/backup/restore-drill");
+  assert.ok(
+    /\[ "\$whole" = 1 \] \|\| settings\+=\(-c ignore_invalid_pages=on/.test(drill) && drill.includes('"$here/skipped-pages"'),
+    "ops/backup/restore-drill must turn ignore_invalid_pages on only without --whole, and check what was skipped with ops/backup/skipped-pages.",
+  );
+}
+ok("a restore of one site passes only when every page it skipped is another site's");
 
 /* ---------- archiving cannot restart PostgreSQL ---------- */
 // archive-async's background process is inherited by PostgreSQL (process 1 in the container), which

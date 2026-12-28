@@ -24,6 +24,7 @@ Measured on November 29, 2026 ([docs/runbooks/drills/2026-11-29-restore.md](../.
 | `systemd/` | The nightly backup (02:30 UTC) and the hourly check, as systemd timers on the server |
 | `restore-drill` | Restores one database (or all of them) from object storage into a fresh PostgreSQL, checks it, and reports the recovery point and time. The drill, and the first half of every real restore |
 | `swap-in` | Puts a restored database in place of the live one ([database-restore.md](../../docs/runbooks/database-restore.md)) |
+| `skipped-pages` | Reads a restored server's log and fails if the replay skipped a page that is not another site's. `restore-drill` runs it |
 | `drill/run-local` | The whole drill on a laptop with Docker: object storage (SeaweedFS over TLS), a server with two sites, writers, the nightly backup, a damaged site restored to a moment and swapped in, a lost server, and a dump |
 
 ## Why pgBackRest
@@ -63,5 +64,6 @@ Until archiving works again, WAL waits in `pg_wal` on the server's disk. Watch i
 - The image, `backup.env` (with the passphrase), and this directory. For a dump, also one age private key.
 - A restore never writes into the live repository: `restore-drill` starts the restored server with `archive_mode=off`.
 - The restored server starts with the image's defaults and `hot_standby=off`, so it replays WAL from a server that ran with higher settings (a sites server's `max_connections=150`). With hot standby on, PostgreSQL refuses ("recovery aborted because of insufficient parameter settings").
+- Restoring one site leaves every other site's files blank (`--db-include`). The archived WAL still changes those files, and PostgreSQL stops at the first change to a blank page ("WAL contains references to invalid pages"). So `restore-drill` turns `ignore_invalid_pages` on, for a restore of one site only, and then reads the log: a skipped page that is not another site's fails the restore. With `--whole` nothing is blank, and the setting stays off.
 - `restore-drill` checks the audit chain as the site's own login, in the restored server, with a throwaway password it sets for the check. Then it puts the login's stored password (its SCRAM verifier) back, so a restored server that goes live keeps every login as it was. The site's real password is never needed. On the server, give it the site image with `ENID_AUDIT_VERIFY=image:<image>`, because the image ships `@enidjs/postgres`'s `audit verify`.
 - Its recovery time covers the database only: fetched, replayed, and checked. Swapping it in, starting the site, and, after a lost server, provisioning a new server and its sites come on top. [server-loss.md](../../docs/runbooks/server-loss.md) says which steps are not measured yet.
