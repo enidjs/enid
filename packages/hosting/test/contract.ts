@@ -15,6 +15,8 @@ export interface ContractSetup {
   /** What the ask endpoint approves now, however the driver keeps it. */
   approved(): Promise<string[]>;
   label: string;
+  /** False for a driver with no server of its own, so a site has no Linux user or port there. */
+  server?: boolean;
 }
 
 export async function computeContract(s: ContractSetup, ids: [string, string]): Promise<void> {
@@ -30,8 +32,10 @@ export async function computeContract(s: ContractSetup, ids: [string, string]): 
   const ha = await d.createSite(spec(a));
   const hb = await d.createSite(spec(b));
   assert.equal(ha.hostname, `${a}.${s.platformDomain}`);
-  assert.notEqual(ha.uid, hb.uid, "each site has its own user");
-  assert.notEqual(ha.port, hb.port, "each site has its own port");
+  if (s.server !== false) {
+    assert.ok(ha.uid && hb.uid && ha.uid !== hb.uid, "each site has its own user");
+    assert.ok(ha.port && hb.port && ha.port !== hb.port, "each site has its own port");
+  }
   assert.deepEqual(await d.createSite(spec(a)), ha, "creating again with the same spec changes nothing");
   await refuses(d.createSite({ ...spec(a), settings: { ENID_RESOURCE: "https://other.example" } }), "conflict", /updateSite/);
   ok(`${s.label}: two sites, each with its own user, port, and platform hostname; create is idempotent`);

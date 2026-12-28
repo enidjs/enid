@@ -5,6 +5,7 @@ Every package in `packages/` is released together, at one version.
 ## Unreleased
 
 - **A new marketing site comes with the Site Manager** (`create-enid-app --template marketing`, and the hosted site image). It starts at L1: it drafts what you ask for, and a person approves it. Sites that already have content do not change: install it with a change set ([Agents](packages/next/docs/agents.md#installing-an-agent)).
+- **`@enidjs/hosting` can run sites on Fly.io** (`flyDriver`), and build an app that has its own code (`flyBuilder`). Run only your own apps on it until the code has had an outside security review ([Apps on Fly.io](packages/hosting/README.md#apps-on-flyio)). `uid` and `port` in `SiteHandle` are now optional: only a driver with a server of its own returns them.
 
 ## 0.3.0
 

@@ -69,17 +69,15 @@ export function checkPlatformDomain(domain: string): string {
   return domain;
 }
 
+/** What the hostname rules read of a site, whichever driver keeps it. */
+type HostnameHolder = Pick<SiteRecord, "id" | "hostnames">;
+
 /**
  * Whether the site holds this custom hostname, so removing it changes something. False when the
  * site is gone or does not hold it. Refused: the site's own platform hostname, which goes only
  * with the site (deleteSite).
  */
-export function mayRemoveHostname(
-  records: readonly SiteRecord[],
-  id: string,
-  hostname: string,
-  platformDomain: string,
-): boolean {
+export function mayRemoveHostname(records: readonly HostnameHolder[], id: string, hostname: string, platformDomain: string): boolean {
   if (hostname === platformHostname(id, platformDomain))
     throw new HostingError(
       "invalid_input",
@@ -96,7 +94,7 @@ export function mayRemoveHostname(
  * the control plane verifies that the owner controls the domain before it asks (Part 3).
  */
 export function mayAddHostname(
-  records: readonly SiteRecord[],
+  records: readonly HostnameHolder[],
   id: string,
   hostname: string,
   platformDomain: string,
