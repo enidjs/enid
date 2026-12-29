@@ -6,7 +6,8 @@
  *      least 14 days ago (npm --before), so the image installs exactly what the lock file says;
  *   4. swaps in the hosted entrypoint (entrypoint.sh, tick.mjs) and this Dockerfile, and drops the
  *      starter's docker compose files, which a hosted site does not use;
- *   5. lets ENID_STARTER pick the first content: marketing (the default) or blank (the welcome page).
+ *   5. adds create-enid-app's starters for a kind of business, and lets ENID_STARTER pick the first
+ *      content and ENID_SITE_NAME name the site (first-content.ts).
  * Then: docker build <dir>. Prints the release's version.
  *
  * Run: node ops/site-image/build-context.mjs <empty or new directory>
@@ -29,6 +30,10 @@ export const PACKAGES = readdirSync(join(repo, "packages"), { withFileTypes: tru
   .filter((d) => d.isDirectory() && existsSync(join(repo, "packages", d.name, "package.json")))
   .map((d) => d.name)
   .sort();
+/** The starters a hosted site can begin with, besides marketing and blank. entrypoint.sh lists them too. */
+const STARTERS = ["restaurant", "salon", "trades"];
+/** What create-enid-app calls a site made in sample-site-name/. */
+const SAMPLE_NAME = "Sample Site Name";
 /** Dependencies from npm must have been published this long before the build. */
 const MIN_AGE_DAYS = 14;
 
@@ -110,21 +115,69 @@ try {
   copyFileSync(join(here, "tick.mjs"), join(app, "docker/tick.mjs"));
   copyFileSync(join(here, "Dockerfile"), join(app, "Dockerfile"));
 
-  /* 5. ENID_STARTER picks the first content. */
-  const sitePath = join(app, "enid/site.ts");
-  const site = readFileSync(sitePath, "utf8");
-  const seedLine = "  initialGraph,\n";
-  assert.ok(
-    site.split(seedLine).length === 2,
-    `The marketing template's enid/site.ts no longer has one "${seedLine.trim()}" line. Update step 5 of ops/site-image/build-context.mjs to match it.`,
-  );
+  /* 5. The starters, and ENID_STARTER and ENID_SITE_NAME (first-content.ts). */
+  const startersDir = join(app, "enid/starters");
+  mkdirSync(startersDir);
+  const entries = STARTERS.map((id) => {
+    // Named so that the name is found in the starter's texts and nothing else is (first-content.ts).
+    const from = join(work, id, "sample-site-name");
+    mkdirSync(join(work, id));
+    run(process.execPath, [join(gen, "node_modules/create-enid-app/bin/create-enid-app.mjs"), from, "--template", id], gen);
+    const code = readFileSync(join(from, "enid/site.ts"), "utf8");
+    const one = (pattern, what) => {
+      const found = [...code.matchAll(pattern)];
+      assert.equal(
+        found.length,
+        1,
+        `The ${id} starter's enid/site.ts no longer has one ${what}. Update step 5 of ops/site-image/build-context.mjs.`,
+      );
+      return found[0][1];
+    };
+    const links = one(/^ {2}links: (\{.+\}),$/gm, "links line");
+    assert.equal(one(/siteName: "([^"]+)"/g, "siteName"), SAMPLE_NAME);
+    copyFileSync(join(from, "enid/starter.json"), join(startersDir, `${id}.json`));
+    // Every site's image holds every starter's pictures, so no two may share a file name.
+    for (const file of readdirSync(join(from, "public"))) {
+      assert.ok(!existsSync(join(app, "public", file)), `Two starters have public/${file}. Rename the ${id} starter's picture.`);
+      copyFileSync(join(from, "public", file), join(app, "public", file));
+    }
+    copyFileSync(join(from, "enid/agents.ts"), join(startersDir, "agents.ts"));
+    return `  ${id}: { graph: ${id}, name: "${id[0].toUpperCase()}${id.slice(1)}", links: ${links} },`;
+  });
   writeFileSync(
-    sitePath,
-    site.replace(
-      seedLine,
-      '  // The hosted image (ops/site-image): ENID_STARTER=blank starts from the welcome page instead.\n  ...(process.env.ENID_STARTER === "blank" ? {} : { initialGraph }),\n',
-    ),
+    join(startersDir, "index.ts"),
+    [
+      "/** create-enid-app's starters for a kind of business, written by ops/site-image/build-context.mjs. */",
+      ...STARTERS.map((id) => `import ${id} from "./${id}.json";`),
+      "",
+      "/** The name in the starters' texts, replaced by the site's own, or by the starter's name below. */",
+      `export const SAMPLE_NAME = "${SAMPLE_NAME}";`,
+      "",
+      "export const STARTERS = {",
+      ...entries,
+      "};",
+      "",
+    ].join("\n"),
   );
+  copyFileSync(join(here, "first-content.ts"), join(app, "enid/first-content.ts"));
+
+  const sitePath = join(app, "enid/site.ts");
+  let site = readFileSync(sitePath, "utf8");
+  const replaceLine = (pattern, line) => {
+    assert.equal(
+      [...site.matchAll(pattern)].length,
+      1,
+      `The marketing template's enid/site.ts no longer has one line like ${pattern}. Update step 5 of ops/site-image/build-context.mjs to match it.`,
+    );
+    site = site.replace(pattern, () => line);
+  };
+  replaceLine(/^import \{ initialGraph \} from "\.\/seed";\n/gm, 'import { firstContent } from "./first-content";\n');
+  replaceLine(
+    /^ {2}initialGraph,\n/gm,
+    "  // The hosted image (ops/site-image): the first content, the site's name, and links.\n  ...firstContent,\n",
+  );
+  replaceLine(/^ {2}\/\/ Your business's name\.\n {2}seo: \{.+\},\n/gm, "");
+  writeFileSync(sitePath, site);
 
   console.log(version);
 } finally {
