@@ -14,6 +14,7 @@
 import { z } from "zod";
 import type { ActionDef, Capability } from "./contracts";
 import { maintenanceProblems } from "./maintenance";
+import { sharedFormatProblems } from "./network";
 
 /* ------------------------------------------------------------------------------------------ */
 /* Contracts                                                                                  */
@@ -53,6 +54,7 @@ export function actionContractProblems(def: AnyAction): string[] {
     out.push(
       `${at} is exposed to connected sites and requires "${def.requires}", which opens data about people: add "personal" to its dataClasses.`,
     );
+  out.push(...sharedFormatProblems(def));
   const o = def.objectives;
   if (o !== undefined) {
     if (!o || typeof o !== "object" || Object.keys(o).some((k) => k !== "p95Ms" && k !== "errorRate"))

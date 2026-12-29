@@ -12,6 +12,7 @@
  * purpose: they are the security-critical logic, and they are covered by contracts.test.ts.
  */
 import type { ActionMaintenance } from "./maintenance";
+import type { ConnectedSites, SharedConsent } from "./network";
 import { z } from "zod";
 
 /* ------------------------------------------------------------------------------------------ */
@@ -371,6 +372,16 @@ export interface ActionContext {
    * and returns the status the change would get, but stores nothing: no change set, no version.
    */
   dryRun?: boolean;
+  /**
+   * For a referral from a connected site (M4-10): the record of consent that came with it, checked
+   * for its shape and signed for by that site. Absent for every other call.
+   */
+  consent?: SharedConsent;
+  /**
+   * Asks connected sites (M4-10), as this site and never as the caller. Absent when the caller is
+   * itself another site: a connection is not passed on.
+   */
+  sites?: ConnectedSites;
 }
 
 export interface ActionDef<I, O> {
@@ -382,7 +393,7 @@ export interface ActionDef<I, O> {
   requires: Capability;
   /** Default "private". Anything else publishes the action at the front door. */
   expose?: Exposure;
-  /** Shared vocabulary name, e.g. "network/lead@1". */
+  /** The shared format it speaks, e.g. "network/lead@1". Set by sharedAction (network.ts). */
   schema?: string;
   /** Data classes this action may return or accept across a link. */
   dataClasses?: DataClass[];
@@ -904,10 +915,13 @@ export interface PolicyInput {
   /**
    * For a linked site (actor "app"): "live" when its connection covers this very call (M4-9): both
    * owners approved it, it has not ended or expired, and it names this action and every class of
-   * data the action handles. Computed by linkCovers (links.ts) from the stored connection each time
-   * it decides, never accepted from a caller; absent counts as "none". Nobody else's calls read it.
+   * data the action handles. "referral" (M4-10) when all of that holds and the call is a typed
+   * referral with a record of the person's consent (isReferral, network.ts): it may store that one
+   * record, and do nothing else, not even read. Computed by linkCovers (links.ts) from the stored
+   * connection each time it decides, never accepted from a caller; absent counts as "none". Nobody
+   * else's calls read it.
    */
-  linkAccess?: "live" | "none";
+  linkAccess?: "live" | "referral" | "none";
   stepUp?: boolean; // user re-authenticated recently
   projectFrozen?: boolean;
 }
@@ -991,7 +1005,9 @@ export function decide(i: PolicyInput): PolicyDecision {
   if (!i.granted.includes(i.capability)) return deny("capability_not_granted");
   // A linked site's grant is its connection (M4-9). Without a live one for this call it holds
   // nothing, whatever a host's policy provider says it was granted.
-  if (i.actor.type === "app" && i.linkAccess !== "live") return deny("no_live_link");
+  if (i.actor.type === "app" && i.linkAccess !== "live" && i.linkAccess !== "referral") return deny("no_live_link");
+  // A typed referral (M4-10) opens one thing: storing it.
+  if (i.actor.type === "app" && i.linkAccess === "referral" && i.capability !== "records.create") return deny("referral_only_stores");
   if (givesAboveOwn) return deny("role_above_own");
 
   // An agent acting for a person (R1-2). It never gets more than that person would without a fresh
@@ -1009,8 +1025,11 @@ export function decide(i: PolicyInput): PolicyDecision {
 
   // A form submission (M3-2): one record, through a published form, for whoever it is granted to.
   // It changes no part of the app, so a freeze does not stop leads; it grants nothing else. A linked
-  // site only reads for now: what it may store comes with typed exchanges (M4-10).
-  if (i.capability === "records.create") return i.actor.type === "app" ? deny("linked_site_reads_only") : allow("record_create");
+  // site stores one record, by a typed referral with consent (M4-10); any other call of its only reads.
+  if (i.capability === "records.create") {
+    if (i.actor.type !== "app") return allow("record_create");
+    return i.linkAccess === "referral" ? allow("linked_referral") : deny("linked_site_reads_only");
+  }
 
   // A visitor's own records: only a visitor (staff use data.read and leads.read; agents and outside
   // callers never act as a customer), and only where the collection's rule for this operation is

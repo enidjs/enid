@@ -58,7 +58,7 @@ for (const rung of RUNGS)
       for (const routing of both)
         for (const lowRisk of both) everyClassification.push(classification(rung, riskClass, { destructive, routing, lowRisk }));
 
-/** The full set: 48 billion inputs, every value of the reduced sets among them. It runs nightly, split over workers (policy-full.ts). */
+/** The full set: 51 billion inputs, every value of the reduced sets among them. It runs nightly, split over workers (policy-full.ts). */
 export const FULL: Values = {
   actor: actors,
   capability: CAPABILITIES,
@@ -74,13 +74,13 @@ export const FULL: Values = {
   recordAccess: [undefined, "none", "own"],
   connectorFreeText: [undefined, false, true],
   connectorAllowance: both,
-  linkAccess: [undefined, "none", "live"],
+  linkAccess: [undefined, "none", "live", "referral"],
   stepUp: both,
   projectFrozen: both,
 };
 
 /**
- * The reduced sets, for every pull request: 61 million inputs, the same ones every time. `changes`
+ * The reduced sets, for every pull request: 64 million inputs, the same ones every time. `changes`
  * takes every classification with what decides a proposal or a publish; `callers` takes the other
  * inputs, with the classifications the rules tell apart.
  */
@@ -157,6 +157,7 @@ export const PROPERTIES = {
   approval: "Only a signed-in person approves a waiting change",
   delegate: "A connected agent's write is never allowed: it is refused, or it waits for a person",
   link: "A linked site without a live connection for the call gets nothing, and with one it is allowed only to read, and never publishes",
+  referral: "A linked site stores something only by a typed referral, which opens nothing else",
 } as const;
 
 const show = (a: PolicyInput["actor"]) =>
@@ -258,9 +259,16 @@ export function compare(decide: Decide, reference: Decide, values: Values, shard
                                   if (rank > 0 && approvalWithoutSignIn) note(broken, PROPERTIES.approval, input);
                                   if (rank > 1 && actor.type === "delegate" && !NOT_WRITES.has(capability))
                                     note(broken, PROPERTIES.delegate, input);
-                                  if (rank > 0 && actor.type === "app" && (linkAccess !== "live" || capability === "publish"))
+                                  if (
+                                    rank > 0 &&
+                                    actor.type === "app" &&
+                                    ((linkAccess !== "live" && linkAccess !== "referral") || capability === "publish")
+                                  )
                                     note(broken, PROPERTIES.link, input);
-                                  if (rank > 1 && actor.type === "app" && !READS.has(capability)) note(broken, PROPERTIES.link, input);
+                                  if (rank > 1 && actor.type === "app" && !READS.has(capability) && capability !== "records.create")
+                                    note(broken, PROPERTIES.link, input);
+                                  if (rank > 0 && actor.type === "app" && (capability === "records.create") !== (linkAccess === "referral"))
+                                    note(broken, PROPERTIES.referral, input);
                                   if (t > 0 && rank > (answers[at(l, 0, f)] ?? 0)) note(broken, PROPERTIES.taint, input);
                                   if (f > 0 && rank > (answers[at(l, t, 0)] ?? 0)) note(broken, PROPERTIES.freeze, input);
                                   if (clean && rank > (clean[at(l, t, f)] ?? 0)) note(broken, PROPERTIES.taint, input);

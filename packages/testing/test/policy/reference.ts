@@ -74,7 +74,11 @@ export function reference(input: PolicyInput): PolicyDecision {
   // 5. "Capability not granted → deny."
   if (!has(input.granted, capability)) return deny("The capability is not granted.");
   // "A linked site: without a live connection that covers this call → deny, whatever it is granted."
-  if (actor.type === "app" && input.linkAccess !== "live") return deny("No live connection covers this call.");
+  if (actor.type === "app") {
+    if (input.linkAccess !== "live" && input.linkAccess !== "referral") return deny("No live connection covers this call.");
+    // "A typed referral (linkAccess "referral") opens records.create and nothing else, reads included."
+    if (input.linkAccess === "referral" && capability !== "records.create") return deny("A referral only stores itself.");
+  }
 
   // 6. "Deny a role above the decider's own ..., and a value that is not one of these four."
   if (input.grantsRole !== undefined) {
@@ -87,9 +91,10 @@ export function reference(input: PolicyInput): PolicyDecision {
   // 7. "Connected agent. It answers here for every capability."
   if (actor.type === "delegate") return forConnectedAgent(input);
 
-  // 8. "A form submission (records.create) → allow, but deny it to a linked site, which only reads for now."
+  // 8. "A form submission (records.create) → allow, but to a linked site only for a typed referral."
   if (capability === "records.create") {
-    return actor.type === "app" ? deny("A linked site only reads.") : allow("A form submission, granted by the published form.");
+    if (actor.type === "app" && input.linkAccess !== "referral") return deny("Without a typed referral, a linked site only reads.");
+    return allow("A form submission, granted by the published form, or a typed referral, granted by the connection.");
   }
   // "Allow only for a visitor and only where the collection's access rule ... is "own"; anyone else is denied."
   if (capability === "records.own.read" || capability === "records.own.write") {

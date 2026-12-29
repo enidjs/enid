@@ -97,7 +97,7 @@ test("only a linked site's calls read whether a connection is live", () => {
     grantsRole: [undefined],
     budgetRemainingUsd: [undefined],
   };
-  for (const linkAccess of ["none", "live"] as const)
+  for (const linkAccess of ["none", "live", "referral"] as const)
     assert.deepEqual(compare((i) => decide({ ...i, linkAccess }), reference, others).differences, [], linkAccess);
 });
 
@@ -235,10 +235,16 @@ test("the comparison notices each rule breaking, and the properties notice their
     ],
     ["a token approves", (i) => decide({ ...i, approvalWithoutSignIn: false }), "approval"],
     ["an unconnected site is a connected one", (i) => decide({ ...i, linkAccess: "live" }), "link"],
+    ["an unconnected site refers", (i) => decide({ ...i, linkAccess: "referral" }), "link"],
+    [
+      "a referral reads too",
+      (i) => (i.linkAccess === "referral" && i.capability !== "records.create" ? decide({ ...i, linkAccess: "live" }) : decide(i)),
+      "referral",
+    ],
     [
       "a connected site submits a form",
       (i) => (i.actor.type === "app" && i.linkAccess === "live" && i.capability === "records.create" ? { decision: "allow" } : decide(i)),
-      "link",
+      "referral",
     ],
     ["L0 allows", (i) => (i.autonomy === "L0" ? { decision: "allow" } : decide(i)), "autonomy"],
   ];
