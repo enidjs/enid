@@ -44,7 +44,16 @@ On a [frozen](security.md#freeze) site you can still end a connection or decline
 
 ## Say which times are free, and take customers
 
-Both are ready-made. Name the collection your bookings are in, and there is no code to write:
+Both are ready-made, and off to begin with. Open `/_enid/connected-sites` and press **Turn on** beside either:
+
+- **Tell connected sites which times are free.** For a collection that holds one booking for each day and time.
+- **Take customers from connected sites.** For a collection with a name, an email address, and a message.
+
+Turning one on gives nothing by itself: a site can use it once you both agree to a connection that includes it. **Turn off** works from the very next call, on every connection. Each press is an ordinary change to your site, so it needs an owner or admin who signed in recently, it is in your history, and it can be undone.
+
+In the site's content they are `sharing` on the collection: `{ "times": true, "largestParty": 8, "customers": true }`. An agent can propose them, and an owner decides.
+
+An app can also turn them on in its code:
 
 ```ts
 export const enid = createEnidApp({
@@ -55,7 +64,7 @@ export const enid = createEnidApp({
 });
 ```
 
-Other sites can use neither until you approve a connection that includes it.
+The switches are above the code: what the owner turned off stays off. Other sites can use neither until you approve a connection that includes it.
 
 - **`availability`** answers "which times are free on that day?" with times and nothing else: not how many bookings you have, or whose. The collection needs [`oneFor`](forms.md) with a date and a choice of times, such as `["date", "time"]`. The times are read from the choices' labels (`18:30`, `6 pm`). `largestParty` is the most people one booking may be for; without it, a question that names a number of people is refused.
 - **`referrals`** stores each customer another site passes on as a new record: their details sealed, with the consent they gave, and with the deliveries you set for that collection, such as an email to you. The record's `source` is `site:` and the other site's domain. Parts go to fields of the same name: `name`, `email`, `phone`, `interest`, `message`, `date`, `time`, `party`. For other names, say which: `fields: { phone: "mobile" }`. The name, contact details, and message must go to fields that are personal, or nothing is taken.
@@ -64,7 +73,21 @@ If something is missing, the other site is told that this one is not ready, and 
 
 ## Pass on a customer
 
-When a customer agreed to it on your form, their request can go to a connected site by itself:
+A form can offer to send its visitor's details to a connected site too. When the connection lets you send that site customers, its card on `/_enid/connected-sites` has a switch for each of your forms that asks for a name and an email address. Turned on, the form gets a box of its own:
+
+> ☐ Also send this to table.example, so they can get in touch with me.
+
+- It is never ticked for the visitor, and never required. Details go only to the site whose box they ticked.
+- It is there only while the connection is. If you turn it off, or the connection ends, while someone has the form open, they are shown the form again instead of being sent nowhere in silence.
+- What goes is their name, their email address, and the rest of what they wrote, as a message. A day or a time is words in that message, and holds no place on the other site.
+- The words they ticked are kept with their record, and go with their details.
+- If the other site cannot be reached, it is tried again. If that never works, [What needs you](agents.md#what-needs-you) says so.
+
+In the site's content it is `passOn` on the form: `[{ "site": "table.example", "text": "…" }]`, at most three. `text` is your own wording, and has to name the site by its address.
+
+### In code
+
+To choose which fields go where, or to use your form's own consent text, set a delivery instead:
 
 ```ts
 import { referTo } from "@enidjs/next";

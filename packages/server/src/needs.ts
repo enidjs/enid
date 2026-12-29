@@ -48,6 +48,7 @@ import {
   type WatchStore,
 } from "@enidjs/core";
 import { PolicyDeniedError } from "./changesets";
+import { PASS_ON_JOB } from "./site-calls";
 
 /** The most one list holds; the rest are counted. */
 export const NEEDS_LIMIT = 100;
@@ -314,6 +315,21 @@ export function needsService(deps: NeedsDeps) {
         detail: `Each was tried many times. What they said is on this page. Check that your email address is right, or ${ASK} to look at the site's email.`,
         press: null,
         at: dead[0]?.createdAt ?? at,
+      });
+    const unsent = (await deps.outbox.listJobs(P, { kind: PASS_ON_JOB, status: "dead", limit: 500 })).filter(
+      (j) => Date.parse(j.createdAt) >= since.getTime(),
+    );
+    if (unsent.length)
+      items.push({
+        kind: "delivery_failed",
+        key: `pass_on:${unsent[0]?.id}`,
+        title:
+          unsent.length === 1
+            ? "A customer asked you to send their details to a connected site, and it did not work."
+            : `${unsent.length} customers asked you to send their details to a connected site, and it did not work.`,
+        detail: "Each was tried many times. The customer is in your own list as usual. Check that the sites are still connected.",
+        press: { label: "See your connected sites", link: "/_enid/connected-sites" },
+        at: unsent[0]?.createdAt ?? at,
       });
     return { items };
   }

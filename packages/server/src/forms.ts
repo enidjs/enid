@@ -13,6 +13,9 @@
  *   transaction (M3-3, I6). Personal fields are sealed with the records key before they reach
  *   the store (keys.ts); without a key, a form with personal fields refuses, with what to do.
  * - Consent, when the form asks for it, is stored with its wording, version, and time.
+ * - Passing on (M4-10): a form can offer to send the visitor's details to a connected site too, in a
+ *   box of its own. It is shown and taken only while the form as it is now offers it and the connection
+ *   includes it. What was ticked is stored with the consent, and one delivery per site carries it.
  * - Grace window (A3.7): a submission from a version replaced less than graceHours ago is judged
  *   by that version's form. Older ones see the current form, with their answers kept.
  * - Spam (T-13): a honeypot field (a filled one is answered as a success and stored nowhere),
@@ -27,6 +30,7 @@ import {
   isPersonal,
   nextStep,
   parseAnswer,
+  passOnText,
   isRecordTaken,
   startAnswer,
   startingValues,
@@ -43,6 +47,8 @@ import {
   type FormView,
   type GraphScanner,
   type Id,
+  type NewJob,
+  type PassedOn,
   type ProjectControl,
   type RecordStore,
   type Sealed,
@@ -50,6 +56,7 @@ import {
   type VersionHistory,
 } from "@enidjs/core";
 import { KeyError, recordContext, seal, type KeyProvider } from "./keys";
+import { PASS_ON_JOB } from "./site-calls";
 
 export interface RateLimiter {
   /** Counts one request for key; false when the key is over its limit. */
@@ -86,6 +93,8 @@ export interface FormsDeps {
   keys?: KeyProvider;
   /** The delivery jobs each record of a collection gets, by kind (M3-3; see outbox.ts). */
   jobsFor?: (collection: string) => readonly string[];
+  /** Whether a customer may be passed on to that connected site now (links.ts). Without it, no form offers to. */
+  passesTo?: (site: string) => Promise<boolean>;
   limiter?: RateLimiter;
   now?: () => Date;
   /** How long a saved draft is kept. Default 7. */
@@ -171,6 +180,22 @@ export function formService(deps: FormsDeps) {
   /** A collection as it is published now, or null. */
   const collectionNow = async (projectId: Id, published: string, name: string): Promise<CollectionData | null> =>
     (await builtOf(projectId, published))?.collections.get(name)?.data ?? null;
+
+  /** The sites this form offers to pass its visitor on to: while the form as it is `current`ly does too, and the connection allows it. */
+  async function offersOf(
+    projectId: Id,
+    formId: Id,
+    form: FormData,
+    current: string,
+  ): Promise<{ name: string; site: string; text: string }[]> {
+    if (!form.passOn?.length || !deps.passesTo) return [];
+    const still = new Set((await definition(projectId, current, formId))?.form.passOn?.map((p) => p.site));
+    const out = [];
+    for (const p of form.passOn)
+      if (still.has(p.site) && (await deps.passesTo(p.site)))
+        out.push({ name: `_pass_${p.site}`, site: p.site, text: p.text ?? passOnText(p.site) });
+    return out;
+  }
 
   async function loadDraft(projectId: Id, formId: Id, draftId: string | null): Promise<FormDraft | null> {
     if (!draftId || !KEY.test(draftId)) return null;
@@ -311,6 +336,7 @@ export function formService(deps: FormsDeps) {
       const step = form.steps.find((s) => s.id === draft?.step) ?? first;
       const answers = draft?.answers ?? {};
       const final = nextStep(form, step.id, answers) === SUBMIT;
+      const passOn = final ? await offersOf(projectId, input.formId, form, input.version) : [];
       return {
         ...base,
         step: {
@@ -345,6 +371,7 @@ export function formService(deps: FormsDeps) {
               },
             }
           : {}),
+        ...(passOn.length ? { passOn } : {}),
         notice: draft?.notice === "saved" || draft?.notice === "changed" ? draft.notice : null,
         done: null,
       };
@@ -455,6 +482,13 @@ export function formService(deps: FormsDeps) {
         return save(null);
       }
 
+      // The boxes they ticked. One that is not offered any more is not dropped in silence: they see the form as it is now.
+      const offers = await offersOf(projectId, input.formId, form, previewing ? opened : input.published);
+      const ticked = (form.passOn ?? []).filter((p) => f[`_pass_${p.site}`] === "on").map((p) => offers.find((o) => o.site === p.site));
+      if (ticked.includes(undefined)) return save("changed");
+      const passOn: PassedOn[] = [];
+      for (const p of ticked) if (p) passOn.push({ site: p.site, text: p.text, version: `pass-${(await sha256(p.text)).slice(0, 16)}` });
+
       // Every step on the path taken, checked again; answers from skipped steps are dropped.
       const path = [...draft.history, step.id];
       for (const id of path) {
@@ -516,24 +550,25 @@ export function formService(deps: FormsDeps) {
       let deliver = false;
       if (!previewing) {
         try {
-          const jobs = (deps.jobsFor?.(collection.name) ?? []).map((kind) => ({
-            kind,
-            payload: { formId: input.formId, collection: collection.name },
-          }));
+          const payload = { formId: input.formId, collection: collection.name };
+          const jobs: NewJob[] = [
+            ...(deps.jobsFor?.(collection.name) ?? []).map((kind) => ({ kind, payload })),
+            ...passOn.map((p) => ({ kind: PASS_ON_JOB, payload: { ...payload, site: p.site } })),
+          ];
+          const agreed =
+            form.consent && f._consent === "on"
+              ? {
+                  text: form.consent.text,
+                  version: form.consent.version,
+                  ...(form.consent.publish ? { publish: true as const } : {}),
+                }
+              : passOn[0] && { text: passOn[0].text, version: passOn[0].version };
           const stored = await deps.records.insertRecord({
             projectId,
             collection: collection.name,
             data,
             pii,
-            consent:
-              form.consent && f._consent === "on"
-                ? {
-                    text: form.consent.text,
-                    version: form.consent.version,
-                    acceptedAt: at.toISOString(),
-                    ...(form.consent.publish ? { publish: true as const } : {}),
-                  }
-                : null,
+            consent: agreed ? { ...agreed, acceptedAt: at.toISOString(), ...(passOn.length ? { passOn } : {}) } : null,
             source: `form:${input.formId}@${judged.version}`,
             idempotencyKey: draft.idempotencyKey,
             deleteAfter: collection.retentionDays ? new Date(at.getTime() + collection.retentionDays * 86_400_000).toISOString() : null,

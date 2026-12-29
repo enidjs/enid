@@ -5,7 +5,8 @@
  *
  *   createEnidApp({ links: { referrals: { collection: "booking" }, availability: { collection: "booking" } } })
  *
- * - Both are off until the app names a collection, and then only what both owners approve is open.
+ * - Both are off until the app names a collection, or the owner turns one on (sharing.ts), and then
+ *   only what both owners approve is open.
  * - A referral is stored like a form's submission: the live collection's own checks, personal fields
  *   sealed with the records key, the consent with its wording, and the collection's deliveries, once
  *   per key however often it is sent. Nothing of what is stored goes back.
@@ -21,6 +22,7 @@ import {
   parseAnswer,
   sharedAction,
   startingValues,
+  timeOfOption,
   type ActionDef,
   type CollectionData,
   type FieldSpec,
@@ -34,6 +36,8 @@ import {
 } from "@enidjs/core";
 import { ActionError } from "./actions";
 import { KeyError, recordContext, seal, type KeyProvider } from "./keys";
+
+export { timeOfOption } from "@enidjs/core";
 
 /** What a referral can carry, each to a field of the collection. By default the field has the same name. */
 export const LEAD_PARTS = ["name", "email", "phone", "interest", "message", "date", "time", "party"] as const;
@@ -71,26 +75,16 @@ const hex = async (text: string): Promise<string> => {
 };
 const notSetUp = (what: string) => new ActionError(503, `This site does not take ${what} at the moment. Its owner has to set it up.`);
 
+/** What to share, or how to find it out at each call. Null when it is off. */
+export type Setting<T> = T | (() => Promise<T | null>);
+const settled = async <T extends object>(s: Setting<T>): Promise<T | null> => (typeof s === "function" ? s() : s);
+
 /** The collection as it is published now, or null. */
 async function collectionNow(deps: SharedActionDeps, name: string): Promise<CollectionData | null> {
   const version = await deps.storage.getPublishedVersion(deps.projectId, deps.environment);
   if (!version) return null;
   const nodes = await deps.storage.listNodes(deps.projectId, version, ["collection"]);
   return buildForms(nodes).collections.get(name)?.data ?? null;
-}
-
-/** The time an option stands for, as HH:MM: from its label ("18:30", "6:30 pm") or its value ("18-30", "1830"). Null when it is neither. */
-export function timeOfOption(option: { value: string; label: string }): string | null {
-  const time = (hours: number, minutes: number) =>
-    hours <= 23 && minutes <= 59 ? `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}` : null;
-  const label = option.label.trim().toLowerCase();
-  const twelve = /^(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m\.?$/.exec(label);
-  if (twelve) {
-    const h = Number(twelve[1]);
-    return h >= 1 && h <= 12 ? time((h % 12) + (twelve[3] === "p" ? 12 : 0), Number(twelve[2] ?? 0)) : null;
-  }
-  const clock = /^(\d{1,2})[:.](\d{2})$/.exec(label) ?? /^(\d{2})-?(\d{2})$/.exec(option.value);
-  return clock ? time(Number(clock[1]), Number(clock[2])) : null;
 }
 
 /** The fields of a collection a referral's parts go to, or why it cannot take any. */
@@ -114,7 +108,7 @@ function place(collection: CollectionData, map: Partial<Record<LeadPart, string>
 type AnyAction = ActionDef<any, any>;
 
 /** Takes a typed referral: one record in the collection its owner chose. */
-export function referralAction(deps: SharedActionDeps, config: ReferralsConfig): AnyAction {
+export function referralAction(deps: SharedActionDeps, setting: Setting<ReferralsConfig>): AnyAction {
   const now = deps.now ?? (() => new Date());
   return sharedAction("network/lead@1", {
     run: async ({ input, ctx }) => {
@@ -122,7 +116,8 @@ export function referralAction(deps: SharedActionDeps, config: ReferralsConfig):
       // Only a connected site's call with consent gets here with one (actions.ts); nobody else refers.
       if (ctx.actor.type !== "app" || !consent)
         throw new ActionError(403, "Only a connected site passes a customer on, with their consent.");
-      const collection = await collectionNow(deps, config.collection);
+      const config = await settled(setting);
+      const collection = config && (await collectionNow(deps, config.collection));
       const to = collection ? place(collection, config.fields ?? {}) : null;
       if (!collection || !to?.ok) throw notSetUp("referrals");
 
@@ -181,11 +176,12 @@ function parts(input: LeadInput): [LeadPart, string | number][] {
 }
 
 /** Says which times are free on a day, from a collection that holds one record for each day and time. */
-export function availabilityAction(deps: SharedActionDeps, config: AvailabilityConfig): AnyAction {
+export function availabilityAction(deps: SharedActionDeps, setting: Setting<AvailabilityConfig>): AnyAction {
   const now = deps.now ?? (() => new Date());
   return sharedAction("network/availability@1", {
     run: async ({ input }) => {
-      const collection = await collectionNow(deps, config.collection);
+      const config = await settled(setting);
+      const collection = config && (await collectionNow(deps, config.collection));
       const fields = (collection?.oneFor ?? []).map((name) => ({ name, spec: collection?.fields[name] }));
       const day = fields.find((f) => f.spec?.type === "date");
       const time = fields.find((f) => f.spec?.type === "enum");

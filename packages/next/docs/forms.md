@@ -92,6 +92,7 @@ A `form` node:
 - `successPath`: a same-site path to go to after submitting, instead of showing `successMessage`.
 - `graceHours` (default 72): see the grace window below.
 
+- **Sending it to another site too.** `passOn` adds a box for each connected site a visitor may have their details sent to. See [Pass on a customer](connected-sites.md#pass-on-a-customer).
 - **Consent to publish.** `"publish": true` in the consent means its wording lets the site publish what the visitor writes. The record stores `"publish": true` with the rest of the consent, so it keeps what was agreed whatever the form says later.
 
 A form is checked against its collection when it is proposed: every field must exist, not be deprecated, and not be one only staff set; step ids must be unique, and branches must go forward.
