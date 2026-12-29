@@ -29,7 +29,7 @@ The new app has these parts:
 | `enid.gen.ts` | Generated from those three folders by `enid generate`, which `npm run dev` runs. Do not edit it. |
 | `AGENTS.md` | Instructions for coding agents that work in this app. |
 
-To start from something else, pass a template: `--template blank` (one page and the theme), `--template marketing` (a lead-generation site for a local service business, see [Marketing starter](starter.md#marketing-starter)), `--template app` (visitors sign up and keep their own records, see [Build an app](build-an-app.md)), or `--template minimal` (one welcome page, no production setup). Every template but `minimal` runs in production with `docker compose up`.
+To start from something else, pass a template: `--template restaurant`, `--template salon`, or `--template trades` (a designed site for that kind of business, with its form, see [Starters](starter.md#starters-for-a-kind-of-business)), `--template blank` (one page and the theme), `--template marketing` (a lead-generation site for a local service business, see [Marketing starter](starter.md#marketing-starter)), `--template app` (visitors sign up and keep their own records, see [Build an app](build-an-app.md)), or `--template minimal` (one welcome page, no production setup). Every template but `minimal` runs in production with `docker compose up`.
 
 ## 2. Get a token
 

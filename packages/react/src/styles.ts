@@ -66,9 +66,14 @@ export function themeCss(theme: Theme): string {
   vars.push(["--enid-text-scale", theme.type.scale]);
   // Each heading size's font: the heading font, or the body font where the heading font is a
   // display face set smaller than it can draw (BundledFont.minSize).
-  const display = Object.hasOwn(BUNDLED_FONTS, theme.font.heading) ? (BUNDLED_FONTS[theme.font.heading as keyof typeof BUNDLED_FONTS] as BundledFont).minSize : undefined;
+  const display = Object.hasOwn(BUNDLED_FONTS, theme.font.heading)
+    ? (BUNDLED_FONTS[theme.font.heading as keyof typeof BUNDLED_FONTS] as BundledFont).minSize
+    : undefined;
   for (const [name, px] of headingSizes(theme.type.base, Number(theme.type.scale)))
-    vars.push([`--enid-font-heading-${name}`, display !== undefined && px < display ? "var(--enid-font-body)" : "var(--enid-font-heading)"]);
+    vars.push([
+      `--enid-font-heading-${name}`,
+      display !== undefined && px < display ? "var(--enid-font-body)" : "var(--enid-font-heading)",
+    ]);
   vars.push(["--enid-space-unit", `${checkInt(theme.space.unit, 2, 8, "space.unit")}px`]);
   const radius = Object.hasOwn(RADIUS, theme.radius) ? RADIUS[theme.radius] : undefined;
   if (!radius) throw new Error(`theme radius must be one of ${Object.keys(RADIUS).join(", ")}`);
@@ -171,10 +176,7 @@ rules.push(`@media (min-width:1024px){${spanRule("-lg")}}`);
 
 /* text */
 rule(".enid-text", "margin:0");
-rule(
-  "h1.enid-text,h2.enid-text,h3.enid-text,h4.enid-text,h5.enid-text,h6.enid-text",
-  "line-height:1.2;font-weight:700",
-);
+rule("h1.enid-text,h2.enid-text,h3.enid-text,h4.enid-text,h5.enid-text,h6.enid-text", "line-height:1.2;font-weight:700");
 for (const [tag, step] of [
   ["h1", 4],
   ["h2", 3],
@@ -395,6 +397,13 @@ rule(".enid-fact", "font-variant-numeric:tabular-nums");
  * Error and not-found screens (@enidjs/next/errors and enid.NotFound): the site's own look, from
  * the same theme properties, for visitors (production) and for the developer's panel (development).
  */
+// The bar on a preview (site.tsx): the page's own colours the other way round, so it reads on any theme.
+rule(
+  ".enid-preview-bar",
+  `position:sticky;bottom:0;z-index:100;display:flex;flex-wrap:wrap;justify-content:center;gap:${space(1)} ${space(6)};padding:${space(4)};border-top:2px solid var(--enid-color-background);background:var(--enid-color-text);color:var(--enid-color-background);font-size:${size(0)}`,
+);
+rule(".enid-preview-bar p", `display:flex;flex-wrap:wrap;gap:${space(1)} ${space(4)};margin:0`);
+rule(".enid-preview-bar a", "color:inherit;font-weight:600");
 rule(".enid-error", `min-height:70vh;display:grid;place-items:center;padding:${space(6)} ${space(4)}`);
 rule(
   ".enid-error-card",

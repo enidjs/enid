@@ -454,8 +454,12 @@ try {
   const draft = await (await get("/", jar)).text();
   assert.match(draft, /Draft headline/);
   assert.match(draft, /<meta name="robots" content="noindex, nofollow"\/>/);
+  assert.match(draft, /This is a preview\./, "a person's preview says so, at the page's own address");
+  assert.match(draft, /href="\/_enid\/preview\/exit"/, "and how to leave it");
   assert.equal((await get("/pricing", jar)).status, 404, "the draft version has no pricing page: one version per request");
-  assert.match(await (await get("/")).text(), /Welcome to Enid/, "visitors without the cookies still see the published version");
+  const publicPage = await (await get("/")).text();
+  assert.match(publicPage, /Welcome to Enid/, "visitors without the cookies still see the published version");
+  assert.doesNotMatch(publicPage, /This is a preview\./, "and no preview bar");
   const draftSheet = await get("/_enid/theme.css?v=v-draft", jar);
   assert.match(await draftSheet.text(), /--enid-color-accent:#b91c1c;/, "in preview the stylesheet is the draft's theme");
   assert.equal(draftSheet.headers.get("cache-control"), "private, no-store");
@@ -694,7 +698,9 @@ try {
       .map((c) => c.split(";")[0])
       .join("; "),
   };
-  assert.match(await (await get("/", tokenJar)).text(), /Draft headline/, "the token's preview, by its cookies alone");
+  const tokenDraft = await (await get("/", tokenJar)).text();
+  assert.match(tokenDraft, /Draft headline/, "the token's preview, by its cookies alone");
+  assert.doesNotMatch(tokenDraft, /This is a preview\./, "a token's preview is for screenshots, so it shows the page alone");
   const previewRevoked = await send("/_enid/api/tokens/revoke", { id: previewToken.id }, as("editor"));
   assert.equal(previewRevoked.status, 200, await previewRevoked.clone().text());
   assert.match(await (await get("/", tokenJar)).text(), /Welcome to Enid/, "revoking the token ends its preview at once");

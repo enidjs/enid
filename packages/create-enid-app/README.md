@@ -18,6 +18,10 @@ npm run dev
 `npx enid agents` lists the agents and whether each can work now. With no model key they run
 the checks that need none, and nothing spends tokens.
 
+For a kind of business: `--template restaurant` (a menu and table bookings), `--template salon`
+(prices and appointments nobody can double-book), and `--template trades` (prices and quote
+requests). Each has its own design.
+
 Other templates: `--template marketing` (a lead-generation site), `--template blank` (one page),
 `--template app` (visitors sign up and keep their own records), and `--template minimal` (one
 welcome page, no production setup). See `starter.md` in the docs.

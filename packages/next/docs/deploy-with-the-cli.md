@@ -18,6 +18,7 @@ The templates:
 | Command | Starts with |
 |---|---|
 | `npx create-enid-app my-site` | The website starter: four designed pages, a contact form, and the built-in agents installed at L1. Production on `docker compose up`. See [Starters](starter.md#website-starter). |
+| `npx create-enid-app my-site --template restaurant` | A site for a restaurant, with table bookings. `salon` and `trades` are the same idea for those businesses. Production on `docker compose up`. See [Starters](starter.md#starters-for-a-kind-of-business). |
 | `npx create-enid-app my-site --template blank` | One page with a heading and a short text, and the theme. Production on `docker compose up` with PostgreSQL. |
 | `npx create-enid-app my-site --template marketing` | A whole lead-generation site: pages, forms, a calculator. Production on `docker compose up`. See [Marketing starter](starter.md#marketing-starter). |
 | `npx create-enid-app my-site --template minimal` | The welcome page, on the dev store. No production setup. |

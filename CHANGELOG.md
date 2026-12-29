@@ -4,6 +4,9 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
+- **Three starters for a kind of business** (`create-enid-app --template restaurant`, `salon`, or `trades`): each has its own design, pages, pictures, and a form that takes table bookings, appointments, or quote requests ([Starters](packages/next/docs/starter.md#starters-for-a-kind-of-business)). The salon's times can each be booked once, and a connected site can ask which are free once you approve it.
+- **A preview says it is one.** A preview opens at the page's own address, so it looked like the live site. A bar at the bottom now says that visitors see the live site, with links to approve or reject the change and to leave the preview. Screenshots taken with a token (`enid preview --visual`) do not have it.
+
 ## 0.4.0
 
 Two connected sites can ask each other which times are free, and pass on a customer. The pages a site's owner uses say what they mean in plain words. `enid deploy` sends an app with its own code, where the hosting service takes one.
