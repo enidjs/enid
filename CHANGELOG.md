@@ -4,16 +4,56 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
+## 0.4.0
+
+Two connected sites can ask each other which times are free, and pass on a customer. The pages a site's owner uses say what they mean in plain words. `enid deploy` sends an app with its own code, where the hosting service takes one.
+
+There are no database migrations. An app on `^0.3.0` does not get this release by itself: see [Upgrading](#upgrading-to-040). What an app can notice:
+
+- A storage adapter of your own needs one more method.
+- The approvals page and the site editor have new words and a new order, so a script or a test of yours that reads them needs an update.
+
+### Connected sites
+
 - **Connected sites can ask each other which times are free, and pass on a customer** ([Connect with another site](packages/next/docs/connected-sites.md#say-which-times-are-free-and-take-customers)). Turn on `links.availability` and `links.referrals` with the collection your bookings are in; there is no code to write for the other site, and no model runs. A customer's details cross only on a connection that includes personal information, with what they agreed to on your form, and are never passed on to a third site. Your own code asks with `ctx.sites`, `enid.sites`, or the `referTo` delivery. An agent with `backend.read` can ask which times are free.
-- **A new marketing site comes with the Site Manager** (`create-enid-app --template marketing`, and the hosted site image). It starts at L1: it drafts what you ask for, and a person approves it. Sites that already have content do not change: install it with a change set ([Agents](packages/next/docs/agents.md#installing-an-agent)).
-- **`@enidjs/hosting` can run sites on Fly.io** (`flyDriver`), and build an app that has its own code (`flyBuilder`). Run only your own apps on it until the code has had an outside security review ([Apps on Fly.io](packages/hosting/README.md#apps-on-flyio)). `uid` and `port` in `SiteHandle` are now optional: only a driver with a server of its own returns them.
-- **Restoring one site works on a server that hosts several** (`ops/backup/restore-drill`). The restore stopped with "WAL contains references to invalid pages" once another site's tables had been vacuumed since the backup; the backups were good. It now gets past other sites' blank files, and fails if it skipped any page that is not theirs. Update `ops/backup/` on your server.
-- **`enid deploy` sends an app with its own code**, where the hosting service takes one: it packs the project as Git sees it, refuses files that look like a secret key, prints the build's log, and ends when the new version is live. Before, a project with `components/`, `actions/`, or `agents/` was refused ([The CLI](packages/next/docs/cli.md)).
-- **`@enidjs/hosting`: apps on Fly.io behind your own front door** (`flyDriver`'s `frontDoor`, `serverDriver`'s `appsDomain`). An app has no public address of its own: visitors reach it through your server's Caddy, with your domain, certificate, and error pages. A new version starts beside the live one and takes over once it answers ([Behind your own front door](packages/hosting/README.md#behind-your-own-front-door)).
-- **Hosting: a command no longer fails when the shared SSH connection is renewed at the same moment** ("unix_listener: cannot bind to path"). It connects on its own instead.
+
+### Pages for a site's owner
 
 - **The approvals page says what a change does in plain words**, worked out from its values: which pages, photos, colours and forms, and what to check, such as links to other websites, contact details, and what goes away. Every edit to a page visitors already have is shown before and after, above the buttons. A long change is summed up in the list and decided on its own page, where the words of new pages are behind "The words on each page" and every value is behind "Every single value"; anything the page does not know is still shown in full ([Security](packages/next/docs/security.md#the-approvals-page)).
 - **The other pages for a site's owner are in plain words too:** the site editor (parts and settings have everyday names), signing in, "What needs you", connected sites, and the page where an AI assistant asks to connect.
+
+### Starting a site
+
+- **A new marketing site comes with the Site Manager** (`create-enid-app --template marketing`, and the hosted site image). It starts at L1: it drafts what you ask for, and a person approves it. Sites that already have content do not change: install it with a change set ([Agents](packages/next/docs/agents.md#installing-an-agent)).
+
+### The CLI
+
+- **`enid deploy` sends an app with its own code**, where the hosting service takes one: it packs the project as Git sees it, refuses files that look like a secret key, prints the build's log, and ends when the new version is live. Before, a project with `components/`, `actions/`, or `agents/` was refused ([The CLI](packages/next/docs/cli.md)).
+
+### Hosting
+
+- **`@enidjs/hosting` can run sites on Fly.io** (`flyDriver`), and build an app that has its own code (`flyBuilder`). Run only your own apps on it until the code has had an outside security review ([Apps on Fly.io](packages/hosting/README.md#apps-on-flyio)). `uid` and `port` in `SiteHandle` are now optional: only a driver with a server of its own returns them.
+- **`@enidjs/hosting`: apps on Fly.io behind your own front door** (`flyDriver`'s `frontDoor`, `serverDriver`'s `appsDomain`). An app has no public address of its own: visitors reach it through your server's Caddy, with your domain, certificate, and error pages. A new version starts beside the live one and takes over once it answers ([Behind your own front door](packages/hosting/README.md#behind-your-own-front-door)).
+- **Hosting: a command no longer fails when the shared SSH connection is renewed at the same moment** ("unix_listener: cannot bind to path"). It connects on its own instead.
+
+### Backups (`ops/backup`)
+
+- **Restoring one site works on a server that hosts several** (`ops/backup/restore-drill`). The restore stopped with "WAL contains references to invalid pages" once another site's tables had been vacuumed since the backup; the backups were good. It now gets past other sites' blank files, and fails if it skipped any page that is not theirs. Update `ops/backup/` on your server.
+
+### Docs
+
+- **[Publish your first site](packages/next/docs/publish-your-first-site.md) and [Deploy with the CLI](packages/next/docs/deploy-with-the-cli.md) describe what is there now.** They still called the site editor, the dashboard, `enid login`, and `enid deploy` "Coming".
+
+### Upgrading to 0.4.0
+
+1. In `package.json`, change every `@enidjs/*` range from `^0.3.0` to `^0.4.0`, and install. There is no migration to run. From 0.2.x, follow [Upgrading to 0.3.0](#upgrading-to-030) too: its migrations come first.
+2. Run `npx enid agents-md` once.
+3. If you run the servers yourself, copy `ops/backup/` to them again.
+
+Only if it applies to you:
+
+- A storage adapter of your own that keeps connections (`ExchangeStore`) must add `acceptedExchanges(projectId, peer, actions, since)`: how many requests for those actions were accepted from that site since then. The daily limit on customers passed on is counted with it.
+- Code that reads `uid` or `port` from a `SiteHandle` (`@enidjs/hosting`) must allow for neither being there. `serverDriver` still returns both.
 
 ## 0.3.0
 
