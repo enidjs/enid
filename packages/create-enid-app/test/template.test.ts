@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 import { createApp, main } from "../src/main";
 import { APP_HOME, appGraph } from "../src/app";
 import { BUILTIN_INSTALLS } from "../src/agents";
+import { STARTERS } from "../src/starters";
 import { siteNameOf, websiteGraph } from "../src/website";
 
 let passed = 0;
@@ -235,12 +236,39 @@ try {
     assert.equal(await main(["cli-site", "--template", "marketing"], io), 0, err.join("\n"));
     assert.match(out.join("\n"), /docker compose up/);
     assert.equal(await main(["other-site", "--template=shop"], io), 2);
-    assert.match(err.join("\n"), /Unknown template "shop"\. The templates are: website, marketing, blank, app, minimal\./);
+    assert.match(
+      err.join("\n"),
+      /Unknown template "shop"\. The templates are: website, restaurant, salon, trades, marketing, blank, app, minimal\./,
+    );
     assert.equal(await main(["third-site", "--template"], io), 2);
-    assert.match(err.join("\n"), /--template needs a value: website, marketing, blank, app, minimal\./);
+    assert.match(err.join("\n"), /--template needs a value: website, restaurant, salon, trades, marketing, blank, app, minimal\./);
     assert.equal(await main(["fourth-site", "--enid-version="], io), 2);
     assert.match(err.join("\n"), /--enid-version needs a range, e\.g\. --enid-version=\^0\.1\.0\./);
   });
+
+  /* ---------- the starters for a kind of business ---------- */
+
+  for (const starter of STARTERS)
+    await test(`--template ${starter.id}: its graph and pictures, the built-in agents, and what a connected site may ask for`, async () => {
+      const dir = join(root, `corner-${starter.id}`);
+      const out: string[] = [];
+      const io = { cwd: root, out: (l: string) => out.push(l), err: (l: string) => out.push(l) };
+      assert.equal(await main([`corner-${starter.id}`, "--template", starter.id], io), 0, out.join("\n"));
+      const name = siteNameOf(`corner-${starter.id}`);
+      assert.deepEqual(JSON.parse(read(dir, "enid/starter.json")), JSON.parse(JSON.stringify(starter.graph(name))));
+      for (const [file, svg] of Object.entries(starter.images)) assert.equal(read(dir, `public/${file}`), svg);
+      assert.match(read(dir, "enid/seed.ts"), /\.\.\.builtinAgents/);
+      const config = read(dir, "enid/site.ts");
+      for (const [what, { collection }] of Object.entries(starter.links))
+        assert.ok(config.includes(`${what}: { collection: "${collection}" }`), `${what} in enid/site.ts`);
+      assert.ok(JSON.parse(read(dir, "package.json")).dependencies["@enidjs/postgres"], "production runs on PostgreSQL");
+      assert.match(read(dir, "README.md"), /## What you start with[\s\S]*Ready to connect with other sites/);
+      for (const page of Object.values(starter.graph(name)).filter((x) => x.type === "page")) {
+        const seo = (page.data as { seo: { title: string; description: string } }).seo;
+        assert.ok(seo.title.length >= 10 && seo.title.length <= 60, seo.title);
+        assert.ok(seo.description.length >= 50 && seo.description.length <= 160, seo.description);
+      }
+    });
 
   /* ---------- the website template, the default ---------- */
 
@@ -358,7 +386,12 @@ try {
     assert.match(read(blank, ".gitignore"), /^\.env$/m);
     assert.match(read(blank, "README.md"), /docker compose up/);
     // Every starter says how to put it online: sign in, deploy, see versions, roll back.
-    for (const step of [/npx enid login/, /npx enid deploy graph --site <name> --prod/, /npx enid history --site <name>/, /npx enid rollback <version> --site <name>/])
+    for (const step of [
+      /npx enid login/,
+      /npx enid deploy graph --site <name> --prod/,
+      /npx enid history --site <name>/,
+      /npx enid rollback <version> --site <name>/,
+    ])
       assert.match(read(blank, "README.md"), step);
     assert.doesNotMatch(read(blank, "README.md"), /placeholder copy|state pages/, "nothing of the marketing starter's README");
   });

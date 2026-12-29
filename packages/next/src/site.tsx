@@ -881,6 +881,15 @@ export function createEnidSite(config: EnidSiteConfig) {
     if (!claim || !(await stillMayPreview(request, claim))) return { version: null, stale: true };
     return { version: claim.version, stale: false };
   }
+  /**
+   * Whether a person opened the preview this render shows (Page asks only once the preview holds). A
+   * token's preview is for screenshots (enid preview --visual), which compare the page as it will be.
+   */
+  async function previewIsAPersons(): Promise<boolean> {
+    const raw = (await cookies()).get(PREVIEW_COOKIE)?.value;
+    const claim = raw ? await previewSeal.open(raw) : null;
+    return claim !== null && claim.binding.kind !== "token";
+  }
   /** Whether the previewer a preview cookie names may still preview, decided now (never cached across requests). */
   async function stillMayPreview(request: Request, claim: PreviewClaim): Promise<boolean> {
     const b = claim.binding;
@@ -980,6 +989,18 @@ export function createEnidSite(config: EnidSiteConfig) {
         {names.map((name) => (
           <Fragment key={name}>{slots[name] as ReactNode}</Fragment>
         ))}
+        {/* A preview is at the page's own address, so it says what it is, and how to leave it. */}
+        {page.preview && (await previewIsAPersons()) ? (
+          <aside className="enid-preview-bar" aria-label="Preview">
+            <p>
+              <strong>This is a preview.</strong> Visitors see the live site.
+            </p>
+            <p>
+              <a href={route("approvals")}>Approve or reject</a>
+              <a href={route("preview/exit")}>Leave the preview</a>
+            </p>
+          </aside>
+        ) : null}
       </>
     );
   }

@@ -7,6 +7,13 @@
  * page styled by the theme tokens, a contact form, and Enid's built-in agents installed at L1,
  * as the first content; a production setup for docker compose up with PostgreSQL.
  *
+ *   npx create-enid-app my-place --template restaurant
+ *   npx create-enid-app my-salon --template salon
+ *   npx create-enid-app my-firm --template trades
+ *
+ * The starters for a kind of business (starters.ts): each its own design, pages, pictures, and a
+ * form that takes bookings or quote requests, on the website template's setup.
+ *
  *   npx create-enid-app my-site --template marketing
  *
  * The marketing starter instead (marketing.ts): its pages, components, and forms as the first
@@ -36,6 +43,7 @@ import { init, InitError } from "@enidjs/cli/init";
 import { APP_README, appFiles } from "./app";
 import { BLANK_README, blankFiles } from "./blank";
 import { MARKETING_README, marketingFiles } from "./marketing";
+import { STARTER_IDS, starterFiles, starterOf, starterReadme } from "./starters";
 import { WEBSITE_README, websiteFiles } from "./website";
 
 export interface Io {
@@ -51,7 +59,7 @@ export interface CreateOptions {
   template?: Template;
 }
 
-export const TEMPLATES = ["website", "marketing", "blank", "app", "minimal"] as const;
+export const TEMPLATES = ["website", ...STARTER_IDS, "marketing", "blank", "app", "minimal"] as const;
 /** What create-enid-app writes when no template is named. */
 export const DEFAULT_TEMPLATE: Template = "website";
 export type Template = (typeof TEMPLATES)[number];
@@ -67,6 +75,8 @@ export async function createApp(dir: string, options: CreateOptions = {}): Promi
   if (entries && entries.length) throw new InitError(`${dir} is not empty. Pick a new directory name.`);
   const template = options.template ?? DEFAULT_TEMPLATE;
   const website = template === "website";
+  /** A starter for a kind of business (starters.ts), or undefined. */
+  const starter = starterOf(template);
   const marketing = template === "marketing";
   const blank = template === "blank";
   const app = template === "app";
@@ -165,9 +175,10 @@ npx enid rollback <version> --site <name>         # put an earlier version back 
 The first deploy to a new name starts the site, after checkout. Nidlo runs sites built from pages and data with
 the built-in components: a project with code in components/, actions/, or agents/ is refused there; host that one yourself
 (it is a Next.js app).
-${website ? WEBSITE_README : marketing ? MARKETING_README : blank ? BLANK_README : app ? APP_README : ""}`,
+${starter ? starterReadme(starter) : website ? WEBSITE_README : marketing ? MARKETING_README : blank ? BLANK_README : app ? APP_README : ""}`,
     // The template's own enid/site.ts and proxy.ts are written first, so enid init leaves them as they are.
     ...(website ? websiteFiles(name) : {}),
+    ...(starter ? starterFiles(name, starter) : {}),
     ...(marketing ? marketingFiles(name) : {}),
     ...(blank ? blankFiles(name) : {}),
     ...(app ? appFiles(name) : {}),
@@ -225,7 +236,8 @@ export async function main(argv: readonly string[], io: Io): Promise<number> {
     });
     io.out(`Created ${dir} (${written.length} files).\n`);
     io.out(`Next:\n  cd ${args[0]}\n  npm install\n  npm run dev\n  export ENID_TOKEN=$(npx enid token --dev-user owner)`);
-    if ((template ?? DEFAULT_TEMPLATE) === "website") io.out(`  npx enid agents        # the built-in agents, installed and ready`);
+    if ((template ?? DEFAULT_TEMPLATE) === "website" || starterOf(template ?? ""))
+      io.out(`  npx enid agents        # the built-in agents, installed and ready`);
     if (template !== "minimal") io.out(`\nIn production:\n  cp .env.example .env   # fill in every value\n  docker compose up`);
     return 0;
   } catch (e) {

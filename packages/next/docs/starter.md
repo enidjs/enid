@@ -5,6 +5,9 @@
 | Template | Starts with |
 |---|---|
 | `website` (the default) | A small business website: four pages, a contact form, and the built-in agents. See [below](#website-starter). |
+| `restaurant` | A restaurant: a priced menu, opening hours, and table bookings. See [Starters for a kind of business](#starters-for-a-kind-of-business). |
+| `salon` | A salon, barber, or anyone who works by appointment: a price list, and times nobody can double-book. |
+| `trades` | A plumber, electrician, builder, or cleaner: prices, how a job goes, and quote requests. |
 | `marketing` | A lead-generation site for a local service business: pages, forms, a calculator, and state pages. See [Marketing starter](#marketing-starter). |
 | `blank` | One page with a heading and a short text, and the theme. |
 | `app` | A todo app: visitors sign up and keep their own records. See [Build an app](build-an-app.md). |
@@ -60,6 +63,26 @@ The framework's own checks run with no install and no model: the API Monitor eve
 See them, their grants, and whether each can work now, with `npx enid agents`, `GET /_enid/api/agents`, or on `/_enid/approvals`. See [Agents](agents.md#the-built-in-agents).
 
 **To change one**, edit its node with a change set (an owner with step-up): give it fewer grants, raise its autonomy once you trust it, or delete the node to uninstall it. Editing `enid/agents.ts` changes nothing on a site that has content.
+
+## Starters for a kind of business
+
+```bash
+npx create-enid-app my-place --template restaurant
+npx create-enid-app my-salon --template salon
+npx create-enid-app my-firm --template trades
+```
+
+Each is four designed pages with its own look, its own pictures in `public/`, and the same built-in agents and production setup as the website starter. The words, prices, and contact details are samples: replace them before you open.
+
+| | Restaurant | Salon | Trades |
+|---|---|---|---|
+| Pages | Home, menu, book a table, find us | Home, prices, book, about | Home, prices, how we work, get a quote |
+| Form | `form:booking` | `form:appointment` | `form:quote` |
+| Records | `bookings`: day, time, and how many | `bookings`: service, day, and time | `quotes`: kind of job, how soon, and what |
+| One at a time | No: you answer each request, because you have many tables | Yes: a day and time can be booked once. Archive a booking to free its time | No |
+| A connected site may | Pass on a customer | Ask which times are free, and pass on a customer | Pass on a customer |
+
+What a connected site may ask is `links` in `enid/site.ts`. It can use none of it until you approve a connection: see [Connect with another site](connected-sites.md). To change the times, prices, or services, edit the page and the collection with a change set, like anything else on the site.
 
 ## Marketing starter
 

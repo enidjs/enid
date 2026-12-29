@@ -21,6 +21,7 @@
  */
 import { BUILTIN_INSTALLS, installEntry } from "./agents";
 import { productionFiles } from "./marketing";
+import type { Starter } from "./starter-kit";
 
 type Instance = { id: string; component: string; props: Record<string, unknown>; slots?: Record<string, Instance[]> };
 type SeedNode = { type: string; data: Record<string, unknown> };
@@ -412,10 +413,20 @@ ${entries}
 `;
 }
 
-export function websiteFiles(name: string): Record<string, string> {
+/** The website's files, or a business starter's: the same setup around that starter's own graph. */
+export function websiteFiles(name: string, starter?: Starter): Record<string, string> {
   const siteName = siteNameOf(name);
+  const links = starter
+    ? `  // What a site you connect with may ask of this one. It can use neither until you approve the connection.
+  links: ${JSON.stringify(starter.links)
+    .replace(/"(\w+)":/g, " $1: ")
+    .replace(/\{ {2}/g, "{ ")
+    .replace(/ {2}/g, " ")
+    .replace(/\}/g, " }")},
+`
+    : "";
   return {
-    "enid/starter.json": `${JSON.stringify(websiteGraph(siteName), null, 2)}\n`,
+    "enid/starter.json": `${JSON.stringify(starter ? starter.graph(siteName) : websiteGraph(siteName), null, 2)}\n`,
     "enid/agents.ts": agentsFile(),
     "enid/seed.ts": `/**
  * The site's first content (create-enid-app): the website in starter.json and the built-in agents
@@ -462,9 +473,9 @@ export const enid = createEnidApp({
   initialGraph,
   // Your site's name: page titles read "Services and how we work | ${siteName}".
   seo: { siteName: ${JSON.stringify(siteName)}, titleTemplate: ${JSON.stringify(`%s | ${siteName}`)} },
-});
+${links}});
 `,
-    ...productionFiles(name, "website"),
+    ...productionFiles(name, starter?.id ?? "website"),
   };
 }
 
