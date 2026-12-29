@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# skipped-pages: which blank pages a restore of one database skipped, read from the restored
+# PostgreSQL's log. restore-drill runs it after a restore made with pgBackRest's --db-include.
+#
+#   ops/backup/skipped-pages <oid of the restored database> <log file>
+#
+# --db-include leaves every other site's files blank. The archived WAL still changes them, and
+# PostgreSQL stops at the first change to a blank page unless ignore_invalid_pages is on. With it
+# on, PostgreSQL skips such a change and logs a warning, in any database: also where the page
+# should have been there. So the restore is good only if every skipped page is another site's.
+#
+# Prints "<pages> <databases>": how many pages were skipped, in how many other databases.
+# Exit codes: 0 all of them are other sites'; 1 one is not (each is named on stderr); 2 usage.
+set -euo pipefail
+
+oid=${1:-} log=${2:-}
+[[ $oid =~ ^[1-9][0-9]*$ ]] && [ -r "$log" ] || {
+  printf 'usage: ops/backup/skipped-pages <oid of the restored database> <log file>\n' >&2
+  exit 2
+}
+
+# PostgreSQL writes: WARNING:  page 179 of relation base/16390/16781 is uninitialized (or: does not
+# exist). Databases below 16384 are PostgreSQL's own, which are always restored, as are the shared
+# tables (global/). A warning in any other form is not understood, so it counts as bad.
+awk -v oid="$oid" '
+  /WARNING: +page / {
+    path = ""
+    if (match($0, /page [0-9]+ of relation [^ ]+ (is uninitialized|does not exist)/)) {
+      split(substr($0, RSTART, RLENGTH), word, " ")
+      path = word[5]
+      page = path " " word[2]
+    }
+    split(path, part, "/")
+    if (path ~ /^base\/[0-9]+\/[0-9]+(_[a-z]+)?$/ && part[2] + 0 >= 16384 && part[2] != oid) {
+      if (!(page in seen)) { seen[page] = 1; pages++ }
+      if (!(part[2] in other)) { other[part[2]] = 1; databases++ }
+    } else {
+      sub(/^.*WARNING: +/, "")
+      print "skipped-pages: not another site'"'"'s: " $0 > "/dev/stderr"
+      bad = 1
+    }
+  }
+  END { print pages + 0, databases + 0; exit bad }
+' "$log"

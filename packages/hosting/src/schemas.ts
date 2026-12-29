@@ -20,7 +20,9 @@ export type HostingErrorCode =
   /** A command on the server, or the database, failed. */
   | "server"
   /** The server or database is not one the driver supports. */
-  | "unsupported";
+  | "unsupported"
+  /** A new version did not start or answer. The version before it still serves. */
+  | "unhealthy";
 
 /** Every driver error. The message says what was expected and what to change; it never holds a secret. */
 export class HostingError extends Error {
@@ -28,6 +30,8 @@ export class HostingError extends Error {
   constructor(
     readonly code: HostingErrorCode,
     message: string,
+    /** For "unhealthy": the last lines the new version printed, with secret values taken out. Untrusted text. */
+    readonly lines: readonly string[] = [],
   ) {
     super(message);
   }
@@ -57,6 +61,15 @@ export const SiteId = z
   );
 export type SiteId = z.infer<typeof SiteId>;
 
+/** Where an app is on the platform's private network: an address the internet has no route to. */
+export const Upstream = z
+  .object({
+    address: z.string().regex(/^fdaa:[0-9a-f:]{1,40}$/, "use a private address of the apps' network (fdaa:...)"),
+    port: z.number().int().min(1).max(65535),
+  })
+  .strict();
+export type Upstream = z.infer<typeof Upstream>;
+
 const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 /**
  * A hostname a site answers on: lowercase letters, digits, and hyphens in two or more labels, at
@@ -73,6 +86,12 @@ export const Hostname = z
     return /^[a-z]{2,63}$/.test(tld) || /^xn--[a-z0-9-]{1,59}$/.test(tld);
   }, "use a lowercase hostname such as www.example.com: letters, digits, and hyphens in two or more labels, no IP address, port, or trailing dot");
 export type Hostname = z.infer<typeof Hostname>;
+
+/** What the front door serves for one app: its hostnames, and where it runs. No upstream: it has no version live yet. */
+export const AppRoute = z
+  .object({ id: SiteId, hostnames: z.array(Hostname).min(1).max(20), upstream: Upstream.nullable(), suspended: z.boolean() })
+  .strict();
+export type AppRoute = z.infer<typeof AppRoute>;
 
 /** Environment names the driver sets itself, or that change how a process loads code. */
 const RESERVED_ENV = new Set(["PATH", "HOME", "PORT", "NODE_OPTIONS", "ENID_TICK_URL"]);
@@ -154,10 +173,10 @@ export const SiteHandle = z
     id: SiteId,
     /** The site's platform hostname, <id>.<platform domain>. */
     hostname: Hostname,
-    /** The site's Linux user and group id on the server. */
-    uid: z.number().int().positive(),
-    /** The web container's port on the server's loopback interface. */
-    port: z.number().int().min(1024).max(65535),
+    /** The site's Linux user and group id on the server. Only from a driver that has a server. */
+    uid: z.number().int().positive().optional(),
+    /** The web container's port on the server's loopback interface. Only from a driver that has a server. */
+    port: z.number().int().min(1024).max(65535).optional(),
   })
   .strict();
 export type SiteHandle = z.infer<typeof SiteHandle>;
@@ -189,12 +208,17 @@ export const DomainStatus = z
   .object({
     hostname: Hostname,
     site: SiteId,
-    /** Whether the ask endpoint approves certificates for it: true while the site holds it. */
+    /** Whether a certificate may be requested for it: true while the site holds it. */
     approved: z.boolean(),
-    /** Whether the hostname resolves to one of the server's public addresses. */
+    /** Whether the hostname resolves to where the site is served. */
     dns: z.enum(["points_here", "elsewhere", "missing", "unknown"]),
-    /** Whether Caddy holds a certificate for it. */
+    /** Whether a certificate has been issued for it. */
     certificate: z.boolean(),
+    /** The DNS records its owner sets, where they differ from site to site (the Fly driver). */
+    records: z
+      .array(z.object({ type: z.enum(["A", "AAAA", "CNAME", "TXT"]), name: z.string().max(253), value: z.string().max(1024) }).strict())
+      .max(16)
+      .optional(),
   })
   .strict();
 export type DomainStatus = z.infer<typeof DomainStatus>;

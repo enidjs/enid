@@ -11,7 +11,11 @@
  *   actions, are its own words: untrusted, plain, one line, and shown as words it said (T-23).
  */
 import { z } from "zod";
-import { DataClass, type Exposure } from "./contracts";
+import { DataClass, type ActionDef } from "./contracts";
+import { isReferral } from "./network";
+import { words } from "./plain-text";
+
+export { plainWords } from "./plain-text";
 
 export const LINK_LIMITS = Object.freeze({
   /** The longest, and the usual, time a connection lasts. */
@@ -31,27 +35,14 @@ export const LINK_LIMITS = Object.freeze({
   /** The same from a site this one is not connected with, and from all such sites together: anyone can have a domain and a key. */
   strangerPerMinute: 10,
   strangersPerMinute: 30,
+  /** Referrals (network/lead@1) taken from one site in 24 hours. Counted before each is taken, so a few sent at the same moment can go over. */
+  referralsPerDay: 200,
 });
 const DAY_MS = 86_400_000;
-
-/** Control, direction and invisible characters: text from another site holds none, so it cannot disguise itself. */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\p{Noncharacter_Code_Point}\ufffc\ufffd]/u;
-const HIDDEN_ALL = new RegExp(HIDDEN.source, "gu");
-const words = (max: number) =>
-  z
-    .string()
-    .min(1)
-    .max(max)
-    .refine((s) => s.trim() === s && !HIDDEN.test(s), "Send plain text on one line, with no control or invisible characters.");
-/** This site's own words as another site accepts them: one line, no hidden characters, cut to length. */
-export function plainWords(text: string, max: number): string {
-  let out = "";
-  for (const c of text.replace(/\s+/g, " ").replace(HIDDEN_ALL, "").trim()) {
-    if (out.length + c.length > max) break;
-    out += c;
-  }
-  return out.trim();
-}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- each action has its own types
+type AnyAction = ActionDef<any, any>;
+/** An action as this site has it now. What it leaves out counts as not said. */
+type OfferedAction = Pick<AnyAction, "id"> & Partial<Omit<AnyAction, "id" | "dataClasses">> & { dataClasses?: readonly DataClass[] };
 
 const ActionId = z
   .string()
@@ -236,7 +227,11 @@ export function linkTerms(t: {
 export type LinkRefusal =
   "not_connected" | "not_approved" | "ended" | "expired" | "not_allowed_here" | "data_class_not_allowed" | "consent_missing";
 
-export type LinkCover = { access: "live"; linkId: string } | { access: "none"; reason: LinkRefusal; linkId?: string };
+/**
+ * "live": the call may read. "referral": it is a typed referral (network.ts), and may store that one
+ * record and nothing else (M4-10).
+ */
+export type LinkCover = { access: "live" | "referral"; linkId: string } | { access: "none"; reason: LinkRefusal; linkId?: string };
 
 /**
  * Whether a connection covers one call by the other site: the value of decide()'s linkAccess.
@@ -248,7 +243,7 @@ export function linkCovers(
     /** The domain that signed the call. It is never taken from what the call says. */
     peer: string;
     /** The action as this site defines it now, or undefined when it has none by that id. */
-    action: { id: string; expose?: Exposure; dataClasses?: readonly DataClass[] } | undefined;
+    action: OfferedAction | undefined;
     /** The record of consent for the personal data in this call (SPEC §11.5). */
     consentRef?: string;
     now: Date;
@@ -263,6 +258,31 @@ export function linkCovers(
   if (!action || action.expose !== "linked" || !link.scopes.includes(action.id)) return none("not_allowed_here");
   // An action that does not say what it handles could handle anything.
   if (!action.dataClasses?.length || !action.dataClasses.every((c) => link.dataClasses.includes(c))) return none("data_class_not_allowed");
-  if (action.dataClasses.includes("personal") && !call.consentRef) return none("consent_missing");
+  // A person's details cross only as a typed referral with a record of their consent. For any other
+  // action with the class the consent would only be claimed by the site that receives the details.
+  const referral = isReferral(action);
+  if ((referral || action.dataClasses.includes("personal")) && !(referral && call.consentRef)) return none("consent_missing");
+  return { access: referral ? "referral" : "live", linkId: link.id };
+}
+
+/**
+ * Whether a connection lets this site call an action there. The other site decides again; this is so
+ * nothing leaves that the owner here did not agree to. `dataClasses` are the classes the call sends or
+ * brings back as this site knows them, beside those the other site named.
+ */
+export function linkReaches(
+  link: SiteLink | null,
+  call: { peer: string; action: string; dataClasses?: readonly DataClass[]; consentRef?: string; now: Date },
+): LinkCover {
+  if (!link || link.peer !== call.peer) return { access: "none", reason: "not_connected" };
+  const none = (reason: LinkRefusal): LinkCover => ({ access: "none", reason, linkId: link.id });
+  const state = linkState(link, call.now);
+  if (state === "waiting" || state === "lapsed") return none("not_approved");
+  if (state !== "connected") return none(state);
+  const action = link.peerActions.find((a) => a.id === call.action);
+  if (!action) return none("not_allowed_here");
+  const classes = [...action.dataClasses, ...(call.dataClasses ?? [])];
+  if (!classes.every((c) => link.dataClasses.includes(c))) return none("data_class_not_allowed");
+  if (classes.includes("personal") && !call.consentRef) return none("consent_missing");
   return { access: "live", linkId: link.id };
 }

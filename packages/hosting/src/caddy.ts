@@ -28,9 +28,13 @@
  * without bound, so the server driver writes them only on a Caddy that reports PER_HOST_METRICS_CADDY
  * or later.
  * observe_catchall_hosts, which brings that back, is never written.
+ *
+ * Apps (options.apps) run on another provider's private network, and this is their only way in. They
+ * get the same certificates, HSTS, and paused page as sites. Headers that provider adds are taken
+ * off both ways, and when an app does not answer the visitor gets this server's own words.
  */
 import { NAMES } from "@enidjs/core";
-import { HostingError, Hostname, SiteId } from "./schemas";
+import { AppRoute, HostingError, Hostname, SiteId } from "./schemas";
 
 export interface CaddySite {
   id: string;
@@ -54,7 +58,14 @@ export interface CaddyOptions {
    * later: the server driver leaves it out of the file on an older Caddy. Default off.
    */
   perHostMetrics?: boolean;
+  /** Apps on the private network, and the domain their own hostnames are under: never the sites' domain, nor one inside the other. */
+  apps?: { domain: string; routes: readonly AppRoute[] };
 }
+
+/** Headers of the network the apps run on: a visitor never sees them, and an app is never sent a visitor's own. */
+const PROVIDER_HEADERS = ["-Fly-*", "-Via", "-Server"];
+export const APP_NOT_READY = "This app is not live yet.";
+export const APP_NOT_ANSWERING = "This app is not answering right now. Please try again in a minute.";
 
 /** The oldest Caddy whose per-host metrics give an unknown Host header no series of its own. */
 export const PER_HOST_METRICS_CADDY = [2, 11, 0] as const;
@@ -74,7 +85,7 @@ const port = (p: number, what: string) => {
 };
 
 /** The hostnames the ask endpoint approves: every hostname of every site, suspended ones included. */
-export function approvedHostnames(sites: readonly CaddySite[]): string[] {
+export function approvedHostnames(sites: readonly (Pick<CaddySite, "id" | "hostnames"> & Partial<CaddySite>)[]): string[] {
   const owner = new Map<string, string>();
   for (const s of sites) {
     if (!SiteId.safeParse(s.id).success)
@@ -94,6 +105,22 @@ export function approvedHostnames(sites: readonly CaddySite[]): string[] {
   return [...owner.keys()].sort();
 }
 
+/**
+ * The apps' domain: never the sites' (or the platform's own pages') domain, nor inside it or around
+ * it. An app runs its owner's code, and a browser lets neighbours on one domain share cookies.
+ */
+export function checkAppsDomain(domain: string, platformDomain?: string): string {
+  if (!Hostname.safeParse(domain).success)
+    throw new HostingError("invalid_input", `The apps' domain "${domain}" is not a hostname. Give one such as apps.example.net.`);
+  const last = (d: string) => d.split(".").slice(-2).join(".");
+  if (platformDomain && last(domain) === last(platformDomain))
+    throw new HostingError(
+      "invalid_input",
+      `The apps' domain ${domain} shares ${last(domain)} with the platform. Apps run their owners' code, so give them a registered domain of their own.`,
+    );
+  return domain;
+}
+
 export function caddyfile(sites: readonly CaddySite[], options: CaddyOptions = {}): string {
   const askPort = port(options.askPort ?? ASK_PORT, "ask endpoint's port");
   if (options.email !== undefined && !EMAIL.test(options.email))
@@ -106,10 +133,20 @@ export function caddyfile(sites: readonly CaddySite[], options: CaddyOptions = {
       "invalid_input",
       `The platform domain "${options.platformDomain}" is not a hostname. Give one such as sites.example.com.`,
     );
-  const platform = options.platformDomain ? `.${options.platformDomain}` : undefined;
-  const own = (s: CaddySite) => (platform ? [...s.hostnames].filter((h) => h.endsWith(platform)).sort() : []);
-  const custom = (s: CaddySite) => [...s.hostnames].filter((h) => !(platform && h.endsWith(platform))).sort();
-  const approved = approvedHostnames(sites);
+  const routes = (options.apps?.routes ?? []).map((r) => {
+    const parsed = AppRoute.safeParse(r);
+    if (!parsed.success)
+      throw new HostingError("invalid_input", "An app's route is not valid, so the Caddyfile was not written. Fix or remove it.");
+    return parsed.data;
+  });
+  if (options.apps) checkAppsDomain(options.apps.domain, options.platformDomain);
+  type Served = Pick<CaddySite, "id" | "hostnames">;
+  const suffix = (domain: string | undefined) => (domain ? `.${domain}` : undefined);
+  const own = (s: Served, under = suffix(options.platformDomain)) =>
+    under ? [...s.hostnames].filter((h) => h.endsWith(under)).sort() : [];
+  const custom = (s: Served, under = suffix(options.platformDomain)) =>
+    [...s.hostnames].filter((h) => !(under && h.endsWith(under))).sort();
+  const approved = approvedHostnames([...sites, ...routes]);
   const sorted = [...sites].sort((a, b) => (a.id < b.id ? -1 : 1));
   const variable = `${NAMES.cli}_approved`;
 
@@ -138,33 +175,62 @@ export function caddyfile(sites: readonly CaddySite[], options: CaddyOptions = {
     "\trespond 404",
     "}",
   ];
+  /** A block's hostnames, its on-demand certificate, and HSTS. */
+  const head = (s: Served, under?: string) => [
+    `${[...s.hostnames].sort().join(", ")} {`,
+    "\ttls {",
+    "\t\ton_demand",
+    "\t}",
+    // HSTS, set as the response is written, so it is always this one: includeSubDomains on the
+    // site's own names only; a custom domain's covers that name alone.
+    ...(own(s, under).length
+      ? [`\t@own host ${own(s, under).join(" ")}`, "\theader @own {", `\t\tStrict-Transport-Security "${SITE_HSTS}"`, "\t\tdefer", "\t}"]
+      : []),
+    ...(custom(s, under).length
+      ? [
+          `\t@custom host ${custom(s, under).join(" ")}`,
+          "\theader @custom {",
+          `\t\tStrict-Transport-Security "${CUSTOM_HSTS}"`,
+          "\t\tdefer",
+          "\t}",
+        ]
+      : []),
+  ];
+  const PAUSED = '\trespond "This site is paused." 503';
   const blocks = sorted
     .filter((s) => s.hostnames.length > 0)
     .map((s) => [
       `# Site ${s.id}${s.suspended ? " (suspended)" : ""}`,
-      `${[...s.hostnames].sort().join(", ")} {`,
-      "\ttls {",
-      "\t\ton_demand",
-      "\t}",
-      // HSTS, set as the response is written, so it is always this one: includeSubDomains on the
-      // site's own names only; a custom domain's covers that name alone.
-      ...(own(s).length
-        ? [`\t@own host ${own(s).join(" ")}`, "\theader @own {", `\t\tStrict-Transport-Security "${SITE_HSTS}"`, "\t\tdefer", "\t}"]
-        : []),
-      ...(custom(s).length
-        ? [
-            `\t@custom host ${custom(s).join(" ")}`,
-            "\theader @custom {",
-            `\t\tStrict-Transport-Security "${CUSTOM_HSTS}"`,
-            "\t\tdefer",
-            "\t}",
-          ]
-        : []),
+      ...head(s),
       // Compressed at the edge: next start leaves route handlers' responses (the theme stylesheet,
       // which blocks rendering) uncompressed. encode skips what is already encoded.
-      ...(s.suspended
-        ? ['\trespond "This site is paused." 503']
-        : ["\tencode zstd gzip", `\treverse_proxy 127.0.0.1:${port(s.port, `port of site ${s.id}`)}`]),
+      ...(s.suspended ? [PAUSED] : ["\tencode zstd gzip", `\treverse_proxy 127.0.0.1:${port(s.port, `port of site ${s.id}`)}`]),
+      "}",
+    ]);
+  const apps = [...routes]
+    .sort((a, b) => (a.id < b.id ? -1 : 1))
+    .map((r) => [
+      `# App ${r.id}${r.suspended ? " (suspended)" : ""}`,
+      ...head(r, suffix(options.apps?.domain)),
+      ...(r.suspended
+        ? [PAUSED]
+        : !r.upstream
+          ? [`\trespond "${APP_NOT_READY}" 503`]
+          : [
+              "\tencode zstd gzip",
+              // Encrypted by the private network itself, so plain HTTP inside it.
+              `\treverse_proxy http://[${r.upstream.address}]:${r.upstream.port} {`,
+              "\t\theader_up -Fly-*",
+              ...PROVIDER_HEADERS.map((h) => `\t\theader_down ${h}`),
+              "\t\ttransport http {",
+              "\t\t\tdial_timeout 5s",
+              "\t\t\tresponse_header_timeout 60s",
+              "\t\t}",
+              "\t}",
+              "\thandle_errors {",
+              `\t\trespond "${APP_NOT_ANSWERING}" 502`,
+              "\t}",
+            ]),
       "}",
     ]);
   return [
@@ -174,7 +240,7 @@ export function caddyfile(sites: readonly CaddySite[], options: CaddyOptions = {
     "}",
     "",
     ...ask,
-    ...blocks.flatMap((b) => ["", ...b]),
+    ...[...blocks, ...apps].flatMap((b) => ["", ...b]),
     "",
   ].join("\n");
 }

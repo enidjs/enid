@@ -82,13 +82,21 @@ Exit codes: `0` done; `1` refused, failed, or problems found; `2` a usage or con
 
 ## Deploy to Nidlo, or another hosting service
 
-These commands work with Nidlo, the hosting service for Enid sites, and with any other hosting service that offers the owner API. They send the graph only: a project with its own code in `components/`, `actions/`, or `agents/` can't be deployed this way yet, and `enid deploy` says so before it contacts anything.
+These commands work with Nidlo, the hosting service for Enid sites, and with any other hosting service that offers the owner API. `enid deploy` sends your project's graph. A project with its own code in `components/`, `actions/`, or `agents/` is an app: `enid deploy` sends the app itself first, where the service hosts apps (on Nidlo, only for accounts it has allowed so far).
 
 | Command | Does |
 |---|---|
 | `enid login [--cloud <url>]` | Signs this computer in to the service: Nidlo (`https://cloud.nidlo.io`) unless `--cloud`, `ENID_CLOUD_URL`, or an earlier sign-in names another (https, or http only to this machine). Prints a code and opens the service's dashboard; type the code there and approve. The sign-in is saved in `enid/cloud.json` in the config directory, readable only by you, and can be revoked from the dashboard. |
 | `enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune]` | Sends the graph in `dir` (default `graph/`, from `enid pull`) to your site as one change set and prints the site's address and a preview link. The first deploy of a new `--site` starts it through the service's checkout (`--plan` picks the plan when there are several) and waits until it is running. The site is remembered in `.enid/deploy.json`. `--prod` also publishes. A deploy removes from the site only what you removed here since the last deploy. With no earlier deploy recorded here, pages and data found only on the site are kept and listed; `--prune` removes them. A conflict means the site changed since: run `enid pull` and deploy again. |
 | `enid logout` | Revokes this computer's sign-in on the service and forgets it. |
+
+**An app with its own code** goes live from one command, `enid deploy --site <name>`:
+
+1. It packs the project as Git sees it, so what is in `.gitignore` stays on your computer. `node_modules`, `.next`, and every `.env` file are always left out, and a file that looks like it holds a secret key stops the deploy before anything is sent. At most 20,000 files and 50 MB packed.
+2. The service builds it, and the command prints the build's log. You can close it: the deploy goes on without you, and your dashboard shows how it went.
+3. The new version starts beside the live one and takes over once it answers. If it does not build, or stops as it starts, the version before it stays live, the command says why, and it exits with 1.
+
+The app needs a `build` script, a `package-lock.json` from npm, and one release of the `@enidjs` packages that the service hosts. If the project has a `graph/` folder too, its graph is sent next, as in the table above.
 
 ## In CI
 

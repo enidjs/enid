@@ -11,6 +11,9 @@ interfaces, so a provider can change without the platform changing. Part 1 of th
 - **`serverDriver`** (`ComputeDriver`): one Linux server, over SSH. Each site runs as a web
   container and a tick container from the one Enid image, as its own Linux user, with its own
   network, secrets, and limits, behind Caddy with on-demand certificates.
+- **`flyDriver`** (`ComputeDriver`): apps with their owner's own code, each in virtual machines of
+  its own on Fly.io. See [Apps on Fly.io](#apps-on-flyio).
+- **`flyBuilder`**: turns such an app's source into an image, in a throwaway machine.
 - **`postgresDriver`** (`DatabaseDriver`): the server's PostgreSQL. Each site has its own database
   and login. Every other database is closed to that login, and `provisionDatabase` runs with a
   temporary admin that is dropped before `createDatabase` returns.
@@ -32,7 +35,11 @@ await server.createSite({
   id: "riverside",
   image: "registry.example.com/enid/site@sha256:...",
   settings: { ENID_ORG_ID: orgId, ENID_PROJECT_ID: projectId, ENID_RESOURCE: "https://riverside.sites.example.com" },
-  secrets: { ENID_DATABASE_URL: "site/riverside/database-url", ENID_OWNER_SECRET: "site/riverside/owner", ENID_TICK_SECRET: "site/riverside/tick" },
+  secrets: {
+    ENID_DATABASE_URL: "site/riverside/database-url",
+    ENID_OWNER_SECRET: "site/riverside/owner",
+    ENID_TICK_SECRET: "site/riverside/tick",
+  },
 });
 await server.addDomain("riverside", "www.riverside-plumbing.example");
 ```
@@ -83,6 +90,92 @@ an argument, and are never logged or returned (`logs` redacts them).
 - **SSH:** the system's `ssh`, with the user's configuration and any agent ignored, the server's
   host key pinned, and the private key in a temporary 0600 file only while a command runs.
 
+## Apps on Fly.io
+
+**Run only your own apps on it until the code has had an outside security review.** On the real Fly.io,
+in December 2026, `test/fly-live.test.ts` and `test/fly-live-db.test.ts` showed: a hostile build and a
+hostile site held in, a real app with a database of its own that no other site can open, a visitor's
+sign-up, the schedule, the logs, and a site paused, started again with its limits, and deleted.
+
+```ts
+import { flyBuilder, flyDriver } from "@enidjs/hosting";
+
+const fly = { secrets, tokenRef: "ops/fly-token", org: "example-sites", appPrefix: "example" };
+const builder = flyBuilder({
+  ...fly,
+  baseImage: "library/node@sha256:...",
+  runtime,
+  cache: "/var/cache/enid-build",
+  enidVersions: ["0.3.0"],
+});
+const built = await builder.build({ site: "riverside", source: "/tmp/riverside.tar.gz" });
+if (!built.ok) throw new Error(built.message); // The owner's to fix: show it with built.log.
+
+const sites = flyDriver({ ...fly, store, platformDomain: "sites.example.com", egressPorts: [5432] });
+await sites.createSite({ id: "riverside", image: built.image, settings, secrets: { ENID_DATABASE_URL: "site/riverside/database-url" } });
+```
+
+The code in these sites is treated as hostile, so every rule is kept from outside the machine:
+
+- **Each site** has a Fly app, a private network, and machines of its own. A network policy is in
+  place, and read back, before any machine starts. It opens the web (80 and 443) and `egressPorts`,
+  and nothing else; mail ports are refused. Send mail through a provider's HTTPS API.
+- **Secrets** are Fly app secrets, never in a machine's configuration. The tick has a machine of
+  its own, which is given only `ENID_TICK_SECRET`.
+- **The database** can be a Fly app of its own in the same organization, with no public address. Name it
+  in `databaseApp`, and list its port in `egressPorts`: each site then gets a private address for it in
+  its own network, and reaches it as `<databaseApp>.flycast`. The address goes when the site is deleted.
+  Every site can reach the database server this way, so a login for one site must open that site's
+  database only, as `postgresDriver` makes them. The name must not start with `<appPrefix>-`.
+- **Fly's own API** answers inside every machine, on `_api.internal:4280`, which no network policy closes.
+  A site holds no token for it, and the machine's own socket (`/.fly/api`) is for root only, which a site
+  is not. Root there could get an identity token (OIDC) for the site's app: trust none from this organization.
+- **What the driver knows** is in the `store` you give it (a table in the control plane's database),
+  never on Fly. Every step can be run again after a failure.
+- **A build** runs in a machine used once and deleted whatever happens. It holds no secret, and can
+  reach only the web. The source is checked first: npm's `package-lock.json`, every package from
+  npm with a checksum, one `@enidjs` release you allow, no `.env` file, no links. The control plane
+  makes the image from the files the build hands back, on your pinned base image, with the
+  platform's own entrypoint and tick last, so an app cannot replace them. It computes the digest
+  itself. Run `builder.sweep()` on a schedule: it deletes builds left by a control plane that stopped.
+- **The log** of a build and of a site is text from the owner's code. Show it escaped, and give it
+  to a model only as data.
+
+### Behind your own front door
+
+With `frontDoor`, an app has no public address at all: visitors reach it only through your server's
+Caddy, over the organization's private network, so its address, certificate, headers, and error
+pages are yours.
+
+```ts
+const server = serverDriver({ remote, secrets, platformDomain: "sites.example.com", appsDomain: "example-apps.net" });
+const apps = flyDriver({ ...fly, store, platformDomain: "example-apps.net", egressPorts: [5432], frontDoor: server.frontDoor });
+```
+
+- **`appsDomain` is a registered domain of its own**, not a name under the platform's: an app runs its
+  owner's code, and a browser lets neighbours on one domain share cookies. `serverDriver` refuses one
+  that ends like `platformDomain`.
+- **A new version never replaces one that works.** `updateSite` with a new image or setting starts the
+  new version beside the live one, on a private port of its own, and asks it for a page through the
+  server. Once it has answered twice, the front door sends visitors to it and the old one stops. If it
+  crashes or does not answer in time, it is stopped instead, the live one was never touched, and the
+  driver throws `unhealthy`, whose `lines` are what the new version printed (untrusted text, secrets
+  removed). A version that was live can be put back the same way.
+- **What a visitor sees** when an app is not live yet, paused, or not answering is one plain sentence from
+  Caddy. The provider's headers (`Fly-*`, `Via`, `Server`) are taken off every answer.
+- **An app's own code can still tell where it runs**, from its environment and its network. This hides the
+  provider from visitors and owners, not from the app.
+- `unhealthy` and `invalid_input` errors are written for the owner. Other errors are for the operator and may
+  name the provider, as may an `invalid_input` about the driver's own options.
+
+Give the driver a Fly organization that holds only sites, and an organization token
+(`fly tokens create org`) with an expiry, kept in your secret broker. Leave its cross-network and
+cross-organization replays off (`fly orgs cross-network-replays status`): they would let one site hand
+requests to another. Do not delete a site while it is being built: storing the image makes its app
+again. Fly may delete an image that no machine uses, so build again if an old one is gone. Differences from a server: a
+suspended site answers with Fly's own error page (behind your own front door, with yours), `logs` has at most the last 100 lines of a day,
+`SiteHandle` has no `uid` or `port`, and `resources.pids` has no meaning.
+
 ## What the server needs
 
 The operations work sets this up (this package does not install anything):
@@ -102,6 +195,7 @@ The operations work sets this up (this package does not install anything):
 
   The superuser and the drivers' short-lived logins connect from loopback (the tunnel) only. Sites'
   logins connect from the Docker networks only. Nothing else is admitted.
+
 - A firewall: from the Docker bridges (`docker0`, `br-+`), only replies and new connections to
   5432 reach the host (also in `harden.sh`). So a site cannot reach `sshd`, Caddy's admin API, or
   anything else on the host. Also drop traffic from the bridges to `169.254.0.0/16` (the cloud's
@@ -111,6 +205,11 @@ The operations work sets this up (this package does not install anything):
   `daemon.json`. Each site has its own network, and the default pools run out after about 31.
 - `sshd` with key-only root login (or a login with `sudo -n`), and `AllowTcpForwarding local`
   with `PermitOpen 127.0.0.1:5432`, so the database driver's tunnel can open and nothing else can.
+- **Only for apps behind the front door:** a WireGuard interface joined to the Fly organization's private
+  network (`fly wireguard create`), up at boot (`wg-quick`), with `AllowedIPs` only that network's
+  `fdaa:...::/48` and no `DNS` line, so the server's own names do not change. Its key file is 0600. In the
+  firewall, drop every new connection that comes in on it: the server calls apps, and no app calls the
+  server. Sites' containers must not reach it either: drop it in `DOCKER-USER`.
 - `flock` and `timeout` (util-linux and coreutils). Every command the server driver runs holds
   `/run/enid-hosting.lock`, and is stopped on the server after 540 seconds. Two drivers on one
   server take turns, but one control plane per server is still the supported setup.
@@ -124,12 +223,15 @@ then, domains are added by an operator, by hand.
 ## Tests
 
 - `pnpm test`: schemas, the environment file, the Caddyfile, the SSH runner, the server driver on
-  a simulated server, the fakes, and the shared contract.
+  a simulated server, the Fly driver and builder on a simulated Fly, the fakes, and the shared contract.
 - `pnpm test:pg` (with `DATABASE_URL`, a superuser): the database driver on a real PostgreSQL, with
   the cross-site attack between two sites, password rotation, a failed provisioning, restore, and
   delete.
 - `pnpm test:docker`: both drivers against a real server in Docker (`test/docker/server`): the
   cross-site attack by database, file, process, and network; the `ask` endpoint end to end with
   Caddy's own CA; and the contract.
+- `pnpm test:fly-build <app.tar.gz>`: a real build in Docker, of an app and of the same app turned
+  hostile, and both run as sites: the app's own component, a visitor's sign-up, and the tick.
 - `pnpm test:smoke`: the real server, only when `ENID_HOSTING_SMOKE_*` is set (see
-  `test/smoke.test.ts`).
+  `test/smoke.test.ts`), and the real Fly.io, only when `ENID_FLY_LIVE_*` is set (see
+  `test/fly-live.test.ts`).

@@ -39,7 +39,7 @@ fieldset{border:0;margin:0 0 16px;padding:0;min-width:0}legend{font-weight:600;m
 const CLASSES: Readonly<Record<DataClass, string>> = {
   public: "what anyone can already see",
   business: "business information, such as times, prices, and what is free",
-  personal: "personal information about people",
+  personal: "personal information about people, and only about those who agreed to it",
 };
 const dataSentence = (classes: readonly DataClass[]) => classes.map((c) => CLASSES[c]).join("; ");
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });

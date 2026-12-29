@@ -164,8 +164,13 @@ if [ "$from" = physical ]; then
   # max_worker_processes, max_wal_senders, max_prepared_transactions or max_locks_per_transaction
   # was higher ("recovery aborted because of insufficient parameter settings"). With it off,
   # recovery replays to its target and promotes; nobody connects before that, as wait_ready waits.
+  settings=(-c archive_mode=off -c hot_standby=off)
+  # ignore_invalid_pages=on, for one database only: --db-include leaves the other sites' files
+  # blank, and PostgreSQL would stop at the first archived change to one of those pages. Which
+  # pages it skipped is checked below: any that is not another site's fails the restore.
+  [ "$whole" = 1 ] || settings+=(-c ignore_invalid_pages=on -c log_min_messages=warning -c lc_messages=C)
   docker run -d --name "$name" --env-file "$env_file" ${extra[@]+"${extra[@]}"} -v "$volume:/var/lib/postgresql/data" -p 127.0.0.1::5432 "$image" \
-    postgres -c archive_mode=off -c hot_standby=off >/dev/null
+    postgres "${settings[@]}" >/dev/null
   wait_ready
   ready=$(now)
   recovered_to=$(psql_in -d postgres -c "select coalesce(to_char(pg_last_xact_replay_timestamp() at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.MS+00'), '')")
@@ -211,6 +216,19 @@ fail_check() {
 
 exists=$(psql_in -d postgres -c "select count(*) from pg_database where datname = '$db' and datallowconn")
 [ "$exists" = 1 ] || { printf 'restore-drill: the restore has no database %s.\n' "$db" >&2; exit 1; }
+
+# Restored alone, its recovery skipped pages it found blank. Only other sites' may be.
+skipped=""
+if [ "$from" = physical ] && [ "$whole" = 0 ]; then
+  oid=$(psql_in -d postgres -c "select oid from pg_database where datname = '$db'")
+  docker logs "$name" >"$work/replay.log" 2>&1
+  if skipped=$("$here/skipped-pages" "$oid" "$work/replay.log" 2>"$work/skipped.txt"); then
+    skipped="left blank; ${skipped% *} of their pages skipped in the replay, none of them $db's"
+  else
+    skipped="FAILED"
+    fail_check "the replay skipped pages that should have been restored: $(head -n 5 "$work/skipped.txt" | tr '\n' ' ')"
+  fi
+fi
 
 # Row counts of every table, in one snapshot.
 psql_in -d "$db" >"$work/counts.txt" <<'SQL'
@@ -324,6 +342,7 @@ result=$([ "$failed" = 0 ] && echo PASSED || echo FAILED)
   echo "| Recovery point | $rpo_line |"
   echo "| Recovery time (the database, restored and checked) | $total s in all: $(secs "$started" "$fetched") s to fetch, $(secs "$fetched" "$ready") s to $([ "$from" = physical ] && echo replay || echo load), $(secs "$ready" "$verified") s to check (target: at most 14400 s): $rto_ok |"
   echo "| Row counts | $(wc -l <"$work/counts.txt" | tr -d ' ') tables, $(awk '{n += $2} END {print n + 0}' "$work/counts.txt") rows; $counts_check |"
+  [ -z "$skipped" ] || echo "| Other databases | $skipped |"
   echo "| Audit chain | ${audit_check:-not checked}$( [ -z "$audit_out" ] || printf ' (%s)' "$(grep -E '^(ok|FAIL)' <<<"$audit_out" | sed -E 's/ +/ /g' | tr '\n' ';' | sed 's/;$//')") |"
   for p in ${problems[@]+"${problems[@]}"}; do echo "| Problem | $p |"; done
   echo

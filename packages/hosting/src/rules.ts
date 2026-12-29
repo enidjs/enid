@@ -46,6 +46,8 @@ export const names = (id: string) => ({
   dir: `/srv/${PREFIX}/sites/${id}`,
 });
 export const SITES_DIR = `/srv/${PREFIX}/sites`;
+/** The routes of apps that run elsewhere, one file each: beside the sites, never among them. */
+export const APPS_DIR = `/srv/${PREFIX}/apps`;
 export const LABEL = `${PREFIX}.site`;
 
 export const uidOf = (r: Pick<SiteRecord, "slot">): number => UID_BASE + r.slot;
@@ -69,17 +71,15 @@ export function checkPlatformDomain(domain: string): string {
   return domain;
 }
 
+/** What the hostname rules read of a site, whichever driver keeps it. */
+type HostnameHolder = Pick<SiteRecord, "id" | "hostnames">;
+
 /**
  * Whether the site holds this custom hostname, so removing it changes something. False when the
  * site is gone or does not hold it. Refused: the site's own platform hostname, which goes only
  * with the site (deleteSite).
  */
-export function mayRemoveHostname(
-  records: readonly SiteRecord[],
-  id: string,
-  hostname: string,
-  platformDomain: string,
-): boolean {
+export function mayRemoveHostname(records: readonly HostnameHolder[], id: string, hostname: string, platformDomain: string): boolean {
   if (hostname === platformHostname(id, platformDomain))
     throw new HostingError(
       "invalid_input",
@@ -96,7 +96,7 @@ export function mayRemoveHostname(
  * the control plane verifies that the owner controls the domain before it asks (Part 3).
  */
 export function mayAddHostname(
-  records: readonly SiteRecord[],
+  records: readonly HostnameHolder[],
   id: string,
   hostname: string,
   platformDomain: string,

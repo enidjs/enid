@@ -1,7 +1,7 @@
 /** The Caddyfile and its ask endpoint (security-critical), from the sites' state. */
 import assert from "node:assert/strict";
-import { approvedHostnames, caddyfile } from "../src/index";
-import { done, ok, refuses } from "./helpers";
+import { APP_NOT_ANSWERING, APP_NOT_READY, approvedHostnames, caddyfile, checkAppsDomain, type AppRoute } from "../src/index";
+import { done, must, ok, refuses } from "./helpers";
 
 const sites = [
   { id: "site-b", port: 20001, hostnames: ["site-b.sites.test"], suspended: true },
@@ -94,5 +94,52 @@ await refuses(
   /held by both/,
 );
 ok("two sites holding one hostname is refused, never written");
+
+/* ---------- apps, on a provider's private network ---------- */
+
+const upstream = { address: "fdaa:1:2:a7b:1::3", port: 8001 };
+const routes: AppRoute[] = [
+  { id: "app-b", hostnames: ["app-b.apps.example"], upstream: null, suspended: false },
+  { id: "app-a", hostnames: ["app-a.apps.example", "www.garden.example"], upstream, suspended: false },
+  { id: "app-c", hostnames: ["app-c.apps.example"], upstream, suspended: true },
+];
+const withApps = caddyfile(sites, { platformDomain: "sites.test", apps: { domain: "apps.example", routes } });
+const block = (id: string) => new RegExp(`# App ${id}[^\\n]*\\n([\\s\\S]*?\\n\\}\\n)`).exec(withApps)?.[1] ?? "";
+assert.match(block("app-a"), /^app-a\.apps\.example, www\.garden\.example \{\n\ttls \{\n\t\ton_demand\n\t\}\n/);
+assert.match(block("app-a"), /\treverse_proxy http:\/\/\[fdaa:1:2:a7b:1::3\]:8001 \{\n/);
+assert.match(block("app-a"), /@own host app-a\.apps\.example\n[\s\S]*includeSubDomains[\s\S]*@custom host www\.garden\.example\n/);
+for (const h of ["Fly-*", "Via", "Server"]) assert.ok(block("app-a").includes(`\t\theader_down -${h}\n`), `${h} is taken off the answer`);
+assert.ok(block("app-a").includes("\t\theader_up -Fly-*\n"), "a visitor cannot send the provider's own headers");
+assert.ok(block("app-a").includes(`\thandle_errors {\n\t\trespond "${APP_NOT_ANSWERING}" 502\n\t}\n`));
+assert.ok(block("app-b").includes(`respond "${APP_NOT_READY}" 503`));
+assert.match(block("app-c"), /respond "This site is paused\." 503/);
+for (const id of ["app-b", "app-c"]) assert.doesNotMatch(block(id), /reverse_proxy/, `${id} is not reached`);
+assert.match(withApps, /\t\tapp-a\.apps\.example yes\n[\s\S]*\t\twww\.garden\.example yes\n/);
+assert.doesNotMatch(APP_NOT_ANSWERING + APP_NOT_READY, /fly/i);
+ok(
+  "an app is served by this server alone: its provider's headers are taken off, and it is paused, not live, or not answering in our words",
+);
+
+assert.equal(caddyfile(sites, { platformDomain: "sites.test", apps: { domain: "apps.example", routes: [] } }), withPlatform);
+ok("turning apps on changes nothing for the sites");
+
+const route = (over: object) => () => caddyfile([], { apps: { domain: "apps.example", routes: [{ ...routes[1], ...over } as AppRoute] } });
+for (const address of ["127.0.0.1", "::1", "10.0.0.1", "fd00::1", "2606:4700::1111", "fdaa::1]:80 {\n}", "example.com"])
+  await refuses(route({ upstream: { address, port: 8001 } }), "invalid_input", /not valid/);
+for (const over of [{ hostnames: ["a.example {\n}"] }, { id: "Bad }" }, { upstream: { ...upstream, port: 0 } }, { extra: 1 }])
+  await refuses(route(over), "invalid_input");
+await refuses(
+  () => caddyfile(sites, { apps: { domain: "apps.example", routes: [{ ...must(routes[1]), hostnames: ["www.riverside.example"] }] } }),
+  "conflict",
+  /held by both/,
+);
+ok("an app's route reaches the private network and nowhere else, and never takes a site's hostname");
+
+for (const domain of ["nidus.example", "apps.nidus.example", "a.b.nidus.example"])
+  await refuses(() => checkAppsDomain(domain, "nidus.example"), "invalid_input", /registered domain of their own/);
+await refuses(() => checkAppsDomain("nidus.example", "sites.nidus.example"), "invalid_input");
+await refuses(() => checkAppsDomain("bad {", "nidus.example"), "invalid_input", /not a hostname/);
+assert.equal(checkAppsDomain("nidus-apps.example", "nidus.example"), "nidus-apps.example");
+ok("the apps' domain is a registered domain of its own, so an app never shares cookies with the dashboard");
 
 done("caddy.test.ts");

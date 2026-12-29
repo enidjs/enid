@@ -202,6 +202,8 @@ export interface Judgement {
   /** decide()'s reason. */
   reason: string;
   linkId?: string;
+  /** The record of consent the request carries for personal data (M4-10): kept with the exchange. */
+  consentRef?: string;
 }
 
 export type Received =
@@ -330,6 +332,7 @@ export function signedRequests(deps: SignedRequestsDeps) {
         status: judged.allow ? "accepted" : "denied",
         reason: judged.reason,
         ...(judged.linkId ? { linkId: judged.linkId } : {}),
+        ...(judged.consentRef ? { consentRef: judged.consentRef } : {}),
       });
       const about = { target: action, inputHash: read.requestHash };
       if (!fresh) {

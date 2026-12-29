@@ -164,12 +164,19 @@ stop_writer() { # site
 }
 writer site_a
 writer site_b
+# A table in each site that nothing writes to after the backup. Vacuuming it then logs changes to
+# its pages without copies of the pages, as autovacuum does on a live server. Restoring site_a
+# alone leaves site_b's files blank, so the replay must get past site_b's (restore 1).
+for site in site_a site_b; do
+  sql -d "$site" -c "create table drill_quiet with (autovacuum_enabled = off) as select g, repeat('x', 200) as filler from generate_series(1, 5000) g" >/dev/null
+done
 sleep 10
 
 say "the nightly backup: enid-backup nightly"
 night_start=$(date +%s)
 docker exec -u postgres "$src" enid-backup nightly
 night_secs=$(($(date +%s) - night_start))
+for site in site_a site_b; do sql -d "$site" -c "vacuum drill_quiet" >/dev/null; done
 sleep 20
 
 counts() { # db: "<schema.table> <count>" lines, as restore-drill writes them
@@ -206,6 +213,10 @@ status=0
 say "restore 1: site_a to T ($target), from the physical backup and the archived WAL"
 scratch=enid-drill-restore-$id
 "$backup/restore-drill" --db site_a --at "$target" --expect "$work/expect-site_a.txt" --report "$report" --keep --name "$scratch" || status=1
+grep -Eq '^\| Other databases \| left blank; [1-9][0-9]* of their pages skipped' "$report" || {
+  status=1
+  printf 'FAILED: the replay met no blank page of site_b, so restore 1 did not test one.\n\n' >>"$report"
+}
 say "restore 1, continued: swap the restored site_a into the server (ops/backup/swap-in)"
 stop_writer site_a
 swap_start=$(date +%s)
