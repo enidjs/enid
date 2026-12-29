@@ -2,6 +2,10 @@
 
 Every package in `packages/` is released together, at one version.
 
+## Unreleased
+
+- **Bounded memory for repeated calls.** The result kept for an `Idempotency-Key` is now forgotten 24 hours after its call, and sooner only when the results kept pass about 16 MB: reads first, then the oldest results of the caller that holds the most. Until now each one was kept until the process restarted ([Calling an action](packages/next/docs/actions.md#calling-an-action)).
+
 ## 0.4.1
 
 Three starters for a kind of business, for new apps and for hosted sites, and a preview that says it is one.
