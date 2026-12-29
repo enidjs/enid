@@ -51,7 +51,7 @@ const link = (more: Partial<SiteLink> = {}): SiteLink => ({
 const check = { id: "rooms.check", expose: "linked", dataClasses: ["business"] } as const;
 const why = (l: SiteLink | null, call: Partial<Parameters<typeof linkCovers>[1]> = {}) => {
   const c = linkCovers(l, { peer: "table.example", action: check, now, ...call });
-  return c.access === "live" ? "live" : c.reason;
+  return c.access === "none" ? c.reason : c.access;
 };
 
 test("a live connection covers the actions and classes of data in it, and nothing else", () => {
@@ -82,7 +82,8 @@ test("personal data needs its class in the connection and a record of consent", 
   const personal = link({ dataClasses: ["personal"] });
   assert.equal(why(personal, { action: refer }), "consent_missing");
   assert.equal(why(personal, { action: refer, consentRef: "" }), "consent_missing");
-  assert.equal(why(personal, { action: refer, consentRef: "c1" }), "live");
+  // Consent opens a typed referral only (network.test.ts), never an action that says it handles personal data.
+  assert.equal(why(personal, { action: refer, consentRef: "c1" }), "consent_missing");
 });
 
 test("a request, an ended connection, and one past its date cover nothing", () => {

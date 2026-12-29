@@ -34,6 +34,7 @@
 import {
   runLimitOf,
   type BudgetStore,
+  type ConnectedSites,
   type CostLedger,
   type FieldValue,
   type Id,
@@ -70,6 +71,8 @@ export interface Delivery {
   fetch: EgressFetch;
   /** This attempt's meter: charge(usd) before an outside fee (M3-10). */
   meter: Meter;
+  /** Asks the sites this one is connected with (M4-10). Pass idempotencyKey on as the key. */
+  sites?: ConnectedSites;
 }
 
 export type DeliveryHandler = (delivery: Delivery) => Promise<void>;
@@ -99,6 +102,8 @@ export interface OutboxWorkerDeps {
   budgets?: BudgetStore;
   ledger?: CostLedger;
   prices?: Prices;
+  /** For Delivery.sites: the connection service's sites(), as the system. */
+  sites?: () => ConnectedSites;
 }
 
 export interface RunResult {
@@ -171,7 +176,16 @@ export function outboxWorker(deps: OutboxWorkerDeps) {
     });
     try {
       await Promise.race([
-        handler({ job, idempotencyKey: job.id, record, signal, fetch: deps.fetch ? deps.fetch(m) : noEgress, meter: m }),
+        handler({
+          job,
+          idempotencyKey: job.id,
+          record,
+          signal,
+          fetch: deps.fetch ? deps.fetch(m) : noEgress,
+          meter: m,
+          // A record another site sent wakes no call to a third one: a connection is not passed on (T-22).
+          ...(deps.sites && !record?.source?.startsWith("site:") ? { sites: deps.sites() } : {}),
+        }),
         timeout,
       ]);
     } finally {

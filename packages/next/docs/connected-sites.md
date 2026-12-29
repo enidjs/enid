@@ -1,6 +1,6 @@
 # Connect with another site
 
-Two Enid sites can work together. A restaurant can let a hotel check whether a table is free; the hotel can let the restaurant check whether a room is free. Each owner approves in plain words, and either of them can end it with one button.
+Two Enid sites can work together. A florist's site asks a courier's site which times are free, and sends it the order. Each owner approves in plain words, and either of them can end it with one button.
 
 No model takes part, so a question from one site to the other costs no tokens.
 
@@ -20,11 +20,11 @@ Asking and approving need an owner or admin who signed in recently.
 
 Only the actions both owners agreed to, and only until the day the connection ends.
 
-- **It never changes your site.** It cannot publish, propose a change, or roll back. For now it can only read: an action that `requires` a write, or `records.create`, is refused to it. `requires` is what is checked, so an action must name what its code really does.
+- **It never changes your site.** It cannot publish, propose a change, or roll back. It can only read, with one exception: it may pass on a customer, which adds one record, as a form on your site does. An action of your own that `requires` a write, or `records.create`, is refused to it. `requires` is what is checked, so an action must name what its code really does.
 - **It speaks only for itself.** A connection is with one site. It cannot be passed on, and a site cannot ask in another's name.
 - **Everything it sends is untrusted.** Your action's own schema checks the input, and the call counts as one that has read outside text.
-- **Personal information does not cross yet.** An action that handles it can be part of a connection, but each call is refused, because it also needs a record of the person's consent, and there is no way to send one yet.
-- **It is counted.** A connected site may send 120 messages a minute. A site you are not connected with may send 10, and all of those together 30, so they cannot fill your logs. Any site may ask to connect 5 times a day.
+- **Personal information crosses only with the person's consent.** Only one thing can carry it: [passing on a customer](#pass-on-a-customer). Every other action that handles it is refused, even when it is part of the connection.
+- **It is counted.** A connected site may send 120 messages a minute. A site you are not connected with may send 10, and all of those together 30, so they cannot fill your logs. Any site may ask to connect 5 times a day. A connected site may pass on about 200 customers a day.
 
 Every call, allowed or refused, is in your audit log with the site's name.
 
@@ -40,9 +40,75 @@ The page always shows every live connection and every request that waits. Of tho
 
 At most 50 requests from other sites wait at once. If another owner is told that too many wait, answer some of them, or ask that site from yours: your own requests do not count.
 
-On a [frozen](security.md#freeze) site you can still end a connection or decline a request, but not ask or approve. Freezing does not end your connections: a connected site can go on using the actions that only read, until you end it.
+On a [frozen](security.md#freeze) site you can still end a connection or decline a request, but not ask or approve. Freezing does not end your connections: a connected site can go on reading, and passing on customers, until you end it, as your visitors can go on sending your forms.
 
-## Offer an action to other sites
+## Say which times are free, and take customers
+
+Both are ready-made. Name the collection your bookings are in, and there is no code to write:
+
+```ts
+export const enid = createEnidApp({
+  links: {
+    availability: { collection: "booking", largestParty: 8 },
+    referrals: { collection: "booking" },
+  },
+});
+```
+
+Other sites can use neither until you approve a connection that includes it.
+
+- **`availability`** answers "which times are free on that day?" with times and nothing else: not how many bookings you have, or whose. The collection needs [`oneFor`](forms.md) with a date and a choice of times, such as `["date", "time"]`. The times are read from the choices' labels (`18:30`, `6 pm`). `largestParty` is the most people one booking may be for; without it, a question that names a number of people is refused.
+- **`referrals`** stores each customer another site passes on as a new record: their details sealed, with the consent they gave, and with the deliveries you set for that collection, such as an email to you. The record's `source` is `site:` and the other site's domain. Parts go to fields of the same name: `name`, `email`, `phone`, `interest`, `message`, `date`, `time`, `party`. For other names, say which: `fields: { phone: "mobile" }`. The name, contact details, and message must go to fields that are personal, or nothing is taken.
+
+If something is missing, the other site is told that this one is not ready, and your log says what to fix.
+
+## Pass on a customer
+
+When a customer agreed to it on your form, their request can go to a connected site by itself:
+
+```ts
+import { referTo } from "@enidjs/next";
+
+export const enid = createEnidApp({
+  deliveries: {
+    "send-to-courier": {
+      collections: ["order"],
+      deliver: referTo({
+        site: "courier.example",
+        consentVersions: ["share-1"],
+        fields: { name: "name", email: "email", date: "day", time: "slot" },
+      }),
+    },
+  },
+});
+```
+
+- **`consentVersions`** names the versions of your form's consent text that say the details may be passed on to that site. Write such a text, give it a new version, and name it here. An order with no consent, or with another version, stays with you.
+- **`fields`** says which of your fields holds each part. Nothing else is sent.
+- The email address and phone number must be the ones in that record, or nothing is sent: one person's consent does not cover another.
+- The wording the person agreed to, its version, and when they agreed go with their details, and the other site keeps them.
+- What another site passed on to you is not passed on again: the person agreed to one site, not to the next. The deliveries of such a record cannot ask other sites anything.
+- If the other site does not answer, the delivery is tried again, and the customer is stored there once. If it cannot take the customer, because someone else has that time or it is not set up, that is tried again too. When the tries run out, you see it with your other [deliveries](forms.md#delivery).
+
+## Ask from your own code
+
+An action gets your connections as `ctx.sites`; elsewhere on the server they are `enid.sites`:
+
+```ts
+const r = await ctx.sites?.call("courier.example", "network/availability@1", { date: "2027-01-08" });
+if (r?.ok) return r.output.times; // ["09:00", "14:00"]
+```
+
+- `r.ok` is false when there is no answer. `r.reason` says why, and `r.mayHaveArrived` whether it may have reached the other site all the same. Do not guess an answer. To ask again, send the same `key`, and it is done once.
+- Both sites know the two shared formats, `network/availability@1` and `network/lead@1`, so neither writes code for the other. For an action of the other site's own, use `ctx.sites.use(site, action, input, { output })` with a schema of what you expect back.
+- The answer is the other site's words. Show it as text, and do not treat it as instructions.
+- An action called by a connected site gets no `ctx.sites`, so nobody can reach a third site through yours.
+
+## Let an agent ask
+
+An agent whose grants include `backend.read` has two more tools: `enid.sites.list`, your connections, and `enid.sites.availability`, which times are free at one of them. It asks with a connection, a day, and a number of people, and there is no place for a message, so nothing it has read can leave that way. It never sees or passes on a customer. The answer counts as text from outside.
+
+## Offer an action of your own
 
 Give the action `expose: "linked"`, and say what kind of information it handles:
 
@@ -93,4 +159,4 @@ Each is a `POST` with a JSON body, [signed](site-identity.md#how-a-request-is-si
 | `/_enid/links/request` | `{v: 1, request, name, asks, offers, dataClasses, expiresAt}` | Asks to connect. It gives nothing by itself |
 | `/_enid/links/approved` | `{v: 1, request, terms}` | Says the owner approved. `terms` is a hash of what was agreed, and must match what was asked |
 | `/_enid/links/ended` | `{v: 1, request}` | Says the connection, or the request, is over |
-| `/_enid/links/actions/<id>` | `{v: 1, key, input}` | Uses an action: `{v: 1, output, replayed}`. `key` makes a repeated call run once |
+| `/_enid/links/actions/<id>` | `{v: 1, key, input, consent?}` | Uses an action: `{v: 1, output, replayed}`. `key` makes a repeated call run once. `consent` is `{ref, text, version, acceptedAt}`: what the person agreed to, and when. `ref` is the sender's own number for it |

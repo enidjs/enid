@@ -120,6 +120,33 @@ assert.equal(await store.recordExchange(pA2, e), true, "and so has another proje
 await assert.rejects(store.recordExchange(pA, exchange({ nonce: "short" })), /check|violates/);
 ok("a request is recorded once per sender and nonce, also when copies arrive at once");
 
+const consentRef = "22222222-2222-4222-8222-222222222222";
+const since = new Date(Date.now() - 60_000);
+const lead = (over: Partial<NewExchange> = {}) => exchange({ peer: "florist.example", action: "network.lead.v1", ...over });
+assert.equal(await store.acceptedExchanges(pA, "florist.example", ["network.lead.v1"], since), 0);
+const referral = lead({ consentRef });
+for (const x of [
+  referral,
+  lead({ action: "network.lead.v1.vans" }),
+  lead({ action: "network.availability.v1" }),
+  lead({ status: "denied" }),
+  lead({ direction: "outbound" }),
+  lead({ peer: "other.example" }),
+])
+  assert.equal(await store.recordExchange(pA, x), true);
+assert.equal(await store.acceptedExchanges(pA, "florist.example", ["network.lead.v1", "network.lead.v1.vans"], since), 2);
+assert.equal(await store.acceptedExchanges(pA, "florist.example", ["network.lead.v1"], new Date(Date.now() + 60_000)), 0);
+assert.equal(await store.acceptedExchanges(pA2, "florist.example", ["network.lead.v1"], since), 0, "each project counts its own");
+assert.equal(
+  await storeB.acceptedExchanges(pA, "florist.example", ["network.lead.v1"], since),
+  0,
+  "another organization sees none of them",
+);
+const { rows: kept } = await app.withTenant(A, (tx) => tx.query(`select consent_ref from exchanges where nonce = $1`, [referral.nonce]));
+assert.deepEqual(kept, [{ consent_ref: consentRef }]);
+await assert.rejects(store.recordExchange(pA, lead({ consentRef: "c1" })), /uuid/);
+ok("an exchange keeps the consent personal data crossed with, and a site's referrals of a day are counted");
+
 await assert.rejects(
   app.withTenant(A, (tx) => tx.query(`update exchanges set status = 'denied'`)),
   /permission denied|append-only/,

@@ -58,6 +58,7 @@ export function appLinks(deps: AppLinksDeps): { service: LinkService; store: Sit
     toldLink: async (p, link, at) => (await open()).toldLink(p, link, at),
     sameOrganizationKey: async (p, keyId) => (await open()).sameOrganizationKey(p, keyId),
     recordExchange: async (p, e) => (await open()).recordExchange(p, e),
+    acceptedExchanges: async (p, peer, actions, since) => (await open()).acceptedExchanges(p, peer, actions, since),
   };
   const { projectId, site, audit, network } = rest;
   const clock = rest.now ? { now: rest.now } : {};

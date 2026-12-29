@@ -87,6 +87,8 @@ export interface NewExchange {
   status: "accepted" | "denied" | "failed";
   reason?: string;
   linkId?: string;
+  /** The record of consent that personal data crossed with (M4-10): its id on the site that sent it. */
+  consentRef?: string;
 }
 
 export interface ExchangeStore {
@@ -95,6 +97,8 @@ export interface ExchangeStore {
    * already recorded: the request is a replay, and must not be acted on (I7).
    */
   recordExchange(projectId: string, exchange: NewExchange): Promise<boolean>;
+  /** How many requests for these actions were accepted from a site since then, for a daily limit (M4-10). */
+  acceptedExchanges(projectId: string, peer: string, actions: readonly string[], since: Date): Promise<number>;
 }
 
 /**

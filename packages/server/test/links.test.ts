@@ -122,6 +122,7 @@ async function site(w: World, domain: string, name: string, actions: AnyAction[]
       if (fresh) exchanges.push(e);
       return fresh;
     },
+    acceptedExchanges: nonces.acceptedExchanges,
   };
   const network = {
     resolve: async (host: string) => {

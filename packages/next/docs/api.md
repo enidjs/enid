@@ -33,6 +33,7 @@ The Next.js adapter.
 | `defineHandoff` | Declares a hand-off from a tainted run to a clean one, with a strict schema. | [Agents](agents.md#handing-off-to-a-clean-run) |
 | `nodeRef` | A hand-off field that holds the id of a node of the given types. | [Agents](agents.md#handing-off-to-a-clean-run) |
 | `webhook` | A delivery that posts a form's records or Enid's notices to a URL. | [Configuration](configuration.md#outbound-requests) |
+| `referTo` | A delivery that passes a customer on to a connected site, when they agreed to it. | [Connect with another site](connected-sites.md#pass-on-a-customer) |
 | `secretHeader` | A request header whose value comes from the secret broker, never from code. | [Configuration](configuration.md#outbound-requests) |
 | `PageTemplate` | A type: a page template offered in the site editor. | [Site editor](site-editor.md#page-templates) |
 

@@ -93,12 +93,36 @@ export function siteKeyMethods(run: Run): SiteKeyStore & ExchangeStore {
       const project = projectOf(projectId);
       return run(async (tx) => {
         const { rows } = await tx.query(
-          `insert into exchanges (org_id, project_id, link_id, direction, peer, action, nonce, request_hash, status, reason)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          `insert into exchanges (org_id, project_id, link_id, direction, peer, action, nonce, request_hash, status, reason, consent_ref)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
            on conflict (project_id, peer, nonce) do nothing returning id`,
-          [tx.orgId, project, e.linkId ?? null, e.direction, e.peer, e.action, e.nonce, e.requestHash, e.status, e.reason ?? null],
+          [
+            tx.orgId,
+            project,
+            e.linkId ?? null,
+            e.direction,
+            e.peer,
+            e.action,
+            e.nonce,
+            e.requestHash,
+            e.status,
+            e.reason ?? null,
+            e.consentRef ?? null,
+          ],
         );
         return rows.length === 1;
+      });
+    },
+
+    async acceptedExchanges(projectId, peer, actions, since) {
+      const project = projectOf(projectId);
+      return run(async (tx) => {
+        const { rows } = await tx.query<{ n: number }>(
+          `select count(*)::int as n from exchanges
+           where project_id = $1 and peer = $2 and direction = 'inbound' and status = 'accepted' and action = any($3) and at > $4`,
+          [project, peer, [...actions], since.toISOString()],
+        );
+        return rows[0]?.n ?? 0;
       });
     },
   };
