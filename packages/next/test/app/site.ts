@@ -809,7 +809,6 @@ const VISITOR_IDS = new Set(Object.values(VISITORS));
 const DESIGNER = { type: "agent" as const, id: "e2e.designer" };
 const people: PolicyContextProvider = {
   async policyContext(_project, actor) {
-    if (actor.id === "anonymous") return { actor: { ...actor }, granted: ["graph.read"] };
     // A visitor holds nothing; a collection's rule grants their own records (records.own.*), per decision.
     if (actor.type === "visitor") return VISITOR_IDS.has(actor.id) ? { actor: { type: "visitor", id: actor.id }, granted: [] } : null;
     if (actor.type === DESIGNER.type && actor.id === DESIGNER.id)
@@ -844,6 +843,7 @@ const echo = defineAction({
   input: z.object({ message: z.string().max(100) }).strict(),
   requires: "graph.read",
   expose: "anonymous",
+  dataClasses: ["public"],
   output: z.object({ echoed: z.string() }).strict(),
   objectives: { p95Ms: 200, errorRate: 0.01 },
   run: ({ input }) => ({ echoed: input.message }),

@@ -29,6 +29,7 @@ const hours: AnyAction = {
   output: z.object({ open: z.string() }).strict(),
   requires: "graph.read",
   expose: "anonymous",
+  dataClasses: ["public"],
   objectives: { p95Ms: 200, errorRate: 0.05 },
   run: () => ({ open: "9-5" }),
 };

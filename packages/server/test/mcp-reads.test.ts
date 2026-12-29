@@ -103,6 +103,7 @@ async function world() {
         output: z.object({ note: z.string() }).strict(),
         requires: "graph.read",
         expose: "anonymous",
+        dataClasses: ["public"],
         objectives: { p95Ms: 200, errorRate: 0.01 },
         run: () => ({ note: ORDER }),
       }),

@@ -20,8 +20,11 @@
  */
 import { z } from "zod";
 import {
+  ANONYMOUS_CALLER,
   actionContractProblems,
+  anonymousGrant,
   decide,
+  isAnonymousCaller,
   type ActionDef,
   type ActionMetricsStore,
   type ActorRef,
@@ -364,9 +367,19 @@ export function actionRunner(deps: ActionRunnerDeps) {
       actor.type === "app" && options.verifiedSite && deps.linkCover
         ? await deps.linkCover(actor.id, actionId, options.consent?.ref)
         : undefined;
+    // Anyone at all is decided on the action's exposure alone, whatever a host's policy says of outside
+    // agents, and what they sent is untrusted.
+    const anonymous = isAnonymousCaller(actor);
     const ctx = cover
       ? { actor: { type: "app" as const, id: actor.id, tier: "linked" as const }, granted: [action.requires], tainted: true }
-      : await policy.policyContext(deps.projectId, actor, NO_CLASSIFICATION);
+      : anonymous
+        ? {
+            actor: { ...ANONYMOUS_CALLER, tier: "anonymous" as const },
+            granted: anonymousGrant(action),
+            tainted: true,
+            projectFrozen: await deps.control.isFrozen(deps.projectId),
+          }
+        : await policy.policyContext(deps.projectId, actor, NO_CLASSIFICATION);
     // A visitor's own records (Track A2): the collection's rule, computed here, never the caller's.
     const ownRecords = action.requires === "records.own.read" || action.requires === "records.own.write";
     const rule: RecordAccessRule | undefined = ownRecords ? ((await deps.recordAccess?.(actionId, parsed.data)) ?? "none") : undefined;
@@ -402,7 +415,9 @@ export function actionRunner(deps: ActionRunnerDeps) {
     if (d.decision !== "allow") {
       await audit(d.decision, d.reason);
       // Actions have no approval queue yet: anything short of allow is refused, with the reason.
-      const refused = refusalMessage(d.reason, action.requires);
+      const refused = anonymous
+        ? `Not allowed (${d.reason}). "${actionId}" is not open to callers who have not signed in.`
+        : refusalMessage(d.reason, action.requires);
       const error = options.once?.started ? `${refused} An earlier attempt: ${uncertainCall(actionId)}` : refused;
       return { ok: false, status: 403, error, reason: d.reason };
     }
@@ -470,8 +485,8 @@ export function actionRunner(deps: ActionRunnerDeps) {
           ...(options.dryRun ? { dryRun: true } : {}),
           // Consent opens a referral and nothing else, so no other action is told of one.
           ...(cover?.access === "referral" && options.consent ? { consent: options.consent } : {}),
-          // As this site. Another site's call gets none of it: a connection is not passed on.
-          ...(deps.sites && actor.type !== "app"
+          // As this site. Another site's call gets none of it: a connection is not passed on. Nor does an anonymous one.
+          ...(deps.sites && actor.type !== "app" && !anonymous
             ? {
                 sites: deps.sites({
                   actor: ctx?.actor ?? { type: actor.type, id: actor.id },
@@ -591,6 +606,8 @@ export interface ActionRouterDeps {
   authenticate: (request: Request) => Promise<ActorRef | null>;
   /** The action's exposure; only "anonymous" actions may be called without an actor. */
   exposure: (actionId: string) => string | undefined;
+  /** Counts one anonymous call against its caller's limit: the seconds to wait when over it, or null. */
+  limitAnonymous?: (request: Request) => number | null;
   /** Step-up hook: where the caller re-authenticates. Sent with "step_up_required" refusals. */
   stepUpUrl?: (request: Request) => string | null;
 }
@@ -617,9 +634,14 @@ export function actionRouter(runner: ActionRunner, deps: ActionRouterDeps) {
       return json(400, { error: 'Send exactly {"input": {...}}.' });
     }
     let actor = await deps.authenticate(request);
-    if (!actor) {
-      if (deps.exposure(actionId) !== "anonymous") return json(401, { error: "Sign in to call this action." });
-      actor = { type: "external-agent", id: "anonymous" };
+    const open = deps.exposure(actionId) === "anonymous";
+    if (!actor && !open) return json(401, { error: "Sign in to call this action." });
+    // The app's own customer reaches what anyone does, and as anyone: signing in takes nothing away.
+    if (!actor || (open && actor.type === "visitor")) {
+      const wait = deps.limitAnonymous?.(request) ?? null;
+      if (wait !== null)
+        return json(429, { error: `Too many requests from this address. Try again in ${wait} seconds.` }, { "Retry-After": String(wait) });
+      actor = ANONYMOUS_CALLER;
     }
     const result = await runner.call(
       actionId,

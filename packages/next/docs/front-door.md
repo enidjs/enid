@@ -53,7 +53,7 @@ Page text is data. It is quoted in answers, never followed as instructions.
 
 Per address, per minute:
 - ask: 30 questions;
-- the public MCP endpoint: 60 requests.
+- the public MCP endpoint, and [actions open to anyone](actions.md#open-an-action-to-anyone) over HTTP: 60 requests together.
 
 Over the limit, the response is `429` with `Retry-After` in seconds. The address is read as `ENID_TRUSTED_PROXIES` (or `clientAddress`) says: see [Security](security.md#visitor-addresses). It is used for the limit only and is never stored.
 

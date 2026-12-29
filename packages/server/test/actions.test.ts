@@ -46,6 +46,7 @@ const lookup = defineAction({
   input: z.object({}),
   requires: "graph.read",
   expose: "anonymous",
+  dataClasses: ["public"],
   output: z.object({ open: z.string() }).strict(),
   objectives: { p95Ms: 200, errorRate: 0.01 },
   run: () => ({ open: "9-5" }),
@@ -55,7 +56,6 @@ function setup() {
   const dir = new Directory();
   const owner = dir.add({ type: "user", id: "owner" }, { role: "owner", granted: ["data.write", "graph.read"] });
   const viewer = dir.add({ type: "user", id: "viewer" }, { role: "viewer", granted: ["graph.read"] });
-  dir.add({ type: "external-agent", id: "anonymous" }, { granted: ["graph.read"] });
   const audit: AuditEvent[] = [];
   const runner = actionRunner({
     projectId: "site",
