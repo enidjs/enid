@@ -27,11 +27,14 @@ import {
   isSiteDomain,
   linkReaches,
   linkState,
+  personFields,
   plainLines,
+  plainWords,
   sharedActionId,
   siteDomain,
   type Actor,
   type AuditEvent,
+  type CollectionData,
   type ConnectedSites,
   type DataClass,
   type Id,
@@ -115,6 +118,7 @@ export function connectedSites(deps: SiteCallsDeps, caller: SiteCaller): Connect
   async function consentOf(
     options: SiteCallOptions,
     person: LeadInput["person"],
+    peer: string,
   ): Promise<{ ok: true; consent: SharedConsent } | { ok: false; error: string }> {
     const none = (error: string) => ({ ok: false as const, error });
     const asked = options.consent;
@@ -127,8 +131,12 @@ export function connectedSites(deps: SiteCallsDeps, caller: SiteCaller): Connect
     if (record.source?.startsWith("site:"))
       return none("These details came from another site, with consent given there. They are not passed on.");
     if (!record.consent) return none("The person gave no consent with this record, so their details stay here.");
-    if (!asked.versions.includes(record.consent.version))
-      return none(`The consent with this record is version "${record.consent.version}", which is not one you named as covering this.`);
+    // The box a visitor ticked names one site, and lets their details go to that one only.
+    const ticked = "passOn" in asked ? record.consent.passOn?.find((p) => p.site === peer) : undefined;
+    if ("passOn" in asked ? !ticked : !asked.versions.includes(record.consent.version))
+      return "passOn" in asked
+        ? none(`The person did not tick the box to send their details to ${peer}.`)
+        : none(`The consent with this record is version "${record.consent.version}", which is not one you named as covering this.`);
     // What the person gave: their address and number, as they wrote them.
     let held: unknown[] = Object.values(record.data);
     if (record.pii) {
@@ -147,8 +155,8 @@ export function connectedSites(deps: SiteCallsDeps, caller: SiteCaller): Connect
     const at = Date.parse(record.consent.acceptedAt);
     const consent = SharedConsent.safeParse({
       ref: record.id,
-      text: plainLines(record.consent.text, 2000),
-      version: record.consent.version,
+      text: plainLines((ticked ?? record.consent).text, 2000),
+      version: (ticked ?? record.consent).version,
       acceptedAt: Number.isNaN(at) ? record.consent.acceptedAt : new Date(at).toISOString(),
     });
     return consent.success ? { ok: true, consent: consent.data } : none("The consent with this record is not complete.");
@@ -213,7 +221,7 @@ export function connectedSites(deps: SiteCallsDeps, caller: SiteCaller): Connect
     const input = format ? SHARED_FORMATS[format].input.safeParse(given) : z.record(z.string(), z.unknown()).safeParse(given);
     if (!input.success) return stop("bad_input", `Nothing was sent: this is not in the expected form. ${issueText(input.error)}`, peer);
     if (JSON.stringify(input.data).length > MAX_INPUT) return stop("bad_input", "Nothing was sent: this is too long.", peer);
-    const consent = classes.includes("personal") ? await consentOf(options, (input.data as LeadInput).person) : null;
+    const consent = classes.includes("personal") ? await consentOf(options, (input.data as LeadInput).person, peer) : null;
     const ref = consent?.ok ? consent.consent.ref : undefined;
     const cover = linkReaches(link, { peer, action, dataClasses: classes, now: deps.now(), ...(ref ? { consentRef: ref } : {}) });
 
@@ -362,6 +370,59 @@ export function referTo(to: {
     });
     if (!r.ok) throw new Error(r.error);
     if (!r.output.received) throw new Error(`${r.site} could not take this: someone else has that time.`);
+  };
+}
+
+/** The job a record gets for each connected site its person ticked. Its payload names the site. */
+export const PASS_ON_JOB = "enid.pass_on";
+
+/**
+ * Delivers PASS_ON_JOB: the person goes to the site they ticked, and what else they wrote goes along
+ * as a message. A day and a time are words there too: they booked them here, and must not hold a
+ * place on the other site as well.
+ */
+export function passOnDelivery(collectionOf: (name: string) => Promise<CollectionData | null>): DeliveryHandler {
+  return async ({ job, record, idempotencyKey, sites }) => {
+    const site = job.payload.site;
+    if (!record || !site || !record.consent?.passOn?.some((p) => p.site === site)) return;
+    if (!sites) throw new Error("This app has no connections, so nothing can be passed on. Connect the sites at /_enid/connected-sites.");
+    const collection = await collectionOf(record.collection);
+    if (!collection) throw new Error(`The collection "${record.collection}" is not published any more, so its records cannot be read.`);
+    const r = await sites.call(site, "network/lead@1", leadInWords(record, collection), {
+      key: idempotencyKey,
+      consent: { record: record.id, passOn: true },
+    });
+    if (!r.ok) throw new Error(r.error);
+    if (!r.output.received) throw new Error(`${r.site} could not take this.`);
+  };
+}
+
+/** Room for a message in what most sites keep (their own field may hold less than the format does). */
+const MAX_MESSAGE = 1500;
+function leadInWords(record: DeliveredRecord, collection: CollectionData): LeadInput {
+  const at = personFields(collection);
+  const value = (name: string | undefined) => (name !== undefined && Object.hasOwn(record.fields, name) ? record.fields[name] : undefined);
+  // An email address reaches every site that takes customers; a phone number stands in when there is none.
+  const reach = value(at.email) ? at.email : at.phone;
+  const rest: string[] = [];
+  for (const [name, spec] of Object.entries(collection.fields)) {
+    const v = value(name);
+    // What the visitor did not write is not theirs to send.
+    if (v === undefined || v === "" || name === at.name || name === reach || name === at.message) continue;
+    if (spec.setBy === "staff" || spec.type === "reference") continue;
+    const said =
+      spec.type === "enum" ? (spec.options.find((o) => o.value === v)?.label ?? v) : typeof v === "boolean" ? (v ? "yes" : "no") : v;
+    // "How many of you?" already ends as a question does.
+    rest.push(`${spec.label}${/[?:!.]$/.test(spec.label) ? "" : ":"} ${said}`);
+  }
+  const words = value(at.message);
+  const message = plainLines([...rest, ...(words ? ["", String(words)] : [])].join("\n"), MAX_MESSAGE);
+  return {
+    person: {
+      name: plainWords(String(value(at.name) ?? ""), 200),
+      ...(reach === at.email ? { email: String(value(reach) ?? "") } : { phone: String(value(reach) ?? "") }),
+    },
+    ...(message ? { message } : {}),
   };
 }
 

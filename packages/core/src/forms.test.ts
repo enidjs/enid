@@ -416,6 +416,58 @@ test("access rules (Track A): per operation, own or none, default none; strict",
     assert.equal(CollectionData.safeParse({ ...base, access: bad }).success, false, JSON.stringify(bad));
 });
 
+test("what connected sites may do: only a collection that can, one at a time, and a box that names its site", () => {
+  const fields = {
+    date: { type: "date", label: "Day" },
+    time: { type: "enum", label: "Time", options: [{ value: "a", label: "6:30 pm" }] },
+    name: { type: "text", label: "Name" },
+    email: { type: "email", label: "Email" },
+    message: { type: "longtext", label: "Message" },
+  };
+  const c = (more: object = {}) => ({ name: "bookings", fields, oneFor: ["date", "time"], ...more });
+  const f = (more: object = {}, required = true) => ({
+    collection: "bookings",
+    steps: [
+      {
+        id: "one",
+        fields: [
+          { field: "name", required },
+          { field: "email", required },
+        ],
+      },
+    ],
+    ...more,
+  });
+  const codes = (collection: object, form: object = f(), more: object[] = []) =>
+    buildForms([
+      { id: "collection:bookings", type: "collection" as NodeType, data: collection },
+      ...more.map((data, i) => ({ id: `collection:x${i}`, type: "collection" as NodeType, data: data as unknown })),
+      { id: "form:book", type: "form" as NodeType, data: form },
+    ]).findings.map((x) => x.code);
+  const both = { sharing: { times: true, customers: true } };
+  assert.deepEqual(codes(c(both)), []);
+  assert.ok(codes(c({ ...both, oneFor: undefined })).includes("collection.sharing"), "two people could have one time");
+  const { date, time, name, email } = fields;
+  assert.ok(codes(c({ ...both, fields: { date, time, name, email } })).includes("collection.sharing"), "nowhere to keep a message");
+  const bare = { ...fields, name: { type: "text", label: "Name", personal: false } };
+  assert.ok(codes(c({ ...both, fields: bare })).includes("collection.sharing"), "a name that would not be sealed");
+  assert.ok(codes(c(both), f(), [{ ...c(both), name: "more" }]).includes("collection.sharing"), "one at a time");
+  assert.equal(CollectionData.safeParse(c({ sharing: { everything: true } })).success, false);
+
+  assert.deepEqual(codes(c(), f({ passOn: [{ site: "table.example" }] })), []);
+  assert.ok(codes(c(), f({ passOn: [{ site: "table.example" }] }, false)).includes("form.pass_on"), "nobody could answer them");
+  for (const passOn of [
+    [{ site: "https://table.example" }],
+    [{ site: "Table.example" }],
+    [{ site: "10.0.0.1" }],
+    [{ site: "table.example", text: "Send my details to a partner" }],
+    [{ site: "table.example", required: true }],
+    [{ site: "table.example" }, { site: "table.example" }],
+    ["a", "b", "c", "d"].map((x) => ({ site: `${x}.example` })),
+  ])
+    assert.notDeepEqual(codes(c(), f({ passOn })), [], JSON.stringify(passOn));
+});
+
 test("record queries are checked before any store runs them", () => {
   const ok = { collection: "todo-items", limit: 10 };
   checkRecordQuery(ok);

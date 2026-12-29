@@ -17,11 +17,16 @@
  * A field may say who sets it ("setBy": "staff") and what it starts as ("startsAs"), so a booking
  * starts as requested and its customer cannot confirm it.
  *
+ * What a site shares with the sites it is connected with is here too: "sharing" on a collection and
+ * "passOn" on a form. They are the owner's switches. Neither opens anything without a connection
+ * both owners approved, and "passOn" sends nobody's details unless they ticked the box that names the site.
+ *
  * Storage goes through RecordStore and DraftStore, implemented by each host's storage.
  */
 import { z } from "zod";
 import { PlainText } from "./components";
 import type { Finding, Id, NodeType } from "./contracts";
+import { isSiteDomain } from "./site-keys";
 
 /* ------------------------------------------------------------------------------------------ */
 /* Collections                                                                                */
@@ -149,6 +154,22 @@ export const CollectionAccess = z
   .strict();
 export type CollectionAccess = z.infer<typeof CollectionAccess>;
 
+/**
+ * What connected sites may do with a collection (M4-10). True turns it on, and false turns it off even
+ * where the app's code names this collection. Left out, the code decides.
+ */
+export const CollectionSharing = z
+  .object({
+    /** They may ask which times are free on a day: times, never who has the others. */
+    times: z.boolean().optional(),
+    /** The largest party any free time takes. Without it, a question that names a party is refused. */
+    largestParty: z.number().int().min(1).max(1000).optional(),
+    /** They may pass a customer on, with that person's consent. Each is stored here as a form's submission is. */
+    customers: z.boolean().optional(),
+  })
+  .strict();
+export type CollectionSharing = z.infer<typeof CollectionSharing>;
+
 export const CollectionData = z
   .object({
     /** Records are stored under this name. It does not change. */
@@ -170,6 +191,8 @@ export const CollectionData = z
     oneFor: z.array(FieldName).min(1).max(4).optional(),
     /** Who may use this collection's records from the app (records.own.*). Default: nobody. */
     access: CollectionAccess.optional(),
+    /** What the sites this one is connected with may do with it. */
+    sharing: CollectionSharing.optional(),
   })
   .strict();
 export type CollectionData = z.infer<typeof CollectionData>;
@@ -240,6 +263,81 @@ function testimonialFieldProblems(c: CollectionData): string[] {
   return out;
 }
 
+/* ---------- what connected sites may do with a collection ---------- */
+
+/** The time an option stands for, as HH:MM: from its label ("18:30", "6:30 pm") or its value ("18-30", "1830"). Null when it is neither. */
+export function timeOfOption(option: { value: string; label: string }): string | null {
+  const time = (hours: number, minutes: number) =>
+    hours <= 23 && minutes <= 59 ? `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}` : null;
+  const label = option.label.trim().toLowerCase();
+  const twelve = /^(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?m\.?$/.exec(label);
+  if (twelve) {
+    const h = Number(twelve[1]);
+    return h >= 1 && h <= 12 ? time((h % 12) + (twelve[3] === "p" ? 12 : 0), Number(twelve[2] ?? 0)) : null;
+  }
+  const clock = /^(\d{1,2})[:.](\d{2})$/.exec(label) ?? /^(\d{2})-?(\d{2})$/.exec(option.value);
+  return clock ? time(Number(clock[1]), Number(clock[2])) : null;
+}
+
+/** Most times a day can have for its free ones to be told. */
+const MAX_TIMES = 96;
+
+/** Why a collection cannot say which times are free, in an owner's words, or null when it can. */
+export function freeTimesProblem(c: CollectionData): string | null {
+  const held = (c.oneFor ?? []).map((name) => c.fields[name]);
+  const time = held.find((f) => f?.type === "enum");
+  if (held.length !== 2 || !held.some((f) => f?.type === "date") || time?.type !== "enum")
+    return "Two people can book the same day and time here, so your site cannot tell which times are free.";
+  if (time.options.length > MAX_TIMES || time.options.some((o) => timeOfOption(o) === null))
+    return "Some of the times people choose from are not times of day, such as 18:30 or 6 pm.";
+  return null;
+}
+
+/** The fields of a collection that hold a person's name, how to reach them, and their message. */
+export interface PersonFields {
+  name?: string;
+  email?: string;
+  phone?: string;
+  message?: string;
+}
+/** Found by name, or as the only personal field of that type. A deprecated field and one only staff set do not count. */
+export function personFields(c: CollectionData): PersonFields {
+  const open = Object.entries(c.fields).filter(([, f]) => !f.deprecated && f.setBy !== "staff" && isPersonal(f));
+  const find = (name: string, types: readonly FieldSpec["type"][], byType = true) => {
+    const of = open.filter(([, f]) => types.includes(f.type));
+    return of.find(([k]) => k === name)?.[0] ?? (byType && of.length === 1 ? of[0]?.[0] : undefined);
+  };
+  const out: PersonFields = {};
+  const found = {
+    name: find("name", ["text"]),
+    email: find("email", ["email"]),
+    phone: find("phone", ["tel"]),
+    message: find("message", ["longtext"]),
+  };
+  for (const [k, v] of Object.entries(found)) if (v !== undefined) out[k as keyof PersonFields] = v;
+  return out;
+}
+
+/** Why a collection cannot take customers from other sites, in an owner's words, or null when it can. */
+export function takesCustomersProblem(c: CollectionData): string | null {
+  if (isTestimonialCollection(c)) return "It holds words people gave to be published, not customers.";
+  const f = personFields(c);
+  const bare = (["name", "email", "phone", "message"] as const).find((p) => !f[p] && c.fields[p] && !isPersonal(c.fields[p]));
+  if (bare) return `Its field "${bare}" is not marked personal, so a customer's details would not be sealed.`;
+  const missing = [f.name ? "" : "a name", f.email ? "" : "an email address", f.message ? "" : "a message"].filter(Boolean);
+  return missing.length ? `It has no place for ${missing.join(" and ")}, so a customer from another site could not be kept.` : null;
+}
+
+/** Why a form's visitors cannot be passed on to another site, in an owner's words, or null when they can. */
+export function passOnProblem(form: Pick<FormData, "steps">, c: CollectionData): string | null {
+  if (isTestimonialCollection(c)) return "It asks for words to publish, not for a customer.";
+  const asked = form.steps.flatMap((s) => s.fields);
+  if (asked.some((x) => c.fields[x.field]?.type === "reference")) return "It is for customers who are signed in, about their own records.";
+  const f = personFields(c);
+  const needs = (name: string | undefined) => name !== undefined && asked.some((x) => x.field === name && x.required === true);
+  return needs(f.name) && needs(f.email) ? null : "It does not require a name and an email address, so another site could not answer.";
+}
+
 /** Why a collection change is not an expansion, as fix instructions. Empty when it is one. */
 export function collectionChange(before: CollectionData, after: CollectionData): string[] {
   const out: string[] = [];
@@ -285,6 +383,11 @@ export const Condition = z
   .strict()
   .refine((c) => [c.equals, c.in, c.filled].filter((x) => x !== undefined).length === 1, "Give exactly one of equals, in, or filled.");
 export type Condition = z.infer<typeof Condition>;
+
+/** Most sites one form can offer to pass its visitor on to. */
+export const MAX_PASS_ON = 3;
+/** The words of the box, unless the owner writes others. They name the site, so a visitor knows who gets their details. */
+export const passOnText = (site: string): string => `Also send this to ${site}, so they can get in touch with me.`;
 
 export const FormData = z
   .object({
@@ -333,6 +436,27 @@ export const FormData = z
         publish: z.boolean().optional(),
       })
       .strict()
+      .optional(),
+    /**
+     * Connected sites a visitor may have their details sent to as well (M4-10). Each is a box of its
+     * own beside the consent: never ticked for them and never required. It shows while the connection
+     * includes it. What they agreed to, and to which site, is kept with the record.
+     */
+    passOn: z
+      .array(
+        z
+          .object({
+            site: z.string().max(128).refine(isSiteDomain, "Name the connected site by its address, such as table.example."),
+            /** What the visitor reads beside the box. It has to name the site by that address. */
+            text: PlainText(500).optional(),
+          })
+          .strict()
+          .refine((p) => p.text === undefined || p.text.toLowerCase().includes(p.site), {
+            message: "The text has to name the site by its address, so a visitor knows who gets their details.",
+          }),
+      )
+      .max(MAX_PASS_ON)
+      .refine((p) => new Set(p.map((x) => x.site)).size === p.length, "Name each site once.")
       .optional(),
     submitLabel: PlainText(60).optional(),
     successMessage: PlainText(1000).optional(),
@@ -527,6 +651,17 @@ export function buildForms(nodes: readonly { id: Id; type: NodeType; data: unkno
       ok = false;
     }
     for (const problem of testimonialFieldProblems(p.data)) add(n.id, "collection.testimonials", problem);
+    for (const [key, problem] of [
+      ["times", freeTimesProblem(p.data)],
+      ["customers", takesCustomersProblem(p.data)],
+    ] as const) {
+      if (p.data.sharing?.[key] !== true) continue;
+      const first = [...collections.values()].find((c) => c.data.sharing?.[key] === true);
+      const why = problem ?? (first ? `Collection "${first.nodeId}" shares this already, and one place at a time can.` : null);
+      if (!why) continue;
+      add(n.id, "collection.sharing", `Collection "${n.id}" cannot have "sharing.${key}" on. ${why} Set it to false, or fix that.`);
+      ok = false;
+    }
     if (ok) collections.set(p.data.name, { nodeId: n.id, data: p.data });
   }
 
@@ -572,6 +707,8 @@ export function buildForms(nodes: readonly { id: Id; type: NodeType; data: unkno
         "form.consent",
         `Form "${n.id}" asks for testimonials, so its consent must say they may be published: set "publish": true, and leave it required.`,
       );
+    const notPassed = form.passOn?.length ? passOnProblem(form, coll.data) : null;
+    if (notPassed) add(n.id, "form.pass_on", `Form "${n.id}" cannot have "passOn". ${notPassed} Remove "passOn", or ask for both.`);
     const ids = form.steps.map((s) => s.id);
     if (new Set(ids).size !== ids.length) add(n.id, "form.steps", `Form "${n.id}" has steps with the same id. Each step id is unique.`);
     const seen = new Set<string>();
@@ -646,6 +783,14 @@ export interface NewJob {
   payload: Record<string, string>;
 }
 
+/** A connected site a visitor let their details go to: its domain, and the words they ticked. */
+export interface PassedOn {
+  site: string;
+  text: string;
+  /** Names the wording: it changes when the words do. */
+  version: string;
+}
+
 export interface NewRecord {
   projectId: Id;
   collection: string;
@@ -653,8 +798,12 @@ export interface NewRecord {
   data: Record<string, FieldValue>;
   /** Personal fields, encrypted as one JSON object (T-15); null when there are none. */
   pii: Sealed | null;
-  /** What the visitor agreed to: the wording, its version, when, and whether it lets the site publish their words. */
-  consent: { text: string; version: string; acceptedAt: string; publish?: true } | null;
+  /**
+   * What the visitor agreed to: the wording, its version, when, and whether it lets the site publish
+   * their words. passOn: the connected sites they ticked a box for, each with the words beside it. When
+   * they agreed to nothing but that, the wording is the first box's.
+   */
+  consent: { text: string; version: string; acceptedAt: string; publish?: true; passOn?: PassedOn[] } | null;
   /** Where it came from, e.g. "form:contact@<version>". */
   source: string;
   /** The same key stores one record, however often it is sent (T-14). */
@@ -970,6 +1119,8 @@ export interface FormView {
   final: boolean;
   fields: FieldView[];
   consent?: { text: string; required: boolean; error?: string };
+  /** Boxes that let the visitor's details go to a connected site too: posted as `name`, and never required. */
+  passOn?: { name: string; site: string; text: string }[];
   submitLabel: string;
   notice: "saved" | "changed" | null;
   done: { message: string } | null;

@@ -17,7 +17,7 @@
  *   A name someone else wrote is drawn apart from the page's own words, and is cut when it is long.
  * - Every step takes time in proportion to the change, however it was written.
  */
-import { isPersonal, withoutContacts, type FieldSpec, type Json, type JsonObject } from "@enidjs/core";
+import { isPersonal, passOnText, withoutContacts, type FieldSpec, type Json, type JsonObject } from "@enidjs/core";
 import { isRichText, type ChangedParts, type NodeChange, type PartChange, type ValueChange } from "./change-parts";
 import {
   hasOddCharacters,
@@ -256,6 +256,51 @@ function collectionFields(d: JsonObject): Map<string, Field> | null {
   return out;
 }
 
+/** What a change does to the owner's switches for connected sites, when it does nothing else to that node; otherwise null. */
+interface Switched {
+  kind: "collection" | "form";
+  id: string;
+  /** collection: each switch it sets, on or off. */
+  sharing: { times?: boolean; customers?: boolean };
+  /** form: the sites it starts to offer, with the words visitors read, and those it stops offering. */
+  offers: { site: string; text: string }[];
+  stops: string[];
+}
+function switched(n: NodeChange): Switched | null {
+  if (n.what !== "changed" || (n.type !== "collection" && n.type !== "form")) return null;
+  const top = n.type === "collection" ? "sharing" : "passOn";
+  const values = n.parts.flatMap((p) => (p.section ? [null] : p.values));
+  if (!values.length || values.some((v) => v?.at[0] !== top)) return null;
+  const out: Switched = { kind: n.type, id: n.id, sharing: {}, offers: [], stops: [] };
+  for (const v of values as ValueChange[]) {
+    if (n.type === "collection") {
+      const set = v.at.length === 1 ? v.after : v.at.length === 2 ? { [v.at[1] as string]: v.after ?? null } : null;
+      if (!isObject(set)) return null;
+      for (const [k, on] of Object.entries(set)) {
+        if ((k === "times" || k === "customers") && typeof on === "boolean") out.sharing[k] = on;
+        else if (k !== "largestParty" || typeof on !== "number") return null;
+      }
+      continue;
+    }
+    const sites = (x: Json | undefined) => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
+    const [before, after] = [sites(v.before), sites(v.after)];
+    for (const [from, to, add] of [
+      [after, before, true],
+      [before, after, false],
+    ] as const)
+      for (const p of from) {
+        if (!isObject(p) || typeof p.site !== "string" || !only(p, new Set(["site", "text"]))) return null;
+        const same = to.find((q) => isObject(q) && q.site === p.site);
+        // Other words for a site that stays are shown in full, before and after.
+        if (same !== undefined && JSON.stringify(same) !== JSON.stringify(p)) return null;
+        if (same !== undefined) continue;
+        if (add) out.offers.push({ site: p.site, text: typeof p.text === "string" ? p.text : passOnText(p.site) });
+        else out.stops.push(p.site);
+      }
+  }
+  return out;
+}
+
 /** The first of a list in view, and the rest behind a control. */
 function some(items: readonly Html[], shown = SHOWN): Html {
   const rest = items.slice(shown);
@@ -296,6 +341,7 @@ export function summarize(changed: ChangedParts, now: ReadonlyMap<string, PageNo
   const files = { pictures: 0, other: 0 };
   const forms: NewForm[] = [];
   const stores = new Map<string, { label: string; fields: Map<string, Field> }>();
+  const turned: Switched[] = [];
   let theme = false;
   let home: { from: string; to: string } | null = null;
   /** Everything that is not folded into words or a count. */
@@ -331,7 +377,9 @@ export function summarize(changed: ChangedParts, now: ReadonlyMap<string, PageNo
     else {
       const form = n.type === "form" && d ? newForm(n.id, d) : null;
       const fields = n.type === "collection" && d ? collectionFields(d) : null;
-      if (form) forms.push(form);
+      const flips = switched(n);
+      if (flips) turned.push(flips);
+      else if (form) forms.push(form);
       else if (fields && d && typeof d.name === "string")
         stores.set(d.name, { label: typeof d.label === "string" ? d.label : d.name, fields });
       else closely.push(n);
@@ -431,6 +479,27 @@ export function summarize(changed: ChangedParts, now: ReadonlyMap<string, PageNo
       html`New place to keep what visitors send:
       ${name(s.label)}.${more.length ? html` It ${asked.size ? "also keeps" : "keeps"} ${listed(more)}.` : ""}`,
     );
+  }
+  for (const s of turned) {
+    const which = name(s.id.replace(/^(?:collection|form):/, ""));
+    for (const [k, does] of [
+      ["times", "ask which times are free"],
+      ["customers", "send you customers, who are kept"],
+    ] as const)
+      if (s.sharing[k] !== undefined)
+        lines.push(
+          s.sharing[k]
+            ? html`<strong>Sites you connect with may ${does}</strong>, in ${which}.`
+            : html`Other sites may <strong>no longer</strong> ${does}, in ${which}.`,
+        );
+    if (s.kind === "collection" && s.sharing.times === undefined && s.sharing.customers === undefined)
+      lines.push(html`The largest party connected sites may ask about changes, in ${which}.`);
+    for (const o of s.offers)
+      lines.push(
+        html`The form ${which} offers to <strong>send a visitor's details to another website</strong>, ${name(o.site)}, if they tick a box:
+          <span class="name">${text(o.text)}</span>`,
+      );
+    for (const site of s.stops) lines.push(html`The form ${which} no longer offers to send anything to ${name(site)}.`);
   }
   if (files.pictures) lines.push(html`${count(files.pictures, "photo")} added to your files.`);
   if (files.other) lines.push(html`${count(files.other, "file")} added to your files.`);
@@ -568,6 +637,7 @@ export function summarize(changed: ChangedParts, now: ReadonlyMap<string, PageNo
       forms: forms.length,
       stores: stores.size,
       others,
+      turned: turned.length > 0,
       files: files.pictures + files.other,
     }),
     does: html`<ul class="does">
@@ -734,6 +804,8 @@ interface More {
   forms: number;
   stores: number;
   others: number;
+  /** Whether it turns one of the owner's switches for connected sites. */
+  turned: boolean;
   files: number;
 }
 function titleOf(pages: readonly PageView[], more: More): string {
@@ -749,6 +821,7 @@ function titleOf(pages: readonly PageView[], more: More): string {
     more.theme && "changes your colours and fonts",
     more.forms && `adds ${count(more.forms, "form")}`,
     more.stores && `adds ${count(more.stores, "place", "places")} to keep what visitors send`,
+    more.turned && "changes what connected sites can do",
     more.others && `makes ${count(more.others, "change")} to how your site works`,
     more.files && `adds ${count(more.files, "file")}`,
   ].filter((x): x is string => typeof x === "string");

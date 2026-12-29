@@ -76,7 +76,7 @@ function nameKey(a: readonly Json[], b: readonly Json[]): string | null {
     const out = list.map((x) => (isObject(x) ? x[key] : undefined));
     return out.every((n) => typeof n === "string" && n !== "") && new Set(out).size === out.length;
   };
-  return ["id", "name", "key", "value"].find((key) => names(a, key) && names(b, key)) ?? null;
+  return ["id", "name", "key", "value", "site"].find((key) => names(a, key) && names(b, key)) ?? null;
 }
 
 function diffValue(at: string[], a: Json | undefined, b: Json | undefined, out: ValueChange[]): void {

@@ -237,9 +237,10 @@ export interface SiteCallOptions {
   key?: string;
   /**
    * For a person's details: the stored record they come from, and the versions of the consent wording
-   * that say they may be passed on. The consent is read from that record.
+   * that say they may be passed on. The consent is read from that record. passOn: true instead of
+   * versions when the person ticked the form's own box for that site ("passOn" on a form).
    */
-  consent?: { record: string; versions: readonly string[] };
+  consent?: { record: string; versions: readonly string[] } | { record: string; passOn: true };
 }
 
 /** What a site may be asked, over the connections its owner approved (M4-10). */

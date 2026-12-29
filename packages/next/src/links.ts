@@ -8,9 +8,12 @@
  *   /_enid/api/links/look | approve | end | tell: for a signed-in caller, decided as links.manage.
  * - /_enid/connected-sites: the same for the owner, in plain words (connected-sites-page.ts). Its
  *   forms carry the page's token, and act only for a signed-in person.
+ * - POST /_enid/connected-sites/share | pass: the owner's switches (sharing.ts). Each is a change set,
+ *   proposed, approved, and published as the person who pressed it, and decided as any other.
  */
 import type { ActorRef, ExchangeStore, SiteLinkStore } from "@enidjs/core";
 import {
+  ChangeSetError,
   LinkError,
   MAX_LINK_BODY,
   PolicyDeniedError,
@@ -20,10 +23,15 @@ import {
   peerKeys,
   signedRequests,
   type ActionRunner,
+  type ChangeSetService,
+  type Environment,
   type LinkService,
   type LinkServiceDeps,
+  type Sharing,
+  type Turn,
   windowLimiter,
 } from "@enidjs/server";
+import { approveAndPublish } from "./approvals-publish";
 import { renderConnectedSites, renderOffer, type ConnectedSitesNotice } from "./connected-sites-page";
 
 export interface AppLinksDeps extends Omit<LinkServiceDeps, "store" | "exchanges" | "door"> {
@@ -70,6 +78,11 @@ export function appLinks(deps: AppLinksDeps): { service: LinkService; store: Sit
 
 export interface LinkRouteDeps {
   links: LinkService | undefined;
+  /** The owner's switches, and where the change each makes is published. */
+  sharing: Sharing | undefined;
+  changeSets: ChangeSetService | undefined;
+  projectId: string;
+  env: Environment;
   runner: ActionRunner | undefined;
   operator: (request: Request, enabled: boolean, message: string) => Promise<ActorRef | Response>;
   strictBody: (request: Request, keys: readonly string[]) => Promise<Record<string, unknown> | null>;
@@ -95,6 +108,20 @@ const json = (status: number, body: unknown) =>
   });
 const isText = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 300;
 const isIds = (v: unknown): v is string[] => Array.isArray(v) && v.length <= 50 && v.every(isText);
+
+/** The switch a form turns, or null when it does not name one. What it names is looked up in what is published. */
+function turnOf(verb: string, form: URLSearchParams): Turn | null {
+  const [what, collection, id, site, on] = ["what", "collection", "form", "site", "on"].map((k) => form.get(k) ?? "") as [
+    string,
+    string,
+    string,
+    string,
+    string,
+  ];
+  if (on !== "1" && on !== "0") return null;
+  if (verb === "share" && (what === "times" || what === "customers") && isText(collection)) return { what, collection, on: on === "1" };
+  return verb === "pass" && isText(id) && isText(site) ? { what: "pass", form: id, site, on: on === "1" } : null;
+}
 
 export function linkRoutes(deps: LinkRouteDeps) {
   const { links } = deps;
@@ -122,8 +149,10 @@ export function linkRoutes(deps: LinkRouteDeps) {
   ): Promise<Response> {
     if (!links) return json(404, { error: "No Enid handler here. This app has no connections." });
     let list;
+    let switches = null;
     try {
       list = await links.list(person.by);
+      if (deps.sharing && deps.changeSets) switches = await deps.sharing.view();
     } catch (e) {
       if (e instanceof PolicyDeniedError) return deps.textPage(403, `You may not see this site's connections (${e.reason}).`);
       if (e instanceof LinkError) return deps.textPage(e.status, e.message);
@@ -131,12 +160,56 @@ export function linkRoutes(deps: LinkRouteDeps) {
     }
     const { token, setCookie } = deps.formToken(request);
     return new Response(
-      renderConnectedSites(list, { who: person.who, csrf: token, nonce: deps.nonce(request), ...(notice ? { notice } : {}) }),
+      renderConnectedSites(
+        { ...list, switches },
+        { who: person.who, csrf: token, nonce: deps.nonce(request), ...(notice ? { notice } : {}) },
+      ),
       {
         status,
         headers: { ...deps.headers, ...(setCookie ? { "Set-Cookie": setCookie } : {}) },
       },
     );
+  }
+
+  /** Turns one of the owner's switches: a change set like any other, live at once when they may publish it. */
+  async function flip(request: Request, person: { by: ActorRef; who: string }, t: Turn): Promise<Response> {
+    const { sharing, changeSets, projectId, env } = deps;
+    if (!sharing || !changeSets || !links) return deps.textPage(404, "This app has no switches.");
+    const { by } = person;
+    const error = (text: string, status: number, link?: { href: string; label: string }) =>
+      page(request, person, { kind: "error", text, ...(link ? { link } : {}) }, status);
+    const waits = { href: "/_enid/approvals", label: "See what waits" };
+    if (t.what === "pass" && t.on && !(await links.passesTo(t.site)))
+      return error(`Your connection with ${t.site} does not let you send it customers. Connect again, and tick that it takes them.`, 409);
+    const turned = await sharing.turn(t);
+    if (!turned.ok) return error(turned.error, 409);
+    if (!turned.change) return page(request, person, { kind: "done", text: "It is that way already. Nothing changed." });
+    const input = { projectId, ...turned.change };
+    // Asked first, so that a sign-in that is too old leaves no change behind to press again.
+    const first = await changeSets.check(input, by);
+    if (first.reason === "step_up_required" || first.reason === "step_up_to_publish") throw new PolicyDeniedError("step_up_required");
+    const made = await changeSets.propose(input, by);
+    if (made.status === "invalid") return error(made.findings[0]?.message ?? "Your site cannot be changed this way.", 409);
+    try {
+      const r = await approveAndPublish({ changeSets, projectId, id: made.id, by, env });
+      if (!("done" in r)) return error(r.notice.text, r.status, waits);
+    } catch (e) {
+      if (!(e instanceof PolicyDeniedError)) throw e;
+      return error("Nothing has changed yet. It waits for someone who may approve it.", 403, waits);
+    }
+    const said =
+      t.what === "pass"
+        ? t.on
+          ? `On. Your form now has a box that lets a visitor send their details to ${t.site} too.`
+          : `Off. Your form no longer offers to send anything to ${t.site}.`
+        : t.what === "times"
+          ? t.on
+            ? "On. Sites you connect with can ask which times are free."
+            : "Off. No other site can ask which times are free."
+          : t.on
+            ? "On. Sites you connect with can send you customers."
+            : "Off. No other site can send you customers.";
+    return page(request, person, { kind: "done", text: `${said} You can undo it like any other change.` });
   }
 
   return {
@@ -197,7 +270,7 @@ export function linkRoutes(deps: LinkRouteDeps) {
       return answer(request, () => (action === "approve" ? links.approve(by, site, id) : links.end(by, site, id)));
     },
 
-    /** POST /_enid/connected-sites/look | ask | approve | end | tell: the page's own forms. */
+    /** POST /_enid/connected-sites/look | ask | approve | end | tell | share | pass: the page's own forms. */
     async form(request: Request, rest: readonly string[]): Promise<Response> {
       const fields: Record<string, readonly string[]> = {
         look: ["site"],
@@ -205,6 +278,8 @@ export function linkRoutes(deps: LinkRouteDeps) {
         approve: ["site", "request"],
         end: ["site", "request"],
         tell: ["site"],
+        share: ["what", "collection", "on"],
+        pass: ["site", "form", "on"],
       };
       const verb = rest[0] ?? "";
       const allowed = rest.length === 1 && Object.hasOwn(fields, verb) ? fields[verb] : undefined;
@@ -226,9 +301,13 @@ export function linkRoutes(deps: LinkRouteDeps) {
       const id = form.get("request") ?? "";
       const [use, offer] = [form.getAll("use"), form.getAll("offer")];
       const days = form.get("days");
-      if (!isText(site) || !isIds(use) || !isIds(offer) || (allowed.includes("request") && !REQUEST_ID.test(id)))
+      const turn = turnOf(verb, form);
+      if (verb === "share" || verb === "pass") {
+        if (!turn) return deps.textPage(400, `Use the buttons on ${PAGE}.`);
+      } else if (!isText(site) || !isIds(use) || !isIds(offer) || (allowed.includes("request") && !REQUEST_ID.test(id)))
         return page(request, person, { kind: "error", text: "Name the other site by its address, such as table.example." }, 400);
       try {
+        if (turn) return await flip(request, person, turn);
         if (verb === "look") {
           const seen = await links.look(by, site);
           const { token, setCookie } = deps.formToken(request);
@@ -264,7 +343,7 @@ export function linkRoutes(deps: LinkRouteDeps) {
           const again = e.reason === "step_up_required" ? deps.stepUpUrl(pageRequest(request)) : null;
           const text =
             e.reason === "step_up_required"
-              ? "To connect with another site, first confirm it is you. Then press the button again."
+              ? `${turn ? "To change what other sites can do" : "To connect with another site"}, first confirm it is you. Then press the button again.`
               : `That was refused: ${e.reason}. ${e.message}`;
           return page(
             request,
@@ -274,6 +353,7 @@ export function linkRoutes(deps: LinkRouteDeps) {
           );
         }
         if (e instanceof LinkError) return page(request, person, { kind: "error", text: e.message }, e.status === 502 ? 200 : e.status);
+        if (e instanceof ChangeSetError) return page(request, person, { kind: "error", text: e.message }, 409);
         throw e;
       }
     },
