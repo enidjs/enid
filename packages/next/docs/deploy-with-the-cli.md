@@ -2,8 +2,6 @@
 
 This guide is for developers: create an app, build it on your machine, and put it live on Nidlo, the hosting service for Enid sites, with `enid deploy`, with preview links for your changes.
 
-> **`enid login` and `enid deploy` are not released yet.** This guide marks them **Coming**. Until they arrive, push to a site you can already reach (section 4), or [host it yourself](host-it-yourself.md).
-
 ## 1. Create the app
 
 You need Node.js 24 or later.
@@ -43,8 +41,6 @@ Or let an agent do it over MCP. See [Quickstart](quickstart.md) and [Pages and o
 
 ## 3. Deploy to Nidlo
 
-**Coming.**
-
 ```bash
 npx enid login                                     # signs you in to Nidlo
 npx enid deploy                                    # creates the site, then pushes your changes
@@ -54,9 +50,11 @@ npx enid deploy                                    # creates the site, then push
 - The first `enid deploy` creates a hosted site, with the same plans and checkout as signing up on the web. It pushes your project's graph to the site as a change set, then prints the site's address and a preview link.
 - Each later `enid deploy` pushes what changed since the last one, as a new change set, with its preview link. Publish it when it looks right.
 
-**What runs on Nidlo.** A hosted site runs Enid's release, so it serves what is in its graph: pages, Enid's components and composites, forms, calculators, facts, and the theme. Code of your own in `components/`, `actions/`, or `agents/` does not run there yet. If your site needs it, host it yourself, on Vercel or anywhere that runs Next.js: see [Host it yourself](host-it-yourself.md).
+**What runs on Nidlo.** A hosted site runs Enid's release, so it serves what is in its graph: pages, Enid's components and composites, forms, calculators, facts, and the theme.
 
-## 4. Until then: push to a site you can reach
+**An app with its own code.** A project with `components/`, `actions/`, or `agents/` is an app: `enid deploy --site <name>` sends the code, the service builds it, and the new version takes over once it answers ([The CLI](cli.md#deploy-to-nidlo-or-another-hosting-service)). Nidlo does not take apps from every account yet, and `enid deploy` says so if it does not take yours. Until then, host the app yourself, on Vercel or anywhere that runs Next.js: see [Host it yourself](host-it-yourself.md).
+
+## 4. Push to any site you can reach
 
 `enid push` works against any Enid site you have a token for: a hosted site, or your own in production.
 
@@ -82,4 +80,4 @@ A preview is the site as it will be, seen only by people signed in to it. To und
 
 ## 6. Your own domain
 
-**Coming: the Nidlo dashboard** at `https://cloud.nidlo.io`, where you add a domain, see the DNS records to set, and watch its check and certificate. See [Publish your first site](publish-your-first-site.md#5-add-your-own-domain).
+Open your site in the Nidlo dashboard at `https://cloud.nidlo.io` and add the domain under **Web address**. It shows the DNS records to set, and tells you when the domain is connected. See [Publish your first site](publish-your-first-site.md#5-add-your-own-domain).
