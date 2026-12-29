@@ -31,7 +31,6 @@ const auth: AuthAdapter & PolicyContextProvider = {
     return `/signed-in-again?${who ? "" : "as=olive&"}next=${encodeURIComponent(pathname + search)}`;
   },
   async policyContext(_project, actor) {
-    if (actor.id === "anonymous") return { actor: { ...actor }, granted: ["graph.read"] };
     const role = actor.type === "user" ? PEOPLE[actor.id] : undefined;
     if (!role) return null;
     return {

@@ -22,7 +22,7 @@
  * speaks the protocol and checks Origin (DNS rebinding).
  */
 import { z } from "zod";
-import { Id, Operation, VersionId, type ActorRef, type Registry } from "@enidjs/core";
+import { ANONYMOUS_CALLER, Id, Operation, VersionId, anonymousGrant, type ActorRef, type Registry } from "@enidjs/core";
 import type { ActionRunner } from "./actions";
 import { ChangeSetError, PolicyDeniedError, type ChangeSetService, type Environment } from "./changesets";
 import { originAllowed } from "./csrf";
@@ -495,12 +495,11 @@ export function operatorTools(deps: OperatorToolsDeps): McpTool[] {
   return tools;
 }
 
-/** The public endpoint's tools: only actions exposed to anonymous callers, called as anonymous. */
+/** The public endpoint's tools: only actions an anonymous caller may call, called as anonymous. */
 export function publicTools(runner: ActionRunner | undefined, exposure: (actionId: string) => string | undefined): McpTool[] {
   if (!runner) return [];
-  const anonymous: ActorRef = { type: "external-agent", id: "anonymous" };
   return runner
     .describe()
-    .filter((a) => exposure(a.id) === "anonymous" && a.expose === "anonymous")
-    .map((a) => actionTool(runner, a, anonymous));
+    .filter((a) => exposure(a.id) === "anonymous" && anonymousGrant(a).length > 0)
+    .map((a) => actionTool(runner, a, ANONYMOUS_CALLER));
 }

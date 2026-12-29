@@ -61,6 +61,7 @@ const hours: AnyAction = {
   output: z.object({}).strict(),
   requires: "graph.read",
   expose: "anonymous",
+  dataClasses: ["public"],
   objectives: { p95Ms: 100, errorRate: 0.05 },
   run: () => ({}),
 };

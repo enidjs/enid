@@ -31,7 +31,7 @@ export const setHours = defineAction({
 
 - `input` is a strict schema. A call with a missing or extra field is refused before `run` starts.
 - `requires` is the capability the caller must hold. `decide()` checks it on every call, with the caller's current grants: see [Permissions](permissions.md).
-- `expose: "private"` means only signed-in callers and operator tokens can call it. Leave it private unless the action is meant for the public.
+- `expose: "private"` means only signed-in callers and operator tokens can call it. Leave it private unless the action is meant for the public: one [open to anyone](actions.md#open-an-action-to-anyone) may only read.
 - `ctx.propose` proposes a change set as the caller, with the caller's permissions. An action never writes the graph and never publishes; publishing stays a separate decision.
 
 `npm run dev` picks the file up and adds it to `enid.gen.ts`.

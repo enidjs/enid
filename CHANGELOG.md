@@ -2,6 +2,12 @@
 
 Every package in `packages/` is released together, at one version.
 
+## Unreleased
+
+- **An action with `expose: "anonymous"` can now be called by anyone, as the docs said** ([Open an action to anyone](packages/next/docs/actions.md#open-an-action-to-anyone)). With Enid's own sign-ins it was listed on the agent card and the public MCP endpoint, and every call was refused (`unknown_actor`). Check yours before you update: they open when you do.
+- **Such an action may only read, and must say its `dataClasses`, or the app does not start.** It `requires` `graph.read` or `data.read`, and `dataClasses` is `public`, `business`, or both, never `personal`. Add `dataClasses: ["public"]` to an action that shows only what anyone may see; make any other `private`. This also holds where your own sign-in gave anonymous callers more or refused them: your `policyContext` is no longer asked about these calls.
+- **Calls to these actions over HTTP are limited** to 60 a minute per address, together with the public MCP endpoint, which now has that limit with `frontDoor: false` too.
+
 ## 0.4.1
 
 Three starters for a kind of business, for new apps and for hosted sites, and a preview that says it is one.

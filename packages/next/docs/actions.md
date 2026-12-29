@@ -23,7 +23,7 @@ export const refer = defineAction({
 - `id`: lowercase letters, digits, dots, and dashes, unique in the app.
 - `input` must be `z.object({...})`; unknown fields are rejected.
 - `requires`: the capability the caller must hold (see [Security](security.md)). An action that requires `publish` is refused to everyone, since a publish has to name its change: require a write capability and propose a change set instead (see [below](#changing-the-site-from-an-action)).
-- `expose`: who may call it. `private` (the default) means signed-in callers only. `anonymous` lets anyone call it, and lists it on the public MCP endpoint. `linked` offers it to other sites, and only one you are [connected with](connected-sites.md) can call it; such an action must also say its `dataClasses` (with `personal` when it requires `leads.read`), and is refused when it `requires` a write or `records.create`, since a connected site only reads for now. New actions should stay `private` unless they are meant for others.
+- `expose`: who may call it. `private` (the default) means signed-in callers only. `anonymous` lets anyone call it, and lists it on the public MCP endpoint and the agent card ([more](#open-an-action-to-anyone)). `linked` offers it to other sites, and only one you are [connected with](connected-sites.md) can call it; such an action must also say its `dataClasses` (with `personal` when it requires `leads.read`), and is refused when it `requires` a write or `records.create`, since a connected site only reads for now. New actions should stay `private` unless they are meant for others.
 - `output`, `objectives`, `monitor`: the action's contract. An exposed action must declare an output schema and objectives (`{ p95Ms, errorRate }`); `monitor.input` lets the API Monitor call it. See [Monitoring](monitor.md#action-contracts).
 - `maintenance`: what [the API Maintenance agent](agents.md#the-api-maintenance-agent) does when this action regresses. `{ agent: "none" }` has it only record the regression. `{ agent: "propose" }` (the default) and `{ agent: "data" }` behave the same today: an action that fails is its code, so the agent writes a failing test (and a fix, with a code-change port) for a person to approve as a pull request. They will differ once the agent proposes data fixes for actions. Declare `monitor.input` as well: without it there is no fixture to write the test from, and the regression goes to a person.
 
@@ -43,6 +43,17 @@ Authorization: Bearer <operator token>
 The response is `{"output": ...}`. The `Idempotency-Key` (16 to 128 of `A-Z a-z 0-9 _ . : -`) is required: repeating a request with the same key returns the first result (with `Idempotent-Replayed: true`) instead of running it twice.
 
 On the operator MCP endpoint every action is a tool named `action.<id>`, e.g. `action.leads.refer`, whose arguments are the input.
+
+## Open an action to anyone
+
+`expose: "anonymous"` opens an action to callers who have not signed in, over HTTP and the [public MCP endpoint](mcp.md#public-tools). So such an action:
+
+- `requires` `graph.read` or `data.read`, and nothing else. To take in someone's details, use a [form](forms.md).
+- says its `dataClasses`: `["public"]`, `["business"]`, or both, and never `personal`. You are the one who says so: Enid does not read what `run` returns, so check that it holds nothing about a person.
+
+`enid generate` and the app refuse one that does not, and say what to change. This holds with any sign-in, your own included: your `policyContext` is not asked about such a call, and cannot give it more or refuse it. To close an action, make it `private`.
+
+`ctx.actor` is then `{ type: "external-agent", id: "anonymous" }` and `ctx.tainted` is `true`, since a stranger wrote the input. `ctx.sites` is absent. Enid's own services still decide for that caller, so with the default sign-in they refuse `ctx.principal`: return what the action reads itself. A customer signed in to your app calls it as anyone does. One address may make 60 calls a minute, HTTP and public MCP together; over that the answer is `429` with `Retry-After`.
 
 ## Changing the site from an action
 

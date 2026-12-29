@@ -213,7 +213,14 @@ await test("A2.4, T-25: the public tool list holds only anonymous actions; opera
       description: id,
       input: z.object({ x: z.string().optional() }),
       requires: "graph.read",
-      ...(expose ? { expose, output: z.object({ ok: z.boolean() }).strict(), objectives: { p95Ms: 200, errorRate: 0.01 } } : {}),
+      ...(expose
+        ? {
+            expose,
+            dataClasses: ["public"] as const,
+            output: z.object({ ok: z.boolean() }).strict(),
+            objectives: { p95Ms: 200, errorRate: 0.01 },
+          }
+        : {}),
       run: () => ({ ok: true }),
     });
   const runner = actionRunner({

@@ -25,7 +25,7 @@ Every day at 06:00 UTC (`enid.seo`) the SEO scanner checks each page that is not
 
 ## Action contracts
 
-An action exposed beyond `private` must declare an output schema and service objectives. `enid generate` and the app refuse one that does not, with what to add:
+An action exposed beyond `private` must declare an output schema and service objectives. `enid generate` and the app refuse one that does not, with what to add. One exposed to `anonymous` also [says what data it handles](actions.md#open-an-action-to-anyone):
 
 ```ts
 export const hours = defineAction({
@@ -35,6 +35,7 @@ export const hours = defineAction({
   output: z.object({ open: z.string() }).strict(),
   requires: "graph.read",
   expose: "anonymous",
+  dataClasses: ["public"],
   objectives: { p95Ms: 200, errorRate: 0.01 }, // 95% of calls within 200 ms; at most 1% fail
   monitor: { input: { day: "mon" } },           // the API Monitor calls it with this
   run: ({ input }) => ({ open: "9-5" }),

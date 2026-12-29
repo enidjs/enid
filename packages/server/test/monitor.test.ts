@@ -113,6 +113,7 @@ const hours: AnyAction = {
   output: z.object({ open: z.string() }).strict(),
   requires: "graph.read",
   expose: "anonymous",
+  dataClasses: ["public"],
   objectives: { p95Ms: 200, errorRate: 0.05 },
   monitor: { input: {} },
   run: () => ({ open: "9-5" }),
@@ -366,7 +367,7 @@ await test("the SEO scanner: missing or poor titles and descriptions, duplicates
 await test("telemetry: the action runner adds each call to its hourly row; refusals are not failures", async () => {
   const store = new MemoryStore();
   const dir = new Directory();
-  const anon = dir.add({ type: "external-agent", id: "anonymous" }, { granted: ["graph.read"] });
+  const anon = { type: "external-agent" as const, id: "anonymous" };
   const actions: AnyAction[] = [hours, { ...hours, id: "site.boom", monitor: undefined, run: () => Promise.reject(new Error("x")) }];
   const runner = actionRunner({
     projectId: P,

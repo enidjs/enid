@@ -118,6 +118,6 @@ For example, to add a section at the end of a page whose `main` slot holds three
 
 ## Public tools
 
-The public endpoint lists `ask` (with the [front door](front-door.md) on) and `action.<id>` for each action whose definition says `expose: "anonymous"`, and nothing else. Callers there are anonymous.
+The public endpoint lists `ask` (with the [front door](front-door.md) on) and `action.<id>` for each action whose definition says `expose: "anonymous"`, and nothing else. Callers there are anonymous. Such an action only reads, and never personal data: see [Open an action to anyone](actions.md#open-an-action-to-anyone).
 
-`ask` takes `{"question": "..."}` and returns a passage quoted from the published pages with its sources, or `answered: false`. No model is used. Over 60 requests a minute from one address, the endpoint answers `429` with `Retry-After`.
+`ask` takes `{"question": "..."}` and returns a passage quoted from the published pages with its sources, or `answered: false`. No model is used. Over 60 requests a minute from one address, calls to open actions over HTTP included, the endpoint answers `429` with `Retry-After`.

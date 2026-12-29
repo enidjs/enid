@@ -8,6 +8,7 @@ export const greet = defineAction({
   input: z.object({ name: z.string().min(1).max(40) }).strict(),
   requires: "graph.read",
   expose: "anonymous",
+  dataClasses: ["public"],
   output: z.object({ greeting: z.string() }).strict(),
   objectives: { p95Ms: 200, errorRate: 0.01 },
   monitor: { input: { name: "Monitor" } },

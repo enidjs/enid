@@ -19,6 +19,7 @@
  */
 import { basename, dirname, join, resolve } from "node:path";
 import {
+  anonymousGrant,
   createRegistry,
   SiteSeo,
   pricesProblems,
@@ -1578,7 +1579,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       ...(seo?.success && seo.data.siteName ? { name: seo.data.siteName } : {}),
       ...(seo?.success && seo.data.defaultDescription ? { description: seo.data.defaultDescription } : {}),
     },
-    publicActions: () => actions.filter((a) => a.expose === "anonymous").map((a) => ({ id: a.id, description: a.description })),
+    publicActions: () => actions.filter((a) => anonymousGrant(a).length > 0).map((a) => ({ id: a.id, description: a.description })),
     visits,
     signs: async () => siteDomain(resource) !== null && (await siteKeys.ready()),
   });

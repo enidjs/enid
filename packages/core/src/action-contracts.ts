@@ -3,7 +3,7 @@
  *
  * - Contracts: an action exposed beyond "private" must declare an output schema and service
  *   objectives (p95 latency, error rate); a private one may. Its monitor input, if any, must pass
- *   its input schema.
+ *   its input schema. One exposed to "anonymous" only reads, and says it holds no personal data.
  * - Contract tests are generated from the input schema: inputs that must be refused (not an
  *   object, an unknown key, each field missing or of the wrong type) and the monitor input, which
  *   must be accepted. They run with no side effect: only the schema is called.
@@ -12,6 +12,7 @@
  * - Checks: the API Monitor and the SEO scanner record runs of results, each saying what to fix.
  */
 import { z } from "zod";
+import { ANONYMOUS_CAPABILITIES } from "./anonymous";
 import type { ActionDef, Capability } from "./contracts";
 import { maintenanceProblems } from "./maintenance";
 import { sharedFormatProblems } from "./network";
@@ -54,6 +55,17 @@ export function actionContractProblems(def: AnyAction): string[] {
     out.push(
       `${at} is exposed to connected sites and requires "${def.requires}", which opens data about people: add "personal" to its dataClasses.`,
     );
+  if (def.expose === "anonymous") {
+    // Anyone may call it, so it reads, and holds nothing about people.
+    if (!def.dataClasses?.length)
+      out.push(`${at} is exposed to anyone, so it must say what data it handles: add dataClasses: ["public"] or ["business"].`);
+    else if (def.dataClasses.includes("personal"))
+      out.push(`${at} handles personal data, so it cannot be exposed to anyone. Use expose: "private" or "linked".`);
+    if (!ANONYMOUS_CAPABILITIES.includes(def.requires))
+      out.push(
+        `${at} is exposed to anyone, so it may only read: require ${ANONYMOUS_CAPABILITIES.map((c) => `"${c}"`).join(" or ")}, not "${def.requires}". For more, use expose: "private", or a form to take in details.`,
+      );
+  }
   out.push(...sharedFormatProblems(def));
   const o = def.objectives;
   if (o !== undefined) {

@@ -66,6 +66,7 @@ import { notFound, permanentRedirect, redirect } from "next/navigation";
 import { after, connection } from "next/server";
 import { revalidateTag } from "next/cache";
 import {
+  ANONYMOUS_CALLER,
   CAPABILITIES,
   decide,
   type Classification,
@@ -171,6 +172,7 @@ import {
   mcpServer,
   operatorTools,
   publicTools,
+  windowLimiter,
   TokenError,
   normalizePath,
   PolicyDeniedError,
@@ -2413,7 +2415,17 @@ export function createEnidSite(config: EnidSiteConfig) {
       return "ref" in who ? who.ref : null;
     });
   const stepUpUrl = config.actions?.stepUpUrl ?? ((request: Request) => config.auth?.stepUpUrl?.(request) ?? null);
-  const handleAction = config.actions ? actionRouter(config.actions.runner, { ...config.actions, authenticate, stepUpUrl }) : null;
+  // One limit per address for what strangers may call: the public MCP endpoint and open actions over
+  // HTTP count together, and it holds with the front door off too.
+  const publicCalls = windowLimiter({ limit: 60 });
+  const admitPublic = (request: Request) => config.frontDoor?.admit("mcp", addressOf(request)) ?? publicCalls.hit(addressOf(request));
+  const limitAnonymous = (request: Request): number | null => {
+    const admitted = admitPublic(request);
+    return admitted.ok ? null : admitted.retryAfter;
+  };
+  const handleAction = config.actions
+    ? actionRouter(config.actions.runner, { ...config.actions, authenticate, stepUpUrl, limitAnonymous })
+    : null;
   /** The two MCP endpoints, built from separate tool lists (@enidjs/server mcp.ts). */
   const operatorMcp = mcpServer({
     name: "enid-operator",
@@ -2516,13 +2528,10 @@ export function createEnidSite(config: EnidSiteConfig) {
   /** POST /_enid/mcp (operator, bearer token only) and /_enid/mcp/public (anonymous actions only). */
   async function mcpRoute(request: Request, rest: string[]): Promise<Response> {
     if (rest.length === 1 && rest[0] === "public") {
-      const door = config.frontDoor;
-      if (door) {
-        const admitted = door.admit("mcp", addressOf(request));
-        if (!admitted.ok) return tooMany(admitted.retryAfter, "requests");
-        await door.mcpHit();
-      }
-      return publicMcp.handle(request, { type: "external-agent", id: "anonymous" });
+      const wait = limitAnonymous(request);
+      if (wait !== null) return tooMany(wait, "requests");
+      await config.frontDoor?.mcpHit();
+      return publicMcp.handle(request, ANONYMOUS_CALLER);
     }
     if (rest.length !== 0) return json(404, { error: "The MCP endpoints are /_enid/mcp and /_enid/mcp/public." });
     if (!config.tokens) return json(404, { error: "The operator MCP endpoint needs operator tokens. Configure tokens in createEnidSite." });

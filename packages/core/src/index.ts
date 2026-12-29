@@ -20,6 +20,7 @@ export * from "./quality";
 export * from "./cron";
 export * from "./egress";
 export * from "./budgets";
+export * from "./anonymous";
 export * from "./action-contracts";
 export * from "./report";
 export * from "./frontdoor";

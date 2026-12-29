@@ -302,7 +302,7 @@ Rungs 0–5 are data and use §5.4. Rung 6 never runs in the host process. Rung 
 
 - One definition serves every surface: React forms, agents (as tools), HTTP, the CLI, and MCP, with the same validation, policy check, and audit entry.
 - Every call carries an idempotency key. Writes are safe to retry.
-- `expose` defaults to `private`. `anonymous`, `identified`, or `linked` publishes the action at the front door for that tier and above.
+- `expose` defaults to `private`. `anonymous`, `identified`, or `linked` publishes the action at the front door for that tier and above. An action exposed to `anonymous` requires `graph.read` or `data.read`, and declares data classes without `personal`; the app does not start otherwise.
 - An action that changes the app does so by proposing a change set. It cannot write the graph directly.
 - Declarative actions (rung 4) compose existing actions with conditions and mappings in the expression language. They add no new code.
 
@@ -402,7 +402,7 @@ Each standard is implemented through its official SDK where one exists, behind E
 
 | Tier | Who | May | Controls |
 |---|---|---|---|
-| Anonymous | Any agent | Read public content; ask questions | Rate limits; deterministic answers first; small capped budget; never personal data |
+| Anonymous | Any agent | Read public content; ask questions; call actions exposed to `anonymous`: reads (`graph.read`, `data.read`), never personal data | Rate limits; deterministic answers first; small capped budget; never personal data |
 | Identified | An agent with a verifiable identity | Also call actions exposed to `identified` | Per-identity quotas; audit |
 | Linked | An app holding an active link | Scoped actions including writes | Scopes, data classes, expiry, audit on both sides |
 
