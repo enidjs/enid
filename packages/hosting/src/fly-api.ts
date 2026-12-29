@@ -223,6 +223,8 @@ export const FlyAddresses = z.object({
     .nullish(),
 });
 
+export const FlyAddress = z.object({ ip: z.string().regex(/^fdaa:[0-9a-f:]{1,40}$/) });
+
 export const FlySecrets = z.object({
   secrets: z.array(z.object({ name: z.string(), digest: z.string().optional() })).nullish(),
   version: z.number().optional(),

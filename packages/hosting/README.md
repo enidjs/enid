@@ -141,12 +141,39 @@ The code in these sites is treated as hostile, so every rule is kept from outsid
 - **The log** of a build and of a site is text from the owner's code. Show it escaped, and give it
   to a model only as data.
 
+### Behind your own front door
+
+With `frontDoor`, an app has no public address at all: visitors reach it only through your server's
+Caddy, over the organization's private network, so its address, certificate, headers, and error
+pages are yours.
+
+```ts
+const server = serverDriver({ remote, secrets, platformDomain: "sites.example.com", appsDomain: "example-apps.net" });
+const apps = flyDriver({ ...fly, store, platformDomain: "example-apps.net", egressPorts: [5432], frontDoor: server.frontDoor });
+```
+
+- **`appsDomain` is a registered domain of its own**, not a name under the platform's: an app runs its
+  owner's code, and a browser lets neighbours on one domain share cookies. `serverDriver` refuses one
+  that ends like `platformDomain`.
+- **A new version never replaces one that works.** `updateSite` with a new image or setting starts the
+  new version beside the live one, on a private port of its own, and asks it for a page through the
+  server. Once it has answered twice, the front door sends visitors to it and the old one stops. If it
+  crashes or does not answer in time, it is stopped instead, the live one was never touched, and the
+  driver throws `unhealthy`, whose `lines` are what the new version printed (untrusted text, secrets
+  removed). A version that was live can be put back the same way.
+- **What a visitor sees** when an app is not live yet, paused, or not answering is one plain sentence from
+  Caddy. The provider's headers (`Fly-*`, `Via`, `Server`) are taken off every answer.
+- **An app's own code can still tell where it runs**, from its environment and its network. This hides the
+  provider from visitors and owners, not from the app.
+- `unhealthy` and `invalid_input` errors are written for the owner. Other errors are for the operator and may
+  name the provider, as may an `invalid_input` about the driver's own options.
+
 Give the driver a Fly organization that holds only sites, and an organization token
 (`fly tokens create org`) with an expiry, kept in your secret broker. Leave its cross-network and
 cross-organization replays off (`fly orgs cross-network-replays status`): they would let one site hand
 requests to another. Do not delete a site while it is being built: storing the image makes its app
 again. Fly may delete an image that no machine uses, so build again if an old one is gone. Differences from a server: a
-suspended site answers with Fly's own error page, `logs` has at most the last 100 lines of a day,
+suspended site answers with Fly's own error page (behind your own front door, with yours), `logs` has at most the last 100 lines of a day,
 `SiteHandle` has no `uid` or `port`, and `resources.pids` has no meaning.
 
 ## What the server needs
@@ -178,6 +205,11 @@ The operations work sets this up (this package does not install anything):
   `daemon.json`. Each site has its own network, and the default pools run out after about 31.
 - `sshd` with key-only root login (or a login with `sudo -n`), and `AllowTcpForwarding local`
   with `PermitOpen 127.0.0.1:5432`, so the database driver's tunnel can open and nothing else can.
+- **Only for apps behind the front door:** a WireGuard interface joined to the Fly organization's private
+  network (`fly wireguard create`), up at boot (`wg-quick`), with `AllowedIPs` only that network's
+  `fdaa:...::/48` and no `DNS` line, so the server's own names do not change. Its key file is 0600. In the
+  firewall, drop every new connection that comes in on it: the server calls apps, and no app calls the
+  server. Sites' containers must not reach it either: drop it in `DOCKER-USER`.
 - `flock` and `timeout` (util-linux and coreutils). Every command the server driver runs holds
   `/run/enid-hosting.lock`, and is stopped on the server after 540 seconds. Two drivers on one
   server take turns, but one control plane per server is still the supported setup.

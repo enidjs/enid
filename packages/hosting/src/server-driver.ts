@@ -19,11 +19,12 @@
  * redact logs. One driver serializes its operations; one control plane per server.
  */
 import type { SecretBroker } from "@enidjs/core";
-import { caddyfile, PER_HOST_METRICS_CADDY, type CaddyOptions } from "./caddy";
-import type { ComputeDriver } from "./drivers";
+import { approvedHostnames, caddyfile, checkAppsDomain, PER_HOST_METRICS_CADDY, type CaddyOptions } from "./caddy";
+import type { ComputeDriver, FrontDoor } from "./drivers";
 import { envFile, redact, resolveSecrets } from "./env";
 import { check, type Remote } from "./remote";
 import {
+  APPS_DIR,
   checkPlatformDomain,
   freeSlot,
   LABEL,
@@ -37,6 +38,7 @@ import {
   uidOf,
 } from "./rules";
 import {
+  AppRoute,
   ContainerState,
   DomainStatus,
   HostingError,
@@ -49,6 +51,7 @@ import {
   SiteId,
   SiteSpec,
   SiteStatus,
+  Upstream,
   type ContainerStatus,
 } from "./schemas";
 
@@ -79,6 +82,16 @@ export interface ServerDriverOptions {
    * (the control plane, the marketing site, the server's name). The platform domain always is.
    */
   reservedDomains?: readonly string[];
+  /**
+   * Serve apps that run on a private network this server is joined to (frontDoor), with their own
+   * hostnames under this domain. Never one the platform or its sites share a registered domain with.
+   */
+  appsDomain?: string;
+}
+
+/** The server driver, and the server's front door for apps that run elsewhere. */
+export interface ServerDriver extends ComputeDriver {
+  readonly frontDoor: FrontDoor;
 }
 
 /** Every command takes this lock on the server, so no two run at once, even from two drivers. */
@@ -92,6 +105,8 @@ export const SCRIPTS = {
   write: 'set -e; umask 077; mkdir -p -- "$(dirname -- "$1")"; cat > "$1.tmp"; chmod "$2" "$1.tmp"; mv -f -- "$1.tmp" "$1"',
   /** $1: the sites directory. Prints each site.json on its own line. */
   readAll: 'for f in "$1"/*/site.json; do if [ -f "$f" ]; then cat -- "$f"; echo; fi; done',
+  /** $1: the apps directory. Prints each app's route on its own line. */
+  readApps: 'for f in "$1"/*.json; do if [ -f "$f" ]; then cat -- "$f"; echo; fi; done',
   /** $1: the user, $2: its uid and gid. Creates both if missing, then checks they are what was asked. */
   user: 'set -e; getent group "$1" >/dev/null || groupadd --system --gid "$2" "$1"; getent passwd "$1" >/dev/null || useradd --system --uid "$2" --gid "$2" --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$1"; [ "$(id -u "$1")" = "$2" ] && [ "$(id -g "$1")" = "$2" ] || { echo "the user $1 exists with another id" >&2; exit 3; }',
   /** $1: the network, $2: the site id, $3: the label's name. */
@@ -143,7 +158,7 @@ const checkPath = (p: string, what: string): string => {
   return p;
 };
 
-export function serverDriver(options: ServerDriverOptions): ComputeDriver {
+export function serverDriver(options: ServerDriverOptions): ServerDriver {
   const remote = options.remote;
   const platformDomain = checkPlatformDomain(options.platformDomain);
   const caddyfilePath = checkPath(options.caddyfilePath ?? "/etc/caddy/Caddyfile", "Caddyfile path");
@@ -162,7 +177,8 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
   // Caddy is configured once here, so a bad email fails when the driver is made, not mid-operation.
   caddyfile([], options.caddy);
 
-  const reserved = (options.reservedDomains ?? []).map((d) => checkPlatformDomain(d));
+  const appsDomain = options.appsDomain === undefined ? undefined : checkAppsDomain(options.appsDomain, platformDomain);
+  const reserved = [...(options.reservedDomains ?? []).map((d) => checkPlatformDomain(d)), ...(appsDomain ? [appsDomain] : [])];
   /** Every command runs under the server's lock, and is stopped on the server if it runs too long. */
   const exec = (argv: readonly string[], stdin?: string) =>
     remote.run({ argv: ["flock", SERVER_LOCK, "timeout", String(SERVER_TIMEOUT_SECONDS), ...argv], stdin });
@@ -288,7 +304,26 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
     if (hasTick(r) && !r.agentsStopped) check(await exec(containerArgs(r, "tick")), `Starting the tick container of ${r.id}`);
   }
 
-  async function writeCaddy(records: readonly SiteRecord[]): Promise<void> {
+  /* ---------- apps that run elsewhere: only their routes are here ---------- */
+  async function readApps(): Promise<AppRoute[]> {
+    if (!appsDomain) return [];
+    const out = (await run("Reading the apps' routes", SCRIPTS.readApps, [APPS_DIR])).stdout;
+    return out
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => {
+        let value: unknown;
+        try {
+          value = JSON.parse(line);
+        } catch {
+          throw new HostingError("conflict", `An app's route in ${APPS_DIR} is not JSON. Inspect it on the server, then fix or remove it.`);
+        }
+        return parse(AppRoute, value, "app route read from the server");
+      });
+  }
+
+  async function writeCaddy(records: readonly SiteRecord[], routes?: readonly AppRoute[]): Promise<void> {
+    const apps = appsDomain ? { domain: appsDomain, routes: routes ?? (await readApps()) } : undefined;
     // Per-host metrics on a Caddy older than PER_HOST_METRICS_CADDY would give every Host header a
     // client sends its own series. On such a Caddy, or one whose version cannot be read, the file is
     // written without them, as when the option is off: a suspend or a delete is never held up by
@@ -300,7 +335,7 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
     }
     const text = caddyfile(
       records.map((r) => ({ id: r.id, port: portOf(r), hostnames: r.hostnames, suspended: r.suspended })),
-      { ...options.caddy, perHostMetrics, platformDomain },
+      { ...options.caddy, perHostMetrics, platformDomain, ...(apps ? { apps } : {}) },
     );
     await run("Updating Caddy's configuration", SCRIPTS.caddy, [caddyfilePath], text);
   }
@@ -338,7 +373,90 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
     return [one(lines[0]), one(lines[1])];
   }
 
+  /** Whether the hostname's DNS leads to this server, and whether Caddy holds a certificate for it. */
+  async function reached(id: string, hostname: string): Promise<DomainStatus> {
+    const resolved = await sh(SCRIPTS.resolve, [hostname]);
+    const addresses = resolved.stdout
+      .split("\n")
+      .map((a) => a.trim())
+      .filter(Boolean);
+    const dns = !addresses.length
+      ? "missing"
+      : !publicAddresses.length
+        ? "unknown"
+        : addresses.some((a) => publicAddresses.includes(a))
+          ? "points_here"
+          : "elsewhere";
+    const cert = (
+      await run(`Looking for the certificate of ${hostname}`, SCRIPTS.certificate, [`${caddyData}/certificates`, hostname])
+    ).stdout.trim();
+    return parse(DomainStatus, { hostname, site: id, approved: true, dns, certificate: cert !== "" }, "domain status");
+  }
+
+  const needsApps = () => {
+    if (!appsDomain) throw new HostingError("unsupported", "This server serves no apps. Give the driver an appsDomain first.");
+  };
+  const routePath = (id: string) => `${APPS_DIR}/${id}.json`;
+  const frontDoor: FrontDoor = {
+    route: (input) =>
+      serial(async () => {
+        needsApps();
+        const route = parse(AppRoute, input, "app route");
+        const [records, routes] = [await readAll(), await readApps()];
+        const had = routes.find((r) => r.id === route.id);
+        const next = routes.filter((r) => r.id !== route.id).concat(route);
+        // Two holders of one id or hostname are refused before anything is written.
+        if (records.some((r) => r.id === route.id))
+          throw new HostingError("conflict", `${route.id} is a site on this server, so no app can have its name. Choose another.`);
+        approvedHostnames([...records, ...next]);
+        // The route first, so a site's change right after writes the same Caddyfile; put back if Caddy refuses it.
+        await writeFile(routePath(route.id), `${JSON.stringify(route)}\n`, "600");
+        try {
+          await writeCaddy(records, next);
+        } catch (e) {
+          if (had) await writeFile(routePath(route.id), `${JSON.stringify(had)}\n`, "600");
+          else await run(`Removing the route of ${route.id}`, SCRIPTS.removeFile, [routePath(route.id)]);
+          throw e;
+        }
+      }),
+    unroute: (id) =>
+      serial(async () => {
+        needsApps();
+        parse(SiteId, id, "app id");
+        const routes = await readApps();
+        if (!routes.some((r) => r.id === id)) return;
+        await writeCaddy(
+          await readAll(),
+          routes.filter((r) => r.id !== id),
+        );
+        await run(`Removing the route of ${id}`, SCRIPTS.removeFile, [routePath(id)]);
+      }),
+    // Not in the queue: it changes nothing, and a new version is asked for many times while it starts.
+    probe: async (input, path) => {
+      needsApps();
+      const u = parse(Upstream, input, "app address");
+      if (!/^\/[A-Za-z0-9._~/-]{0,200}$/.test(path))
+        throw new HostingError("invalid_input", `The health path "${path}" is not a plain path. Use e.g. / or /health.`);
+      const out = check(
+        await remote.run({ argv: ["timeout", "20", "sh", "-c", SCRIPTS.answer, "sh", `http://[${u.address}]:${u.port}${path}`] }),
+        "Asking an app whether it answers",
+      ).stdout.trim();
+      return /^[1-5]\d\d$/.test(out) ? Number(out) : null;
+    },
+    domainStatus: (id, input) =>
+      serial(async () => {
+        needsApps();
+        parse(SiteId, id, "app id");
+        const hostname = parse(Hostname, input, "hostname");
+        if (!(await readApps()).find((r) => r.id === id)?.hostnames.includes(hostname))
+          throw new HostingError("not_found", `App ${id} does not hold ${hostname}. Add it with addDomain first.`);
+        return reached(id, hostname);
+      }),
+  };
+
   return {
+    frontDoor,
+
     createSite: (input) =>
       serial(async () => {
         const spec = parse(SiteSpec, input, "site");
@@ -522,21 +640,6 @@ export function serverDriver(options: ServerDriverOptions): ComputeDriver {
     const { site } = await find(id);
     if (!site.hostnames.includes(hostname))
       throw new HostingError("not_found", `Site ${id} does not hold ${hostname}. Add it with addDomain first.`);
-    const resolved = await sh(SCRIPTS.resolve, [hostname]);
-    const addresses = resolved.stdout
-      .split("\n")
-      .map((a) => a.trim())
-      .filter(Boolean);
-    const dns = !addresses.length
-      ? "missing"
-      : !publicAddresses.length
-        ? "unknown"
-        : addresses.some((a) => publicAddresses.includes(a))
-          ? "points_here"
-          : "elsewhere";
-    const cert = (
-      await run(`Looking for the certificate of ${hostname}`, SCRIPTS.certificate, [`${caddyData}/certificates`, hostname])
-    ).stdout.trim();
-    return parse(DomainStatus, { hostname, site: id, approved: true, dns, certificate: cert !== "" }, "domain status");
+    return reached(id, hostname);
   }
 }

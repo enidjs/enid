@@ -54,6 +54,8 @@ export class SimFly {
   readonly pointed = new Set<string>();
   /** Lines each machine printed. */
   readonly logs = new Map<string, string[]>();
+  /** Images that stop right after they start: every read of their machine shows one more exit. */
+  readonly crashing = new Set<string>();
   /** What a request to an app's public address answers. Default 200. */
   site: (host: string, path: string) => number = () => 200;
   #n = 0;
@@ -128,7 +130,7 @@ export class SimFly {
     if (u.hostname === "api.fly.io") {
       const app = this.apps.get(must(parts[3]));
       if (!app) return missing;
-      const lines = this.logs.get(u.searchParams.get("instance") ?? "") ?? [];
+      const lines = this.logs.get(u.searchParams.get("instance") ?? "") ?? this.logs.get("*") ?? [];
       return [
         200,
         { data: lines.map((message) => ({ attributes: { timestamp: "2026-12-25T10:00:00Z", message } })), meta: { next_token: "1" } },
@@ -177,7 +179,9 @@ export class SimFly {
         return [204, null];
       }
       if (method === "POST" && body.type === "private_v6") {
-        const network = (body.network as string) || "default";
+        // Without a name it is the organization's own network, which Fly names "" and refuses as "default".
+        const network = (body.network as string) ?? "";
+        if (network === "default") return [400, { error: "network not found" }];
         app.ips.push({ ip: `fdaa:1:${(++this.#n).toString(16)}::1`, network });
         return [200, app.ips.at(-1)];
       }
@@ -187,7 +191,10 @@ export class SimFly {
         return [200, app.ips.at(-1)];
       }
       // The network of a private address comes back as an object, as Fly gives it.
-      return [200, { ips: app.ips.map((i) => ({ ...i, network: i.network ? { name: i.network, org_slug: app.org } : null })) }];
+      return [
+        200,
+        { ips: app.ips.map((i) => ({ ...i, network: i.network === undefined ? null : { name: i.network, org_slug: app.org } })) },
+      ];
     }
     if (kind === "secrets") {
       const digest = (v: string) => createHash("sha256").update(v).digest("hex").slice(0, 16);
@@ -244,6 +251,9 @@ export class SimFly {
     const shown = (m: SimMachine) => ({ ...m, events: m.events.slice(0, 5), settling: undefined, policed: undefined });
     if (!id) {
       if (method === "GET") {
+        for (const m of app.machines)
+          if (m.state === "started" && this.crashing.has(m.config.image as string))
+            m.events.unshift({ type: "exit", status: "stopped", source: "flyd", timestamp: 1_766_000_000_000 + ++this.#n });
         const live = app.machines.map((m) => shown(m));
         for (const m of app.machines) if (m.settling > 0) m.settling--;
         return [200, live];
