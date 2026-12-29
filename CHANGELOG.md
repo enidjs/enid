@@ -4,6 +4,10 @@ Every package in `packages/` is released together, at one version.
 
 ## Unreleased
 
+There are no database migrations and nothing to change.
+
+- **An owner turns on sharing with buttons** ([Connect with another site](packages/next/docs/connected-sites.md#say-which-times-are-free-and-take-customers)). The Connected sites page has a switch for telling connected sites which times are free, and one for taking customers from them. Both are off to begin with, and need no code. `links.availability` and `links.referrals` still work; what the owner turned off stays off. Each switch is an ordinary change: approved, recorded, and undone like any other.
+- **A form can offer to send its visitor to a connected site too** ([Pass on a customer](packages/next/docs/connected-sites.md#pass-on-a-customer)). A switch on that site's card adds a box that names it. It is never ticked for the visitor and never required, and details go only to the site whose box they ticked.
 - **Bounded memory for repeated calls.** The result kept for an `Idempotency-Key` is now forgotten 24 hours after its call, and sooner only when the results kept pass about 16 MB: reads first, then the oldest results of the caller that holds the most. Until now each one was kept until the process restarted ([Calling an action](packages/next/docs/actions.md#calling-an-action)).
 
 ## 0.4.1

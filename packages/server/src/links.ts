@@ -24,6 +24,7 @@ import {
   LinkRequest,
   SharedConsent,
   decide,
+  formatOfAction,
   isReferral,
   isSiteDomain,
   latestExpiry,
@@ -142,8 +143,11 @@ export interface LinkView {
   request: string;
   state: LinkState;
   askedBy: "us" | "peer";
-  /** What it may use here (once connected), in this site's words. description is null for an action this site no longer offers. */
-  theyMay: { id: string; description: string | null; dataClasses: DataClass[] }[];
+  /**
+   * What it may use here (once connected), in this site's words. description is null for an action this
+   * site no longer has; off: its owner turned it off, so it is refused until they turn it on again.
+   */
+  theyMay: { id: string; description: string | null; dataClasses: DataClass[]; off?: true }[];
   /** What this site may use there, in that site's words. */
   weMay: LinkedAction[];
   dataClasses: DataClass[];
@@ -167,6 +171,11 @@ export interface LinkServiceDeps {
   exchanges: ExchangeStore;
   /** The app's actions: those with expose "linked" can be part of a connection. */
   actions: readonly AnyAction[];
+  /**
+   * Whether an action is offered now, for one with a switch (sharing.ts). Null means it has none, so it
+   * always is. Asked at every call: one turned off is refused from the next call on.
+   */
+  isOn?: (actionId: string) => Promise<boolean | null>;
   door: SignedRequests;
   sign: SiteSigner;
   network: Pick<EgressGuardDeps, "resolve" | "transport" | "refuseHosts">;
@@ -202,9 +211,15 @@ export function linkService(deps: LinkServiceDeps) {
   const { projectId, store } = deps;
   const now = deps.now ?? (() => new Date());
   const policy = tokenGuard(deps.policy);
-  const offered = new Map(deps.actions.filter((a) => a.expose === "linked" && a.dataClasses?.length).map((a) => [a.id, a]));
-  const ours = (): LinkedAction[] =>
-    [...offered.values()]
+  /** Every action that could be offered, and offering(): those that are now. */
+  const known = new Map(deps.actions.filter((a) => a.expose === "linked" && a.dataClasses?.length).map((a) => [a.id, a]));
+  const offering = async (): Promise<Map<string, AnyAction>> => {
+    const on = new Map<string, AnyAction>();
+    for (const [id, a] of known) if ((await deps.isOn?.(id)) !== false) on.set(id, a);
+    return on;
+  };
+  const ours = async (): Promise<LinkedAction[]> =>
+    [...(await offering()).values()]
       .sort((a, b) => (a.id < b.id ? -1 : 1))
       .slice(0, LINK_LIMITS.actions)
       .map((a) => ({ id: a.id, description: plainWords(a.description, 600) || a.id, dataClasses: union([a.dataClasses ?? []]) }));
@@ -378,7 +393,7 @@ export function linkService(deps: LinkServiceDeps) {
   async function tellPeer(l: SiteLink): Promise<Sent | null> {
     const news = untold(l);
     if (!news) return null;
-    const mine = new Map(ours().map((a) => [a.id, a]));
+    const mine = new Map((await ours()).map((a) => [a.id, a]));
     const body =
       news === "request"
         ? {
@@ -432,6 +447,7 @@ export function linkService(deps: LinkServiceDeps) {
       await audit(siteActor(peer), "link.request", "deny", code, peer);
       return no(status, code, error);
     };
+    const offered = await offering();
     const mine = r.asks.map((id) => offered.get(id));
     // One answer for a private action and one that does not exist.
     if (mine.some((a) => a === undefined))
@@ -529,11 +545,11 @@ export function linkService(deps: LinkServiceDeps) {
   const cover = async (peer: string, actionId: string, consentRef?: string): Promise<LinkCover> =>
     linkCovers(await store.siteLink(projectId, peer), {
       peer,
-      action: offered.get(actionId),
+      action: (await offering()).get(actionId),
       now: now(),
       ...(consentRef ? { consentRef } : {}),
     });
-  const referrals = [...offered.values()].filter((a) => isReferral(a)).map((a) => a.id);
+  const referrals = [...known.values()].filter((a) => isReferral(a)).map((a) => a.id);
 
   async function called(request: ReceivedRequest, actionId: string, runner: ActionRunner): Promise<SiteAnswer> {
     const t = await take(request, actionId, SiteCall, async (from, asked) => {
@@ -541,7 +557,7 @@ export function linkService(deps: LinkServiceDeps) {
       const d = decideSiteCall({
         peer: from.peer,
         // An action that is not offered is refused by its cover; the capability only fills the question.
-        requires: offered.get(actionId)?.requires ?? "graph.read",
+        requires: known.get(actionId)?.requires ?? "graph.read",
         cover: c,
         frozen: await deps.control.isFrozen(projectId),
       });
@@ -566,7 +582,7 @@ export function linkService(deps: LinkServiceDeps) {
 
   /* ---------- the owner ---------- */
 
-  const view = (l: SiteLink): LinkView => {
+  const view = (l: SiteLink, offered: ReadonlyMap<string, AnyAction>): LinkView => {
     const state = linkState(l, now());
     return {
       id: l.id,
@@ -576,8 +592,13 @@ export function linkService(deps: LinkServiceDeps) {
       state,
       askedBy: l.askedBy,
       theyMay: l.scopes.map((id) => {
-        const a = offered.get(id);
-        return { id, description: a?.description ?? null, dataClasses: union([a?.dataClasses ?? []]) };
+        const a = known.get(id);
+        return {
+          id,
+          description: a?.description ?? null,
+          dataClasses: union([a?.dataClasses ?? []]),
+          ...(a && !offered.has(id) ? { off: true as const } : {}),
+        };
       }),
       weMay: l.peerActions,
       dataClasses: l.dataClasses,
@@ -593,7 +614,7 @@ export function linkService(deps: LinkServiceDeps) {
   /** The connection after a change, and what kept the other site from hearing of it (null when it has). */
   const after = async (peer: string, sent: Sent | null) => {
     const link = await stored(peer);
-    return { connection: view(link), problem: sent && !sent.ok ? sent.why : null };
+    return { connection: view(link, await offering()), problem: sent && !sent.ok ? sent.why : null };
   };
 
   async function offerOf(peer: string): Promise<LinkOffer> {
@@ -626,6 +647,12 @@ export function linkService(deps: LinkServiceDeps) {
         caller,
       ),
 
+    /** Whether this site may pass a customer on to that one now: a live connection that includes it. */
+    async passesTo(peer: string): Promise<boolean> {
+      const l = await store.siteLink(projectId, peer);
+      return l !== null && linkState(l, now()) === "connected" && l.peerActions.some((a) => formatOfAction(a.id) === "network/lead@1");
+    },
+
     /** Whether this site knows that one: connected with it, or asked it. For the look-up of its keys, and how much it may send. */
     async knows(peer: string): Promise<boolean> {
       const l = await store.siteLink(projectId, peer);
@@ -637,7 +664,7 @@ export function linkService(deps: LinkServiceDeps) {
       if (path === "offer") {
         const t = await take(request, "links/offer", Hello, async () => ({ allow: true, reason: "public_to_sites" }));
         return t.ok
-          ? { status: 200, body: { v: 1, name: deps.name ? plainWords(deps.name, 120) || null : null, actions: ours() } }
+          ? { status: 200, body: { v: 1, name: deps.name ? plainWords(deps.name, 120) || null : null, actions: await ours() } }
           : t.answer;
       }
       if (path === "request") return requested(request);
@@ -652,7 +679,8 @@ export function linkService(deps: LinkServiceDeps) {
       const ctx = await policy.policyContext(projectId, by, QUICK);
       const d = ctx ? decide({ ...ctx, capability: "graph.read" }) : { decision: "deny" as const, reason: "unknown_actor" };
       if (d.decision !== "allow") throw new PolicyDeniedError(d.reason);
-      return { connections: (await store.siteLinks(projectId, now())).map(view), offers: ours() };
+      const offered = await offering();
+      return { connections: (await store.siteLinks(projectId, now())).map((l) => view(l, offered)), offers: await ours() };
     },
 
     /** Asks another site what it offers: its name and actions, in its words. */
@@ -664,7 +692,7 @@ export function linkService(deps: LinkServiceDeps) {
       const { done } = await allowed(by, "link.look", QUICK, peer);
       const offer = await offerOf(peer);
       await done();
-      return { site: peer, calledItself: offer.name, theyOffer: offer.actions, weOffer: ours() };
+      return { site: peer, calledItself: offer.name, theyOffer: offer.actions, weOffer: await ours() };
     },
 
     /**
@@ -682,7 +710,7 @@ export function linkService(deps: LinkServiceDeps) {
       if (new Set(want.use).size !== want.use.length || new Set(want.offer).size !== want.offer.length)
         throw new LinkError("Name each action once.");
       const { actor, done } = await allowed(by, "link.request", CONNECT, peer);
-      const mine = ours().filter((a) => want.offer.includes(a.id));
+      const mine = (await ours()).filter((a) => want.offer.includes(a.id));
       if (mine.length !== want.offer.length)
         throw new LinkError("This site does not offer one of the actions you chose to connected sites.", 422);
       const there = want.use.length ? (await offerOf(peer)).actions : [];
@@ -720,6 +748,7 @@ export function linkService(deps: LinkServiceDeps) {
       const link = await stored(peer);
       if (link.request !== request || link.askedBy !== "peer" || linkState(link, now()) !== "waiting")
         throw new LinkError(`That request from ${peer} no longer waits: it was answered, withdrawn, replaced, or it lapsed.`, 409);
+      const offered = await offering();
       const stale = link.scopes.some((id) => !offered.get(id)?.dataClasses?.every((c) => link.dataClasses.includes(c)));
       if (stale) throw new LinkError(`This site has changed what it offers since ${peer} asked. Decline, and let it ask again.`, 409);
       if (!(await store.activateLink(projectId, link, `${actor.type}:${actor.id}`, now())))

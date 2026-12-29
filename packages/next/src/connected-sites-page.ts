@@ -6,8 +6,8 @@
  * What this site does is said in this site's words. The other site is named by the domain it proved;
  * its name for itself and what it says of its actions are quoted, and said to be its words (T-23).
  */
-import type { DataClass, LinkedAction } from "@enidjs/core";
-import type { LinkView } from "@enidjs/server";
+import { formatOfAction, passOnText, sharedActionId, type DataClass, type LinkedAction } from "@enidjs/core";
+import type { LinkView, PassingForm, SharingSwitch, SharingView } from "@enidjs/server";
 import { html, Html } from "./html";
 
 export interface ConnectedSitesNotice {
@@ -34,6 +34,8 @@ button.main{background:#0b57d0;border-color:#0b57d0;color:#fff;font-weight:600}b
 label{display:block;margin:0 0 8px}label.tick{display:flex;gap:10px;align-items:flex-start;min-height:44px;margin:0;padding:9px 0;cursor:pointer}label.tick input{flex:none;width:20px;height:20px;margin:2px 0 0}
 input[type=text],select{font:inherit;color:inherit;min-height:44px;padding:8px 12px;border:1px solid #767676;border-radius:8px;background:#fff;width:100%;max-width:360px;display:block;margin:4px 0 12px}
 .notice{border:1px solid #2e7d32;border-left-width:4px;border-radius:10px;padding:12px 16px;margin:0 0 16px;background:#e7f4e8}.notice.error{border-color:#b3261e;background:#fdecea}
+.row{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;justify-content:space-between}.row h3{margin:0 0 4px}.state{font-size:14px;font-weight:600;padding:2px 10px;border-radius:999px;border:1px solid #767676;white-space:nowrap}.state.on{background:#e7f4e8;border-color:#2e7d32}
+.pass{border-top:1px solid #ddd;margin:16px 0 12px;padding:14px 0 0}
 fieldset{border:0;margin:0 0 16px;padding:0;min-width:0}legend{font-weight:600;margin:0 0 4px;padding:0}summary{min-height:44px;padding:10px 0;cursor:pointer}`;
 
 const CLASSES: Readonly<Record<DataClass, string>> = {
@@ -43,6 +45,9 @@ const CLASSES: Readonly<Record<DataClass, string>> = {
 };
 const dataSentence = (classes: readonly DataClass[]) => classes.map((c) => CLASSES[c]).join("; ");
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+
+const TIMES = sharedActionId("network/availability@1");
+const CUSTOMERS = sharedActionId("network/lead@1");
 
 const shell = (title: string, ctx: PageContext, body: Html): string =>
   html`<!doctype html>
@@ -85,7 +90,13 @@ const theyMay = (l: LinkView, lead: string) =>
   l.theyMay.length
     ? html`<p>${lead}</p>
         <ul>
-          ${l.theyMay.map((a) => html`<li>${a.description ?? `Something your site no longer offers, so it does nothing (${a.id})`}</li>`)}
+          ${l.theyMay.map(
+            (a) =>
+              html`<li>
+                ${a.description ?? `Something your site no longer offers, so it does nothing (${a.id})`}
+                ${a.off ? html`<strong>You turned this off, so it cannot use it now.</strong>` : ""}
+              </li>`,
+          )}
         </ul>`
     : html`<p>It can use nothing on your site.</p>`;
 const weMay = (l: LinkView, lead: string) =>
@@ -104,8 +115,29 @@ const tellAgain = (l: LinkView, ctx: PageContext) =>
         ${button(ctx, "tell", "Tell them again", { site: l.site })}`
     : "";
 
+const state = (on: boolean) => html`<span class="state ${on ? "on" : ""}">${on ? "On" : "Off"}</span>`;
+/** The switch for each of the owner's forms: whether it offers to send its visitor to that site too. */
+const passing = (l: LinkView, forms: readonly PassingForm[], ctx: PageContext) =>
+  l.weMay.some((a) => formatOfAction(a.id) === "network/lead@1") || forms.some((f) => f.sites.some((s) => s.site === l.site))
+    ? forms.map((f) => {
+        const has = f.sites.find((s) => s.site === l.site);
+        const on = has !== undefined;
+        return html`<div class="pass">
+          <div class="row">
+            <h3>Offer ${l.site} to people who use “${f.title}”</h3>
+            ${state(on)}
+          </div>
+          <p>
+            ${on ? "Your form has a box" : "Adds a box to your form"} that says “${has?.text ?? passOnText(l.site)}” Nothing is sent unless
+            the visitor ticks it.
+          </p>
+          ${button(ctx, "pass", on ? "Turn off" : "Turn on", { site: l.site, form: f.form, on: on ? "0" : "1" })}
+        </div>`;
+      })
+    : "";
+
 /** `first`: the request at the top, whose button is the page's main one. */
-function card(l: LinkView, ctx: PageContext, first = false): Html {
+function card(l: LinkView, ctx: PageContext, first = false, forms: readonly PassingForm[] = []): Html {
   const act = { site: l.site, request: l.request };
   if (l.state === "waiting" && l.askedBy === "peer")
     return html`<div class="card asks">
@@ -129,7 +161,7 @@ function card(l: LinkView, ctx: PageContext, first = false): Html {
       <h3>${l.site}</h3>
       ${said(l)} ${theyMay(l, "It can use this on your site:")} ${weMay(l, "Your site can use this there:")} ${terms(l)}
       ${l.approvedBy?.startsWith("policy:") ? html`<p class="note">Approved by itself, because ${l.site} is another site of yours.</p>` : ""}
-      ${tellAgain(l, ctx)} ${button(ctx, "end", "End this connection", act, "end")}
+      ${passing(l, forms, ctx)} ${tellAgain(l, ctx)} ${button(ctx, "end", "End this connection", act, "end")}
     </div>`;
   const how =
     l.state === "expired"
@@ -154,8 +186,50 @@ function card(l: LinkView, ctx: PageContext, first = false): Html {
   </div>`;
 }
 
-export function renderConnectedSites(list: { connections: LinkView[]; offers: LinkedAction[] }, ctx: PageContext): string {
+/** One switch over what every connected site may do. */
+function sharingCard(what: "times" | "customers", s: SharingSwitch | null, ctx: PageContext): Html | "" {
+  if (!s) return "";
+  const said =
+    what === "times"
+      ? {
+          title: "Tell connected sites which times are free",
+          does: "They see times only, never who booked the others.",
+        }
+      : {
+          title: "Take customers from connected sites",
+          does: "Each arrives with the people who use your own form, and only if they agreed to it.",
+        };
+  const label = s.choices.find((c) => c.collection === s.collection)?.label;
+  return html`<div class="card">
+    <div class="row">
+      <h3>${said.title}</h3>
+      ${state(s.on)}
+    </div>
+    <p>${said.does}${label ? ` It is on for “${label}”.` : ""}</p>
+    ${
+      s.on && s.collection !== null
+        ? button(ctx, "share", "Turn off", { what, collection: s.collection, on: "0" })
+        : s.choices.length
+          ? s.choices.map((c) =>
+              button(ctx, "share", s.choices.length > 1 ? `Turn on for “${c.label}”` : "Turn on", {
+                what,
+                collection: c.collection,
+                on: "1",
+              }),
+            )
+          : html`<p class="note">Your site cannot do this yet. ${s.why ?? "None of your forms keeps what it needs."}</p>`
+    }
+  </div>`;
+}
+
+export function renderConnectedSites(
+  list: { connections: LinkView[]; offers: LinkedAction[]; switches: SharingView | null },
+  ctx: PageContext,
+): string {
   const { connections: all } = list;
+  // What has a switch is said there.
+  const { times, customers } = list.switches ?? { times: null, customers: null };
+  const offers = list.offers.filter((a) => !(times && a.id === TIMES) && !(customers && a.id === CUSTOMERS));
   const asks = all.filter((l) => l.state === "waiting" && l.askedBy === "peer");
   const live = all.filter((l) => l.state === "connected");
   const asked = all.filter((l) => l.state === "waiting" && l.askedBy === "us");
@@ -173,7 +247,7 @@ export function renderConnectedSites(list: { connections: LinkView[]; offers: Li
       <h2>Connected</h2>
       ${
         live.length
-          ? live.map((l) => card(l, ctx))
+          ? live.map((l) => card(l, ctx, false, list.switches?.forms))
           : html`<p>Your site is not connected with any other site. To start, type the address of one below.</p>`
       }
       ${section("Waiting for them", asked)}
@@ -188,16 +262,27 @@ export function renderConnectedSites(list: { connections: LinkView[]; offers: Li
       <p class="note">Nothing is shared by looking. Its owner has to approve before anything works.</p>
       <h2>What your site offers to connected sites</h2>
       ${
-        list.offers.length
+        list.switches
+          ? html`${sharingCard("times", times, ctx)} ${sharingCard("customers", customers, ctx)}
+              <p class="note">
+                Turning something on gives nothing by itself: a site can use it once you both agree to connect with it included. If you are
+                connected already and it is not in the list above, connect again.
+              </p>`
+          : ""
+      }
+      ${
+        offers.length
           ? html`<ul>
-                ${list.offers.map((a) => html`<li>${a.description} <span class="note">(${dataSentence(a.dataClasses)})</span></li>`)}
+                ${offers.map((a) => html`<li>${a.description} <span class="note">(${dataSentence(a.dataClasses)})</span></li>`)}
               </ul>
               <p class="note">Any Enid site can see this list. Only the ones you connect with can use it.</p>`
-          : html`<p>Nothing yet. Whoever builds your site can add something to offer.</p>
-              <details>
-                <summary>Technical details</summary>
-                <p>An action is offered when its code says expose: "linked".</p>
-              </details>`
+          : list.switches
+            ? ""
+            : html`<p>Nothing yet. Whoever builds your site can add something to offer.</p>
+                <details>
+                  <summary>Technical details</summary>
+                  <p>An action is offered when its code says expose: "linked".</p>
+                </details>`
       }
       ${section("No longer connected", over)}`,
   );
@@ -224,7 +309,10 @@ export function renderOffer(
     html`${seen.calledItself ? html`<p class="said">It calls itself “${seen.calledItself}”. That is its own word for itself.</p>` : ""}
       ${
         nothing
-          ? html`<p>Neither site offers anything to connected sites yet, so there is nothing to connect.</p>`
+          ? html`<p>
+              Neither site offers anything to connected sites yet, so there is nothing to connect. You can turn something on under “What
+              your site offers”.
+            </p>`
           : html`<form class="wide" method="post" action="/_enid/connected-sites/ask">
                 <input type="hidden" name="csrf" value="${ctx.csrf}" /><input type="hidden" name="site" value="${seen.site}" />
                 <fieldset>
@@ -233,7 +321,7 @@ export function renderOffer(
                 </fieldset>
                 <fieldset>
                   <legend>What it may use on your site</legend>
-                  ${seen.weOffer.length ? ticks("offer", seen.weOffer, false) : html`<p>Your site offers nothing yet.</p>`}
+                  ${seen.weOffer.length ? ticks("offer", seen.weOffer, false) : html`<p>Your site offers nothing yet. You can turn something on under “What your site offers”, then come back.</p>`}
                 </fieldset>
                 <label
                   >For how long

@@ -335,6 +335,37 @@ await test("whether search engines are asked to show a page is always said", () 
   assert.match(words(sum([hide(false)]).does), /may show Roses/);
 });
 
+await test("what connected sites can do is said in words: on, off, a form's box with its whole wording, and nothing else hidden behind it", () => {
+  const words_ = `Also send this to table.example, ${"so that they can answer me about my visit, ".repeat(9)}please.`;
+  const shop: Record<string, GraphNode> = {
+    ...site,
+    "collection:bookings": node("collection", { name: "bookings", label: "Bookings", fields: {}, sharing: { times: true } }),
+    "form:asks": node("form", { ...form, passOn: [{ site: "bar.example" }] }),
+  };
+  const of = (...ops: Operation[]) => summarize(changedParts(new Map(Object.entries(shop)), ops), now) as ChangeSummary;
+  const share = (value: Json): Operation => ({ op: "setField", nodeId: "collection:bookings", path: ["sharing"], value });
+  const pass = (value: Json): Operation => ({ op: "setField", nodeId: "form:asks", path: ["passOn"], value });
+
+  const on = of(share({ times: false, customers: true }));
+  assert.match(words(on.does), /no longer ask which times are free, in bookings/);
+  assert.match(words(on.does), /Sites you connect with may send you customers/);
+  assert.match(on.title, /changes what connected sites can do/);
+  assert.equal(on.closely, null);
+
+  const box = of(pass([{ site: "table.example", text: words_ }]));
+  assert.match(words(box.does), /send a visitor's details to another website , table\.example , if they tick a box/);
+  assert.ok(words(box.does).includes(words_.trim()), "all of it, never cut");
+  assert.match(words(box.does), /no longer offers to send anything to bar\.example/);
+
+  // Other words for a box that stays, a setting this page does not know, or anything beside it: in full.
+  for (const ops of [
+    [pass([{ site: "bar.example", text: "Send to bar.example" }])],
+    [share({ times: true, everything: true })],
+    [share({ times: true, customers: true }), { op: "setField", nodeId: "collection:bookings", path: ["retentionDays"], value: 9000 }],
+  ] as Operation[][])
+    assert.ok(of(...ops).closely, JSON.stringify(ops));
+});
+
 await test("hostile values stay text, in every part of the summary", () => {
   const bad = `</li><script>alert(1)</script><a href="https://evil.example">x</a>`;
   const s = sum([

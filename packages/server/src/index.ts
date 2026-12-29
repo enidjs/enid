@@ -68,6 +68,7 @@ export * from "./peers";
 export * from "./links";
 export * from "./site-calls";
 export * from "./shared-actions";
+export * from "./sharing";
 export * from "./agent-sites";
 export * from "./owner";
 export * from "./agent-reads";

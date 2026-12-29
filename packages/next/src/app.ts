@@ -69,6 +69,7 @@ import {
   type BackendOperationStore,
   type Connector,
   entryCovered,
+  sharedActionId,
 } from "@enidjs/core";
 import { PRIMITIVES, type EmbedProvider, type SitePolicy } from "@enidjs/react";
 import {
@@ -122,6 +123,9 @@ import {
   agentSiteActions,
   availabilityAction,
   referralAction,
+  sharing,
+  passOnDelivery,
+  PASS_ON_JOB,
   type AvailabilityConfig,
   type ReferralsConfig,
   type SharedActionDeps,
@@ -389,13 +393,14 @@ export interface EnidAppOptions {
     /**
      * Lets connected sites pass customers on to you, once you approve each (M4-10): a person's name,
      * how to reach them, and what they want, always with the record of their consent. Each is stored in
-     * this collection as a form's submission is. Off by default.
+     * this collection as a form's submission is. Off by default. The owner can turn it on or off on
+     * the Connected sites page, whatever is said here.
      */
     referrals?: ReferralsConfig;
     /**
      * Lets connected sites ask which times are free on a day, once you approve each (M4-10), from a
      * collection that holds one record for each day and time. Times only, never who has the others.
-     * Off by default.
+     * Off by default. The owner's switch is above it, as for referrals.
      */
     availability?: AvailabilityConfig;
   };
@@ -1258,7 +1263,11 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     prices,
     ...(options.clock ? { now: options.clock } : {}),
     sites: () => links.sites({ actor: { type: "system", id: "system:delivery" } }),
-    handlers: { ...mail.handlers, ...Object.fromEntries(Object.entries(deliveries).map(([kind, d]) => [kind, d.deliver])) },
+    handlers: {
+      ...mail.handlers,
+      [PASS_ON_JOB]: passOnDelivery((name) => switches.collection(name)),
+      ...Object.fromEntries(Object.entries(deliveries).map(([kind, d]) => [kind, d.deliver])),
+    },
   });
 
   // Due work (M3-8): the outbox and the app's schedules, on every tick.
@@ -1290,7 +1299,15 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     saveMonitorRun: async (project, run) => (await metricsOf()).saveMonitorRun(project, run),
     listMonitorRuns: async (project, limit, source) => (await metricsOf()).listMonitorRuns(project, limit, source),
   };
-  const forms = formService({ storage: readyStorage, records, drafts, control: readyStorage, keys, jobsFor });
+  const forms = formService({
+    storage: readyStorage,
+    records,
+    drafts,
+    control: readyStorage,
+    keys,
+    jobsFor,
+    passesTo: (site) => links.passesTo(site),
+  });
   const monitor = apiMonitor({
     projectId,
     storage: readyStorage,
@@ -1532,9 +1549,22 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     audit,
     ...(options.clock ? { now: options.clock } : {}),
   });
-  // The shared formats over this site's own collections (M4-10), when the app names them. Connected
-  // sites call them, and nobody else: they are not among the app's own actions.
-  const sharing: SharedActionDeps = {
+  // The shared formats over this site's own collections (M4-10). The owner's switches say which are
+  // offered, and of which collection, at every call; the app can name one too. Connected sites call
+  // them, and nobody else: they are not among the app's own actions.
+  const readyMade = [
+    { id: sharedActionId("network/lead@1"), named: options.links?.referrals },
+    { id: sharedActionId("network/availability@1"), named: options.links?.availability },
+  ];
+  const replaced = new Set(readyMade.filter((r) => !r.named && actions.some((a) => a.id === r.id)).map((r) => r.id));
+  const switches = sharing({
+    projectId,
+    environment: options.env ?? "production",
+    storage: readyStorage,
+    ...(options.links ? { code: options.links } : {}),
+    replaced,
+  });
+  const shared: SharedActionDeps = {
     projectId,
     environment: options.env ?? "production",
     storage: readyStorage,
@@ -1545,8 +1575,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   };
   const linkedActions = [
     ...actions,
-    ...(options.links?.referrals ? [referralAction(sharing, options.links.referrals)] : []),
-    ...(options.links?.availability ? [availabilityAction(sharing, options.links.availability)] : []),
+    ...[referralAction(shared, () => switches.referrals()), availabilityAction(shared, () => switches.availability())].filter(
+      (a) => !replaced.has(a.id),
+    ),
   ];
   // Connections with other sites (M4-9): their signed messages, and the owner's say over them.
   const { service: links, store: linkStore } = appLinks({
@@ -1556,6 +1587,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     storage: readyAttempt,
     production,
     actions: linkedActions,
+    isOn: (id) => switches.isOn(id),
     records,
     keys,
     sign: siteKeys.sign,
@@ -1871,6 +1903,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     ...(options.frontDoor === false ? {} : { frontDoor: door }),
     siteKeys,
     links,
+    sharing: switches,
     actions: {
       // Actions propose through the API's change-set service, as their caller (ctx.propose).
       runner: actionRunner({

@@ -210,6 +210,7 @@ import {
   type Executor,
   type GraphService,
   type LinkService,
+  type Sharing,
   type SiteKeyService,
   type TokenService,
   type VersionService,
@@ -402,6 +403,8 @@ export interface EnidSiteConfig {
   siteKeys?: SiteKeyService;
   /** Connections with other sites (M4-9): signed messages under /_enid/links, /_enid/api/links, and the owner's page. See links.ts. */
   links?: LinkService;
+  /** The owner's switches for connected sites, on the Connected sites page (M4-10). */
+  sharing?: Sharing;
   /** Starting points the site editor offers for a new page (/_enid/edit/new-page), besides a blank page and copies. */
   pageTemplates?: readonly PageTemplate[];
   /**
@@ -1232,6 +1235,10 @@ export function createEnidSite(config: EnidSiteConfig) {
 
   const links = linkRoutes({
     links: config.links,
+    sharing: config.sharing,
+    changeSets: config.changeSets,
+    projectId: config.projectId,
+    env,
     runner: config.actions?.runner,
     operator,
     strictBody,

@@ -174,6 +174,16 @@ export function renderForm(view: FormView, returnPath: string): ReactNode {
         consentError ? h("span", { className: "enid-form-error", id: `${consentId}-error` }, consentError) : null,
       )
     : null;
+  // Each its own box, never ticked for them and never required.
+  const passOn = (view.passOn ?? []).map((p) => {
+    const id = fieldId(view.formId, p.name);
+    return h(
+      "div",
+      { className: "enid-check enid-form-consent", key: p.name },
+      h("input", { type: "checkbox", id, name: p.name, value: "on", className: "enid-check-control" }),
+      h("label", { htmlFor: id }, p.text),
+    );
+  });
 
   return box(
     title,
@@ -208,6 +218,7 @@ export function renderForm(view: FormView, returnPath: string): ReactNode {
         : null,
       ...view.fields.map((f) => control(view, f)),
       consent,
+      ...passOn,
       h(
         "div",
         { className: "enid-form-actions" },
