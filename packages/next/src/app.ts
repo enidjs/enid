@@ -117,7 +117,14 @@ import {
   ROLE_CAPABILITIES,
   unavailableRecords,
   type KeyProvider,
+  SITE_TYPED_READS,
   actionRunner,
+  agentSiteActions,
+  availabilityAction,
+  referralAction,
+  type AvailabilityConfig,
+  type ReferralsConfig,
+  type SharedActionDeps,
   changeSetService,
   devAuth,
   devModeOn,
@@ -377,7 +384,21 @@ export interface EnidAppOptions {
    * asking anyone. Everything else about it is the same: signed, limited to what it names, and
    * ended with one button. Default: every request waits for a person.
    */
-  links?: { sameOrganization?: "approve" };
+  links?: {
+    sameOrganization?: "approve";
+    /**
+     * Lets connected sites pass customers on to you, once you approve each (M4-10): a person's name,
+     * how to reach them, and what they want, always with the record of their consent. Each is stored in
+     * this collection as a form's submission is. Off by default.
+     */
+    referrals?: ReferralsConfig;
+    /**
+     * Lets connected sites ask which times are free on a day, once you approve each (M4-10), from a
+     * collection that holds one record for each day and time. Times only, never who has the others.
+     * Off by default.
+     */
+    availability?: AvailabilityConfig;
+  };
   /**
    * @internal For tests: how this site reaches other sites, in place of DNS and https. The egress
    * guard still checks every address. Refused in production.
@@ -1236,6 +1257,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     ledger,
     prices,
     ...(options.clock ? { now: options.clock } : {}),
+    sites: () => links.sites({ actor: { type: "system", id: "system:delivery" } }),
     handlers: { ...mail.handlers, ...Object.fromEntries(Object.entries(deliveries).map(([kind, d]) => [kind, d.deliver])) },
   });
 
@@ -1510,6 +1532,22 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     audit,
     ...(options.clock ? { now: options.clock } : {}),
   });
+  // The shared formats over this site's own collections (M4-10), when the app names them. Connected
+  // sites call them, and nobody else: they are not among the app's own actions.
+  const sharing: SharedActionDeps = {
+    projectId,
+    environment: options.env ?? "production",
+    storage: readyStorage,
+    records,
+    keys,
+    jobsFor,
+    ...(options.clock ? { now: options.clock } : {}),
+  };
+  const linkedActions = [
+    ...actions,
+    ...(options.links?.referrals ? [referralAction(sharing, options.links.referrals)] : []),
+    ...(options.links?.availability ? [availabilityAction(sharing, options.links.availability)] : []),
+  ];
   // Connections with other sites (M4-9): their signed messages, and the owner's say over them.
   const { service: links, store: linkStore } = appLinks({
     projectId,
@@ -1517,7 +1555,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     name: seo?.success ? (seo.data.siteName ?? null) : null,
     storage: readyAttempt,
     production,
-    actions,
+    actions: linkedActions,
+    records,
+    keys,
     sign: siteKeys.sign,
     network: {
       ...(options.siteNetwork ?? { resolve: nodeResolve, transport: nodeTransport() }),
@@ -1835,7 +1875,7 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       // Actions propose through the API's change-set service, as their caller (ctx.propose).
       runner: actionRunner({
         projectId,
-        actions: [...actions, ...appRecordActions(appRecords)],
+        actions: [...linkedActions, ...appRecordActions(appRecords)],
         policy,
         control: storage,
         idempotency: memoryIdempotencyStore(),
@@ -1844,8 +1884,9 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         changeSets: apiChangeSets,
         recordAccess: recordActionAccess(appRecords, projectId),
         linkCover: links.cover,
+        sites: links.sites,
       }),
-      exposure: (id) => actions.find((a) => a.id === id)?.expose,
+      exposure: (id) => linkedActions.find((a) => a.id === id)?.expose,
     },
   });
   // The agent runner (M4-2), when a model is configured. Its tools are the app's actions and the
@@ -1860,6 +1901,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
           visits: { visitStats: (p, from, to) => visits.visitStats(p, from, to) },
           storage: readyStorage,
         }),
+        // Connected sites (M4-10): which there are, and which times are free there.
+        ...agentSiteActions(),
         // Memory (M4-15): offered to every run, refused unless the run's install has memory on.
         ...memoryActions({ memory: memoryStore, installOfRun, runs: runStore }),
       ],
@@ -1869,6 +1912,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
       audit,
       metrics,
       changeSets: apiChangeSets,
+      sites: links.sites,
+      typedReads: SITE_TYPED_READS,
     });
     agentRuns = agentRunner({
       projectId,
@@ -1900,6 +1945,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
     circuits: () => guard?.circuits() ?? [],
     /** The connector service (Track B1), when the app has connectors: call, approve, reject, list. */
     connectors,
+    /** Asks the sites this one is connected with, from your own code (M4-10): list, call, and use. */
+    sites: links.sites({ actor: { type: "system", id: "system:app" } }),
   };
   registerModelGateway(app, gateway);
   registerAgentRunner(app, agentRuns);
