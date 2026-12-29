@@ -7,6 +7,8 @@
  *   - against a PostgreSQL set up by enid-postgres setup, start serves the marketing starter, and
  *     says AI is off when it has no model key, with the Site Manager installed;
  *   - ENID_STARTER=blank serves the welcome page instead, on another project;
+ *   - ENID_STARTER=restaurant, salon, and trades each serve their own pages, picture, form, and agents,
+ *     under the name in ENID_SITE_NAME; a name that is too long is refused;
  *   - tick posts to the site and is accepted; with a wrong secret, it logs the refusal and keeps going;
  *   - the image holds no tarballs, .env, or compose files, and its code belongs to root.
  * Needs Docker. Run: node ops/site-image/smoke.mjs <image>
@@ -184,11 +186,20 @@ try {
     "start",
   );
   assert.equal(starter.status, 1, starter.stdout + starter.stderr);
-  assert.match(starter.stderr, /ENID_STARTER is "shop"\. Use marketing or blank/);
+  assert.match(starter.stderr, /ENID_STARTER is "shop"\. Use marketing, restaurant, salon, trades, or blank/);
+  const longName = docker(
+    "run",
+    "--rm",
+    ...envArgs({ ...siteEnv({ ENID_ORG_ID: randomUUID(), ENID_PROJECT_ID: randomUUID() }, 1), ENID_SITE_NAME: "é".repeat(61) }),
+    image,
+    "start",
+  );
+  assert.equal(longName.status, 1, longName.stdout + longName.stderr);
+  assert.match(longName.stderr, /ENID_SITE_NAME is over 60 characters/);
   const noTick = docker("run", "--rm", image, "tick");
   assert.notEqual(noTick.status, 0);
   assert.match(noTick.stderr, /ENID_TICK_SECRET/);
-  ok("start refuses with every missing value named, and an unknown ENID_STARTER; tick refuses without its secret");
+  ok("start refuses with every missing value named, an unknown ENID_STARTER, and a name that is too long; tick refuses without its secret");
 
   /* ---------- the marketing starter, as the driver runs it ---------- */
   const port = await freePort();
@@ -211,8 +222,44 @@ try {
   const welcome = await waitForHome(blank, blankPort);
   assert.match(welcome, /Welcome to your Enid site/, welcome.slice(0, 1000));
   assert.doesNotMatch(welcome, /Plumbing fixed right/);
+  assert.doesNotMatch(welcome, /Riverside Plumbing/, "nor another starter's name in its title");
   assert.equal(agentsOf(empty), "", "the welcome page comes with no agent");
   ok("ENID_STARTER=blank serves the welcome page, with no agent");
+
+  /* ---------- the starters for a kind of business ---------- */
+  // 60 characters, the longest name allowed, some of them more than one byte and one that HTML escapes.
+  const siteName = "Café Søren & Daughters of the Old Harbour Street by the Quay";
+  assert.equal([...siteName].length, 60);
+  const shown = siteName.replace("&", "&amp;");
+  for (const [id, picture, page, field] of [
+    ["restaurant", "/table.svg", "/book", "party"],
+    ["salon", "/hair.svg", "/book", "time"],
+    ["trades", "/pipes.svg", "/quote", "phone"],
+  ]) {
+    const starterPort = await freePort();
+    const name = `enid-smoke-${id}-${tag}`;
+    const ids = setUp();
+    run(name, "web", siteEnv(ids, starterPort, { ENID_STARTER: id, ENID_SITE_NAME: siteName }), starterPort);
+    const first = await waitForHome(name, starterPort);
+    assert.ok(first.includes(`| ${shown}</title>`), `${id}: the title ends with the site's name:\n${first.slice(0, 1500)}`);
+    assert.ok(first.split(shown).length > 3, `${id}: the pages use the site's name`);
+    assert.doesNotMatch(first, /Riverside Plumbing|Welcome to your Enid site/, `${id}: no other starter's content`);
+    assert.ok(first.includes(picture), `${id}: the home page shows its picture`);
+    const svg = await fetch(`http://127.0.0.1:${starterPort}${picture}`);
+    assert.equal(svg.status, 200, `${id}: ${picture} is served`);
+    assert.match(svg.headers.get("content-type") ?? "", /svg/);
+    const form = await fetch(`http://127.0.0.1:${starterPort}${page}`);
+    assert.equal(form.status, 200, `${id}: ${page}`);
+    assert.match(await form.text(), new RegExp(`name="${field}"`), `${id}: the form on ${page} asks for ${field}`);
+    const installed = agentsOf(ids).split("\n");
+    assert.ok(installed.includes("agent:site-manager L1"), `${id}: ${installed}`);
+    assert.ok(
+      installed.every((a) => a.endsWith(" L1")),
+      `${id}: every agent only proposes: ${installed}`,
+    );
+    must("rm", "-f", "-v", name);
+    ok(`ENID_STARTER=${id} serves its own pages, picture, form, and agents, under the site's name`);
+  }
 
   /* ---------- the tick ---------- */
   const tick = `enid-smoke-tick-${tag}`;

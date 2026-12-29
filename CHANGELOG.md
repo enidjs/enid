@@ -2,10 +2,15 @@
 
 Every package in `packages/` is released together, at one version.
 
-## Unreleased
+## 0.4.1
+
+Three starters for a kind of business, for new apps and for hosted sites, and a preview that says it is one.
+
+An app on `^0.4.0` gets this release with an ordinary update (`npm update`). There are no database migrations and nothing to change. What an app can notice: a test or a script of yours that reads or photographs a preview while signed in as a person now finds a bar at the bottom of the page (`.enid-preview-bar`).
 
 - **Three starters for a kind of business** (`create-enid-app --template restaurant`, `salon`, or `trades`): each has its own design, pages, pictures, and a form that takes table bookings, appointments, or quote requests ([Starters](packages/next/docs/starter.md#starters-for-a-kind-of-business)). The salon's times can each be booked once, and a connected site can ask which are free once you approve it.
 - **A preview says it is one.** A preview opens at the page's own address, so it looked like the live site. A bar at the bottom now says that visitors see the live site, with links to approve or reject the change and to leave the preview. Screenshots taken with a token (`enid preview --visual`) do not have it.
+- **A hosted site can begin with any of these starters, under its own name** (the hosted site image, `ENID_STARTER` and the new `ENID_SITE_NAME`). Page titles end with the site's name, and a new site's first pages use it. Until now every hosted site's titles ended with the marketing starter's sample name. A site keeps the titles it has until its host sets `ENID_SITE_NAME`, except one that began blank, whose titles no longer have the sample name ([The Enid site image](ops/site-image/README.md)).
 
 ## 0.4.0
 

@@ -17,12 +17,16 @@ case "${1:-start}" in
       exit 1
     fi
     case "${ENID_STARTER:-marketing}" in
-      marketing | blank) ;;
+      marketing | restaurant | salon | trades | blank) ;;
       *)
-        echo "ENID_STARTER is \"$ENID_STARTER\". Use marketing or blank (default marketing)." >&2
+        echo "ENID_STARTER is \"$ENID_STARTER\". Use marketing, restaurant, salon, trades, or blank (default marketing)." >&2
         exit 1
         ;;
     esac
+    if [ "$(printf %s "${ENID_SITE_NAME:-}" | LC_ALL=C.UTF-8 wc -m)" -gt 60 ]; then
+      echo "ENID_SITE_NAME is over 60 characters. It goes in every page's title: use a shorter name." >&2
+      exit 1
+    fi
     if [ -z "${ENID_ANTHROPIC_API_KEY:-}" ]; then
       echo "AI is off: this site has no model key (ENID_ANTHROPIC_API_KEY), so its agents do not run. Owners still edit through the CLI and approvals."
     fi
