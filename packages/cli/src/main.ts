@@ -83,6 +83,9 @@ Deploy to ${DEFAULT_HOSTING.name}, or another hosting service with the owner API
   login [--cloud <url>]                        sign in: approve a code in your dashboard
                                                (--cloud or ENID_CLOUD_URL; default ${DEFAULT_HOSTING.url})
   deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune]
+                                               a project with its own code (components/, actions/, agents/):
+                                               send the app, follow its build, and go live once it answers.
+                                               Then, or without code:
                                                send the graph in dir (default: graph, from enid pull) to
                                                your site as one change set, and print a preview link;
                                                the first run starts the site; --prod also publishes;

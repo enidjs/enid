@@ -181,6 +181,7 @@ try {
       remote: sshRemote(ssh),
       secrets,
       platformDomain: "sites.test",
+      appsDomain: "apps.example",
       allowImageTags: true,
       caddy: { internalCa: true, perHostMetrics: true },
       caddyDataPath: "/root/.local/share/caddy",
@@ -302,6 +303,53 @@ try {
       "the ask endpoint approves exactly the sites' hostnames; an approved one gets a certificate and reaches its site; any other fails the handshake",
     );
 
+    /* ---------- an app on a private network, behind the same Caddy ---------- */
+    // The stand-in for the private network: an address of its shape on the loopback interface, where a
+    // small server answers with the headers its provider would add.
+    const door = driver.frontDoor;
+    const app = { id: `app${tag}`, hostname: `app${tag}.apps.example` };
+    const upstream = { address: "fdaa:0:1:a7b:1::9", port: 8001 };
+    const visit = (host: string) =>
+      onServer(`curl -sk --max-time 20 -i -H "Fly-Client-IP: 203.0.113.9" --resolve "$1:443:127.0.0.1" "https://$1/"`, host).stdout;
+    await door.route({ id: app.id, hostnames: [app.hostname], upstream: null, suspended: false });
+    assert.match(visit(app.hostname), /^HTTP\/\S+ 503[\s\S]*This app is not live yet\.$/);
+    const standIn = [
+      "{",
+      "admin off",
+      "auto_https off",
+      "}",
+      `http://:${upstream.port} {`,
+      `bind ${upstream.address}`,
+      "header Fly-Request-Id 1",
+      'header Via "1.1 fly.io"',
+      'respond "up {http.request.header.Fly-Client-Ip}."',
+      "}",
+      "",
+    ].join("\n");
+    const listening = onServer(
+      `sysctl -qw net.ipv6.conf.lo.disable_ipv6=0; ip -6 addr add "$1/128" dev lo && printf %s "$2" > /tmp/app.caddy && { setsid caddy run --adapter caddyfile --config /tmp/app.caddy >/tmp/app.log 2>&1 & }`,
+      upstream.address,
+      standIn,
+    );
+    assert.equal(listening.status, 0, listening.stderr);
+    await until(
+      "the stand-in app",
+      () => onServer(`curl -sf "http://[$1]:$2/"`, upstream.address, String(upstream.port)).status === 0,
+      20_000,
+    );
+    assert.equal(await door.probe(upstream, "/"), 200);
+    await door.route({ id: app.id, hostnames: [app.hostname], upstream, suspended: false });
+    const up = visit(app.hostname);
+    assert.match(up, /^HTTP\/\S+ 200[\s\S]*\r\n\r\nup \.$/, "the app is reached, and is not sent the visitor's own provider header");
+    assert.doesNotMatch(up, /fly/i, "nothing in the answer names the provider");
+    onServer("pkill -f /tmp/app.caddy");
+    const down = visit(app.hostname);
+    assert.match(down, /^HTTP\/\S+ 502[\s\S]*This app is not answering right now\. Please try again in a minute\.$/);
+    assert.doesNotMatch(down, /fly/i);
+    await door.unroute(app.id);
+    assert.equal(ask(app.hostname), "404", "its name is no longer approved");
+    ok("an app on a private network is reached through Caddy alone, and whether up, not live yet, or down, nothing names its provider");
+
     // Usage: Caddy counts each site's hostnames apart; a Host header no site holds is "_other".
     for (const forged of ["forged-1.example", "forged-2.example", ha.hostname.toUpperCase() + ".evil"])
       onServer(`curl -sk --max-time 10 -o /dev/null -H "Host: $1" --resolve "$2:443:127.0.0.1" "https://$2/"`, forged, custom);
@@ -309,7 +357,10 @@ try {
     const hosts = new Set([...metrics.matchAll(/^caddy_http_requests_total\{[^}]*host="([^"]+)"/gm)].map((m) => m[1]));
     assert.ok(hosts.has(custom) && hosts.has(hb.hostname), `each site's hostnames are counted: ${[...hosts].join(", ")}`);
     for (const h of hosts) assert.ok(h === "_other" || h === custom || h === ha.hostname || h === hb.hostname, `no series for "${h}"`);
-    assert.match(metrics, new RegExp(`^caddy_http_response_size_bytes_sum\\{[^}]*host="${custom.replace(/\./g, "\\.")}"[^}]*\\} [1-9]`, "m"));
+    assert.match(
+      metrics,
+      new RegExp(`^caddy_http_response_size_bytes_sum\\{[^}]*host="${custom.replace(/\./g, "\\.")}"[^}]*\\} [1-9]`, "m"),
+    );
     ok("per-host metrics count each site's hostnames, and give a forged Host header no series of its own");
 
     /* ---------- the platform's freeze, on a site that ignores its own kill switch ---------- */

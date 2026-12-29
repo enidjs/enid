@@ -3,13 +3,13 @@
  * own, that can be reached over the web and can itself reach only the ports it is given
  * (security-critical: this is the wall around code the platform did not write).
  */
-import { Anything, FlyAddresses, FlyApp, FlyPolicies, FlyPolicyId, type FlyApi, type FlyPolicy } from "./fly-api";
+import { Anything, FlyAddress, FlyAddresses, FlyApp, FlyPolicies, FlyPolicyId, type FlyApi, type FlyPolicy } from "./fly-api";
 import { HostingError, type Resources } from "./schemas";
 
 /** The names Fly knows a site by. A build's app (fly-builder.ts) starts <prefix>builds-, which no site's can. */
 export const flyNames = (prefix: string, id: string) => {
   const app = `${prefix}-${id}`;
-  return { app, network: app, host: `${app}.fly.dev`, web: "web", tick: "tick" } as const;
+  return { app, network: app, host: `${app}.fly.dev`, web: "web", webB: "web-b", tick: "tick" } as const;
 };
 export const checkAppPrefix = (prefix: string): string => {
   if (!/^[a-z][a-z0-9]{1,15}$/.test(prefix))
@@ -101,6 +101,36 @@ export async function ensureAddresses({ api, app, of }: FlyPlace): Promise<void>
     ["v6", inbound.some((a) => a.ip.includes(":"))],
   ] as const)
     if (!held) await api.request({ method: "POST", path, body: { type }, what: `Giving ${of} an address`, schema: Anything });
+}
+
+/**
+ * The app's one way in when the platform's own front door serves it: a private address on the
+ * organization's own network, which only the front door has joined. A public address, from before the
+ * app was served that way, is taken away: visitors must not be able to go around the front door.
+ */
+export async function ensurePrivateAddress({ api, app, of }: FlyPlace): Promise<string> {
+  const path = `/apps/${app}/ip_assignments`;
+  const have = (await api.request({ path, what: `Reading the addresses of ${of}`, schema: FlyAddresses })).ips ?? [];
+  for (const a of have)
+    if (!a.egress && !a.ip.startsWith("fdaa:"))
+      await api.request({
+        method: "DELETE",
+        path: `${path}/${a.ip}`,
+        what: `Taking a public address off ${of}`,
+        schema: Anything,
+        missing: true,
+      });
+  const held = have.find((a) => (!a.network || a.network === "default") && FlyAddress.safeParse(a).success);
+  if (held) return held.ip;
+  // No network named: the organization's own. Naming it "default" is refused (seen 2026-12-28).
+  const made = await api.request({
+    method: "POST",
+    path,
+    body: { type: "private_v6" },
+    what: `Giving ${of} a private address`,
+    schema: FlyAddress,
+  });
+  return made.ip;
 }
 
 /**

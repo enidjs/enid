@@ -46,6 +46,8 @@ export const names = (id: string) => ({
   dir: `/srv/${PREFIX}/sites/${id}`,
 });
 export const SITES_DIR = `/srv/${PREFIX}/sites`;
+/** The routes of apps that run elsewhere, one file each: beside the sites, never among them. */
+export const APPS_DIR = `/srv/${PREFIX}/apps`;
 export const LABEL = `${PREFIX}.site`;
 
 export const uidOf = (r: Pick<SiteRecord, "slot">): number => UID_BASE + r.slot;

@@ -4,9 +4,12 @@
  */
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
+import { packApp, sourceFiles } from "../src/app-source";
 import { writeSnapshot, type SnapshotNode } from "../src/files";
 import { main, type Io } from "../src/main";
 
@@ -34,7 +37,7 @@ function fake(table: Record<string, Answer | Answer[]>) {
   const fetchFn = (async (input: string | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     const key = `${init?.method ?? "GET"} ${url.host}${url.pathname}`;
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    const body = init?.body instanceof Uint8Array ? init.body : init?.body ? JSON.parse(String(init.body)) : undefined;
     calls.push({ key, search: url.search, auth: new Headers(init?.headers).get("authorization"), body, redirect: init?.redirect });
     const entry = table[key];
     const answer = Array.isArray(entry) ? (entry.length > 1 ? entry.shift() : entry[0]) : entry;
@@ -144,18 +147,133 @@ await test("logout: the token is revoked on the service and forgotten here", asy
   await rm(cwd, { recursive: true, force: true });
 });
 
-await test("deploy: a project with custom code is refused, plainly, before anything is sent", async () => {
-  const cwd = await project({ "components/Hero.tsx": "export default function Hero() { return null; }", "actions/quote.ts": "export {};" });
-  const config = join(cwd, "config");
+const APP = {
+  "package.json": '{"name":"shop"}',
+  "components/Hero.tsx": "export default function Hero() { return null; }",
+  ".gitignore": "private/\n",
+  ".env.local": "ENID_OWNER_SECRET=x",
+  ".env.example": "ENID_OWNER_SECRET=",
+  "private/notes.txt": "not for anyone",
+  "node_modules/x/index.js": "x",
+  ".next/BUILD_ID": "x",
+};
+const unpack = promisify(execFile);
+/** What a packed app holds, as the system's own tar reads it. */
+async function contents(packed: Uint8Array): Promise<string[]> {
+  const dir = await mkdtemp(join(tmpdir(), "enid-packed-"));
+  await writeFile(join(dir, "app.tar.gz"), packed);
+  const { stdout } = await unpack("tar", ["-tzf", join(dir, "app.tar.gz")]);
+  await rm(dir, { recursive: true, force: true });
+  return stdout.trim().split("\n").sort();
+}
+const APP_SITE = {
+  id: "my-shop",
+  kind: "app",
+  status: "running",
+  url: "https://my-shop.apps.example",
+  api: "https://my-shop.apps.example/_enid/api",
+};
+const version =
+  (state: string, more: object = {}): Answer =>
+  () => [200, { id: "v1", state, says: state, message: null, finishedAt: null, url: APP_SITE.url, log: "", next: 0, more: false, ...more }];
+
+await test("deploy: an app with its own code is made, sent as Git sees it, and followed until it is live", async () => {
+  const cwd = await project(APP);
+  const config = join(cwd, "private");
   await signedIn(config);
-  const { calls, fetchFn } = fake({});
-  const r = await run(["deploy", "--site", "my-site"], fetchFn, cwd, config);
+  const { calls, fetchFn } = fake({
+    "GET cloud.example/owner-api/sites/my-shop": () => [404, { error: "none" }],
+    "POST cloud.example/owner-api/apps": () => [201, APP_SITE],
+    "POST cloud.example/owner-api/sites/my-shop/builds": () => [201, { id: "v1", state: "queued" }],
+    "GET cloud.example/owner-api/sites/my-shop/builds/v1": [
+      version("queued"),
+      () => [503, { error: "restarting" }],
+      version("building", { log: "> next bu", next: 1, more: true }),
+      version("building", { log: "ild\n\u001b[31mred", next: 2 }),
+      version("live", { next: 2, finishedAt: "2026-12-29T00:00:00Z" }),
+    ],
+  });
+  const r = await run(["deploy", "--site", "my-shop"], fetchFn, cwd, config);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(r.out, "Live: https://my-shop.apps.example");
+  assert.match(r.err, /> next build/, "a line that came in two pieces is one line");
+  assert.ok(!r.err.includes("\u001b"), "the log cannot control the terminal");
+  assert.deepEqual(calls.find((c) => c.key.endsWith("/apps"))?.body, { app: "my-shop" });
+  const packed = calls.find((c) => c.key === "POST cloud.example/owner-api/sites/my-shop/builds");
+  assert.equal(packed?.auth, `Bearer ${OWNER}`);
+  assert.deepEqual(await contents(packed?.body as Uint8Array), [".env.example", ".gitignore", "components/Hero.tsx", "package.json"]);
+  assert.deepEqual(
+    calls.filter((c) => c.key.endsWith("/v1")).map((c) => c.search),
+    ["?after=0", "?after=0", "?after=0", "?after=1", "?after=2"],
+  );
+  assert.equal(JSON.parse(await readFile(join(cwd, ".enid", "deploy.json"), "utf8")).site, "my-shop");
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("deploy: a version that did not go live says why, and the command fails", async () => {
+  const cwd = await project(APP);
+  const config = join(cwd, "private");
+  await signedIn(config);
+  const { calls, fetchFn } = fake({
+    "GET cloud.example/owner-api/sites/my-shop": () => [200, APP_SITE],
+    "POST cloud.example/owner-api/sites/my-shop/builds": () => [201, { id: "v1", state: "queued" }],
+    "GET cloud.example/owner-api/sites/my-shop/builds/v1": version("failed", {
+      message: "Your app did not build.",
+      finishedAt: "2026-12-29T00:00:00Z",
+    }),
+  });
+  const r = await run(["deploy", "--site", "my-shop"], fetchFn, cwd, config);
   assert.equal(r.code, 1);
-  assert.match(r.err, /custom code/);
-  assert.match(r.err, /components\/Hero\.tsx/);
-  assert.match(r.err, /actions\/quote\.ts/);
-  assert.match(r.err, /host the app yourself/);
-  assert.equal(calls.length, 0);
+  assert.match(r.err, /Your app did not build\./);
+  assert.equal(r.out, "");
+  assert.ok(!calls.some((c) => c.key.endsWith("/apps")), "one that exists is not made again");
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("deploy: a file that looks like a key stops an app before anything is sent, and the key is not shown", async () => {
+  // Put together here, so that no scanner reads this file as holding one.
+  const key = ["sk", "ant", "api03", "A".repeat(40)].join("-");
+  const cwd = await project({ ...APP, "lib/client.ts": `const k = "${key}";`, id_ed25519: "x" });
+  const config = join(cwd, "private");
+  await signedIn(config);
+  const { calls, fetchFn } = fake({ "GET cloud.example/owner-api/sites/my-shop": () => [404, {}] });
+  const r = await run(["deploy", "--site", "my-shop"], fetchFn, cwd, config);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /lib\/client\.ts/);
+  assert.match(r.err, /id_ed25519/);
+  assert.ok(!r.err.includes(key));
+  assert.ok(!calls.some((c) => c.key.startsWith("POST")));
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("deploy: an app's code is never sent to a site without any, nor to a service that hosts none", async () => {
+  const cwd = await project(APP);
+  const config = join(cwd, "private");
+  await signedIn(config);
+  const site = fake({ "GET cloud.example/owner-api/sites/my-site": () => [200, { ...APP_SITE, id: "my-site", kind: "site" }] });
+  const r = await run(["deploy", "--site", "my-site"], site.fetchFn, cwd, config);
+  assert.equal(r.code, 1);
+  assert.match(r.err, /my-site is a site without any/);
+  assert.equal(site.calls.length, 1);
+  const older = fake({ "GET cloud.example/owner-api/sites/my-shop": () => [404, {}] });
+  const o = await run(["deploy", "--site", "my-shop"], older.fetchFn, cwd, config);
+  assert.equal(o.code, 1);
+  assert.match(o.err, /does not host apps with their own code yet/);
+  await rm(cwd, { recursive: true, force: true });
+});
+
+await test("packing: a repository's rules, a long path, a link, and a folder a repository ignores", async () => {
+  const long = `components/${"deep/".repeat(30)}Hero.tsx`;
+  const cwd = await project({ ...APP, [long]: "x", "inner/package.json": "{}", "inner/a.txt": "a" });
+  const git = (...args: string[]) => unpack("git", args, { cwd });
+  await git("init", "--quiet");
+  const packed = await packApp(cwd);
+  assert.ok((await contents(packed.data)).includes(long));
+  assert.deepEqual((await packApp(cwd)).data, packed.data, "the same files make the same bytes");
+  await writeFile(join(cwd, ".gitignore"), "private/\ninner/\n");
+  assert.deepEqual(await sourceFiles(join(cwd, "inner")), ["a.txt", "package.json"]);
+  await symlink("package.json", join(cwd, "linked.json"));
+  await assert.rejects(packApp(cwd), /linked\.json is a symbolic link/);
   await rm(cwd, { recursive: true, force: true });
 });
 
@@ -382,7 +500,10 @@ await test("--site: history and rollback on a hosted site with the enid login si
   const cwd = await project();
   const config = join(cwd, "config");
   const site = { url: "https://my-site.host.example", api: "https://my-site.host.example/_enid/api" };
-  const versions = [{ id: "v2", createdAt: "2026-12-17", liveIn: ["production"], intent: "enid deploy" }, { id: "v1", createdAt: "2026-12-16", liveIn: [], intent: "first" }];
+  const versions = [
+    { id: "v2", createdAt: "2026-12-17", liveIn: ["production"], intent: "enid deploy" },
+    { id: "v1", createdAt: "2026-12-16", liveIn: [], intent: "first" },
+  ];
   const { calls, fetchFn } = fake({
     "POST cloud.example/owner-api/sites/my-site/token": () => [201, { token: SITE_TOKEN, site: { id: "my-site", ...site } }],
     "GET my-site.host.example/_enid/api/versions": () => [200, { versions }],
@@ -414,13 +535,19 @@ await test("--site: history and rollback on a hosted site with the enid login si
 
   // A service that puts the site's API somewhere other than <site>/_enid/api: refused, the site token goes nowhere.
   const odd = fake({
-    "POST cloud.example/owner-api/sites/my-site/token": () => [201, { token: SITE_TOKEN, site: { id: "my-site", url: site.url, api: "https://elsewhere.example/api" } }],
+    "POST cloud.example/owner-api/sites/my-site/token": () => [
+      201,
+      { token: SITE_TOKEN, site: { id: "my-site", url: site.url, api: "https://elsewhere.example/api" } },
+    ],
   });
   const bad = await run(["history", "--site", "my-site"], odd.fetchFn, cwd, config);
   assert.equal(bad.code, 1);
   assert.equal(odd.calls.length, 1, "only the token request");
   const plain = fake({
-    "POST cloud.example/owner-api/sites/my-site/token": () => [201, { token: SITE_TOKEN, site: { id: "my-site", url: site.url, api: "http://my-site.host.example/_enid/api" } }],
+    "POST cloud.example/owner-api/sites/my-site/token": () => [
+      201,
+      { token: SITE_TOKEN, site: { id: "my-site", url: site.url, api: "http://my-site.host.example/_enid/api" } },
+    ],
   });
   assert.equal((await run(["history", "--site", "my-site"], plain.fetchFn, cwd, config)).code, 1, "https only");
   assert.equal(plain.calls.length, 1);

@@ -21,6 +21,8 @@ export function simServer() {
   const dns = new Map<string, string[]>();
   const certificates = new Set<string>();
   const commands: Command[] = [];
+  /** What an app on the private network answers the front door. */
+  let apps: (url: string) => string = () => "200";
   let failCaddy: string | undefined;
   let caddyVersion = "v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=";
   const okr = (stdout = ""): Result => ({ code: 0, stdout, stderr: "" });
@@ -38,6 +40,13 @@ export function simServer() {
         return okr(
           [...files.entries()]
             .filter(([p]) => p.startsWith(`${args[0]}/`) && p.endsWith("/site.json") && p.split("/").length === a0.split("/").length + 2)
+            .map(([, f]) => f.content.trimEnd() + "\n")
+            .join(""),
+        );
+      case "readApps":
+        return okr(
+          [...files.entries()]
+            .filter(([p]) => p.startsWith(`${a0}/`) && p.endsWith(".json"))
             .map(([, f]) => f.content.trimEnd() + "\n")
             .join(""),
         );
@@ -98,6 +107,9 @@ export function simServer() {
   const remote: Remote = {
     async run(command) {
       commands.push(command);
+      // Asking an app whether it answers changes nothing, so it alone does not wait for the lock.
+      const [t, , , , script, , url = ""] = command.argv;
+      if (t === "timeout" && script === SCRIPTS.answer && url.startsWith("http://[fdaa:")) return okr(apps(url));
       assert.deepEqual(
         command.argv.slice(0, 4),
         ["flock", "/run/enid-hosting.lock", "timeout", "540"],
@@ -131,6 +143,7 @@ export function simServer() {
     dns,
     certificates,
     commands,
+    answerAppsWith: (fn: (url: string) => string) => void (apps = fn),
     failCaddyWith: (stderr: string | undefined) => void (failCaddy = stderr),
     setCaddyVersion: (line: string) => void (caddyVersion = line),
     caddyfile: () => files.get("/etc/caddy/Caddyfile")?.content ?? "",

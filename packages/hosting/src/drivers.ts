@@ -6,6 +6,7 @@
  */
 import type { ConnectionConfig } from "@enidjs/postgres";
 import type {
+  AppRoute,
   Backup,
   DatabaseLock,
   DomainStatus,
@@ -18,6 +19,7 @@ import type {
   SiteId,
   SiteSpec,
   SiteStatus,
+  Upstream,
 } from "./schemas";
 
 export interface ComputeDriver {
@@ -48,6 +50,22 @@ export interface ComputeDriver {
    */
   stopAgents(id: SiteId): Promise<void>;
   startAgents(id: SiteId): Promise<void>;
+}
+
+/**
+ * The platform's own way in to apps that run elsewhere on a private network: the only one they
+ * have. Hostnames, certificates, the paused page, and which version is live are all decided here,
+ * so visitors and owners meet the platform and nothing behind it.
+ */
+export interface FrontDoor {
+  /** Serves the app as this says, replacing what was served for it. Running it again changes nothing. */
+  route(route: AppRoute): Promise<void>;
+  /** Stops serving the app and approving its hostnames. One that is not there is a no-op. */
+  unroute(id: SiteId): Promise<void>;
+  /** The HTTP status an app answers at this address, asked from the front door itself. Null: no answer. */
+  probe(upstream: Upstream, path: string): Promise<number | null>;
+  /** Whether the hostname's DNS leads here and its certificate is issued. The app must hold it. */
+  domainStatus(id: SiteId, hostname: string): Promise<DomainStatus>;
 }
 
 export interface DatabaseDriver {

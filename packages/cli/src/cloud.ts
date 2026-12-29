@@ -7,8 +7,10 @@
  *   is never printed and never a flag. The service's address comes from --cloud, ENID_CLOUD_URL, or
  *   the saved sign-in, in that order, and is Nidlo's (DEFAULT_HOSTING) when none is given. It is
  *   kept with the token.
- * - deploy: refuses a project with custom code (components/, actions/, agents/: the service runs
- *   sites without it in v1). On the first run it starts the site through the service's checkout
+ * - deploy, a project with its own code (components/, actions/, agents/): the whole app is sent, built
+ *   by the service, and goes live once it answers (app-source.ts packs it; deployApp follows it).
+ *   Then its graph, if there is one here, is sent as below.
+ * - deploy, a project without: on the first run it starts the site through the service's checkout
  *   and waits for it to run. Then it mints a short-lived token on the site, turns the local graph
  *   (the files `enid pull` writes) into one change set, as `enid push` does, and prints the site's
  *   address and a preview link; --prod also publishes it.
@@ -18,10 +20,11 @@
  *   site since is a conflict for the site to report, never overwritten.
  */
 import { spawn } from "node:child_process";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { diffGraphs, GRAPH_LIMITS, NAMES, type Graph, type GraphNode } from "@enidjs/core";
+import { diffGraphs, GRAPH_LIMITS, type Graph, type GraphNode } from "@enidjs/core";
+import { packApp, SourceError } from "./app-source";
 import { readSnapshot, SnapshotError, type SnapshotNode } from "./files";
 import { GenerateError, scanConventions } from "./generate";
 
@@ -46,7 +49,6 @@ export class CloudExit extends Error {
 }
 
 type Json = Record<string, unknown>;
-const SERVICE = `${NAMES.product} Cloud`;
 /** What a deploy token may write: pages and content (pages.write), and data (data.write). */
 const DEPLOYABLE: ReadonlySet<string> = new Set([
   "route",
@@ -65,6 +67,9 @@ const OWNER_TOKEN = /^eco_[A-Za-z0-9_-]{43}$/;
 const LINK_FILE = join(".enid", "deploy.json");
 const WAIT_FOR_SITE_MS = 30 * 60_000;
 const REQUEST_MS = 30_000;
+/** Node's own limit for receiving a request, which the service keeps. */
+const UPLOAD_MS = 5 * 60_000;
+const WAIT_FOR_VERSION_MS = 60 * 60_000;
 /** A string from the service or the site, printed: no control characters (no terminal escapes), and short. */
 const plain = (v: unknown, max = 500) =>
   String(v)
@@ -140,6 +145,8 @@ async function request(
   token: string | undefined,
   body?: unknown,
 ): Promise<{ status: number; json: Json }> {
+  // An app's packed code goes as it is; everything else is JSON.
+  const packed = body instanceof Uint8Array;
   let res: Response;
   try {
     res = await (io.fetch ?? fetch)(url, {
@@ -147,13 +154,13 @@ async function request(
       // A redirect would carry the token to wherever it points: refuse it.
       redirect: "error",
       // A stalled server must not hang the CLI: the waits above are bounded only if each call is.
-      signal: AbortSignal.timeout(REQUEST_MS),
+      signal: AbortSignal.timeout(packed ? UPLOAD_MS : REQUEST_MS),
       headers: {
         accept: "application/json",
         ...(token ? { authorization: `Bearer ${token}` } : {}),
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(body === undefined ? {} : { "content-type": packed ? "application/gzip" : "application/json" }),
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(body === undefined ? {} : { body: packed ? (body as Uint8Array<ArrayBuffer>) : JSON.stringify(body) }),
     });
   } catch (e) {
     throw new CloudExit(1, `Could not reach ${new URL(url).origin} (${plain((e as Error).message, 200)}).`);
@@ -278,48 +285,129 @@ async function mintSiteToken(io: CloudIo, c: Config, siteId: string): Promise<{ 
  */
 export async function siteAccess(io: CloudIo, siteId: string): Promise<{ origin: string; token: string }> {
   if (!SITE_NAME.test(siteId))
-    throw new CloudExit(2, `"${siteId}" is not a site name: 3 to 24 lowercase letters, digits, and single hyphens, starting with a letter.`);
+    throw new CloudExit(
+      2,
+      `"${siteId}" is not a site name: 3 to 24 lowercase letters, digits, and single hyphens, starting with a letter.`,
+    );
   const c = await readConfig(io);
   if (!c) throw new CloudExit(2, `--site needs a sign-in: run enid login first, or use --url with ENID_TOKEN.`);
   const { token, api } = await mintSiteToken(io, c, siteId);
   const origin = new URL(api).origin;
   // The site commands call <origin>/_enid/api/...: a service that puts the API anywhere else is refused, not guessed at.
-  if (api !== `${origin}/_enid/api`) throw new CloudExit(1, `${c.cloud} put ${siteId}'s API at ${plain(api, 200)}, not ${origin}/_enid/api.`);
+  if (api !== `${origin}/_enid/api`)
+    throw new CloudExit(1, `${c.cloud} put ${siteId}'s API at ${plain(api, 200)}, not ${origin}/_enid/api.`);
   return { origin, token };
+}
+
+/**
+ * An app with its own code: made on the first run, sent, and followed until it is live or not.
+ * True when this version is live. The service builds it, and keeps the version before it live until
+ * the new one answers, so stopping this command changes nothing there.
+ */
+async function deployApp(io: CloudIo, c: Config, siteId: string, known: Json | null): Promise<boolean> {
+  const owner = (path: string, method: "GET" | "POST" = "GET", body?: unknown) =>
+    request(io, `${c.cloud}/owner-api/${path}`, method, c.token, body);
+  if (known && known.kind !== "app")
+    throw new CloudExit(
+      1,
+      `This project has its own code, and ${siteId} is a site without any. Give the app a name of its own: enid deploy --site <new name>.`,
+    );
+  let packed: Awaited<ReturnType<typeof packApp>>;
+  try {
+    packed = await packApp(io.cwd);
+  } catch (e) {
+    if (e instanceof SourceError) throw new CloudExit(1, e.message);
+    throw e;
+  }
+  if (!known) {
+    const made = await owner("apps", "POST", { app: siteId });
+    if (made.status === 404)
+      throw new CloudExit(
+        1,
+        `${c.cloud} does not host apps with their own code yet. It runs sites without components/, actions/, and agents/.`,
+      );
+    if (made.status !== 201) throw failed(made);
+    io.err(`Made the app ${siteId}.`);
+  }
+  const size = packed.data.length / 1024 / 1024;
+  io.err(`Sending ${packed.files} files (${size < 0.1 ? "under 0.1" : size.toFixed(1)} MB)...`);
+  const sent = await owner(`sites/${siteId}/builds`, "POST", new Uint8Array(packed.data));
+  if (sent.status !== 201 || typeof sent.json.id !== "string") throw failed(sent);
+  const path = `sites/${siteId}/builds/${encodeURIComponent(sent.json.id)}`;
+  io.err("Sent. You can close this: it goes on without you, and your dashboard shows how it went.");
+
+  let after = 0;
+  let line = "";
+  let said = "";
+  let hiccups = 0;
+  const show = (text: string, end = false) => {
+    const lines = (line + text).split("\n");
+    line = end ? "" : (lines.pop() ?? "");
+    for (const l of lines) if (l || !end) io.err(`  ${plain(l, 2000)}`);
+  };
+  for (let waited = 0; waited < WAIT_FOR_VERSION_MS;) {
+    const r = await owner(`${path}?after=${after}`).catch((e: unknown) => {
+      if (++hiccups > 5) throw e;
+      return { status: 503, json: {} as Json };
+    });
+    if (r.status !== 200) {
+      // The service restarting, for example: asked again, a few times in a row.
+      if (r.status < 500 || (r.status !== 503 && ++hiccups > 5)) throw failed(r);
+    } else {
+      hiccups = 0;
+      const { state, says, message, log, next, more } = r.json;
+      if (typeof log === "string") show(log);
+      if (typeof next === "number" && next >= after) after = next;
+      if (more === true) continue;
+      const now = `${plain(says ?? state, 200)}.${typeof message === "string" && state === "queued" ? ` ${plain(message, 1000)}` : ""}`;
+      if (now !== said && r.json.finishedAt === null) io.err((said = now));
+      if (typeof r.json.finishedAt === "string") {
+        show("", true);
+        if (state === "live") {
+          io.out(`Live: ${plain(r.json.url, 300)}`);
+          return true;
+        }
+        io.err(
+          typeof message === "string"
+            ? message
+                .split("\n")
+                .map((l) => plain(l, 1000))
+                .join("\n")
+            : now,
+        );
+        return false;
+      }
+    }
+    await sleep(io, 2000);
+    waited += 2000;
+  }
+  throw new CloudExit(1, `${siteId}'s new version is still not done. Your dashboard shows how it goes.`);
 }
 
 /** enid deploy [dir] [--site <name>] [--plan <id>] [--intent "..."] [--prod] [--prune] */
 export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
-  // 1. Custom code does not run on the service in v1: say so before anything else.
-  let code: string[];
+  // 1. Whether the project has its own code: then the app itself is sent, not only its graph.
+  let app: boolean;
   try {
-    code = (await scanConventions(io.cwd)).map((f) => f.file);
+    app = (await scanConventions(io.cwd)).length > 0;
   } catch (e) {
-    if (!(e instanceof GenerateError)) throw e;
-    code = [e.message];
+    // The build would stop at it, minutes later.
+    if (e instanceof GenerateError) throw new CloudExit(1, e.message);
+    throw e;
   }
-  if (code.length)
-    throw new CloudExit(
-      1,
-      `This project has custom code, which ${SERVICE} does not run yet (v1 runs sites built from the graph with the built-in components):\n${code
-        .slice(0, 10)
-        .map((f) => `  ${f}`)
-        .join(
-          "\n",
-        )}${code.length > 10 ? `\n  and ${code.length - 10} more` : ""}\nRemove it to deploy here, or host the app yourself: it is a Next.js app.`,
-    );
-  // 2. The local graph, as `enid pull` wrote it.
+  // 2. The local graph, as `enid pull` wrote it. An app may have none here: its pages are on the site.
   const dir = resolve(io.cwd, o.dir ?? "graph");
-  let local: Awaited<ReturnType<typeof readSnapshot>>;
+  let local: Awaited<ReturnType<typeof readSnapshot>> | null = null;
   try {
     local = await readSnapshot(dir);
   } catch (e) {
-    if (e instanceof SnapshotError)
+    const none = o.dir === undefined && !(await stat(dir).catch(() => null));
+    if (e instanceof SnapshotError && !(app && none))
       throw new CloudExit(
         2,
         `${e.message}\nenid deploy sends the graph in ${dir}. Write it from your dev site first: ENID_URL=http://localhost:3000 ENID_TOKEN=$(enid token --dev-user owner) enid pull`,
       );
-    throw e;
+    if (!(e instanceof SnapshotError)) throw e;
   }
   // 3. Signed in, and which site.
   const c = await readConfig(io);
@@ -358,7 +446,15 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
 
   // 4. The site: started through checkout on the first run, then waited for.
   let s = await owner(`sites/${siteId}`);
-  if (s.status === 404) {
+  if (app || (s.status === 200 && s.json.kind === "app")) {
+    if (s.status !== 200 && s.status !== 404) throw failed(s);
+    const live = await deployApp(io, c, siteId, s.status === 200 ? s.json : null);
+    await writePrivate(linkPath, link);
+    if (!live) return 1;
+    if (!local) return 0;
+    s = await owner(`sites/${siteId}`);
+    if (s.status !== 200) throw failed(s);
+  } else if (s.status === 404) {
     const plans = await owner("plans");
     if (plans.status !== 200) throw failed(plans);
     const ids = ((plans.json.plans as { id: string }[] | undefined) ?? []).map((p) => p.id);
@@ -386,6 +482,8 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
     if (String(s.json.status) !== said) io.err(`${siteId}: ${(said = String(s.json.status))}`);
   }
   await writePrivate(linkPath, link);
+  if (!local) return 0;
+  const graph = local.graph;
 
   // 5. A short-lived token on the site, and the change set, as `enid push` makes it.
   const { token, api, url } = await mintSiteToken(io, c, siteId);
@@ -422,12 +520,12 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
   // Deletions are for what this project removed since it last published. With no earlier deploy to
   // compare with, the site's own pages and data (an owner's or an agent's) stay unless --prune; and a
   // node the local graph has as a type a deploy does not send is never deleted.
-  const all = diffGraphs(pick(remote), pick(local.graph));
+  const all = diffGraphs(pick(remote), pick(graph));
   const created = new Set(all.filter((op) => op.op === "createNode").map((op) => op.nodeId));
   const kept: string[] = [];
   const ops = all.filter((op) => {
     if (op.op !== "deleteNode" || created.has(op.nodeId)) return true;
-    if (local.graph.has(op.nodeId)) return false;
+    if (graph.has(op.nodeId)) return false;
     if (!link.deployed && !o.prune) {
       kept.push(op.nodeId);
       return false;
@@ -439,7 +537,7 @@ export async function deploy(io: CloudIo, o: DeployOptions): Promise<number> {
       `Kept on the site, not in ${dir}: ${kept.slice(0, 10).join(", ")}${kept.length > 10 ? ` and ${kept.length - 10} more` : ""}. To delete them too: enid deploy --prune.`,
     );
   const skipped = new Map<string, number>();
-  for (const n of local.graph.values()) if (!DEPLOYABLE.has(n.type)) skipped.set(n.type, (skipped.get(n.type) ?? 0) + 1);
+  for (const n of graph.values()) if (!DEPLOYABLE.has(n.type)) skipped.set(n.type, (skipped.get(n.type) ?? 0) + 1);
   if (skipped.size)
     io.err(
       `Not deployed (v1 deploys pages, content, and data; manage these on the site): ${[...skipped].map(([type, n]) => `${n} ${type}`).join(", ")}.`,
