@@ -95,6 +95,11 @@ try {
       );
       assert.ok(loaded, `${shot.name}: the bundled font ${family} loaded from /_enid/fonts/`);
     }
+    // A person's preview has a bar saying so. The baselines are the pages as visitors get them, so
+    // check that it is there, and take the picture without it.
+    const bar = page.locator(".enid-preview-bar");
+    assert.equal(await bar.count(), shot.headers ? 1 : 0, `${shot.name}: the preview bar is on a preview and nowhere else`);
+    if (shot.headers) await bar.evaluate((el) => el.remove());
     const png = await page.screenshot({ fullPage: true, animations: "disabled", caret: "hide" });
     await ctx.close();
     const file = `${baselines}${shot.name}.png`;
