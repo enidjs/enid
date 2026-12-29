@@ -70,8 +70,9 @@ import {
   type PageInfo,
   type WorkingSite,
 } from "./editor-draft";
-import { fieldName, fieldsOf, parseProps, type FieldSpec } from "./editor-forms";
+import { fieldName, fieldsOf, groupFields, parseProps, type FieldSpec } from "./editor-forms";
 import {
+  BROKEN,
   controls,
   editorHeaders,
   fieldHtml,
@@ -80,12 +81,28 @@ import {
   messagePage,
   pathList,
   shell,
+  technical,
+  time,
+  waitingNote,
   type DraftBar,
   type FieldError,
   type Html,
   type Notice,
   type Shell,
 } from "./editor-render";
+import {
+  changeLines,
+  clip,
+  dateWords,
+  instanceName,
+  partHelp,
+  partName,
+  plainDescription,
+  slotName,
+  summaryOf,
+  warningText,
+  type Known,
+} from "./editor-words";
 
 /** A starting point for a new page: the instances of its main slot (a starter exports these). */
 export interface PageTemplate {
@@ -144,54 +161,57 @@ interface Extra {
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._:\-/]{0,127}$/;
 export const NONCE = /^[A-Za-z0-9+/]{22,}={0,2}$/;
-const SLOT_ORDER = ["header", "main", "footer"];
-const SLOT_LABELS: Readonly<Record<string, string>> = { header: "Header", main: "Main content", footer: "Footer" };
-const SUMMARY_PROPS = ["headline", "heading", "title", "label", "question", "name", "text"];
+const SLOT_ORDER = ["main", "header", "footer"];
+const SLOT_LABELS: Readonly<Record<string, string>> = { header: "Top of this page", main: "On this page", footer: "Bottom of this page" };
+/** Where an added part goes, inside a sentence. */
+const SLOT_PLACES: Readonly<Record<string, string>> = { header: "the top of the page", main: "the page", footer: "the bottom of the page" };
+/** How many pages, enquiries, and changes a list shows before "Show N more". */
+const FIRST = { pages: 8, records: 10, changes: 3 } as const;
+/** How many of a form's records the Enquiries screen reads. */
+const MOST_RECORDS = 100;
 const FORM_MAX = 256 * 1024;
 /** The longest search title a page's seo may hold (the page schema's own limit). */
 const SEO_TITLE_MAX = 70;
 const SEO_DESCRIPTION_MAX = 200;
 const UPLOAD_MAX = MAX_BLOB_BYTES + 512 * 1024;
-const COLOR_KEYS = ["background", "surface", "muted", "text", "textMuted", "accent", "accentText", "border", "danger"] as const;
-const COLOR_HINTS: Readonly<Record<string, string>> = {
-  background: "The page.",
-  surface: "Raised areas: cards and boxes.",
-  muted: "Quiet areas.",
-  text: "Body text.",
-  textMuted: "Secondary text.",
-  accent: "Buttons and links.",
-  accentText: "Text on the accent colour.",
-  border: "Lines and borders.",
-  danger: "Error messages.",
+const COLOR_KEYS = ["accent", "accentText", "background", "text", "textMuted", "surface", "muted", "border", "danger"] as const;
+/** The colours people come here to change; the others are under "More colours". */
+const MAIN_COLORS: readonly string[] = ["accent", "accentText", "background", "text"];
+const COLORS: Readonly<Record<(typeof COLOR_KEYS)[number], readonly [string, string]>> = {
+  accent: ["Buttons and links", "Your main colour."],
+  accentText: ["Words on buttons", "Keep it easy to read on the colour above."],
+  background: ["Page background", "Behind everything."],
+  text: ["Main text", "Headings and paragraphs."],
+  textMuted: ["Quiet text", "Small print and side notes."],
+  surface: ["Cards and boxes", "Behind parts that stand out from the page."],
+  muted: ["Quiet areas", "Behind calmer parts of the page."],
+  border: ["Lines and edges", "Around cards and between parts."],
+  danger: ["Error messages", "When a visitor fills in a form wrongly."],
 };
+const fontLabel = (name: string) => ({ sans: "Plain (sans)", serif: "Classic (serif)" })[name] ?? slotName(name);
+
+const FONT_FOR = { heading: "Headings", body: "Paragraphs" } as const;
 
 const STALE_TEXT =
-  "Your unpublished changes changed in another tab or window since this page was opened. Nothing was saved. Look at the page as it is now and make the change again.";
+  "Your draft was changed in another tab or window after this page was opened, so nothing was saved. Check this page as it is now, then make the change again.";
 
 const DONE: Readonly<Record<string, string>> = {
-  saved: "Saved to your unpublished changes. Preview them, or publish them on the Publish page.",
-  unchanged: "Nothing changed.",
+  saved: "Draft saved. Visitors do not see it until you publish.",
+  unchanged: "Nothing was different, so there was nothing to save.",
   waiting:
-    "Saved and sent for approval: this change needs an owner's or admin's approval, on the Approvals page. Your next edits start a new set of changes.",
-  published: "Published. The site shows your changes now.",
-  discarded: "Your unpublished changes were discarded.",
-  restarted: "Your changes were proposed again against the live site. Preview them, then publish.",
-  "rolled-back": "Rolled back. The site shows the version you chose.",
+    "Draft saved and sent for approval. An owner or admin needs to approve it before it goes live. What you change next starts a new draft.",
+  published: "Published. Visitors see your changes now.",
+  discarded: "Draft thrown away. The live site did not change.",
+  restarted: "Your changes are a draft again, on top of the site as it is now. Check them, then publish.",
+  "rolled-back": "Done. The version you chose is back, and visitors see it now.",
 };
 
 const words = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+/** A component's name in stored intents and new ids; what a person reads comes from editor-words. */
 const shortName = (ref: string) => {
   const last = (ref.split("@")[0] ?? ref).split(".").pop() ?? ref;
   return last.charAt(0).toUpperCase() + last.slice(1);
 };
-function summary(inst: Instance): string {
-  const props = inst.props as Record<string, unknown>;
-  const key =
-    SUMMARY_PROPS.find((k) => typeof props[k] === "string" && props[k] !== "") ??
-    Object.keys(props).find((k) => typeof props[k] === "string");
-  return key ? clip(String(props[key]), 80) : "";
-}
 const pageTitle = (p: PageInfo) => p.title || p.id;
 const slotsOf = (p: PageInfo) => [
   ...SLOT_ORDER.filter((s) => s in p.slots || s === "main"),
@@ -222,7 +242,7 @@ export function createEditor(deps: EditorDeps) {
   /** A refusal from decide() as a sentence, with where to confirm it is you when that is what is missing. */
   const refusal = (request: Request, e: PolicyDeniedError) => {
     const stepUp = e.reason === "step_up_required" ? deps.auth?.stepUpUrl?.(request) : null;
-    return `That was refused (${e.reason}). ${e.message}${stepUp ? ` Confirm it is you at ${stepUp}, then try again.` : ""}`;
+    return `That was refused (${e.reason}). Nothing was changed. ${stepUp ? `You need to sign in again first. Confirm it is you at ${stepUp}, then try again.` : e.message}`;
   };
 
   /** The signed-in person and the site as they are editing it, or the response that says why not. */
@@ -232,7 +252,7 @@ export function createEditor(deps: EditorDeps) {
         request,
         404,
         "Site editor",
-        "The site editor needs change sets, the graph, and sign-in, and this site has not set them up.",
+        "The site editor is not set up on this site yet. Ask whoever built it to add change sets, the graph, and sign-in.",
       );
     if (request.headers.get("authorization") !== null)
       return message(
@@ -268,7 +288,7 @@ export function createEditor(deps: EditorDeps) {
         request,
         nonce: nonceOf(request),
         by,
-        who: `${session.actor.role ?? "person"} ${session.actor.id}`,
+        who: `${session.actor.id} (${session.actor.role ?? "person"})`,
         csrf: token,
         setCookie,
         drafts,
@@ -283,13 +303,23 @@ export function createEditor(deps: EditorDeps) {
     }
   }
 
+  /** What names the draft's changes: the site with them, and without. */
+  const known = (ctx: Ctx): Known => ({ after: ctx.site.graph, before: ctx.site.before, registry: ctx.site.registry });
+  const nameIn = (ctx: Ctx, inst: Instance) => instanceName(inst, ctx.site.registry);
+  const summary = (ctx: Ctx, inst: Instance) => summaryOf(inst, ctx.site.graph, ctx.site.registry);
   const draftBar = (ctx: Ctx): DraftBar => ({
     id: ctx.drafts.current?.id ?? null,
-    changes: (ctx.drafts.current?.ops ?? []).map(describeOp),
+    changes: changeLines(ctx.drafts.current?.ops ?? [], known(ctx)),
     broken: ctx.site.broken,
     waiting: ctx.drafts.waiting,
   });
-  const render = (ctx: Ctx, s: Omit<Shell, "nonce" | "who" | "csrf" | "draft">, body: Html, extra: Extra = {}) =>
+  /** A screen. bar: false on a screen that says itself what is a draft, or that is not about one. */
+  const render = (
+    ctx: Ctx,
+    { bar, ...s }: Omit<Shell, "nonce" | "who" | "csrf" | "draft"> & { bar?: false | "lead" },
+    body: Html,
+    extra: Extra = {},
+  ) =>
     page(
       ctx.nonce,
       extra.status ?? 200,
@@ -299,7 +329,7 @@ export function createEditor(deps: EditorDeps) {
           nonce: ctx.nonce,
           who: ctx.who,
           csrf: ctx.csrf,
-          draft: draftBar(ctx),
+          draft: bar === false ? undefined : { ...draftBar(ctx), lead: bar === "lead" },
           notice: extra.notice ?? s.notice,
           errors: extra.errors,
         },
@@ -323,10 +353,10 @@ export function createEditor(deps: EditorDeps) {
     }
   };
   const siteDef = (ctx: Ctx, ref: string) => ctx.site.registry.get(ref) ?? null;
-  const describe = (ctx: Ctx, def: ComponentDef<unknown>) => {
-    if (!isComposite(def)) return "";
+  const describe = (ctx: Ctx, ref: string, def: ComponentDef<unknown>) => {
+    if (!isComposite(def)) return partHelp(ref, def);
     const d = (ctx.site.graph.get(def.composite.nodeId)?.data as { description?: unknown } | undefined)?.description;
-    return typeof d === "string" ? d : "";
+    return typeof d === "string" ? plainDescription(d, ctx.site.registry) : "";
   };
   const findingErrors = (findings: readonly Finding[]): FieldError[] =>
     findings
@@ -371,7 +401,7 @@ export function createEditor(deps: EditorDeps) {
       return {
         kind: "refused",
         status: 409,
-        text: `Your unpublished changes hold ${merged.length} operations. Publish or discard them before making more.`,
+        text: `Your draft is full: it already holds ${current?.ops.length ?? 0} changes. Nothing was saved. Publish the draft or throw it away, then make this change.`,
       };
     if (merged.length === 0) {
       await retire(ctx, [current?.id, ...ctx.drafts.stale], "Emptied in the site editor.");
@@ -384,7 +414,7 @@ export function createEditor(deps: EditorDeps) {
       );
       if (r.status === "invalid") return { kind: "invalid", findings: r.findings };
       if (r.status !== "approved" && r.status !== "awaiting_approval")
-        return { kind: "refused", status: 409, text: `The change was not saved: it is ${r.status} (${r.reason}).` };
+        return { kind: "refused", status: 409, text: `Nothing was saved: the change is ${r.status} (${r.reason}).` };
       if (current) {
         // The old draft is retired first, and only once (reject changes its status only from
         // approved): if another save or a publish got to it since this page was read, this save was
@@ -417,7 +447,7 @@ export function createEditor(deps: EditorDeps) {
         return again({
           status: 400,
           errors: findingErrors(r.findings),
-          notice: { kind: "error", text: "The change was not saved: it does not fit the site. Fix what is listed and save again." },
+          notice: { kind: "error", text: "Nothing was saved: the change does not fit the site. Fix what is listed, then save again." },
           posted,
         });
       case "refused":
@@ -430,69 +460,96 @@ export function createEditor(deps: EditorDeps) {
   /* ---------------------------------------------------------------------------------------- */
 
   function homeScreen(ctx: Ctx, extra: Extra = {}) {
+    const item = (p: PageInfo) =>
+      html`<li>
+        <a href="/_enid/edit/page?${q({ id: p.id })}">${pageTitle(p)}</a>
+        <span class="meta"
+          >${p.paths.length ? p.paths.map((path, i) => html`${i ? ", " : ""}${path === "/" ? "Home page" : html`<span>${path}</span>`}`) : "Not on the site: it has no web address"}</span
+        >
+      </li>`;
+    const [first, rest] = [ctx.pages.slice(0, FIRST.pages), ctx.pages.slice(FIRST.pages)];
     const body = html` <h2>Pages</h2>
-      <ul class="plain">
-        ${ctx.pages.map(
-          (p) =>
-            html`<li class="card">
-              <div class="row">
-                <a class="grow" href="/_enid/edit/page?${q({ id: p.id })}">${pageTitle(p)}</a>
-                <span class="meta">${p.paths.length ? p.paths.join(", ") : "No path: not on the site"}</span>
-              </div>
-            </li>`,
-        )}
-      </ul>
-      <p><a href="/_enid/edit/new-page">Add a page</a></p>
+      ${
+        ctx.pages.length
+          ? html`<p>Choose a page to change its words and photos.</p>
+              <ul class="list pick">
+                ${first.map(item)}
+              </ul>
+              ${
+                rest.length
+                  ? html`<details>
+                      <summary>Show ${words(rest.length, "more page", "more pages")}</summary>
+                      <ul class="list pick">
+                        ${rest.map(item)}
+                      </ul>
+                    </details>`
+                  : html``
+              }`
+          : html`<p>Your site has no pages yet. Add the first one, and it is listed here.</p>`
+      }
+      <p><a class="button" href="/_enid/edit/new-page">Add a page</a></p>
       ${
         deps.siteManager
           ? html`<h2>Ask the Site Manager</h2>
-              <form method="post" action="/_enid/edit/ask">
+              <form method="post" action="/_enid/edit/ask" class="card">
                 ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}
                 <div class="field">
                   <label for="f-task">What should change?</label>
                   <p class="hint" id="f-task-hint">
-                    It proposes changes for approval; nothing is published without one. See them on the
-                    <a href="/_enid/approvals">Approvals</a> page.
+                    The Site Manager is an AI assistant. It suggests changes, and you decide: nothing goes live before someone approves it
+                    on the <a href="/_enid/approvals">Approvals</a> page.
                   </p>
                   <textarea id="f-task" name="task" required maxlength="4000" rows="3" aria-describedby="f-task-hint"></textarea>
                 </div>
                 <div class="field check">
                   <input type="checkbox" id="f-dry" name="dryRun" value="true" checked />
-                  <label for="f-dry">Dry run: show what it would propose, and propose nothing</label>
+                  <label for="f-dry"
+                    >Practice only: change nothing and send nothing to Approvals
+                    <span class="sub"
+                      >Whoever looks after your site can read what it would have suggested. Untick this to get suggestions.</span
+                    ></label
+                  >
                 </div>
-                <button type="submit">Ask</button>
+                <button type="submit">Ask the Site Manager</button>
               </form>`
           : html``
       }`;
-    return render(ctx, { title: "Your site", nav: "pages", notice: doneNotice(new URL(ctx.request.url)) }, body, extra);
+    return render(ctx, { title: "Your site", nav: "pages", notice: doneNotice(new URL(ctx.request.url)), bar: "lead" }, body, extra);
   }
 
   function sectionCard(ctx: Ctx, p: PageInfo, inst: Instance, index: number, count: number, back: string) {
-    const name = shortName(inst.component);
-    const text = summary(inst);
+    const name = nameIn(ctx, inst);
+    const text = summary(ctx, inst);
+    const called = `${name}${text ? `: ${text}` : ""}`;
     const move = (dir: "up" | "down", label: string) =>
       html`<form method="post" action="/_enid/edit/section-move" class="inline">
         ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}${hidden("page", p.id)}${hidden("id", inst.id)}${hidden("dir", dir)}${hidden("back", back)}
-        <button type="submit" aria-label="${label} ${name}${text ? `: ${text}` : ""}">${label}</button>
+        <button type="submit" aria-label="${label} ${called}">${label}</button>
       </form>`;
-    return html`<li class="card">
+    return html`<li>
       <div class="row">
         <div class="grow"><strong>${name}</strong>${text ? html` <span class="meta">${text}</span>` : html``}</div>
-        <a href="/_enid/edit/section?${q({ page: p.id, id: inst.id })}" aria-label="Edit ${name}${text ? `: ${text}` : ""}">Edit</a>
-        ${index > 0 ? move("up", "Move up") : html``} ${index < count - 1 ? move("down", "Move down") : html``}
-        <a
-          href="/_enid/edit/confirm?${q({ action: "remove", page: p.id, id: inst.id })}"
-          aria-label="Remove ${name}${text ? `: ${text}` : ""}"
-          >Remove</a
-        >
+        <a class="button" href="/_enid/edit/section?${q({ page: p.id, id: inst.id })}" aria-label="Edit ${called}">Edit</a>
       </div>
+      <details>
+        <summary aria-label="${count > 1 ? "Move or remove" : "Remove"} ${called}">${count > 1 ? "Move or remove" : "Remove"}</summary>
+        <div class="row">
+          ${index > 0 ? move("up", "Move up") : html``} ${index < count - 1 ? move("down", "Move down") : html``}
+          <a
+            class="button away"
+            href="/_enid/edit/confirm?${q({ action: "remove", page: p.id, id: inst.id })}"
+            aria-label="Remove ${called}"
+            >Remove</a
+          >
+        </div>
+      </details>
     </li>`;
   }
 
   function pageScreen(ctx: Ctx, url: URL, extra: Extra = {}) {
     const p = findPage(ctx, url.searchParams.get("id") ?? extra.posted?.get("page") ?? null);
     if (!p)
-      return message(ctx.request, 404, "Page not found", "That page is not on the site. Pick one from the list.", {
+      return message(ctx.request, 404, "Page not found", "That page is not on your site. Choose one from the list.", {
         href: "/_enid/edit",
         label: "Your pages",
       });
@@ -502,84 +559,127 @@ export function createEditor(deps: EditorDeps) {
     const err = (k: string) => extra.errors?.find((e) => e.field === k)?.text;
     const errLine = (k: string) => (err(k) ? html`<p class="err" id="f-${k}-err">${err(k)}</p>` : html``);
     const back = `/_enid/edit/page?${q({ id: p.id })}`;
-    const body = html` <p><a href="/_enid/edit">All pages</a>${p.paths.length ? html` · On the site at ${p.paths.join(", ")}` : html``}</p>
-      <h2>Page settings</h2>
-      <form method="post" action="/_enid/edit/page-save" class="card">
-        ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}${hidden("page", p.id)}
-        <div class="field">
-          <label for="f-title">Title</label>${errLine("title")}
-          <input type="text" id="f-title" name="title" value="${val("title", p.title)}" maxlength="200" required />
-        </div>
-        <div class="field">
-          <label for="f-description">Description</label>
-          <p class="hint" id="f-description-hint">Shown in search results. Optional.</p>
-          ${errLine("description")}
-          <textarea id="f-description" name="description" maxlength="500" rows="2" aria-describedby="f-description-hint">
-${val("description", p.description)}</textarea>
-        </div>
-        ${
-          path && path !== "/"
-            ? html`<div class="field">
-                  <label for="f-path">Path</label>
-                  <p class="hint" id="f-path-hint">Where the page is on the site, like /about.</p>
-                  ${errLine("path")}
-                  <input
-                    type="text"
-                    id="f-path"
-                    name="path"
-                    value="${val("path", path)}"
-                    maxlength="120"
-                    required
-                    aria-describedby="f-path-hint"
-                  />
-                </div>
-                <div class="field check">
-                  <input
-                    type="checkbox"
-                    id="f-redirect"
-                    name="redirect"
-                    value="true"
-                    ${posted && !posted.get("redirect") ? html`` : html`checked`}
-                  />
-                  <label for="f-redirect">If the path changes, send visitors from the old path to the new one</label>
-                </div>`
-            : html``
-        }
-        <button type="submit" class="primary">Save page settings</button>
-      </form>
+    const home = p.paths.includes("/");
+    const at = home
+      ? "Your home page"
+      : p.paths.length
+        ? `On your site at ${p.paths.join(", ")}`
+        : "Not on the site: it has no web address";
+    const body = html` <p><a href="/_enid/edit">All pages</a> · ${at}</p>
       ${slotsOf(p).map((slot) => {
         const list = p.slots[slot] ?? [];
-        const label = SLOT_LABELS[slot] ?? slot;
+        const label = SLOT_LABELS[slot] ?? slotName(slot);
+        const hint =
+          slot === "main"
+            ? list.length
+              ? "The parts of this page, from top to bottom. Choose Edit to change words and photos."
+              : "Nothing here yet. Add a section, and it shows here to edit."
+            : list.length
+              ? "Changes here are for this page only. Your other pages have their own."
+              : "Nothing here yet.";
         return html`<h2>${label}</h2>
+          <p class="hint">${hint}</p>
           ${
             list.length
-              ? html`<ul class="plain" aria-label="${label}">
+              ? html`<ul class="list" aria-label="${label}">
                   ${list.map((inst, i) => sectionCard(ctx, p, inst, i, list.length, back))}
                 </ul>`
-              : html`<p>No sections here yet.</p>`
+              : html``
           }
-          <p><a href="/_enid/edit/add?${q({ page: p.id, slot })}">Add a section to ${label.toLowerCase()}</a></p>`;
+          <p>
+            <a class="button" href="/_enid/edit/add?${q({ page: p.id, slot })}"
+              >Add ${slot === "main" ? "a section" : `to ${SLOT_PLACES[slot] ?? `“${label}”`}`}</a
+            >
+          </p>`;
       })}
-      <h2>Delete this page</h2>
+      <h2>About this page</h2>
+      <details ${posted ? html`open` : html``}>
+        <summary>${path && path !== "/" ? "Page name, search description, and web address" : "Page name and search description"}</summary>
+        <form method="post" action="/_enid/edit/page-save" class="card">
+          ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}${hidden("page", p.id)}
+          <div class="field">
+            <label for="f-title">Page name</label>
+            <p class="hint" id="f-title-hint">Shown in the browser tab and in search results.</p>
+            ${errLine("title")}
+            <input
+              type="text"
+              id="f-title"
+              name="title"
+              value="${val("title", p.title)}"
+              maxlength="200"
+              required
+              aria-describedby="f-title-hint"
+            />
+          </div>
+          <div class="field">
+            <label for="f-description">Search description</label>
+            <p class="hint" id="f-description-hint">A sentence or two that search results can show under the page name. Optional.</p>
+            ${errLine("description")}
+            <textarea id="f-description" name="description" maxlength="500" rows="3" aria-describedby="f-description-hint">
+${val("description", p.description)}</textarea>
+          </div>
+          ${
+            path && path !== "/"
+              ? html`<div class="field">
+                    <label for="f-path">Web address</label>
+                    <p class="hint" id="f-path-hint">The part after your site's name, like /about.</p>
+                    ${errLine("path")}
+                    <input
+                      type="text"
+                      id="f-path"
+                      name="path"
+                      value="${val("path", path)}"
+                      maxlength="120"
+                      required
+                      aria-describedby="f-path-hint"
+                    />
+                  </div>
+                  <div class="field check">
+                    <input
+                      type="checkbox"
+                      id="f-redirect"
+                      name="redirect"
+                      value="true"
+                      ${posted && !posted.get("redirect") ? html`` : html`checked`}
+                    />
+                    <label for="f-redirect">If the address changes, send visitors from the old one to the new one</label>
+                  </div>`
+              : html``
+          }
+          <button type="submit" class="primary">Save draft</button>
+        </form>
+      </details>
       ${
-        p.paths.includes("/")
-          ? html`<p>The home page stays: it is what visitors see first.</p>`
-          : html`<p><a href="/_enid/edit/confirm?${q({ action: "delete-page", page: p.id })}">Delete “${pageTitle(p)}”</a></p>`
+        home
+          ? html`<p class="hint">Your home page cannot be deleted: it is what visitors see first.</p>`
+          : html`<p><a class="button away" href="/_enid/edit/confirm?${q({ action: "delete-page", page: p.id })}">Delete this page</a></p>`
       }`;
     return render(ctx, { title: pageTitle(p), nav: "pages", notice: doneNotice(url) }, body, { ...extra, notice: extra.notice });
   }
 
   /** The form fields of a component, filled from a value or a refused post. */
   function fieldsHtml(def: ComponentDef<unknown>, props: Record<string, unknown>, extra: Extra) {
-    return fieldsOf(def).map((f) =>
+    const { main, layout } = groupFields(fieldsOf(def));
+    const wrong = (f: FieldSpec) => extra.errors?.find((e) => e.field === f.name)?.text;
+    const one = (f: FieldSpec, inLayout: boolean) =>
       fieldHtml(f, {
         value: props[f.name] ?? (extra.posted ? undefined : f.default),
         posted: extra.posted ? (extra.posted.get(fieldName(f.name)) ?? "") : undefined,
-        error: extra.errors?.find((e) => e.field === f.name)?.text,
+        error: wrong(f),
         uploads: deps.uploads !== undefined,
+        layout: inLayout,
         showImage,
-      }),
-    );
+      });
+    return html`${main.map((f) => one(f, false))}
+    ${
+      layout.length
+        ? html`<details ${layout.some(wrong) || !main.length ? html`open` : html``}>
+            <summary>Layout settings</summary>
+            <p class="hint">How this part looks. You can leave all of these as they are.</p>
+            ${layout.map((f) => one(f, true))}
+          </details>`
+        : html``
+    }`;
   }
   const multipart = (def: ComponentDef<unknown>) => deps.uploads !== undefined && fieldsOf(def).some((f) => f.kind === "image");
 
@@ -593,42 +693,61 @@ ${val("description", p.description)}</textarea>
         label: "Your pages",
       });
     const def = siteDef(ctx, at.inst.component);
-    const name = shortName(at.inst.component);
+    const name = nameIn(ctx, at.inst);
     const back = `/_enid/edit/section?${q({ page: p.id, id: at.inst.id })}`;
     const slotNames = [...new Set([...(def?.slots ?? []), ...Object.keys(at.inst.slots ?? {})])];
     const crumbs = html`<p>
       <a href="/_enid/edit/page?${q({ id: p.id })}">${pageTitle(p)}</a>
-      ${at.trail.slice(0, -1).map((t) => html` › <a href="/_enid/edit/section?${q({ page: p.id, id: t.id })}">${shortName(t.component)}</a>`)}
-      › ${name}
+      ${at.trail.slice(0, -1).map((t) => html` › <a href="/_enid/edit/section?${q({ page: p.id, id: t.id })}">${nameIn(ctx, t)}</a>`)} ›
+      ${name}
     </p>`;
-    const body = html`${crumbs}
-    ${
-      def
-        ? html`${describe(ctx, def) ? html`<p class="meta">${describe(ctx, def)}</p>` : html``}
-            <form
-              method="post"
-              action="/_enid/edit/section-save"
-              class="card"
-              ${multipart(def) ? html` enctype="multipart/form-data"` : html``}
-            >
-              ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}${hidden("page", p.id)}${hidden("id", at.inst.id)}
-              ${fieldsHtml(def, at.inst.props as Record<string, unknown>, extra)}
-              <button type="submit" class="primary">Save</button>
-            </form>`
-        : html`<p class="warn">This section's component (${at.inst.component}) is not on this site, so it cannot be edited here.</p>`
-    }
-    ${slotNames.map((slot) => {
+    const fields = def ? fieldsOf(def) : [];
+    const form = def
+      ? html`<form
+          method="post"
+          action="/_enid/edit/section-save"
+          class="card"
+          ${multipart(def) ? html` enctype="multipart/form-data"` : html``}
+        >
+          ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}${hidden("page", p.id)}${hidden("id", at.inst.id)}
+          ${fieldsHtml(def, at.inst.props as Record<string, unknown>, extra)}
+          <button type="submit" class="primary">Save draft</button>
+        </form>`
+      : html`<p class="warn">
+          The code that shows this part is missing from your site, so it cannot be edited here. Ask whoever looks after your site.
+        </p>`;
+    const inside = slotNames.map((slot) => {
       const list = at.inst.slots?.[slot] ?? [];
-      return html`<h2>Items in “${slot}”</h2>
+      const label = slotName(slot);
+      return html`<h2>${label}</h2>
         ${
           list.length
-            ? html`<ul class="plain" aria-label="Items in ${slot}">
+            ? html`<ul class="list" aria-label="${label}">
                 ${list.map((c, i) => sectionCard(ctx, p, c, i, list.length, back))}
               </ul>`
-            : html`<p>No items yet.</p>`
+            : html`<p class="hint">Nothing here yet. What you add shows here to edit.</p>`
         }
-        <p><a href="/_enid/edit/add?${q({ page: p.id, parent: at.inst.id, slot })}">Add an item to “${slot}”</a></p>`;
-    })}
+        <p>
+          <a class="button" href="/_enid/edit/add?${q({ page: p.id, parent: at.inst.id, slot })}"
+            >${slot === "items" ? "Add an item" : slot === "children" ? "Add something inside" : `Add to “${label}”`}</a
+          >
+        </p>`;
+    });
+    // A part with no words or photos of its own only holds others: those come first.
+    const holds = def !== null && slotNames.length > 0 && groupFields(fields).main.length === 0;
+    const help = def ? describe(ctx, at.inst.component, def) : "";
+    const body = html`${crumbs}${help ? html`<p class="hint">${help}</p>` : html``}
+    ${
+      holds
+        ? html`${inside}${
+            fields.length
+              ? html`<h2>How it looks</h2>
+                  ${form}`
+              : html``
+          }`
+        : html`${form}${inside}`
+    }
+    ${technical(html`<p class="meta">Component <code>${at.inst.component}</code>, id <code>${at.inst.id}</code>, on page <code>${p.id}</code></p>`)}
     ${pathList(allPaths(ctx))}`;
     return render(ctx, { title: `Edit ${name}`, nav: "pages", notice: doneNotice(url) }, body, extra);
   }
@@ -657,18 +776,27 @@ ${val("description", p.description)}</textarea>
     const params = extra.posted ?? url.searchParams;
     const place = placeOf(ctx, params);
     if (!place)
-      return message(ctx.request, 404, "Not found", "There is no such place to add to. Start from the page.", {
+      return message(ctx.request, 404, "Not found", "There is no such place on the page. Start again from the page.", {
         href: "/_enid/edit",
         label: "Your pages",
       });
+    const nameOf = (r: string) => partName(r, siteDef(ctx, r));
     const where = place.parent
-      ? `“${place.slot}” in ${shortName(place.parent.component)}`
-      : (SLOT_LABELS[place.slot] ?? place.slot).toLowerCase();
+      ? `${nameIn(ctx, place.parent)}${place.slot === "items" || place.slot === "children" ? "" : `, “${slotName(place.slot)}”`}`
+      : (SLOT_PLACES[place.slot] ?? `“${slotName(place.slot)}”`);
     const ref = params.get("component");
     const chosen = ref ? addable(ctx).find((a) => a.ref === ref) : undefined;
-    const crumbs = html`<p><a href="/_enid/edit/page?${q({ id: place.p.id })}">${pageTitle(place.p)}</a> › Add to ${where}</p>`;
+    const choices = `/_enid/edit/add?${q({ page: place.p.id, slot: place.slot, ...(place.parent ? { parent: place.parent.id } : {}) })}`;
+    const crumbs = html`<p>
+      <a href="/_enid/edit/page?${q({ id: place.p.id })}">${pageTitle(place.p)}</a>
+      ${place.parent ? html` › <a href="/_enid/edit/section?${q({ page: place.p.id, id: place.parent.id })}">${nameIn(ctx, place.parent)}</a>` : html``}
+      › ${chosen ? html`<a href="${choices}">Add something</a> › ${nameOf(chosen.ref)}` : "Add something"}
+    </p>`;
     if (chosen) {
-      const body = html`${crumbs}${describe(ctx, chosen.def) ? html`<p class="meta">${describe(ctx, chosen.def)}</p>` : html``}
+      const help = describe(ctx, chosen.ref, chosen.def);
+      const last = place.list.length ? "It goes last. You can move it up afterwards." : "";
+      const body = html`${crumbs}
+        <p class="hint">${[help, last].filter(Boolean).join(" ")}</p>
         <form
           method="post"
           action="/_enid/edit/section-add"
@@ -677,38 +805,65 @@ ${val("description", p.description)}</textarea>
         >
           ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}${hidden("page", place.p.id)}${hidden("slot", place.slot)}${hidden("parent", place.parent?.id ?? "")}${hidden("component", chosen.ref)}
           ${fieldsHtml(chosen.def, {}, extra)}
-          <button type="submit" class="primary">Add ${shortName(chosen.ref)}</button>
+          <button type="submit" class="primary">Add to draft</button>
         </form>
         ${pathList(allPaths(ctx))}`;
-      return render(ctx, { title: `Add ${shortName(chosen.ref)}`, nav: "pages" }, body, extra);
+      return render(ctx, { title: `Add ${nameOf(chosen.ref)}`, nav: "pages" }, body, extra);
     }
     const all = addable(ctx);
-    const suggested = place.parent ? place.parent.component.split("@")[0]?.replace(/s$/, "") : undefined;
-    const sections = all.filter((a) => isComposite(a.def));
-    const blocks = all.filter((a) => !isComposite(a.def));
-    const item = (a: { ref: string; def: ComponentDef<unknown> }) =>
-      html`<li class="card">
-        <a
-          href="/_enid/edit/add?${q({ page: place.p.id, slot: place.slot, ...(place.parent ? { parent: place.parent.id } : {}), component: a.ref })}"
-          >${shortName(a.ref)}</a
-        >
-        ${a.ref.split("@")[0] === suggested ? html` <strong>(suggested)</strong>` : html``}
-        ${describe(ctx, a.def) ? html`<p class="meta">${describe(ctx, a.def)}</p>` : html`<p class="meta">${a.ref}</p>`}
-      </li>`;
-    const body = html`${crumbs}
-      <h2>Sections</h2>
-      ${
-        sections.length
-          ? html`<ul class="plain">
-              ${sections.map(item)}
-            </ul>`
-          : html`<p>This site has no ready-made sections.</p>`
-      }
-      <h2>Building blocks</h2>
-      <ul class="plain">
-        ${blocks.map(item)}
+    // What this place already holds comes first; then sections made for this site; then single parts.
+    const here = new Set(place.list.map((i) => i.component));
+    const held = place.parent?.component.split("@")[0] ?? "";
+    const suggested = (r: string) => here.has(r) || (held.endsWith("s") && r.split("@")[0] === held.slice(0, -1));
+    const inner = innerParts(ctx);
+    const likely = place.parent ? all.filter((a) => suggested(a.ref)) : [];
+    const left = all.filter((a) => !likely.includes(a));
+    const sections = left.filter((a) => isComposite(a.def) && !inner.has(a.ref));
+    const pieces = left.filter((a) => isComposite(a.def) && inner.has(a.ref));
+    const blocks = left.filter((a) => !isComposite(a.def));
+    const list = (of: readonly { ref: string; def: ComponentDef<unknown> }[]) =>
+      html`<ul class="list pick">
+        ${of.map((a) => {
+          const help = describe(ctx, a.ref, a.def);
+          return html`<li>
+            <a href="${choices}&amp;${q({ component: a.ref })}">${nameOf(a.ref)}</a>
+            <span class="meta">${help || a.ref}</span>
+          </li>`;
+        })}
       </ul>`;
+    const more = (label: string, of: readonly { ref: string; def: ComponentDef<unknown> }[]) =>
+      of.length
+        ? html`<details>
+            <summary>${label}</summary>
+            ${list(of)}
+          </details>`
+        : html``;
+    const body = html`${crumbs}
+      <p>Choose what to add. You fill it in next, and nothing is live until you publish.</p>
+      ${
+        likely.length
+          ? html`<h2>Fits here</h2>
+              ${list(likely)}${more("Ready-made sections", sections)}`
+          : sections.length
+            ? html`<h2>Ready-made sections</h2>
+                ${list(sections)}`
+            : html`<p>This site has no ready-made sections.</p>`
+      }
+      ${more("Parts that usually go inside a section", pieces)}${more("Single parts, like a text, a photo, or a button", blocks)}`;
     return render(ctx, { title: `Add to ${where}`, nav: "pages" }, body, extra);
+  }
+
+  /** Components this site uses only inside other parts, never as a section of a page: a service, a question. */
+  function innerParts(ctx: Ctx): Set<string> {
+    const [top, nested] = [new Set<string>(), new Set<string>()];
+    const walk = (list: readonly Instance[], into: Set<string>) => {
+      for (const i of list) {
+        into.add(i.component);
+        for (const c of Object.values(i.slots ?? {})) walk(c, nested);
+      }
+    };
+    for (const p of ctx.pages) for (const l of Object.values(p.slots)) walk(l, top);
+    return new Set([...nested].filter((r) => !top.has(r)));
   }
 
   function newPageScreen(ctx: Ctx, extra: Extra = {}) {
@@ -718,18 +873,28 @@ ${val("description", p.description)}</textarea>
     const option = (value: string, label: string, hint: string) =>
       html`<div class="check">
         <input type="radio" id="f-template-${value}" name="template" value="${value}" ${value === chosen ? html`checked` : html``} />
-        <label for="f-template-${value}">${label}</label>${hint ? html` <span class="meta">${hint}</span>` : html``}
+        <label for="f-template-${value}">${label}${hint ? html` <span class="sub">${hint}</span>` : html``}</label>
       </div>`;
     const body = html`<p><a href="/_enid/edit">All pages</a></p>
       <form method="post" action="/_enid/edit/page-new" class="card">
         ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}
         <div class="field">
-          <label for="f-title">Title</label>${err("title") ? html`<p class="err">${err("title")}</p>` : html``}
-          <input type="text" id="f-title" name="title" value="${posted?.get("title") ?? ""}" maxlength="200" required />
+          <label for="f-title">Page name</label>
+          <p class="hint" id="f-title-hint">Shown in the browser tab and in search results, like “About us”.</p>
+          ${err("title") ? html`<p class="err">${err("title")}</p>` : html``}
+          <input
+            type="text"
+            id="f-title"
+            name="title"
+            value="${posted?.get("title") ?? ""}"
+            maxlength="200"
+            required
+            aria-describedby="f-title-hint"
+          />
         </div>
         <div class="field">
-          <label for="f-path">Path</label>
-          <p class="hint" id="f-path-hint">Where the page goes on the site, like /about.</p>
+          <label for="f-path">Web address</label>
+          <p class="hint" id="f-path-hint">The part after your site's name. Start with /, like /about.</p>
           ${err("path") ? html`<p class="err">${err("path")}</p>` : html``}
           <input
             type="text"
@@ -743,11 +908,19 @@ ${val("description", p.description)}</textarea>
         </div>
         <fieldset id="f-template">
           <legend>Start from</legend>
+          ${err("template") ? html`<p class="err">${err("template")}</p>` : html``}
           ${(deps.pageTemplates ?? []).map((t) => option(`t:${t.id}`, t.name, t.description ?? ""))}
-          ${option("blank", "A blank page", "The site's header and footer, and a heading.")}
-          ${ctx.pages.map((p) => option(`copy:${p.id}`, `A copy of “${pageTitle(p)}”`, ""))}
+          ${option("blank", "A blank page", "It has the top and bottom of your home page, and a heading.")}
+          ${
+            ctx.pages.length
+              ? html`<details ${chosen.startsWith("copy:") ? html`open` : html``}>
+                  <summary>Or copy one of your pages</summary>
+                  ${ctx.pages.map((p) => option(`copy:${p.id}`, pageTitle(p), ""))}
+                </details>`
+              : html``
+          }
         </fieldset>
-        <button type="submit" class="primary">Add the page</button>
+        <button type="submit" class="primary">Add to draft</button>
       </form>`;
     return render(ctx, { title: "Add a page", nav: "pages" }, body, extra);
   }
@@ -763,46 +936,61 @@ ${val("description", p.description)}</textarea>
     const posted = extra.posted;
     const err = (k: string) => extra.errors?.find((e) => e.field === k)?.text;
     const fonts: readonly string[] = FONT_NAMES;
-    const body = html`<form method="post" action="/_enid/edit/theme-save" class="card">
-      ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}
-      <fieldset>
-        <legend>Colours</legend>
-        ${COLOR_KEYS.map((k) => {
-          const id = `f-color-${k}`;
-          return html`<div class="field">
-            <label for="${id}">${k.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase())}</label>
-            <p class="hint" id="${id}-hint">${COLOR_HINTS[k]}</p>
-            ${err(`color.${k}`) ? html`<p class="err">${err(`color.${k}`)}</p>` : html``}
-            <input
-              type="color"
-              id="${id}"
-              name="color.${k}"
-              value="${posted?.get(`color.${k}`) ?? theme.color[k]}"
-              aria-describedby="${id}-hint"
-            />
-          </div>`;
-        })}
-      </fieldset>
-      <fieldset>
-        <legend>Fonts</legend>
-        ${(["body", "heading"] as const).map((k) => {
-          const current = posted?.get(`font.${k}`) ?? theme.font[k];
-          return html`<div class="field">
-            <label for="f-font-${k}">${k === "body" ? "Body text" : "Headings"}</label>
-            <select id="f-font-${k}" name="font.${k}">
-              ${fonts.map((f) => (f === current ? html`<option value="${f}" selected>${f}</option>` : html`<option value="${f}">${f}</option>`))}
-            </select>
-          </div>`;
-        })}
-      </fieldset>
-      <button type="submit" class="primary">Save the theme</button>
-    </form>`;
-    return render(ctx, { title: "Theme", nav: "theme", notice: doneNotice(url) }, body, extra);
+    const color = (k: (typeof COLOR_KEYS)[number]) => {
+      const id = `f-color-${k}`;
+      const [label, hint] = COLORS[k];
+      const wrong = err(id.slice(2));
+      return html`<div class="field">
+        <label for="${id}">${label}</label>
+        <p class="hint" id="${id}-hint">${hint}</p>
+        ${wrong ? html`<p class="err">${wrong}</p>` : html``}
+        <input
+          type="color"
+          id="${id}"
+          name="color.${k}"
+          value="${posted?.get(`color.${k}`) ?? theme.color[k]}"
+          aria-describedby="${id}-hint"
+        />
+      </div>`;
+    };
+    const others = COLOR_KEYS.filter((k) => !MAIN_COLORS.includes(k));
+    const body = html`<p>These are used on every page. Press a colour to change it.</p>
+      <form method="post" action="/_enid/edit/theme-save" class="card">
+        ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}
+        <fieldset>
+          <legend>Colours</legend>
+          ${COLOR_KEYS.filter((k) => MAIN_COLORS.includes(k)).map(color)}
+          <details ${others.some((k) => err(`color-${k}`)) ? html`open` : html``}>
+            <summary>More colours</summary>
+            ${others.map(color)}
+          </details>
+        </fieldset>
+        <fieldset>
+          <legend>Fonts</legend>
+          ${(["heading", "body"] as const).map((k) => {
+            const current = posted?.get(`font.${k}`) ?? theme.font[k];
+            const wrong = err(`font-${k}`);
+            return html`<div class="field">
+              <label for="f-font-${k}">${FONT_FOR[k]}</label>
+              ${wrong ? html`<p class="err">${wrong}</p>` : html``}
+              <select id="f-font-${k}" name="font.${k}">
+                ${fonts.map((f) =>
+                  f === current
+                    ? html`<option value="${f}" selected>${fontLabel(f)}</option>`
+                    : html`<option value="${f}">${fontLabel(f)}</option>`,
+                )}
+              </select>
+            </div>`;
+          })}
+        </fieldset>
+        <button type="submit" class="primary">Save draft</button>
+      </form>`;
+    return render(ctx, { title: "Colours and fonts", nav: "theme", notice: doneNotice(url) }, body, extra);
   }
 
   async function publishScreen(ctx: Ctx, url: URL, extra: Extra = {}) {
     const d = ctx.drafts.current;
-    let versions: { id: string; at: string; intent: string; live: boolean }[] = [];
+    let versions: { id: string; at: string; first: boolean; said: string[]; parent: string | null; live: boolean }[] = [];
     let versionsNote = "";
     if (deps.versions) {
       try {
@@ -810,131 +998,157 @@ ${val("description", p.description)}</textarea>
         const live = history.find((h) => h.liveIn.includes(deps.env))?.id ?? null;
         for (const h of history) {
           let published = h.changeSetId === null;
+          let said = [h.intent ?? "An empty site, before anything was published. Putting it back takes every page off your site."];
           if (!published && h.changeSetId) {
             const cs = await (deps.changeSets as ChangeSetService).get(projectId, h.changeSetId, ctx.by).catch(() => null);
             published = cs?.resultVersion === h.id && (cs.status === "published" || cs.status === "rolled_back");
+            // The editor's own changes are said in its words; another change keeps the words of whoever made it.
+            if (cs?.ops.length && cs.intent.startsWith(DRAFT_PREFIX))
+              said = changeLines(cs.ops, { after: ctx.site.graph, registry: ctx.site.registry });
           }
-          if (published) versions.push({ id: h.id, at: h.createdAt, intent: h.intent ?? "The first version", live: h.id === live });
+          if (published)
+            versions.push({ id: h.id, at: h.createdAt, first: h.changeSetId === null, said, parent: h.parent, live: h.id === live });
         }
         versions = versions.slice(0, 20);
       } catch (e) {
         if (!(e instanceof ChangeSetError)) throw e;
-        versionsNote = `The version history is not available to you (${e instanceof PolicyDeniedError ? e.reason : e.message}).`;
+        versionsNote = `Your account cannot see what was published before (${e instanceof PolicyDeniedError ? e.reason : e.message}). Ask an owner for access.`;
       }
-    } else versionsNote = "This site has no version history.";
-    const body = html` <h2>Unpublished changes</h2>
-      ${
-        d
-          ? html`<div class="card">
-              <ul>
-                ${d.ops.map((op) => html`<li>${describeOp(op)}</li>`)}
-              </ul>
-              ${
-                d.findings.filter((f) => f.level === "warning").length
-                  ? html`<p><strong>Warnings</strong></p>
-                      <ul>
-                        ${d.findings.filter((f) => f.level === "warning").map((f) => html`<li>${f.message}</li>`)}
-                      </ul>`
-                  : html``
-              }
-              <div class="row">
-                <form method="post" action="/_enid/edit/preview" class="inline">
-                  ${controls(ctx.csrf, d.id)}<button type="submit">Preview</button>
-                </form>
-                <form method="post" action="/_enid/edit/publish" class="inline">
-                  ${controls(ctx.csrf, d.id)}<button type="submit" class="primary">Publish</button>
-                </form>
-                <a href="/_enid/edit/confirm?${q({ action: "discard" })}">Discard</a>
-              </div>
-              <p class="hint">
-                Preview shows the site with these changes in this browser only, until you
-                <a href="/_enid/preview/exit">leave the preview</a>.
-              </p>
-            </div>`
-          : extra.conflict
-            ? html``
-            : html`<p>No unpublished changes. Edit a page, then publish it here.</p>`
-      }
-      ${
-        extra.conflict
-          ? html`<div class="card">
-              <p><strong>The changes that were not published:</strong></p>
-              <ul>
-                ${extra.conflict.ops.map((op) => html`<li>${describeOp(op)}</li>`)}
-              </ul>
-              ${
-                extra.stuck
-                  ? html``
-                  : html`<form method="post" action="/_enid/edit/restart">
-                      ${controls(ctx.csrf, d?.id ?? null)}${hidden("from", extra.conflict.id)}
-                      <button type="submit" class="primary" autofocus>Start again from the live site</button>
-                    </form>`
-              }
-            </div>`
-          : html``
-      }
+    } else versionsNote = "This site does not keep a list of what was published.";
+    const lines = (said: readonly string[], cls = "changes") =>
+      html`<ul class="${cls}">
+        ${said.map((l) => html`<li>${clip(l, 300)}</li>`)}
+      </ul>`;
+    const exact = (ops: readonly Operation[], findings: readonly Finding[] = []) =>
+      technical(
+        html`<ul class="changes meta">
+          ${ops.map((op) => html`<li>${describeOp(op)}</li>`)} ${findings.map((f) => html`<li>${f.message}</li>`)}
+        </ul>`,
+      );
+    const warnings = d?.findings.filter((f) => f.level === "warning") ?? [];
+    const draft = d
+      ? html`<h2>Your draft</h2>
+          <div class="card">
+            <p>Visitors do not see these changes until you publish.</p>
+            ${ctx.site.broken ? BROKEN : html``}${lines(changeLines(d.ops, known(ctx)))}
+            ${
+              warnings.length
+                ? html`<div class="warn">
+                    <p><strong>Worth a look before you publish</strong></p>
+                    ${lines([...new Set(warnings.map((f) => warningText(f, known(ctx))))])}
+                  </div>`
+                : html``
+            }
+            <div class="row">
+              <form method="post" action="/_enid/edit/preview" class="inline">
+                ${controls(ctx.csrf, d.id)}<button type="submit">Preview</button>
+              </form>
+              <form method="post" action="/_enid/edit/publish" class="inline">
+                ${controls(ctx.csrf, d.id)}<button type="submit" class="primary">Publish now</button>
+              </form>
+              <a class="button away" href="/_enid/edit/confirm?${q({ action: "discard" })}">Throw the draft away</a>
+            </div>
+            <p class="hint">
+              Preview shows your site with the draft, in this browser only. To see the live site again,
+              <a href="/_enid/preview/exit">leave the preview</a>.
+            </p>
+            ${exact(d.ops, warnings)}
+          </div>`
+      : extra.conflict
+        ? html``
+        : html`<div class="card">
+            <p><strong>Nothing to publish.</strong> Visitors see your latest version.</p>
+            <p>Change a page and save it. Your changes are listed here, ready to publish.</p>
+            <a class="button primary" href="/_enid/edit">Choose a page to change</a>
+          </div>`;
+    const unpublished = extra.conflict
+      ? html`<h2>Your changes that were not published</h2>
+          <div class="card">
+            ${lines(changeLines(extra.conflict.ops, { after: ctx.site.graph, registry: ctx.site.registry }))}
+            ${
+              extra.stuck
+                ? html``
+                : html`<form method="post" action="/_enid/edit/restart">
+                    ${controls(ctx.csrf, d?.id ?? null)}${hidden("from", extra.conflict.id)}
+                    <button type="submit" class="primary" autofocus>Start again from the live site</button>
+                  </form>`
+            }
+            ${exact(extra.conflict.ops)}
+          </div>`
+      : html``;
+    // Undo goes to the version the live one was made on, when that was live too and was not the empty start.
+    const live = versions.find((v) => v.live);
+    const before = live ? versions.find((v) => v.id === live.parent && !v.first) : undefined;
+    const goBack = (version: string, label: string, aria: string) =>
+      html`<a class="button" href="/_enid/edit/confirm?${q({ action: "rollback", version })}" aria-label="${aria}">${label}</a>`;
+    const history = versionsNote
+      ? html`<p>${versionsNote}</p>`
+      : versions.length
+        ? html`<p class="hint">Newest first. You can put any of these back. Nothing is deleted when you do.</p>
+            <ul class="list">
+              ${versions.map(
+                (v) =>
+                  html`<li>
+                    <p>${v.live ? html`<strong>Live now</strong> · ` : html``}${time(v.at)}</p>
+                    ${lines(v.said.slice(0, FIRST.changes))}
+                    ${
+                      v.said.length > FIRST.changes
+                        ? html`<details>
+                            <summary>Show ${words(v.said.length - FIRST.changes, "more change", "more changes")}</summary>
+                            ${lines(v.said.slice(FIRST.changes))}
+                          </details>`
+                        : html``
+                    }
+                    ${
+                      !v.live
+                        ? goBack(v.id, "Put this version back", `Put this version back: ${dateWords(v.at)}`)
+                        : before
+                          ? goBack(before.id, "Undo this publish", `Undo this publish: put back the version of ${dateWords(before.at)}`)
+                          : html``
+                    }
+                  </li>`,
+              )}
+            </ul>`
+        : html`<p>Nothing has been published yet. After you publish, each version is listed here, and you can put one back.</p>`;
+    const body = html`${waitingNote(ctx.drafts.waiting)}${draft}${unpublished}
       <h2>Published versions</h2>
-      ${
-        versionsNote
-          ? html`<p>${versionsNote}</p>`
-          : versions.length
-            ? html`<table>
-                <caption class="meta">
-                  Newest first. Rolling back makes the site show an earlier version; nothing is deleted.
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">When</th>
-                    <th scope="col">What changed</th>
-                    <th scope="col">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${versions.map(
-                    (v) =>
-                      html`<tr>
-                        <td>${v.at.replace("T", " ").slice(0, 16)} UTC</td>
-                        <td>${clip(v.intent, 200)}</td>
-                        <td>
-                          ${
-                            v.live
-                              ? html`<strong>Live now</strong>`
-                              : html`<a
-                                  href="/_enid/edit/confirm?${q({ action: "rollback", version: v.id })}"
-                                  aria-label="Roll back to the version of ${v.at.slice(0, 16)}"
-                                  >Roll back</a
-                                >`
-                          }
-                        </td>
-                      </tr>`,
-                  )}
-                </tbody>
-              </table>`
-            : html`<p>No published versions yet.</p>`
-      }`;
-    return render(ctx, { title: "Publish", nav: "publish", notice: doneNotice(url) }, body, extra);
+      ${history}`;
+    return render(ctx, { title: "Publish", nav: "publish", notice: doneNotice(url), bar: false }, body, extra);
+  }
+
+  /** A form's answers: what each is asked as, and what each choice is called. */
+  interface Collection {
+    name: string;
+    label: string;
+    fields: Readonly<Record<string, { label?: unknown; options?: unknown } | undefined>>;
   }
 
   async function leadsScreen(ctx: Ctx, url: URL) {
-    const collections: { name: string; label: string }[] = [];
+    const collections: Collection[] = [];
     for (const [, n] of ctx.site.graph) {
       if (n.type !== "collection") continue;
-      const d = n.data as { name?: unknown; label?: unknown };
-      if (typeof d.name === "string") collections.push({ name: d.name, label: typeof d.label === "string" ? d.label : d.name });
+      const d = n.data as { name?: unknown; label?: unknown; fields?: unknown };
+      if (typeof d.name === "string")
+        collections.push({
+          name: d.name,
+          label: typeof d.label === "string" ? d.label : slotName(d.name),
+          fields: (typeof d.fields === "object" && d.fields !== null ? d.fields : {}) as Collection["fields"],
+        });
     }
     collections.sort((a, b) => (a.label < b.label ? -1 : 1));
     const chosen = collections.find((c) => c.name === url.searchParams.get("collection")) ?? collections[0];
-    let table: Html = html``;
+    let list: Html = html``;
     let notice: Notice | undefined;
     let status = 200;
-    if (!deps.records) notice = { kind: "error", text: "This site does not keep form submissions." };
+    if (!deps.records)
+      notice = { kind: "error", text: "This site does not keep what visitors send. Ask whoever looks after your site to turn that on." };
     else if (chosen) {
       try {
-        const { records } = await deps.records.list(projectId, ctx.by, { collection: chosen.name, limit: 100 });
-        table = leadsTable(records);
+        const { records } = await deps.records.list(projectId, ctx.by, { collection: chosen.name, limit: MOST_RECORDS });
+        list = enquiries(records, chosen);
       } catch (e) {
         if (e instanceof PolicyDeniedError) {
-          notice = { kind: "error", text: `You may not read form submissions (${e.reason}). Ask an owner for access.` };
+          notice = { kind: "error", text: `Your account may not read what visitors sent (${e.reason}). Ask an owner for access.` };
           status = 403;
         } else if (e instanceof RecordsError) notice = { kind: "error", text: e.message };
         else throw e;
@@ -943,12 +1157,10 @@ ${val("description", p.description)}</textarea>
     const body = html` ${
       collections.length > 1
         ? html`<nav aria-label="Forms">
-            <ul class="plain row">
+            <ul>
               ${collections.map((c) =>
                 c === chosen
-                  ? html`<li>
-                      <a href="/_enid/edit/leads?${q({ collection: c.name })}" aria-current="page"><strong>${c.label}</strong></a>
-                    </li>`
+                  ? html`<li><a href="/_enid/edit/leads?${q({ collection: c.name })}" aria-current="page">${c.label}</a></li>`
                   : html`<li><a href="/_enid/edit/leads?${q({ collection: c.name })}">${c.label}</a></li>`,
               )}
             </ul>
@@ -958,69 +1170,122 @@ ${val("description", p.description)}</textarea>
     ${
       chosen
         ? html`<h2>${chosen.label}</h2>
-            ${table}`
-        : html`<p>This site has no forms.</p>`
+            ${list}`
+        : html`<p>Your site has no forms yet, so there is nothing to read. When it has one, what visitors send shows here.</p>
+            <p>Ask whoever looks after your site to add a contact form.</p>`
     }`;
-    return render(ctx, { title: "Leads", nav: "leads" }, body, { notice, status });
+    return render(ctx, { title: "Enquiries", nav: "leads", bar: false }, body, { notice, status });
   }
 
-  function leadsTable(records: readonly RecordView[]): Html {
-    if (!records.length) return html`<p>No submissions yet.</p>`;
-    const keys = [...new Set(records.flatMap((r) => Object.keys(r.fields)))].slice(0, 12);
-    const cell = (v: unknown) => clip(v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v), 2000);
-    const withheld = records.some((r) => r.personal === "withheld");
-    const unreadable = records.some((r) => r.personal === "unreadable");
-    const customers = records.some((r) => r.customer);
+  function enquiries(records: readonly RecordView[], from: Collection): Html {
+    if (!records.length)
+      return html`<p>Nothing here yet. When a visitor sends “${from.label}”, it shows here.</p>
+        <p>To check that it works, open your site and send one yourself.</p>`;
+    const field = (k: string) => (Object.hasOwn(from.fields, k) ? from.fields[k] : undefined);
+    const asked = (k: string) => {
+      const label = field(k)?.label;
+      return typeof label === "string" && label ? label : slotName(k);
+    };
+    const answer = (k: string, v: unknown): string => {
+      if (v === undefined || v === null || v === "") return "";
+      if (typeof v === "boolean") return v ? "Yes" : "No";
+      const options = field(k)?.options;
+      const option = Array.isArray(options) ? (options as { value?: unknown; label?: unknown }[]).find((o) => o?.value === v) : undefined;
+      if (typeof option?.label === "string") return option.label;
+      return clip(typeof v === "string" ? v : JSON.stringify(v), 2000);
+    };
+    // The form's own order, then anything else that was sent.
+    const order = Object.keys(from.fields);
+    const keysOf = (r: RecordView) => [...order.filter((k) => k in r.fields), ...Object.keys(r.fields).filter((k) => !order.includes(k))];
+    const one = (r: RecordView) =>
+      html`<li>
+        <strong>${time(r.createdAt)}</strong>
+        <dl>
+          ${
+            r.customer
+              ? html`<dt>Customer</dt>
+                  <dd>${answer("", r.customer)}</dd>`
+              : html``
+          }
+          ${keysOf(r).flatMap((k) => {
+            const said = answer(k, r.fields[k]);
+            return said
+              ? [
+                  html`<dt>${asked(k)}</dt>
+                    <dd>${said}</dd>`,
+                ]
+              : [];
+          })}
+        </dl>
+      </li>`;
+    const [first, rest] = [records.slice(0, FIRST.records), records.slice(FIRST.records)];
     return html`<div class="visitor">
-      <p class="meta">Submitted by visitors: their words, shown as text. Newest first.</p>
-      ${withheld ? html`<p class="meta">Personal details are withheld: reading them needs the leads.read permission.</p>` : html``}
-      ${unreadable ? html`<p class="meta">Some personal details cannot be opened: the key that sealed them is not available.</p>` : html``}
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">Received</th>
-            ${customers ? html`<th scope="col">Customer</th>` : html``} ${keys.map((k) => html`<th scope="col">${k}</th>`)}
-          </tr>
-        </thead>
-        <tbody>
-          ${records.map(
-            (r) =>
-              html`<tr>
-                <td>${r.createdAt.replace("T", " ").slice(0, 16)} UTC</td>
-                ${customers ? html`<td>${cell(r.customer)}</td>` : html``} ${keys.map((k) => html`<td>${cell(r.fields[k])}</td>`)}
-              </tr>`,
-          )}
-        </tbody>
-      </table>
+      <p class="hint">
+        Submitted by visitors, in their own words. Newest
+        first.${records.length >= MOST_RECORDS ? ` Only the newest ${MOST_RECORDS} are shown.` : ""}
+      </p>
+      ${
+        records.some((r) => r.personal === "withheld")
+          ? html`<p class="warn">Names and contact details are hidden, because your account may not read them. Ask an owner for access.</p>`
+          : html``
+      }
+      ${
+        records.some((r) => r.personal === "unreadable")
+          ? html`<p class="warn">
+              Some names and contact details cannot be opened: the key that locked them is missing. Ask whoever looks after your site.
+            </p>`
+          : html``
+      }
+      <ul class="list">
+        ${first.map(one)}
+      </ul>
+      ${
+        rest.length
+          ? html`<details>
+              <summary>Show ${rest.length} older</summary>
+              <ul class="list">
+                ${rest.map(one)}
+              </ul>
+            </details>`
+          : html``
+      }
     </div>`;
   }
 
   function confirmScreen(ctx: Ctx, url: URL) {
     const action = url.searchParams.get("action");
-    const yes = (verb: string, label: string, fields: Html, danger = true) =>
+    const yes = (verb: string, label: string, no: string, fields: Html, danger = true) =>
       html`<form method="post" action="/_enid/edit/${verb}" class="card">
         ${controls(ctx.csrf, ctx.drafts.current?.id ?? null)}${fields}
         <div class="row">
           <button type="submit" class="${danger ? "danger" : "primary"}" autofocus>${label}</button
           ><a
+            class="button"
             href="${url.searchParams.get("page") ? `/_enid/edit/page?${q({ id: url.searchParams.get("page") ?? "" })}` : action === "rollback" || action === "discard" ? "/_enid/edit/publish" : "/_enid/edit"}"
-            >No, go back</a
+            >${no}</a
           >
         </div>
       </form>`;
     const missing = () =>
-      message(ctx.request, 404, "Not found", "There is nothing to confirm here.", { href: "/_enid/edit", label: "Your pages" });
+      message(ctx.request, 404, "Not found", "There is nothing to confirm here. It may already be done.", {
+        href: "/_enid/edit",
+        label: "Your pages",
+      });
     if (action === "delete-page") {
       const p = findPage(ctx, url.searchParams.get("page"));
       if (!p || p.paths.includes("/")) return missing();
       return render(
         ctx,
-        { title: `Delete “${pageTitle(p)}”?`, nav: "pages" },
+        { title: `Delete “${pageTitle(p)}”?`, nav: "pages", bar: false },
         html`<p>
-            The page${p.paths.length ? ` at ${p.paths.join(", ")}` : ""} is removed from the site when you publish. If you are an editor, an
-            owner or admin approves it first. You can roll back after publishing.
+            The page${p.paths.length ? ` at ${p.paths.join(", ")}` : ""} is taken out of your draft. Visitors still see it until you
+            publish.
           </p>
-          ${yes("page-delete", "Yes, delete the page", hidden("page", p.id))}`,
+          <p>
+            If your account is an editor, an owner or admin has to approve this first. After it is published, you can still undo it on the
+            Publish page.
+          </p>
+          ${yes("page-delete", "Yes, delete the page", "No, keep the page", hidden("page", p.id))}`,
       );
     }
     if (action === "remove") {
@@ -1028,16 +1293,17 @@ ${val("description", p.description)}</textarea>
       const id = url.searchParams.get("id");
       const at = p && id && ID.test(id) ? locate(p.slots, id) : null;
       if (!p || !at) return missing();
-      const text = summary(at.inst);
+      const text = summary(ctx, at.inst);
+      const name = nameIn(ctx, at.inst);
       return render(
         ctx,
-        { title: `Remove ${shortName(at.inst.component)}?`, nav: "pages" },
+        { title: `Remove ${name}?`, nav: "pages", bar: false },
         html`<p>
-            ${text ? `“${text}” is` : "It is"} removed from
-            “${pageTitle(p)}”${at.inst.slots && Object.values(at.inst.slots).some((l) => l.length) ? ", with the items inside it" : ""}. It
-            stays on the live site until you publish.
+            ${text ? `“${text}”` : "It"} is taken off
+            “${pageTitle(p)}”${at.inst.slots && Object.values(at.inst.slots).some((l) => l.length) ? ", with everything inside it" : ""}.
+            Visitors still see it until you publish.
           </p>
-          ${yes("section-remove", "Yes, remove it", html`${hidden("page", p.id)}${hidden("id", at.inst.id)}`)}`,
+          ${yes("section-remove", "Yes, remove it", "No, keep it", html`${hidden("page", p.id)}${hidden("id", at.inst.id)}`)}`,
       );
     }
     if (action === "discard") {
@@ -1045,9 +1311,12 @@ ${val("description", p.description)}</textarea>
       if (!d) return missing();
       return render(
         ctx,
-        { title: "Discard your unpublished changes?", nav: "publish" },
-        html`<p>${words(d.ops.length, "change is", "changes are")} thrown away. The live site does not change.</p>
-          ${yes("discard", "Yes, discard them", html``)}`,
+        { title: "Throw your draft away?", nav: "publish", bar: false },
+        html`<p>These changes are lost. You cannot get them back. The live site does not change.</p>
+          <ul class="changes">
+            ${changeLines(d.ops, known(ctx)).map((l) => html`<li>${clip(l, 300)}</li>`)}
+          </ul>
+          ${yes("discard", "Yes, throw it away", "No, keep my draft", html``)}`,
       );
     }
     if (action === "rollback") {
@@ -1055,9 +1324,10 @@ ${val("description", p.description)}</textarea>
       if (!v || !ID.test(v)) return missing();
       return render(
         ctx,
-        { title: "Roll back the site?", nav: "publish" },
-        html`<p>The live site goes back to the version you picked. Later versions stay in the history, so you can roll forward again.</p>
-          ${yes("rollback", "Yes, roll back", html`${hidden("version", v)}`)}`,
+        { title: "Put this version back?", nav: "publish", bar: false },
+        html`<p>Visitors see the version you chose straight away, in place of the one that is live now.</p>
+          <p>Nothing is deleted, so you can switch again.</p>
+          ${yes("rollback", "Yes, put it back", "No, keep the site as it is", html`${hidden("version", v)}`, false)}`,
       );
     }
     return missing();
@@ -1173,14 +1443,16 @@ ${val("description", p.description)}</textarea>
         const bad = strict(["page", "title", "description", "path", "redirect"]);
         if (bad) return bad;
         const p = findPage(ctx, f.get("page"));
-        if (!p) return pageScreen(ctx, url, { status: 404, notice: { kind: "error", text: "That page is not on the site any more." } });
+        if (!p) return pageScreen(ctx, url, { status: 404, notice: { kind: "error", text: "That page is not on your site any more." } });
         const again = (extra: Extra) => pageScreen(ctx, url, { ...extra, posted: f });
         if (stale) return again({ status: 409, notice: staleNotice });
         const title = (f.get("title") ?? "").trim();
         const description = (f.get("description") ?? "").replace(/\r\n?/g, "\n").trim();
         const errors: FieldError[] = [];
-        if (!title || title.length > 200) errors.push({ field: "title", label: "Title", text: "Enter a title of at most 200 characters." });
-        if (description.length > 500) errors.push({ field: "description", label: "Description", text: "Use at most 500 characters." });
+        if (!title || title.length > 200)
+          errors.push({ field: "title", label: "Page name", text: "Enter a name of at most 200 characters." });
+        if (description.length > 500)
+          errors.push({ field: "description", label: "Search description", text: "Use at most 500 characters." });
         const oldPath = p.paths[0] ?? "";
         /** Where the redirect at a path leads, or null when there is none. */
         const redirectTo = (path: string): unknown =>
@@ -1190,12 +1462,12 @@ ${val("description", p.description)}</textarea>
         const rawPath = f.get("path");
         const newPath = rawPath === null || oldPath === "/" || !oldPath ? oldPath : normalizePath(rawPath.trim());
         if (newPath === null)
-          errors.push({ field: "path", label: "Path", text: "Start with / and use letters, digits, - and /, like /about." });
+          errors.push({ field: "path", label: "Web address", text: "Start with / and use only letters, numbers, - and /, like /about." });
         else if (
           newPath !== oldPath &&
           (ctx.site.graph.has(routeId(newPath)) || (redirectTo(newPath) !== null && redirectTo(newPath) !== oldPath))
         )
-          errors.push({ field: "path", label: "Path", text: `${newPath} is already used on the site. Choose another path.` });
+          errors.push({ field: "path", label: "Web address", text: `${newPath} is already used on your site. Choose another address.` });
         if (errors.length) return again({ status: 400, errors });
         const node = ctx.site.graph.get(p.id)?.data as {
           title?: unknown;
@@ -1257,10 +1529,12 @@ ${val("description", p.description)}</textarea>
         const path = normalizePath((f.get("path") ?? "").trim());
         const template = f.get("template") ?? "";
         const errors: FieldError[] = [];
-        if (!title || title.length > 200) errors.push({ field: "title", label: "Title", text: "Enter a title of at most 200 characters." });
-        if (!path) errors.push({ field: "path", label: "Path", text: "Start with / and use letters, digits, - and /, like /about." });
+        if (!title || title.length > 200)
+          errors.push({ field: "title", label: "Page name", text: "Enter a name of at most 200 characters." });
+        if (!path)
+          errors.push({ field: "path", label: "Web address", text: "Start with / and use only letters, numbers, - and /, like /about." });
         else if (ctx.site.graph.has(routeId(path)) || ctx.site.graph.has(`${REDIRECT_PREFIX}${path}`))
-          errors.push({ field: "path", label: "Path", text: `${path} is already used on the site. Choose another path.` });
+          errors.push({ field: "path", label: "Web address", text: `${path} is already used on your site. Choose another address.` });
         const home = ctx.pages.find((p) => p.paths.includes("/")) ?? ctx.pages[0];
         let main: readonly Instance[] | null = null;
         let frame: Record<string, readonly Instance[]> = {};
@@ -1300,9 +1574,12 @@ ${val("description", p.description)}</textarea>
         const bad = strict(["page"]);
         if (bad) return bad;
         const p = findPage(ctx, f.get("page"));
-        if (!p) return homeScreen(ctx, { status: 404, notice: { kind: "error", text: "That page is not on the site any more." } });
+        if (!p) return homeScreen(ctx, { status: 404, notice: { kind: "error", text: "That page is not on your site any more." } });
         if (p.paths.includes("/"))
-          return homeScreen(ctx, { status: 400, notice: { kind: "error", text: "The home page cannot be deleted here." } });
+          return homeScreen(ctx, {
+            status: 400,
+            notice: { kind: "error", text: "Your home page cannot be deleted: it is what visitors see first." },
+          });
         if (stale) return homeScreen(ctx, { status: 409, notice: staleNotice });
         const ops: Operation[] = [
           ...p.paths.map((path): Operation => ({ op: "deleteNode", nodeId: routeId(path) })),
@@ -1363,7 +1640,7 @@ ${val("description", p.description)}</textarea>
         const ref = f.get("component") ?? "";
         const chosen = place ? addable(ctx).find((a) => a.ref === ref) : undefined;
         if (!place || !chosen)
-          return message(request, 404, "Not found", "There is no such place or component. Start from the page.", {
+          return message(request, 404, "Not found", "That cannot be added there. Start again from the page.", {
             href: "/_enid/edit",
             label: "Your pages",
           });
@@ -1447,14 +1724,14 @@ ${val("description", p.description)}</textarea>
         const color: Record<string, string> = {};
         for (const k of COLOR_KEYS) {
           const v = (f.get(`color.${k}`) ?? "").toLowerCase();
-          if (!/^#[0-9a-f]{6}$/.test(v)) errors.push({ field: `color-${k}`, label: k, text: "Use a colour like #1a73e8." });
+          if (!/^#[0-9a-f]{6}$/.test(v)) errors.push({ field: `color-${k}`, label: COLORS[k][0], text: "Use a colour like #1a73e8." });
           else if (v !== theme.color[k].toLowerCase()) color[k] = v;
         }
         const font: Record<string, string> = {};
         for (const k of ["body", "heading"] as const) {
           const v = f.get(`font.${k}`) ?? "";
           if (!(FONT_NAMES as readonly string[]).includes(v))
-            errors.push({ field: `font-${k}`, label: k, text: `Choose one of ${FONT_NAMES.join(", ")}.` });
+            errors.push({ field: `font-${k}`, label: FONT_FOR[k], text: `Choose one of ${FONT_NAMES.map(fontLabel).join(", ")}.` });
           else if (v !== theme.font[k]) font[k] = v;
         }
         if (errors.length) return again({ status: 400, errors });
@@ -1497,7 +1774,7 @@ ${val("description", p.description)}</textarea>
         if (stale || !d)
           return publishScreen(ctx, url, {
             status: 409,
-            notice: d ? staleNotice : { kind: "error", text: "There are no unpublished changes to preview." },
+            notice: d ? staleNotice : { kind: "error", text: "There is nothing to preview: you have no unpublished changes." },
           });
         try {
           const { version } = await (deps.changeSets as ChangeSetService).preview(projectId, d.id, ctx.by);
@@ -1518,19 +1795,19 @@ ${val("description", p.description)}</textarea>
         if (stale || !d)
           return publishScreen(ctx, url, {
             status: 409,
-            notice: d ? staleNotice : { kind: "error", text: "There are no unpublished changes to publish." },
+            notice: d ? staleNotice : { kind: "error", text: "There is nothing to publish: you have no unpublished changes." },
           });
         try {
           const r = await (deps.changeSets as ChangeSetService).publishAs(projectId, d.id, deps.env, ctx.by);
           if (r.status === "published") return redirect("/_enid/edit/publish?done=published");
           const text =
             r.status === "conflict"
-              ? "Someone published a change to the same part of the site after you started. Start again from the live site: your changes are proposed again against it, so you can check them before publishing."
+              ? "Someone published a change to the same part of the site after you started, so your changes were not published. They are not lost: they are listed below. Press the button under them to put them on top of the site as it is now. Then check them and publish."
               : r.status === "invalid"
-                ? `Your changes no longer fit the site: ${r.findings[0]?.message ?? "they do not validate"}. Discard them and make them again.`
+                ? `Nothing was published: your changes no longer fit the site. ${r.findings[0]?.message ?? ""} Throw the draft away and make them again.`
                 : r.status === "awaiting_approval"
-                  ? `This needs approval first (${r.reason}). An owner or admin approves it on the Approvals page.`
-                  : "Another publish is running. Try again in a moment.";
+                  ? `Nothing was published yet: this needs approval first (${r.reason}). An owner or admin approves it on the Approvals page.`
+                  : "Nothing was published yet: another publish is running. Your draft is safe. Try again in a moment.";
           if (r.status === "conflict") {
             // The conflicted change set is closed: show the screen without it as the draft.
             const after = await load(request);
@@ -1553,7 +1830,7 @@ ${val("description", p.description)}</textarea>
         if (ctx.drafts.current)
           return publishScreen(ctx, url, {
             status: 409,
-            notice: { kind: "error", text: "Publish or discard your newer changes first, then start again." },
+            notice: { kind: "error", text: "You have a newer draft. Publish it or throw it away first, then start again." },
           });
         const from = f.get("from") ?? "";
         let old: ChangeSetRecord | null = null;
@@ -1570,7 +1847,10 @@ ${val("description", p.description)}</textarea>
           old.actor.id !== ctx.by.id ||
           !old.intent.startsWith(DRAFT_PREFIX)
         )
-          return publishScreen(ctx, url, { status: 404, notice: { kind: "error", text: "There are no changes of yours to start again." } });
+          return publishScreen(ctx, url, {
+            status: 404,
+            notice: { kind: "error", text: "There are no changes of yours to start again with." },
+          });
         // Carried to the live version as a publish would be. Proposed there as they are, the
         // operations would remove work published since, or land in another place, with no conflict.
         const { nodes } = await (deps.graph as GraphService).nodes(projectId, ctx.by, { version: old.baseVersion });
@@ -1581,7 +1861,7 @@ ${val("description", p.description)}</textarea>
             status: 409,
             notice: {
               kind: "error",
-              text: `These changes cannot start again as they are. ${carried.finding.message} Nothing was changed: make the changes you still want again, on the pages as they are now.`,
+              text: `These changes no longer fit the site as it is now. ${carried.finding.message} Nothing was changed. Make the changes you still want again, on the pages as they are now.`,
             },
             conflict: old,
             stuck: true,
@@ -1616,7 +1896,10 @@ ${val("description", p.description)}</textarea>
         if (bad) return bad;
         const version = f.get("version") ?? "";
         if (!deps.versions || !ID.test(version))
-          return publishScreen(ctx, url, { status: 404, notice: { kind: "error", text: "There is no such version to roll back to." } });
+          return publishScreen(ctx, url, {
+            status: 404,
+            notice: { kind: "error", text: "That version is not in the list any more, so nothing was changed. Choose another one below." },
+          });
         try {
           await deps.versions.rollback(projectId, deps.env, version, ctx.by);
         } catch (e) {
@@ -1632,13 +1915,18 @@ ${val("description", p.description)}</textarea>
         const bad = strict(["task", "dryRun"]);
         if (bad) return bad;
         if (!deps.siteManager)
-          return homeScreen(ctx, { status: 404, notice: { kind: "error", text: "This site has no Site Manager to ask." } });
+          return homeScreen(ctx, {
+            status: 404,
+            notice: { kind: "error", text: "This site has no Site Manager to ask. Nothing was sent." },
+          });
         try {
           const r = await deps.siteManager.ask(ctx.by, { task: f.get("task") ?? "", dryRun: f.get("dryRun") === "true" });
           return homeScreen(ctx, {
             notice: {
               kind: "done",
-              text: `${r.dryRun ? "Dry run" : "Run"} ${r.runId} started. What it proposes waits on the Approvals page; nothing is published without approval.`,
+              text: r.dryRun
+                ? `Practice started. It changes nothing and sends nothing to Approvals. Whoever looks after your site can read what it would have suggested, with this number: ${r.runId}.`
+                : `The Site Manager has started. What it suggests waits on the Approvals page; nothing goes live without approval. Its number, if you need help with it: ${r.runId}.`,
             },
           });
         } catch (e) {

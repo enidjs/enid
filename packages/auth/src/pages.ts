@@ -67,54 +67,102 @@ function layout(request: Request, page: string, title: string, next: string, bod
 }
 
 const notice = html`<p id="notice" class="notice" role="status" aria-live="polite"></p>`;
-const codesBox = html`<section id="codes-box" hidden>
-  <h2>Your recovery codes</h2>
-  <p>Each works once, if you lose your passkey. Save them in your password manager now: they will not be shown again.</p>
-  <ul id="codes" class="codes"></ul>
-  <button type="button" id="codes-saved">I saved them</button>
-</section>`;
+/** The new codes, shown once. Only enrollment has somewhere to go on to, so only it has the button. */
+const codesBox = (goOn: boolean): Html =>
+  html`<section id="codes-box" hidden>
+    <h2>Save your recovery codes now</h2>
+    <p>
+      <strong>They will not be shown again.</strong> If you lose your passkey, one of these codes signs you in. Each works once. Keep them
+      in your password manager, or print them.
+    </p>
+    <ul id="codes" class="codes"></ul>
+    ${goOn ? html`<p><button type="button" id="codes-saved" class="primary">I saved them, go on</button></p>` : html``}
+  </section>`;
 
-function signIn(request: Request, url: URL, o: PageOptions): Response {
-  const next = safeNext(url.searchParams.get("next"));
-  const stepUp = url.searchParams.get("step-up") === "1";
+/**
+ * What to do without a passkey, the same words for everyone: it says how passkeys are made here,
+ * never whether this visitor, or any address, has an account or one.
+ */
+const invitation = html`<p>
+    <strong>Never made one?</strong> If you help run this site, you make your passkey from your invitation: the one-time link you were given
+    when you were invited. Open that link on this device and follow it.
+  </p>
+  <p>
+    <strong>No link, or it stopped working?</strong> A link works once, and only for a short time. Ask the person who set up this site, or
+    who invited you, for a new one.
+  </p>`;
+
+/** Confirming takes a passkey and nothing else, so this page says where one comes from and how to get back in without it. */
+function confirmIdentity(request: Request, next: string, o: PageOptions): Response {
+  const otherWays = `/_enid/sign-in?next=${encodeURIComponent(next)}`;
   return layout(
     request,
     "sign-in",
     `Sign in to ${o.siteName}`,
     next,
-    html`<h1>${stepUp ? "Confirm it is you" : `Sign in to ${o.siteName}`}</h1>
+    html`<h1>Confirm it is you</h1>
+      <p class="lead">To go on, sign in to ${o.siteName} with your passkey. You may be asked for it even if you signed in earlier.</p>
       ${notice}
       <section>
+        <p>Press the button, then unlock your device as you always do: with your face, fingerprint or PIN.</p>
+        <p><button type="button" id="passkey" class="primary">Sign in with a passkey</button></p>
+      </section>
+      <section>
+        <h2>No passkey?</h2>
+        ${invitation}
         <p>
-          ${stepUp ? "This needs a recent sign-in. Use your passkey." : "Use the passkey on this device, your phone, or a security key."}
+          <strong>Lost yours?</strong> <a href="${otherWays}">Sign in another way</a>, with ${o.email ? "a link by email or " : ""}a
+          recovery code. Then add a new passkey.
         </p>
-        <button type="button" id="passkey">Sign in with a passkey</button>
+      </section>`,
+  );
+}
+
+function signIn(request: Request, url: URL, o: PageOptions): Response {
+  const next = safeNext(url.searchParams.get("next"));
+  if (url.searchParams.get("step-up") === "1") return confirmIdentity(request, next, o);
+  return layout(
+    request,
+    "sign-in",
+    `Sign in to ${o.siteName}`,
+    next,
+    html`<h1>Sign in to ${o.siteName}</h1>
+      ${notice}
+      <section>
+        <h2>With your passkey</h2>
+        <p>Unlock your device as you always do: with your face, fingerprint or PIN. A passkey on your phone or a security key works too.</p>
+        <p><button type="button" id="passkey" class="primary">Sign in with a passkey</button></p>
       </section>
       ${
-        o.email && !stepUp
+        o.email
           ? html`<section>
               <h2>Or get a link by email</h2>
               <form id="email-form">
                 <label for="email">Email address</label>
                 <input type="email" id="email" autocomplete="email" required maxlength="254" />
-                <label><input type="checkbox" id="lost" /> I lost my passkey (staff: the link works after 24 hours)</label>
+                <label class="check"
+                  ><input type="checkbox" id="lost" /><span
+                    >I lost my passkey <span class="muted">(if you help run this site, the link starts to work after 24 hours)</span></span
+                  ></label
+                >
                 <p><button type="submit">Email me a link</button></p>
               </form>
             </section>`
           : html``
       }
-      ${
-        stepUp
-          ? html``
-          : html`<section>
-              <h2>Or use a recovery code</h2>
-              <form id="code-form">
-                <label for="code">Recovery code</label>
-                <input type="text" id="code" autocomplete="one-time-code" required maxlength="64" spellcheck="false" />
-                <p><button type="submit">Sign in with the code</button></p>
-              </form>
-            </section>`
-      }`,
+      <section>
+        <h2>Or use a recovery code</h2>
+        <form id="code-form">
+          <p>One of the codes you saved when you made your passkey. Each works once.</p>
+          <label for="code">Recovery code</label>
+          <input type="text" id="code" autocomplete="one-time-code" required maxlength="64" spellcheck="false" />
+          <p><button type="submit">Sign in with the code</button></p>
+        </form>
+      </section>
+      <section>
+        <h2>No passkey?</h2>
+        ${invitation}
+      </section>`,
   );
 }
 
@@ -125,8 +173,9 @@ function emailLink(request: Request, url: URL, o: PageOptions): Response {
     `Signing in to ${o.siteName}`,
     safeNext(url.searchParams.get("next")),
     html`<h1>Signing in to ${o.siteName}</h1>
+      <p class="lead">This takes a moment. The next page opens by itself.</p>
       ${notice}
-      <p class="muted">If nothing happens, <a href="/_enid/sign-in">sign in another way</a>.</p>`,
+      <p>Nothing happens, or the link does not work? <a href="/_enid/sign-in">Sign in another way, or ask for a new link</a>.</p>`,
   );
 }
 
@@ -137,14 +186,15 @@ function enroll(request: Request, o: PageOptions): Response {
     `Join ${o.siteName}`,
     "/_enid/account",
     html`<h1>Make your passkey for ${o.siteName}</h1>
+      <p class="lead">A passkey is how you sign in here. There is no password to remember.</p>
       ${notice}
       <section id="enroll-box">
-        <p>A passkey signs you in with this device's screen lock or a security key. No password.</p>
+        <p>Your device asks for your face, fingerprint or PIN, as when you unlock it. Then you get recovery codes to save.</p>
         <label for="display-name">Your name (optional)</label>
         <input type="text" id="display-name" maxlength="80" autocomplete="name" />
-        <p><button type="button" id="enroll">Create a passkey</button></p>
+        <p><button type="button" id="enroll" class="primary">Make my passkey</button></p>
       </section>
-      ${codesBox}`,
+      ${codesBox(true)}`,
   );
 }
 
@@ -154,27 +204,30 @@ function account(request: Request, o: PageOptions): Response {
     "account",
     `Your account on ${o.siteName}`,
     "/_enid/account",
-    html`<h1 id="who">Your account</h1>
+    html`<h1>Your account</h1>
+      <p class="lead"><span id="who">How you sign in to ${o.siteName}</span>. <a href="/">Go to the site</a></p>
       ${notice}
       <section>
-        <h2>Passkeys</h2>
-        <ul id="passkeys"></ul>
+        <h2>Your passkeys</h2>
+        <p>A passkey signs you in with your face, fingerprint or PIN. Add one on each phone or computer you use.</p>
+        <ul id="passkeys" class="rows"></ul>
         <label for="passkey-label">Name for a new passkey (optional)</label>
         <input type="text" id="passkey-label" maxlength="80" />
-        <p><button type="button" id="add-passkey">Add a passkey</button></p>
+        <p><button type="button" id="add-passkey" class="primary">Add a passkey</button></p>
       </section>
       <section>
         <h2>Recovery codes</h2>
-        <p><span id="codes-left">0</span> left. Making new codes replaces them all.</p>
-        <button type="button" id="new-codes">Make new recovery codes</button>
+        <p>If you lose your passkey, a recovery code signs you in. Each works once. Codes left: <strong id="codes-left">…</strong></p>
+        <p>Making new codes stops all the old ones from working.</p>
+        <p><button type="button" id="new-codes">Make new recovery codes</button></p>
       </section>
-      ${codesBox}
+      ${codesBox(false)}
       <section>
         <h2>Where you are signed in</h2>
-        <ul id="sessions"></ul>
-        <button type="button" id="sign-out">Sign out</button>
-        <button type="button" id="sign-out-all">Sign out everywhere</button>
-        <p>Signing out everywhere also disconnects the agents you connected.</p>
+        <ul id="sessions" class="rows"></ul>
+        <p><button type="button" id="sign-out">Sign out here</button></p>
+        <p>See a device you do not know, or lost one? Sign out everywhere. It also disconnects the AI assistants you connected.</p>
+        <p><button type="button" id="sign-out-all" class="danger">Sign out everywhere</button></p>
       </section>`,
   );
 }

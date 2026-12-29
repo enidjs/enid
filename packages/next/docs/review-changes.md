@@ -129,7 +129,7 @@ Each entry shows who proposed it, its intent, what it changes, and its findings.
 npx enid approve 01bd726e-eef1-4020-a4d5-da9a809abd3a
 ```
 
-Open it signed in as the owner (in development, choose `owner` at `/_enid/dev-sign-in`: see [the quickstart](quickstart.md#4-change-the-site-from-files)). The page shows the old and new value of everything the change touches, and **Preview** opens the site with it applied. **Approve and publish** puts it live in one press. **Approve** alone leaves it under "Approved, not live yet", with a **Publish** button, until someone publishes it.
+Open it signed in as the owner (in development, choose `owner` at `/_enid/dev-sign-in`: see [the quickstart](quickstart.md#4-change-the-site-from-files)). The page says what the change does, with the old and new value of everything it touches, and **See it first** opens the site with it applied. **Approve and publish** puts it live in one press. **Approve, publish later**, under "Reject it, or approve it for later", leaves it under "Approved, not live yet", with a **Publish** button, until someone publishes it.
 
 Reject the deletion, and say why:
 

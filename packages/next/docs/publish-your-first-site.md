@@ -26,7 +26,7 @@ Nobody else can change it. Every change to the site is a change set: it is check
 
 Until it arrives, change the site in either of these ways:
 
-- **Ask for it.** Open `/_enid/approvals` on your site, signed in. Where the site has the Site Manager, the page has a box to describe a change: untick "Dry run" (with it ticked, the Site Manager only shows what it would propose), then ask. It proposes the change as a change set, which appears on the same page with its old and new words, and buttons to publish, preview, or reject it.
+- **Ask for it.** Open `/_enid/approvals` on your site, signed in. Where the site has the Site Manager, the page has a box to describe a change: untick "Practice only" (with it ticked, the Site Manager sends nothing here), then ask. It proposes the change as a change set, which appears on the same page with its old and new words, and buttons to publish, preview, or reject it.
 - **With the CLI.** A developer can pull the site as files, edit them, and push them back. See [Deploy with the CLI](deploy-with-the-cli.md).
 
 ## 4. Preview, approve, publish
@@ -35,7 +35,7 @@ Every proposed change has a preview: the site as it will be, which only signed-i
 
 On `/_enid/approvals`, **Approve and publish** puts the change live in one press: visitors see it on their next page load, with no build and no deploy. Some changes, such as a calculator's prices, ask you to sign in again first, and bring you back.
 
-**Approve** alone says the change may go live, and leaves it under "Approved, not live yet" until someone presses **Publish** there. A developer can do the same with `enid publish <change set id>`. See [CLI](cli.md).
+**Approve, publish later**, under "Reject it, or approve it for later", says the change may go live, and leaves it under "Approved, not live yet" until someone presses **Publish** there. A developer can do the same with `enid publish <change set id>`. See [CLI](cli.md).
 
 ## 5. Add your own domain
 
@@ -53,7 +53,7 @@ A form on your site stores what visitors send as records in a collection, such a
 
 Every publish makes a new version, and the earlier ones are kept. To undo a bad change, go back to the version before it.
 
-**Coming: a version list with a roll back button in the editor.** Until then, a developer runs `enid history` to list the versions and `enid rollback <version>` to go back to one, or support does it for you. Going back is recorded in the audit log, like every change. See [CLI](cli.md).
+**Coming: a version list in the editor, with buttons to undo a publish or put an earlier version back.** Until then, a developer runs `enid history` to list the versions and `enid rollback <version>` to go back to one, or support does it for you. Going back is recorded in the audit log, like every change. See [CLI](cli.md).
 
 ## 8. Billing
 

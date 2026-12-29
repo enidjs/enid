@@ -6,7 +6,7 @@ Every Enid error says what to change. Find yours below if the message alone is n
 |---|---|
 | `Set ENID_TOKEN to an operator token` | `export ENID_TOKEN=$(npx enid token --dev-user owner)` on a dev site, or mint one at `POST /_enid/api/tokens` while signed in. |
 | `The token has expired` / `was revoked` | Mint a new token. An agent that signed in renews its own; if it was disconnected, connect it again. |
-| `This agent cannot be connected` | The page says what is wrong with the agent's request. Start again from the agent. If it stays, the agent does not support what [MCP](mcp.md#what-a-client-needs-to-support) lists: mint it a token instead. |
+| `This assistant cannot be connected` | The page says what is wrong with the agent's request. Start again from the agent. If it stays, the agent does not support what [MCP](mcp.md#what-a-client-needs-to-support) lists: mint it a token instead. |
 | An agent asks you to sign in again and again | Its connection ended: after 90 days, after 30 without use, because someone disconnected it at `/_enid/connect`, or because a used refresh token came back. Connect it again. If it happens every few minutes, two copies of the agent share one sign-in: connect each on its own. |
 | `The token is for another project` / `another deployment` | Mint one on the site you are calling; tokens are bound to one project and one address (`ENID_RESOURCE`). |
 | `Refusing to send a token to http://…` | Use `https:`; plain `http:` is allowed only for this machine. |

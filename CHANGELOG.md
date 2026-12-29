@@ -12,6 +12,9 @@ Every package in `packages/` is released together, at one version.
 - **`@enidjs/hosting`: apps on Fly.io behind your own front door** (`flyDriver`'s `frontDoor`, `serverDriver`'s `appsDomain`). An app has no public address of its own: visitors reach it through your server's Caddy, with your domain, certificate, and error pages. A new version starts beside the live one and takes over once it answers ([Behind your own front door](packages/hosting/README.md#behind-your-own-front-door)).
 - **Hosting: a command no longer fails when the shared SSH connection is renewed at the same moment** ("unix_listener: cannot bind to path"). It connects on its own instead.
 
+- **The approvals page says what a change does in plain words**, worked out from its values: which pages, photos, colours and forms, and what to check, such as links to other websites, contact details, and what goes away. Every edit to a page visitors already have is shown before and after, above the buttons. A long change is summed up in the list and decided on its own page, where the words of new pages are behind "The words on each page" and every value is behind "Every single value"; anything the page does not know is still shown in full ([Security](packages/next/docs/security.md#the-approvals-page)).
+- **The other pages for a site's owner are in plain words too:** the site editor (parts and settings have everyday names), signing in, "What needs you", connected sites, and the page where an AI assistant asks to connect.
+
 ## 0.3.0
 
 Signing in works in a browser again. An agent connects by pasting one address, and a person approves what it proposes. Publishing is all or nothing, and changes made at the same moment never undo each other. Records can hold a booking or a support ticket. One list says what needs the owner.

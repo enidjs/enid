@@ -46,18 +46,43 @@ interface SchemaLike {
 }
 
 const WRAPPERS = new Set(["optional", "default", "nullable", "prefault", "readonly", "nonoptional"]);
-const LABELS: Readonly<Record<string, string>> = { href: "Link", src: "Image", alt: "Image description (for screen readers)" };
+const PHOTO_WORDS = "Photo description (read aloud to people who cannot see it)";
+const LABELS: Readonly<Record<string, string>> = {
+  href: "Link",
+  src: "Photo",
+  image: "Photo",
+  alt: PHOTO_WORDS,
+  imageAlt: PHOTO_WORDS,
+  subhead: "Text under the headline",
+  intro: "Text under the heading",
+  primaryLabel: "Words on the main button",
+  primaryHref: "Where the main button leads",
+  secondaryLabel: "Words on the second button",
+  secondaryHref: "Where the second button leads",
+  linkLabel: "Words of the link",
+  as: "Kind of element (HTML)",
+  tone: "Colour style",
+  variant: "Style",
+  padding: "Space inside",
+  gap: "Space between parts",
+  newTab: "Open the link in a new tab",
+};
+/** Beside a link, a label is the words of a button or link, and the link is where it goes. */
+const PRESSED: Readonly<Record<string, string>> = { label: "Words people press", href: "Where it leads" };
+const SCREENS: Readonly<Record<string, string>> = { md: "tablets and larger", lg: "large screens" };
 
-/** "primaryHref" -> "Primary link"; "imageAlt" -> "Image alt". */
+/** "primaryHref" -> "Where the main button leads"; "columnsMd" -> "Columns (tablets and larger)"; "openingHours" -> "Opening hours". */
 export function labelOf(name: string): string {
-  if (LABELS[name]) return LABELS[name];
+  if (Object.hasOwn(LABELS, name)) return LABELS[name] as string;
   const words = name
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .toLowerCase()
     .split(" ")
-    .map((w) => (w === "href" ? "link" : w === "src" ? "image" : w));
-  const text = words.join(" ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
+    .map((w) => (w === "href" ? "link" : w === "src" ? "photo" : w));
+  const last = words.at(-1) ?? "";
+  const screen = words.length > 1 && Object.hasOwn(SCREENS, last) ? ` (${SCREENS[last]})` : "";
+  const text = (screen ? words.slice(0, -1) : words).join(" ");
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}${screen}`;
 }
 
 function field(name: string, raw: SchemaLike, description: string | undefined): FieldSpec {
@@ -109,8 +134,43 @@ function field(name: string, raw: SchemaLike, description: string | undefined): 
 export function fieldsOf(def: ComponentDef<unknown>): FieldSpec[] {
   const shape = (def.props as unknown as { shape?: Record<string, SchemaLike> }).shape ?? {};
   const specs = isComposite(def) ? def.composite.specs : {};
-  return Object.entries(shape).map(([name, s]) => field(name, s, specs[name]?.description));
+  const pressed = "label" in shape && "href" in shape;
+  return Object.entries(shape).map(([name, s]) => {
+    const f = field(name, s, specs[name]?.description);
+    return pressed && Object.hasOwn(PRESSED, name) ? { ...f, label: PRESSED[name] as string } : f;
+  });
 }
+
+const CONTENT: ReadonlySet<FieldKind> = new Set(["text", "longtext", "richtext", "image", "link"]);
+/**
+ * The fields in the order a person cares about them: the words, photos, and links in the schema's
+ * order, then the choices that must be made; what only sets the layout and has a default is apart.
+ * Every field is in exactly one of the two lists, so a form posts the same fields in either.
+ */
+export function groupFields(fields: readonly FieldSpec[]): { main: FieldSpec[]; layout: FieldSpec[] } {
+  const main = [...fields.filter((f) => CONTENT.has(f.kind)), ...fields.filter((f) => !CONTENT.has(f.kind) && f.required)];
+  return { main, layout: fields.filter((f) => !main.includes(f)) };
+}
+
+const OPTIONS: Readonly<Record<string, string>> = {
+  xs: "Extra small",
+  sm: "Small",
+  md: "Medium",
+  lg: "Large",
+  xl: "Extra large",
+  "2xl": "Largest",
+  surface: "Light (cards and boxes)",
+  muted: "Quiet",
+  accent: "Strong (the button colour)",
+  none: "None",
+  start: "Start",
+};
+/** A choice's value as words: "sm" -> "Small", "map-pin" -> "Map pin". The posted value stays as it is. */
+export const optionLabel = (value: string): string => {
+  if (Object.hasOwn(OPTIONS, value)) return OPTIONS[value] as string;
+  const text = value.replace(/[-_]+/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
 
 /** The text an input shows for a prop's current value, and whether that text says all of it. */
 export function inputValue(f: FieldSpec, value: unknown): { text: string; lossless: boolean } {
@@ -174,7 +234,7 @@ export function parseProps(
         break;
       }
       case "enum":
-        if (!f.options?.includes(value)) errors[f.name] = `Choose one of: ${(f.options ?? []).join(", ")}.`;
+        if (!f.options?.includes(value)) errors[f.name] = `Choose one of: ${(f.options ?? []).map(optionLabel).join(", ")}.`;
         else props[f.name] = value;
         break;
       case "number": {

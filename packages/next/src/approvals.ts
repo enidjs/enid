@@ -13,11 +13,14 @@
  * - The response forbids framing and caching, and sets a Content-Security-Policy with no script.
  * - What agents remember (M4-15) is text a model or a person wrote: shown escaped like the rest.
  *   Editing or forgetting an entry is a form post decided by the memory service (agents.manage).
- * - Each change shows the old and new value of everything it changes (change-values.ts), read by the
- *   graph service for this person, so nobody sees a value they may not read. A change too long for
- *   the list has its buttons on its own page, /_enid/approvals/<id>, under all of its values; one too
- *   long for a page has them on its last. A change with a value hidden as a secret has no button that
- *   approves or publishes it: nobody is asked to put live what they were not shown.
+ * - Each change says what it does in plain words (change-summary.ts, worked out from its values, never
+ *   from what the proposer says), and holds the old and new value of everything it changes
+ *   (change-values.ts), read by the graph service for this person, so nobody sees a value they may not
+ *   read. A short change shows them all. A long one is only summed up in the list, and is decided on
+ *   its own page, /_enid/approvals/<id>, which holds every value: what is unusual, or that the summary
+ *   does not know, in view, and the rest behind controls that need no script and say what they hold.
+ *   One too long for a page has its buttons on its last. A change with a value hidden as a secret has
+ *   no button that approves or publishes it: nobody is asked to put live what the page cannot show.
  * - Backend writes (B1-5b) are shown in their operation's sentence, filled from the validated input
  *   by a template, escaped like the rest. Approving one sends it to the backend once; the connector
  *   service decides it (policy.manage, step-up for a delete), and the page says Enid cannot undo it.
@@ -25,6 +28,7 @@
 import type { MemoryEntry } from "@enidjs/core";
 import type { AgentListing, BackendOperationView, ChangeSetSummary, FrameworkCheck } from "@enidjs/server";
 import type { ChangedParts } from "./change-parts";
+import { summarize, type PageNow } from "./change-summary";
 import { renderChanges, shownText, VIEW_LIMITS } from "./change-values";
 import { DRAFT_PREFIX } from "./editor-draft";
 import { html, Html } from "./html";
@@ -36,6 +40,8 @@ export interface ApprovalsItem {
   cs: ChangeSetSummary;
   /** Its old and new values, or null when they could not be read. */
   changed: ChangedParts | null;
+  /** The pages it touches, as they are now, by id. */
+  pages?: ReadonlyMap<string, PageNow>;
   /** Proposed with an operator token: by the CLI or a connected assistant, in that person's name. */
   byToken: boolean;
   /** Proposed by a connected agent: the name it gives itself, and the person it acts for. */
@@ -93,25 +99,31 @@ export interface BackendModel {
   unsettled: readonly BackendOperationView[];
 }
 
-const STYLE = `body{font:15px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
-main{max-width:960px;margin:0 auto;padding:24px 16px}h1{font-size:22px;margin:0 0 4px}
-.who{color:#555;margin:0 0 16px}.notice{padding:10px 12px;border-radius:6px;margin:0 0 16px}
-.done{background:#e8f5e9}.error{background:#fdecea}.row{background:#fff;border:1px solid #ddd;border-radius:8px;padding:14px 16px;margin:0 0 12px}
-.intent{font-weight:600;margin:0 0 6px;overflow-wrap:anywhere}.meta{color:#555;font-size:13px;margin:0 0 8px;overflow-wrap:anywhere}
-.taint{background:#fff4e5;border-left:4px solid #e65100;padding:6px 10px;margin:0 0 8px;font-size:14px}
-ul{margin:0 0 8px;padding-left:20px}li{overflow-wrap:anywhere}.warning{color:#8a5300}.err{color:#b00020}
-form{display:inline-block;margin:4px 8px 0 0}input[type=text]{width:220px;max-width:100%}button{padding:4px 10px}
-.memory h2,.backend h2{font-size:18px;margin:24px 0 8px}.data{font:12px/1.4 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px}
-.agents h2{font-size:18px;margin:24px 0 8px}.status{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;background:#eee;margin-left:6px}
-.status-ready{background:#e8f5e9}.status-checks_only{background:#e3f2fd}.status-needs_model,.status-stopped,.status-frozen,.status-unknown_agent{background:#fff4e5}
-.waiting h2,.approved h2{font-size:18px;margin:24px 0 8px}h3.intent{font-size:15px}h4{font-size:14px;margin:10px 0 4px}.part{font-size:14px;margin:8px 0 4px}
-.what{color:#555;font-weight:400;font-size:13px}code{font:12px/1.4 ui-monospace,monospace;overflow-wrap:anywhere}
-.changes dl{margin:0 0 8px;padding-left:10px;border-left:2px solid #ddd}.changes dt{font-weight:600;font-size:13px;margin:6px 0 2px;overflow-wrap:anywhere}.changes dd{margin:0 0 4px}
-.side{color:#555;font-size:12px}.val{font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f6f6;padding:4px 8px;border-radius:4px}
+const STYLE = `*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
+main{max-width:760px;margin:0 auto;padding:24px 16px 48px}h1{font-size:26px;line-height:1.25;margin:0 0 4px;overflow-wrap:anywhere}h2{font-size:19px;margin:32px 0 10px}h2.first{margin-top:0}
+a{color:#0b57d0}a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #f9a825;outline-offset:2px}
+.who{color:#555;font-size:14px;margin:0 0 16px}.lead{font-size:18px;margin:0 0 16px}.notice{padding:12px 16px;border-radius:10px;margin:0 0 16px}
+.done{background:#e6f4ea}.error{background:#fdecea}.row{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:0 0 16px}
+.row h3{font-size:17px;margin:0 0 6px;overflow-wrap:anywhere}.meta{color:#555;font-size:14px;margin:0 0 10px;overflow-wrap:anywhere}.intent{overflow-wrap:anywhere;margin:0 0 10px}
+.taint,.warning{background:#fff4e5;border-left:4px solid #e65100;padding:10px 12px;margin:0 0 12px}.err{background:#fdecea;border-left:4px solid #b3261e;padding:10px 12px;margin:0 0 12px}
+ul{margin:0 0 10px;padding-left:22px}li{overflow-wrap:anywhere;margin:0 0 4px}ul.does li{margin:0 0 8px}
+form{margin:0}label{display:block;font-weight:600}input[type=text],textarea{font:inherit;width:100%;padding:8px 10px;border:1px solid #888;border-radius:8px;margin:4px 0 10px}
+input[type=checkbox]{width:20px;height:20px;margin:0 8px 0 0;vertical-align:-4px}label.tick{font-weight:400;margin:0 0 10px}
+button,a.button{font:inherit;display:inline-block;min-height:44px;padding:9px 18px;border:1px solid #888;border-radius:8px;background:#fff;color:#1a1a1a;text-decoration:none;cursor:pointer}
+button.main,a.main{background:#0b57d0;border-color:#0b57d0;color:#fff}button.no{border-color:#b3261e;color:#b3261e}
+summary{cursor:pointer;color:#0b57d0;padding:10px 0}.act{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start;margin:12px 0 0}.act details{flex:1 1 100%}.act details form{margin:0 0 12px}
+.act p{margin:0 0 8px}.bar{background:#fff;border:2px solid #0b57d0;border-radius:10px;padding:16px;margin:0 0 16px}.bar .act{margin:0}
+.name,.said{background:#eef2f8;border-radius:4px;padding:1px 5px;overflow-wrap:anywhere;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.check{border-top:1px solid #eee;padding:12px 0 4px}.check:first-of-type{border-top:0;padding-top:0}.check h3{font-size:16px;margin:0 0 4px}.check p{margin:0 0 6px}
+details.page{border-top:1px solid #eee}details.page:first-of-type{border-top:0}details.page h4{font-size:14px;color:#555;margin:8px 0 4px}.words li{white-space:pre-wrap;margin:0 0 6px}
+.data{font:14px/1.5 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 6px}code{font:14px/1.4 ui-monospace,monospace;overflow-wrap:anywhere}
+.status{display:inline-block;font-size:14px;font-weight:400;padding:1px 10px;border-radius:999px;background:#eee;margin-left:8px}.status-ready{background:#e6f4ea}
+.status-needs_model,.status-stopped,.status-frozen,.status-unknown_agent{background:#fff4e5}
+.node h4{font-size:16px;margin:12px 0 4px}.part{margin:8px 0 4px}.what{color:#555;font-weight:400;font-size:14px}
+.changes dl{margin:0 0 8px;padding-left:12px;border-left:2px solid #ddd}.changes dt{font-weight:600;font-size:14px;margin:8px 0 2px;overflow-wrap:anywhere}.changes dd{margin:0 0 4px}
+.side{color:#555;font-size:14px}.val{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f6f6;padding:6px 10px;border-radius:6px}
 .val ul{margin:0;padding-left:16px;white-space:normal}.val li{white-space:pre-wrap}.val details{white-space:normal}.val .val{background:none;padding:4px 0}
-del{background:#fdd8d4}ins{background:#cdeccf}.odd{background:#ffe0b2;color:#7a2e00}.note,.aside{color:#555;font-weight:400}.changes summary{cursor:pointer;color:#0b57d0}
-button.main{background:#1a1a1a;color:#fff;border:1px solid #1a1a1a;border-radius:4px;padding:8px 14px}
-.digest{color:#555;font-size:13px;margin:16px 0 0}.ask{display:block;margin:0 0 16px}.ask textarea{display:block;width:100%;max-width:640px}`;
+del{background:#fdd8d4}ins{background:#cdeccf;text-decoration:none}.odd{background:#ffe0b2;color:#7a2e00}.note,.aside{color:#555;font-weight:400}.digest{color:#555;font-size:14px;margin:24px 0 0}`;
 
 const styles = (nonce: string | undefined) =>
   html`<style ${nonce ? html`nonce="${nonce}"` : ""}>
@@ -141,105 +153,223 @@ function pagesOf(id: string, page: number, pages: number): Html {
   </p>`;
 }
 
+/** When something happened, for a person: "25 December 2026, 13:00 UTC". */
+export function when(iso: string): Html {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return html`${iso}`;
+  const said = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeStyle: "short", timeZone: "UTC" })
+    .format(at)
+    .replace(" at ", ", ");
+  return html`<time datetime="${at.toISOString()}">${said} UTC</time>`;
+}
+
+/** What the proposer says a change does: said to be that, and drawn so that no words in it pass for the page's own. */
+const described = (cs: ChangeSetSummary, text: { hideContacts: boolean }): Html =>
+  html`Described as: <span class="said" id="cs-${encodeURIComponent(cs.id)}">“${shownText(cs.intent.replace(/[“”]/g, '"'), text)}”</span>`;
+
+/** Who a change came from, in words. The name an agent gives itself is said to be that. */
+function from(item: ApprovalsItem): Html {
+  const { cs } = item;
+  if (item.agent)
+    return html`From an AI assistant that calls itself “${shownText(item.agent.name)}”, connected by ${shownText(item.agent.person.id)}`;
+  if (cs.actor.type === "delegate") return html`From an AI assistant connected to this site (${shownText(cs.actor.id)})`;
+  if (cs.actor.type === "agent") return html`From this site's own assistant ${shownText(cs.actor.id)}`;
+  if (cs.actor.type !== "user") return html`From ${cs.actor.type} ${shownText(cs.actor.id)}`;
+  return html`From ${shownText(cs.actor.id)}${item.byToken ? ", sent by a tool or assistant that uses their key" : ""}`;
+}
+
+/** What Enid's checks say, in words, where the check's own words are for a developer. */
+const FINDINGS: Readonly<Record<string, string>> = {
+  "visual.review": "This changes how pages look. Look at them with “See it first” before you publish.",
+};
+
+/** What the checks found. The codes are under Technical details. */
+function findings({ cs, pages }: ApprovalsItem, text: { hideContacts: boolean }): Html {
+  const { items } = cs.findings;
+  const said = (f: (typeof items)[number]) => {
+    // The check names the page by its id.
+    const title = pages?.get(/"([^"]{1,200})"/.exec(f.message)?.[1] ?? "")?.title;
+    if (f.code === "page.mostly_removed" && title?.trim())
+      return html`Most of what is on <b class="name">${shownText(title.slice(0, 120), text)}</b> today goes away. If the page is being
+        rebuilt, that is expected.`;
+    return Object.hasOwn(FINDINGS, f.code) ? FINDINGS[f.code] : shownText(f.message, text);
+  };
+  if (!items.length) return html`<p class="meta">Enid's checks found nothing wrong.</p>`;
+  return html`${items.map((f) =>
+    f.level === "error"
+      ? html`<p class="err"><strong>This has to be fixed first:</strong> ${shownText(f.message, text)}</p>`
+      : html`<p class="warning">${said(f)}</p>`,
+  )}`;
+}
+
+/** What only a developer, or someone reporting a problem, needs. */
+function technical(item: ApprovalsItem, text: { hideContacts: boolean }): Html {
+  const { cs } = item;
+  return html`<details>
+    <summary>Technical details</summary>
+    <ul class="meta">
+      <li>Change <code>${cs.id}</code></li>
+      <li>
+        Proposed by
+        ${item.agent ? html`a connected agent, for ${shownText(item.agent.person.id)}` : html`${cs.actor.type} ${shownText(cs.actor.id)}`}${
+          item.byToken && cs.actor.type !== "delegate" ? ", with an operator token (the CLI or a connected assistant)" : ""
+        }
+      </li>
+      <li>${cs.classification.riskClass}, rung ${cs.classification.rung}${cs.classification.destructive ? ", destructive" : ""}</li>
+      ${cs.findings.items.map((f) => html`<li>${f.level}: ${f.code}: ${shownText(f.message, text)}</li>`)}
+    </ul>
+  </details>`;
+}
+
 /** One change set; `page` when it is on a page of its own, and which of its pages to show. */
 function row(item: ApprovalsItem, model: RowModel, page?: number): Html {
   const { cs } = item;
   const id = encodeURIComponent(cs.id);
+  const own = page !== undefined;
   const may = model.mayAct.has(cs.id);
   const later = model.afterSignIn.has(cs.id);
   // Someone who may only look at what a tainted run wrote does not see contact details it may have read.
   const text = { hideContacts: cs.tainted && !may && !later };
-  const shown = item.changed
-    ? renderChanges(item.changed, { ...text, ...(page === undefined ? { limits: VIEW_LIMITS.list } : { limits: VIEW_LIMITS.one, page }) })
-    : null;
+  const plain = item.pages ?? new Map<string, PageNow>();
+  const inList = item.changed ? renderChanges(item.changed, { ...text, limits: VIEW_LIMITS.list, plain }) : null;
+  const one = (o: { plain?: typeof plain }) =>
+    item.changed ? renderChanges(item.changed, { ...text, limits: VIEW_LIMITS.one, page, ...o }) : null;
+  const shown = own ? one({ plain }) : inList;
+  const summary = item.changed ? summarize(item.changed, item.pages ?? new Map(), text) : null;
+  /** Too long to read at a glance: summed up, with every value on its own page. */
+  const long = (inList?.cut ?? 0) > 0;
   const token = html`<input type="hidden" name="csrf" value="${model.csrf}" />`;
   const about = html`aria-describedby="cs-${id}"`;
   const button = (verb: string, label: string, main = false) =>
     html`<form method="post" action="/_enid/approvals/${id}/${verb}">
       ${token}<button type="submit" ${main ? html`class="main"` : ""} ${about}>${label}</button>
     </form>`;
-  const reject = (kind: "wrong" | "not_now", label: string) =>
-    html`<form method="post" action="/_enid/approvals/${id}/reject">
-      ${token}<input
-        type="text"
-        name="reason"
-        required
-        maxlength="500"
-        placeholder="Why"
-        aria-label="Why, to ${label.toLowerCase()}"
-      /><input type="hidden" name="kind" value="${kind}" /><button type="submit" ${about}>${label}</button>
-    </form>`;
+  const preview = html`<a class="button" href="/_enid/approvals/${id}/preview" target="_blank" rel="noopener" ${about}>See it first</a>`;
+  const reject = html`<form method="post" action="/_enid/approvals/${id}/reject">
+    ${token}<label>Why not? <input type="text" name="reason" required maxlength="500" /></label>
+    <button type="submit" class="no" name="kind" value="wrong" ${about}>Reject: it is wrong</button>
+    <button type="submit" name="kind" value="not_now" ${about}>Reject: not now</button>
+  </form>`;
   const open = cs.status === "awaiting_approval" || cs.status === "approved";
+  const deciding = open && !model.frozen && (may || later) && shown !== null && (own || !long);
+  const live = deciding && !shown.hidden && shown.page === shown.pages;
   const buttons = !open
     ? html`<p><strong>${CLOSED[cs.status] ?? `This change is ${cs.status}.`}</strong></p>`
     : model.frozen
-      ? html`<p class="meta">The site is frozen: nothing can be approved or published until an owner unfreezes it (enid unfreeze).</p>`
+      ? html`<p class="warning">This site is frozen: nothing can be approved or published until an owner unfreezes it (enid unfreeze).</p>`
       : !may && !later
         ? html`<p class="meta">You may look; approving needs an owner, admin, or editor allowed to publish this change.</p>`
-        : !shown || (shown.cut && page === undefined)
-          ? html`<p><a href="/_enid/approvals/${id}">Read the whole change to decide</a></p>`
-          : html`${later ? html`<p class="meta">This one needs a recent sign-in: you are asked to sign in again, and come back here.</p>` : ""}
-            ${
-              shown.hidden
-                ? html`<p class="err">
-                    Part of what this change would publish looks like a secret and is hidden, so it cannot be approved or published here.
-                    Reject it, and ask for it again without that part: a site uses a secret by its name, and never holds it.
-                  </p>`
-                : shown.page < shown.pages
-                  ? ""
-                  : cs.status === "approved"
-                    ? button("publish", "Publish", true)
-                    : html`${button("approve-and-publish", "Approve and publish", true)} ${button("approve", "Approve")}`
-            }
-            ${button("preview", "Preview")} ${reject("wrong", "Reject as wrong")} ${reject("not_now", "Reject as not now")}`;
-  return html`<section class="row">
-    <h3 class="intent" id="cs-${id}">${shownText(cs.intent, text)}</h3>
-    <p class="meta">
-      <a href="/_enid/approvals/${id}">${cs.id}</a> · proposed by
+        : !deciding
+          ? html`<p><a class="button main" href="/_enid/approvals/${id}">Open this change to decide</a></p>`
+          : html`${later ? html`<p class="meta">You will be asked to sign in again first, and then come back here.</p>` : ""}
+              ${
+                shown.hidden
+                  ? html`<p class="err">
+                      Part of what this change would publish looks like a secret and is hidden, so it cannot be approved or published here.
+                      Reject it, and ask for it again without that part: a site uses a secret by its name, and never holds it.
+                    </p>`
+                  : ""
+              }
+              <div class="act">
+                ${live ? (cs.status === "approved" ? button("publish", "Publish", true) : button("approve-and-publish", "Approve and publish", true)) : ""}
+                ${preview}
+                <details>
+                  <summary>${live && cs.status !== "approved" ? "Reject it, or approve it for later" : "Reject it"}</summary>
+                  ${live && cs.status !== "approved" ? html`${button("approve", "Approve, publish later")}` : ""} ${reject}
+                </details>
+              </div>`;
+  const values = shown
+    ? html`<div class="changes">${shown.html}</div>`
+    : html`<p class="warning">The old and new values could not be read just now. Open it again in a moment.</p>
+        <ul>
+          ${cs.changes.map((c) => html`<li>${shownText(c, text)}</li>`)}
+        </ul>`;
+  const taint = cs.tainted
+    ? html`<p class="taint">
+        ${
+          cs.actor.type === "delegate"
+            ? "Written by an assistant from outside this site."
+            : "The assistant that wrote this had read text from outside your site, which may have tried to mislead it."
+        }
+        Read its words before you say yes.
+      </p>`
+    : html``;
+  const draft =
+    cs.status === "approved" && cs.intent.startsWith(DRAFT_PREFIX)
+      ? html`<p class="meta">A draft in the site editor: whoever is making it may not have finished.</p>`
+      : "";
+  // Everything is on one page and read from its summary, unless it is short, or too long for a page.
+  const folded = long && summary !== null && shown?.pages === 1;
+  if (!own)
+    return html`<section class="row">
+      <h3>${summary ? summary.title : "A change to your site"}</h3>
+      <p class="intent">${described(cs, text)}</p>
+      <p class="meta">${from(item)} · ${when(cs.createdAt)} · <a href="/_enid/approvals/${id}">Open it on its own page</a></p>
+      ${taint} ${draft} ${long ? (summary?.does ?? html`<p>It is too long to show here.</p>`) : html`${findings(item, text)} ${values}`}
+      ${buttons}
+    </section>`;
+  // After everything to check, and not in view before it.
+  const decide = deciding
+    ? html`<section class="bar" aria-label="Decide">${buttons}</section>`
+    : html`<section class="row">${buttons}</section>`;
+  const check = summary?.check;
+  return html`${taint} ${draft}
+    <section class="row">
+      <h2 class="first">What changes on your site</h2>
+      ${summary ? summary.does : html`<p>See the values below.</p>`}
+      <p class="meta">${described(cs, text)}</p>
+    </section>
+    <section class="row">
+      <h2 class="first">Check before you decide</h2>
+      ${findings(item, text)}
       ${
-        item.agent
-          ? html`a connected agent that calls itself “${shownText(item.agent.name)}”, for ${shownText(item.agent.person.id)}`
-          : html`${cs.actor.type} ${shownText(cs.actor.id)}`
-      }${item.byToken && cs.actor.type !== "delegate" ? ", with an operator token (the CLI or a connected assistant)" : ""}
-      · ${cs.classification.riskClass}, rung ${cs.classification.rung}${cs.classification.destructive ? ", destructive" : ""} ·
-      ${cs.createdAt}
-    </p>
-    ${
-      cs.tainted
-        ? html`<p class="taint">
-            ${cs.actor.type === "delegate" ? "Written by an outside agent" : "Proposed by a run that read untrusted content"}. Only a person
-            may approve it; check every word.
-          </p>`
-        : html``
-    }
-    ${cs.status === "approved" && cs.intent.startsWith(DRAFT_PREFIX) ? html`<p class="meta">A draft in the site editor: whoever is making it may not have finished.</p>` : ""}
-    ${
-      shown
-        ? html`<div class="changes">${shown.html}</div>`
-        : html`<p class="warning">The old and new values could not be read just now. Open it again in a moment.</p>
-            <ul>
-              ${cs.changes.map((c) => html`<li>${shownText(c, text)}</li>`)}
-            </ul>`
-    }
-    ${
-      shown && page !== undefined
-        ? pagesOf(id, shown.page, shown.pages)
-        : shown?.cut
-          ? html`<p class="warning">
-              ${shown.cut} more ${shown.cut === 1 ? "value is" : "values are"} not shown here.
-              <a href="/_enid/approvals/${id}">See the whole change</a>.
+        check ??
+        (summary
+          ? html`<p>
+              Enid also looked for links to other websites, contact details and hidden characters, and noticed none. That is a help, not a
+              promise.
             </p>`
-          : html``
-    }
+          : html`<p class="warning">
+              Enid could not compare this change with your site just now, so it has not looked for links to other websites, contact details
+              or hidden characters. Read every value yourself.
+            </p>`)
+      }
+      ${
+        folded && summary.closely
+          ? html`<div class="check">
+              <h3>Read these closely</h3>
+              <p>Everything that changes on pages you already have, and in how your site works, before and after.</p>
+              ${summary.closely}
+            </div>`
+          : ""
+      }
+    </section>
     ${
-      cs.findings.items.length
-        ? html`<ul>
-            ${cs.findings.items.map((f) => html`<li class="${f.level === "error" ? "err" : "warning"}">${f.level}: ${f.code}: ${shownText(f.message, text)}</li>`)}
-          </ul>`
-        : html`<p class="meta">No findings.</p>`
-    }
-    ${buttons}
-  </section>`;
+      folded
+        ? html`${decide}
+            ${
+              summary.words.value.trim()
+                ? html`<section class="row">
+                    <h2 class="first">The words on each page</h2>
+                    <p class="meta">Open a page to read its words here, or use “See it first” to see it as visitors would.</p>
+                    ${summary.words}
+                  </section>`
+                : ""
+            }
+            <section class="row">
+              <details>
+                <summary>Every single value, for a developer</summary>
+                <div class="changes">${one({})?.html}</div>
+              </details>
+              ${technical(item, text)}
+            </section>`
+        : html`<section class="row">
+              <h2 class="first">Before and after</h2>
+              ${values} ${shown ? pagesOf(id, shown.page, shown.pages) : ""}
+            </section>
+            ${decide}
+            <section class="row">${technical(item, text)}</section>`
+    }`;
 }
 
 const noticeHtml = (n: ApprovalsNotice | undefined): Html =>
@@ -398,24 +528,29 @@ export function renderApprovals(model: ApprovalsModel): string {
           <h1>Approvals</h1>
           <p class="who">Signed in as ${model.who}.</p>
           ${noticeHtml(model.notice)}
-          ${
-            model.ask
-              ? html`<form method="post" action="/_enid/approvals/ask" class="ask">
-                  <input type="hidden" name="csrf" value="${model.csrf}" /><label
-                    >Ask the Site Manager <textarea name="task" required maxlength="4000" rows="2"></textarea></label
-                  ><label
-                    ><input type="checkbox" name="dryRun" value="true" checked /> Dry run: show what it would propose, and propose
-                    nothing</label
-                  ><button type="submit">Ask</button>
-                </form>`
-              : html``
-          }
           <div class="waiting">
             <h2>Waiting for a person</h2>
             ${model.items.length ? model.items.map((i) => row(i, model)) : html`<p>Nothing is waiting for a person.</p>`}
             ${model.next ? html`<p>Only ${model.items.length} are shown here. <a href="/_enid/approvals?cursor=${encodeURIComponent(model.next)}">Older</a></p>` : html``}
           </div>
           ${approvedSection(model)}
+          ${
+            model.ask
+              ? html`<form method="post" action="/_enid/approvals/ask" class="ask row">
+                  <h2 class="first">Ask for a change</h2>
+                  <p class="meta">
+                    The Site Manager is an AI assistant. It suggests changes, and nothing goes live before someone approves it here.
+                  </p>
+                  <input type="hidden" name="csrf" value="${model.csrf}" />
+                  <label>What should change? <textarea name="task" required maxlength="4000" rows="2"></textarea></label>
+                  <label class="tick"
+                    ><input type="checkbox" name="dryRun" value="true" checked />Practice only: change nothing and send nothing here. Untick
+                    this to get suggestions.</label
+                  >
+                  <button type="submit">Ask the Site Manager</button>
+                </form>`
+              : html``
+          }
           ${
             model.backend
               ? "unavailable" in model.backend
@@ -440,7 +575,7 @@ export function renderApprovals(model: ApprovalsModel): string {
           }
           ${model.agents ? agentsSection(model.agents) : html``}
           <p class="digest">
-            ${model.digestDelivered ? "The daily digest is sent through the app's enid.digest handler." : "The daily digest is stored but not sent: the app has no enid.digest handler. Read it at /_enid/api/digests."}
+            ${model.digestDelivered ? "A summary of each day is sent to you." : html`A summary of each day is kept, and not emailed: whoever built this site has not set that up. <a href="/_enid/api/digests">Open the summaries</a>`}
           </p>
         </main>
       </body>
@@ -460,8 +595,11 @@ export function renderApproval(item: ApprovalsItem, model: RowModel & Pick<Appro
       </head>
       <body>
         <main>
-          <h1>One change</h1>
-          <p class="who">Signed in as ${model.who}. <a href="/_enid/approvals">All approvals</a></p>
+          <p class="who"><a href="/_enid/approvals">All approvals</a></p>
+          <h1>
+            ${item.cs.status === "awaiting_approval" ? "Publish this change?" : item.cs.status === "approved" ? "Put this change live?" : "One change"}
+          </h1>
+          <p class="who">${from(item)} · ${when(item.cs.createdAt)}. You are signed in as ${model.who}.</p>
           ${noticeHtml(model.notice)} ${row(item, model, page)}
         </main>
       </body>

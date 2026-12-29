@@ -30,10 +30,10 @@ export interface DevSignInUser {
 
 /** What each role may do, in a sentence, for the page. */
 const ROLE_SAYS: Readonly<Record<DevSignInUser["role"], string>> = {
-  owner: "Everything, including publishing and destructive changes.",
-  admin: "Everything an owner may, except what only an owner decides.",
-  editor: "Edits content and publishes small changes; destructive ones wait for an owner.",
-  viewer: "Reads only.",
+  owner: "Can do everything: change the site, approve changes and put them live.",
+  admin: "Can do everything an owner can, except what only an owner decides.",
+  editor: "Can change the site and put small changes live. Changes that remove things wait for an owner.",
+  viewer: "Can look at everything and change nothing.",
 };
 
 /**
@@ -64,24 +64,21 @@ export function devSignInHref(next?: string | null): string {
 /** A sign-in screen's link to the page, coming back to this request's path after. */
 export function devSignInLink(request: Request): { href: string; label: string } {
   const url = new URL(request.url);
-  return { href: devSignInHref(url.pathname + url.search), label: "Sign in for development" };
+  return { href: devSignInHref(url.pathname + url.search), label: "Choose who to be on this test site" };
 }
 
-const STYLE = `
-  body { font: 16px/1.5 system-ui, sans-serif; margin: 0; background: #f6f6f4; color: #1d1d1b; }
-  main { max-width: 36rem; margin: 3rem auto; padding: 0 1.25rem; }
-  h1 { font-size: 1.5rem; margin: 0 0 .5rem; }
-  .note { color: #5b5b57; font-size: .9rem; }
-  .who { margin: 1.25rem 0; }
-  ul { list-style: none; padding: 0; margin: 1rem 0; }
-  li { margin: .5rem 0; }
-  button { font: inherit; cursor: pointer; border: 1px solid #c9c9c3; background: #fff; border-radius: .5rem; padding: .75rem 1rem; width: 100%; text-align: left; }
-  button:hover, button.current { border-color: #1d1d1b; }
-  button strong { display: block; }
-  button span { color: #5b5b57; font-size: .9rem; }
-  .out button { width: auto; padding: .4rem .8rem; }
-  nav a { margin-right: 1rem; }
-`;
+const STYLE = `*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
+main{max-width:760px;margin:0 auto;padding:32px 16px}h1{font-size:26px;line-height:1.25;margin:0 0 12px;overflow-wrap:anywhere}
+h2{font-size:19px;line-height:1.3;margin:0 0 8px}p{margin:0 0 12px;overflow-wrap:anywhere}a{color:#0b57d0}
+.box{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:0 0 16px}.box>:last-child{margin-bottom:0}
+.warn{background:#fff4e5;border-left:4px solid #e65100;padding:12px 16px;margin:0 0 16px}
+ul{list-style:none;margin:0 0 16px;padding:0}li{margin:0 0 12px}.go{display:flex;flex-wrap:wrap;gap:0 24px;margin:0 0 4px}.go li{margin:0}.go a{display:inline-flex;align-items:center;min-height:44px}
+button{font:inherit;min-height:44px;padding:8px 18px;border:1px solid #767676;border-radius:8px;background:#fff;color:#1a1a1a;cursor:pointer}
+button[name=user]{display:block;width:100%;padding:12px 18px;text-align:left}button strong,button span{display:block}button strong::first-letter{text-transform:uppercase}button span{color:#555;font-size:14px}
+button.main{background:#0b57d0;border-color:#0b57d0;color:#fff}button.main span{color:#fff}:focus-visible{outline:3px solid #f9a825;outline-offset:2px}
+summary{min-height:44px;padding:10px 0;cursor:pointer}`;
+
+const TITLE = "Who do you want to be on this test site?";
 
 /** The page: the users as buttons, who is signed in now, and where to go. */
 export function renderDevSignIn(model: {
@@ -92,34 +89,52 @@ export function renderDevSignIn(model: {
   notice?: string;
 }): string {
   const none = new Html("");
-  const users = model.users.map((u) => {
-    const current = u.id === model.current;
-    return html`<li>
-      <button type="submit" name="user" value="${u.id}" ${current ? new Html('class="current"') : none}>
-        <strong>${u.id}${current ? " (signed in)" : ""}</strong>
-        <span>${ROLE_SAYS[u.role]}</span>
-      </button>
-    </li>`;
-  });
+  // The owner first, as the main choice: most of what there is to see needs one.
+  const ordered = model.users.filter((u) => u.id !== model.current).sort((a, b) => Number(b.role === "owner") - Number(a.role === "owner"));
+  const users = ordered.map(
+    (u, i) =>
+      html`<li>
+        <button type="submit" name="user" value="${u.id}" ${i === 0 && !model.current ? new Html('class="main"') : none}>
+          <strong>${u.id}</strong>
+          <span>${ROLE_SAYS[u.role]}</span>
+        </button>
+      </li>`,
+  );
   return html`<!doctype html>
     <html lang="en">
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width,initial-scale=1" />
         <meta name="robots" content="noindex" />
-        <title>Sign in for development</title>
+        <title>${TITLE}</title>
         <style>
           ${new Html(STYLE)}
         </style>
       </head>
       <body>
         <main>
-          <h1>Sign in for development</h1>
-          <p class="note">
-            This page exists only in development (ENID_DEV=1), on this machine's own addresses and any that ENID_DEV_HOSTS names. Anyone who
-            can reach it can sign in as the owner, so never run development mode where others can reach it.
-          </p>
-          ${model.notice ? html`<p role="status"><strong>${model.notice}</strong></p>` : none}
+          <h1>${TITLE}</h1>
+          ${model.notice ? html`<p class="warn" role="status"><strong>${model.notice}</strong></p>` : none}
+          ${
+            model.current
+              ? html`<div class="box">
+                    <p><strong>Signed in as ${model.current}.</strong> Where do you want to go?</p>
+                    <ul class="go">
+                      ${model.next ? html`<li><a href="${model.next}">The page you came from</a></li>` : none}
+                      <li><a href="/_enid/edit">Edit the site</a></li>
+                      <li><a href="/_enid/approvals">Changes to approve</a></li>
+                      <li><a href="/">See the site</a></li>
+                    </ul>
+                    <form method="post" action="${DEV_SIGN_IN_PATH}">
+                      <input type="hidden" name="csrf" value="${model.csrf}" />
+                      <button type="submit" name="signout" value="1">Sign out</button>
+                    </form>
+                  </div>
+                  <h2>Or be someone else</h2>`
+              : html`<p>
+                  Not signed in yet. Choose one: there is no password. ${model.next ? "Then you go back to the page you came from." : ""}
+                </p>`
+          }
           <form method="post" action="${DEV_SIGN_IN_PATH}">
             <input type="hidden" name="csrf" value="${model.csrf}" />
             ${model.next ? html`<input type="hidden" name="next" value="${model.next}" />` : none}
@@ -127,20 +142,17 @@ export function renderDevSignIn(model: {
               ${users}
             </ul>
           </form>
-          ${
-            model.current
-              ? html`<form class="out" method="post" action="${DEV_SIGN_IN_PATH}">
-                  <input type="hidden" name="csrf" value="${model.csrf}" />
-                  <p class="who">Signed in as ${model.current}. <button type="submit" name="signout" value="1">Sign out</button></p>
-                </form>`
-              : html`<p class="who">Not signed in.</p>`
-          }
-          <nav>
-            ${model.next ? html`<a href="${model.next}">Back to ${model.next}</a>` : none}
-            <a href="/_enid/edit">Site editor</a>
-            <a href="/_enid/approvals">Approvals</a>
-            <a href="/">The site</a>
-          </nav>
+          <p class="warn">
+            <strong>For testing only.</strong> Anyone who can open this page can become the owner, so do not run the test site where others
+            can reach it.
+          </p>
+          <details>
+            <summary>Technical details</summary>
+            <p>
+              This page exists only in development mode (ENID_DEV=1). It answers on this machine's own addresses, and on any that
+              ${DEV_HOSTS_ENV} names.
+            </p>
+          </details>
         </main>
       </body>
     </html>`.value;
@@ -170,19 +182,23 @@ const otherAddress = () =>
         <head>
           <meta charset="utf-8" />
           <meta name="viewport" content="width=device-width,initial-scale=1" />
-          <title>Sign in for development</title>
+          <title>Open this test site on its own computer</title>
           <style>
             ${new Html(STYLE)}
           </style>
         </head>
         <body>
           <main>
-            <h1>Sign in for development</h1>
-            <p>Development sign-in answers only on this machine. Open the site at its localhost address and sign in there.</p>
-            <p>
-              To sign in at another address, start the site with ${DEV_HOSTS_ENV} set to that host name, e.g. ${DEV_HOSTS_ENV}=192.168.1.20.
-              Anyone who can reach the site there can then sign in as its owner.
-            </p>
+            <h1>Open this test site on its own computer</h1>
+            <p>You can sign in to a test site only on the computer it runs on. There, its address starts with http://localhost.</p>
+            <details>
+              <summary>Technical details</summary>
+              <p>
+                To sign in at another address, start the site with ${DEV_HOSTS_ENV} set to that host name, e.g.
+                ${DEV_HOSTS_ENV}=192.168.1.20.
+                <strong>Anyone who can reach the site there can then sign in as its owner.</strong>
+              </p>
+            </details>
           </main>
         </body>
       </html>`.value,
@@ -229,7 +245,7 @@ export function devSignInRoutes(deps: DevSignInDeps) {
       if (!users) return notHere();
       if (!devHostAllowed(request)) return otherAddress();
       const raw = await deps.readCapped(request, 8192);
-      if (!raw) return show(request, users, null, 413, "That form is too large. Use the buttons on this page.");
+      if (!raw) return show(request, users, null, 413, "That form is too large, so nothing has changed. Choose again below.");
       const form = new URLSearchParams(new TextDecoder().decode(raw));
       const checked = checkFormToken(request, form.get("csrf"), { allowedOrigins: deps.allowedOrigins });
       if (!checked.ok)
@@ -239,7 +255,7 @@ export function devSignInRoutes(deps: DevSignInDeps) {
           null,
           403,
           checked.reason === "csrf_token"
-            ? "This form's session token did not match. Use the buttons on this page again."
+            ? "This page was open too long, so nothing has changed. Choose again below."
             : `${checked.message.split(". ")[0]}. Use the buttons on this page.`,
         );
       // Strict: each form sends exactly its fields, once (rule 6).

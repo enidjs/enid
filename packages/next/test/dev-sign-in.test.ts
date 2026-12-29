@@ -77,6 +77,11 @@ await test("the page lists owner, editor, and viewer as buttons of one form post
   assert.match(body, /<form method="post" action="\/_enid\/dev-sign-in">/);
   for (const id of ["owner", "editor", "viewer"]) assert.match(body, new RegExp(`name="user" value="${id}"`), id);
   assert.match(body, /Not signed in/);
+  assert.match(body, /<h1>Who do you want to be on this test site\?<\/h1>/);
+  assert.match(body, /value="owner" class="main"[\s\S]*value="editor"[\s\S]*value="viewer"/, "the owner first, as the main choice");
+  const [first = "", technical = ""] = body.split("<details>");
+  assert.match(first, /Anyone who can open this page can become the owner/, "the warning is in plain sight");
+  assert.ok(!first.includes("ENID_DEV") && technical.includes("ENID_DEV=1") && technical.includes("ENID_DEV_HOSTS"));
   // The page's form token: a new HttpOnly __Host- cookie, echoed in a hidden field.
   const set = r.headers.get("set-cookie") ?? "";
   const token = /__Host-enid-approvals=([A-Za-z0-9_-]{43});/.exec(set)?.[1];

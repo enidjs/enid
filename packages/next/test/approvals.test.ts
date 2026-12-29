@@ -86,13 +86,13 @@ await test("an intent holding a script renders inert, with no-script, no-frame h
   assert.ok(body.includes("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"), "shown as text");
   assert.match(r.headers.get("content-security-policy") ?? "", /default-src 'none'/);
   assert.equal(r.headers.get("x-frame-options"), "DENY");
-  assert.ok(body.includes("Reject as wrong") && body.includes("Reject as not now"), "an owner has the buttons");
+  assert.ok(body.includes("Reject: it is wrong</button>") && body.includes("Reject: not now</button>"), "an owner has the buttons");
   assert.ok(body.includes(`name="csrf" value="${TOKEN}"`), "each form carries the session's token");
 });
 
 await test("a viewer may look but has no buttons; nobody signed in, or a token, is refused", async () => {
   const viewer = await (await get("viewer")).text();
-  assert.ok(!viewer.includes("Approve</button>"), "no approve button");
+  assert.ok(!/\/(approve|approve-and-publish|publish|reject)"/.test(viewer), "nothing that decides");
   assert.match(viewer, /approving needs an owner, admin, or editor/);
   assert.equal((await get(null)).status, 401);
   const token = await get(null, { authorization: "Bearer not-a-person" });
@@ -128,7 +128,7 @@ await test("approve and reject post to the same service; a reject needs a kind; 
 await test("a tainted change shows its banner, and a person (an editor) may approve it", async () => {
   const t = await waiting("From a visitor's question", true);
   const body = await (await get("editor")).text();
-  assert.match(body, /Proposed by a run that read untrusted content/);
+  assert.match(body, /had read text from outside your site, which may have tried to mislead it/);
   assert.equal((await post(t, "approve", { csrf: TOKEN }, "editor")).status, 303);
   assert.equal((await store.getChangeSet(P, t))?.status, "approved");
 });
@@ -227,9 +227,9 @@ await test("a row shows the old and new value, and that a token proposed it; the
   for (const page of [await get("owner"), await one(id)]) {
     assert.equal(page.status, 200);
     const said = await text(page);
-    assert.match(said, /description changed Before .*After/);
+    assert.match(said, /Description changed Before .*After/);
     assert.ok(said.replace(/\s/g, "").includes(was.replace(/\s/g, "").slice(0, 10)), "the old value");
-    assert.match(said, /with an operator token/);
+    assert.match(said, /From owner, sent by a tool or assistant that uses their key/);
   }
   assert.equal((await one("no-such-change")).status, 404);
   assert.equal((await app.GET(new Request(`${ORIGIN}/_enid/approvals/${id}`), params(["approvals", id]))).status, 401);
@@ -370,8 +370,10 @@ await test("a change too long for the list is cut there, says so, and is decided
     tainted: false,
   });
   const list = await (await get("owner")).text();
-  assert.match(list, /20 more values are not shown here/);
-  assert.ok(!list.includes(`/${id}/approve-and-publish"`) && list.includes("Read the whole change to decide"));
+  assert.match(list, /80 other changes to how your site works/);
+  assert.ok(!/>f79</.test(list), "the list does not hold the last value");
+  assert.match(list, /Read (it|them) closely/, "and says that there is more to read before deciding");
+  assert.ok(!list.includes(`/${id}/approve-and-publish"`) && list.includes("Open this change to decide"));
   const own = await (await one(id)).text();
   assert.ok(own.includes("fact:f79") && own.includes(`/${id}/approve-and-publish"`));
   await post(id, "reject", { csrf: TOKEN, reason: "test", kind: "not_now" });
@@ -407,7 +409,7 @@ await test("a change longer than one page is read to its last page before anythi
     const page = await (await one(id, "owner", url.search)).text();
     seen.push(page);
     at = /<a href="([^"]*)">Next page<\/a>/.exec(page)?.[1];
-    assert.ok(page.includes("fact:list3") && page.includes("<code>home</code>"), "each page names everything the change touches");
+    assert.ok(/>list3<\/b>/.test(page) && />Licensed plumbers<\/b>/.test(page), "each page names everything the change touches");
     assert.equal(/\/(approve-and-publish|approve|publish)"/.test(page), at === undefined, `page ${seen.length}: only the last has them`);
     assert.ok(page.includes(`/${id}/reject"`), "it can be rejected from any page");
   }
@@ -506,7 +508,7 @@ await test("a change that needs a recent sign-in sends the person to it and back
   const read = (query = "") =>
     again.GET(new Request(`${ORIGIN}/_enid/approvals/${id}${query}`, { headers: { cookie: headers.cookie } }), params(["approvals", id]));
   const before = await (await read()).text();
-  assert.match(before, /needs a recent sign-in/);
+  assert.match(before, /You will be asked to sign in again first/);
   assert.ok(before.includes("Approve and publish</button>"), "the button is there: it leads to the sign-in");
   const sent = await press();
   assert.equal(sent.status, 303);

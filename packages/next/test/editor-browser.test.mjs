@@ -3,7 +3,7 @@
  * `next start` of test/editor-app: the marketing starter's demo content through createEnidApp.
  *
  * Signed in as the owner, by keyboard only: open the editor, edit the home page's headline, preview
- * it, publish it, see it live, roll back, and see the old headline. Every editor screen runs no
+ * it, publish it, see it live, undo the publish, and see the old headline. Every editor screen runs no
  * script and reports no Content-Security-Policy violation, and each one puts its single h1 and the
  * focus where a keyboard user expects them.
  *
@@ -133,7 +133,7 @@ try {
   await tabTo("the home page", (f) => f.tag === "a" && f.text === "Licensed plumbers");
   await enter();
   await checkScreen("page");
-  await tabTo("the hero's Edit link", (f) => f.tag === "a" && f.text === "Edit" && f.label.startsWith("Edit Hero"));
+  await tabTo("the hero's Edit link", (f) => f.tag === "a" && f.text === "Edit" && f.label.startsWith("Edit Headline and photo"));
   await enter();
   await checkScreen("section");
   const field = await tabTo("the headline field", (f) => f.name === "p.headline");
@@ -143,21 +143,28 @@ try {
   assert.equal(await page.locator("[name='p.headline']").evaluate((el) => el.labels?.length ?? 0), 1);
   await page.keyboard.press("ControlOrMeta+A");
   await page.keyboard.type(NEW);
-  await tabTo("Save", (f) => f.tag === "button" && f.text === "Save");
+  await tabTo("Save draft", (f) => f.tag === "button" && f.text === "Save draft");
   await enter();
   await checkScreen("section after save");
   assert.match(page.url(), /done=saved/);
-  assert.match(await page.locator("[role='status'], .notice").first().textContent(), /saved/i);
+  assert.match(
+    await page.locator("[role='status'], .notice").first().textContent(),
+    /Draft saved\. Visitors do not see it until you publish\./,
+  );
   assert.equal(await page.inputValue("[name='p.headline']"), NEW);
   const live0 = await (await fetch(`${base}/`)).text();
   assert.ok(live0.includes(OLD) && !live0.includes(NEW), "a saved draft is not live");
-  ok("by keyboard: home page, the hero's Edit link, the labelled headline field, Save; the draft is not live");
+  ok("by keyboard: home page, the hero's Edit link, the labelled headline field, Save draft; the draft is not live");
 
   /* ---------- preview ---------- */
   await tabTo("Review and publish", (f) => f.tag === "a" && f.text === "Review and publish");
   await enter();
   await checkScreen("publish");
-  assert.match(await page.locator("main").textContent(), /headline/i, "the review lists the change");
+  assert.match(
+    await page.locator("main").textContent(),
+    /Headline changed to “Plumbing done properly, start to finish”/,
+    "the review lists the change in words",
+  );
   const review = page.url();
   await tabTo("Preview", (f) => f.tag === "button" && f.text === "Preview");
   await enter();
@@ -175,19 +182,19 @@ try {
 
   /* ---------- publish, and see it live ---------- */
   await page.goto(review, { waitUntil: "load" });
-  await tabTo("Publish", (f) => f.tag === "button" && f.text === "Publish");
+  await tabTo("Publish now", (f) => f.tag === "button" && f.text === "Publish now");
   await enter();
   await checkScreen("published");
-  assert.match(await page.locator("main").textContent(), /published/i);
+  assert.match(await page.locator("main").textContent(), /Published\. Visitors see your changes now\./);
   await page.goto(`${base}/`, { waitUntil: "load" });
   const live1 = await page.locator("body").textContent();
   assert.ok(live1.includes(NEW) && !live1.includes(OLD), "the new headline is live");
-  ok("Publish makes it live: the home page shows the new headline");
+  ok("Publish now makes it live: the home page shows the new headline");
 
-  /* ---------- roll back, and see the old headline ---------- */
+  /* ---------- undo the publish, and see the old headline ---------- */
   await page.goto(`${base}/_enid/edit/publish`, { waitUntil: "load" });
   await checkScreen("versions");
-  await tabTo("Roll back", (f) => f.tag === "a" && f.text === "Roll back");
+  await tabTo("Undo this publish", (f) => f.tag === "a" && f.text === "Undo this publish");
   await enter();
   await checkScreen("confirm rollback");
   // The confirm screen puts the focus on its button.
@@ -199,7 +206,7 @@ try {
   await page.goto(`${base}/`, { waitUntil: "load" });
   const live2 = await page.locator("body").textContent();
   assert.ok(live2.includes(OLD) && !live2.includes(NEW), "the old headline is live again");
-  ok("Roll back, confirmed by keyboard, serves the old headline again");
+  ok("Undo this publish, confirmed by keyboard, serves the old headline again");
 
   assert.deepEqual(dialogs, []);
   assert.deepEqual(pageErrors, []);

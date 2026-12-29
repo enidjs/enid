@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { devStore } from "@enidjs/server";
 import { createEnidApp, type EnidAppOptions } from "../src/app";
-import { notifyAddresses } from "../src/needs-page";
+import { notifyAddresses, renderNeeds } from "../src/needs-page";
 
 let passed = 0;
 const test = async (name: string, fn: () => Promise<void> | void) => {
@@ -87,10 +87,41 @@ await test("the page: for a signed-in person who may read the site, text as text
   assert.ok(body.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
   assert.doesNotMatch(body, /<script|<form|<button/);
   assert.match(body, /Look at it and decide<\/a>/);
+  assert.equal(body.match(/class="press main"/g)?.length, 1, "one button stands out");
   assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'/);
   assert.equal(page.headers.get("cache-control"), "no-store");
   assert.ok([303, 401].includes((await s.get("needs")).status), "signed out: sign in first");
   assert.equal((await s.get("needs", undefined, { authorization: "Bearer x" })).status, 403, "never a token");
+});
+
+await test("a long list shows its first five, the most pressing, and opens the rest: every item is on the page", () => {
+  const items = Array.from({ length: 7 }, (_, n) => ({
+    kind: n ? ("change_waiting" as const) : ("site_broken" as const),
+    key: `k${n}`,
+    title: `Item ${n}`,
+    detail: "What it means.",
+    press: { label: "Look at it and decide", link: `/_enid/approvals/${n}` },
+    at: "2026-12-25T13:00:00.000Z",
+  }));
+  const [shown = "", folded = ""] = renderNeeds({ items, more: 0, unread: [] }, "owner ana", undefined).split("<details>");
+  assert.deepEqual(
+    [...shown.matchAll(/>Item (\d)</g)].map((m) => m[1]),
+    ["0", "1", "2", "3", "4"],
+  );
+  assert.deepEqual(
+    [...folded.matchAll(/>Item (\d)</g)].map((m) => m[1]),
+    ["5", "6"],
+  );
+  assert.match(folded, /Show 2 more/);
+  assert.match(shown, /<time datetime="2026-12-25T13:00:00.000Z">25 December, 13:00 UTC<\/time>/);
+  const problems = items.map((i) => ({ ...i, kind: "site_broken" as const }));
+  assert.ok(
+    !renderNeeds({ items: problems, more: 0, unread: [] }, "owner ana", undefined).includes("<details>"),
+    "no problem is folded away",
+  );
+  const none = renderNeeds({ items: [], more: 0, unread: [] }, "owner ana", undefined);
+  assert.match(none, /Nothing needs you/);
+  assert.match(none, /You are all caught up/);
 });
 
 await test("the API gives the same list, and only to who may read the site", async () => {

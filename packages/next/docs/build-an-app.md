@@ -124,7 +124,7 @@ enid_api change-sets/<change set id>/publish '{}'
 
 The edit form on every todo's page now asks for the due date, and saves it. Records stored before the change simply have none. Fields are added or deprecated, never removed or retyped, and a personal field never becomes non-personal: see [Changing a collection](forms.md#changing-a-collection).
 
-In production, the owner signs in with a passkey at `/_enid/sign-in` and presses **Approve and publish** on the agent's change at `/_enid/approvals`, which shows the old and new value of each field first.
+In production, the owner signs in with a passkey at `/_enid/sign-in` and presses **Approve and publish** on the agent's change at `/_enid/approvals`, which says what it does first, with the old and new value of each field.
 
 ## What the quickstart test checks
 

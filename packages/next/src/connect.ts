@@ -38,15 +38,17 @@ const SAYS: Readonly<Record<string, string>> = {
 };
 const ORDER = Object.keys(SAYS) as Capability[];
 
-const STYLE = `body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
-main{max-width:34rem;margin:0 auto;padding:32px 16px}h1{font-size:24px;line-height:1.25;margin:0 0 12px;overflow-wrap:anywhere}
-h2{font-size:18px;margin:28px 0 8px}p{margin:0 0 12px;overflow-wrap:anywhere}.note{color:#555;font-size:14px}
-.box{background:#fff;border:1px solid #ddd;border-radius:8px;padding:14px 16px;margin:0 0 16px}
-.warn{background:#fff4e5;border-left:4px solid #e65100;padding:10px 12px;margin:0 0 16px}
-label{display:flex;gap:10px;padding:8px 0;cursor:pointer}label input{flex:none;width:20px;height:20px;margin:2px 0 0}
-button{font:inherit;min-height:44px;padding:8px 18px;border-radius:8px;border:1px solid #999;background:#fff;cursor:pointer;margin:0 8px 8px 0}
-button.go{background:#1a1a1a;border-color:#1a1a1a;color:#fff}code{font:15px/1.5 ui-monospace,monospace;overflow-wrap:anywhere;user-select:all}
-ul{list-style:none;margin:0;padding:0}li{margin:0 0 12px}`;
+const STYLE = `*{box-sizing:border-box}body{font:16px/1.5 system-ui,sans-serif;margin:0;color:#1a1a1a;background:#fafafa}
+main{max-width:760px;margin:0 auto;padding:32px 16px}h1{font-size:26px;line-height:1.25;margin:0 0 12px;overflow-wrap:anywhere}
+h2{font-size:19px;line-height:1.3;margin:0 0 8px;overflow-wrap:anywhere}h2.part{margin:28px 0 12px}p{margin:0 0 12px;overflow-wrap:anywhere}a{color:#0b57d0}.note{color:#555;font-size:14px}
+.box{background:#fff;border:1px solid #ddd;border-radius:10px;padding:16px;margin:0 0 16px}.box>:last-child{margin-bottom:0}.box>label+p{margin-top:8px}
+.warn{background:#fff4e5;border-left:4px solid #e65100;padding:12px 16px;margin:0 0 16px}
+label{display:flex;gap:10px;min-height:44px;padding:9px 0;cursor:pointer}label input{flex:none;width:20px;height:20px;margin:2px 0 0}
+button{font:inherit;min-height:44px;padding:8px 18px;border-radius:8px;border:1px solid #767676;background:#fff;color:#1a1a1a;cursor:pointer;margin:0 8px 8px 0}
+button.go{background:#0b57d0;border-color:#0b57d0;color:#fff;font-weight:600}button.end{border-color:#b3261e;color:#b3261e;margin:0}
+:focus-visible{outline:3px solid #f9a825;outline-offset:2px}
+code{display:block;font:16px/1.5 ui-monospace,monospace;background:#fafafa;border:1px solid #ddd;border-radius:8px;padding:9px 12px;margin:4px 0 0;overflow-wrap:anywhere;user-select:all}
+ul{list-style:none;margin:0;padding:0}.may{list-style:disc;margin:0 0 12px;padding-left:22px}ol{margin:0;padding-left:22px}ol li{margin:0 0 12px}`;
 
 const none = new Html("");
 const page = (title: string, body: Html): string =>
@@ -119,10 +121,11 @@ export function connectRoutes(deps: ConnectDeps) {
     show(
       request,
       status,
-      "This agent cannot be connected",
+      "This assistant cannot be connected",
       () =>
-        html`<p>${text}</p>
-          <p class="note">Nothing was allowed.</p>`,
+        html`<div class="box"><p>${text}</p></div>
+          <p>Nothing was allowed, and nothing on your site has changed.</p>
+          <p class="note">If you try again and still see this page, show it to whoever set up the assistant.</p>`,
     );
   const seeOther = (to: string) => new Response(null, { status: 303, headers: { Location: to, "Cache-Control": "no-store" } });
 
@@ -130,7 +133,11 @@ export function connectRoutes(deps: ConnectDeps) {
   async function ask(request: Request, signIn: AgentSignIn, who: { by: ActorRef; who: string }, r: SignInRequest, query: string) {
     const may = await signIn.grantable(deps.projectId, who.by);
     if (!may.includes("graph.read"))
-      return problem(request, 403, `You are signed in as ${who.who}, who may not let an agent see this site. Sign in as someone who may.`);
+      return problem(
+        request,
+        403,
+        `You are signed in as ${who.who}, who may not let an assistant see this site. Sign in as someone who may.`,
+      );
     const { client } = r;
     const to = backTo(r.redirectUri);
     const site = new URL(signIn.issuer).host;
@@ -139,29 +146,40 @@ export function connectRoutes(deps: ConnectDeps) {
         ><input type="checkbox" name="scope" value="${c}" ${r.scopes.includes(c) ? new Html("checked") : none} />${SAYS[c] ?? c}</label
       >`;
     const offered = ORDER.filter((c) => c !== "graph.read" && may.includes(c));
+    const asked = offered.some((c) => r.scopes.includes(c));
     return show(
       request,
       200,
       `Let ${client.name} work on ${site}?`,
       (token) =>
-        html`<div class="warn">
-            <strong>Go on only if you just started this yourself.</strong> Your answer goes to <strong>${to}</strong>. “${client.name}” is
-            the name it gave itself; nobody has checked it.
-            ${client.host ? html`What it says about itself is published at <strong>${client.host}</strong>.` : none}
+        html`<p>An AI assistant, or another app, asks to connect to your site.</p>
+          <div class="warn"><strong>Go on only if you just started this yourself.</strong> If you did not, press “Don't allow”.</div>
+          <div class="box">
+            <h2>Who is asking</h2>
+            <p>
+              “${client.name}” is the name it gave itself; nobody has checked it.
+              ${client.host ? html`What it says about itself is published at <strong>${client.host}</strong>.` : none}
+            </p>
+            <h2>Where you go next</h2>
+            <p>Your answer goes to <strong>${to}</strong>, and so do you. If that is not what you expect, do not allow it.</p>
           </div>
           <form method="post" action="${CONNECT_PATH}/authorize">
             <input type="hidden" name="csrf" value="${token}" /><input type="hidden" name="request" value="${query}" />
             <div class="box">
-              <p>It will be able to see every page, draft and past version of this site. You choose the rest:</p>
+              <h2>What it will be able to do</h2>
+              <p>
+                It will be able to see every page, draft and past version of this
+                site.${offered.length ? ` You choose the rest${asked ? "; what it asked for is ticked" : ""}:` : ""}
+              </p>
               ${offered.map(option)}
-              <p class="note">What your forms mark as personal stays hidden from it.</p>
+              <p>What your forms mark as personal stays hidden from it.</p>
             </div>
             <p><strong>It cannot put anything live.</strong> Every change it suggests waits until a person here approves it.</p>
             <button class="go" type="submit" name="answer" value="allow">Allow</button>
             <button type="submit" name="answer" value="deny">Don't allow</button>
           </form>
           <p class="note">
-            You are signed in as ${who.who}. You can disconnect it at any time on <a href="${CONNECT_PATH}">Connected agents</a>.
+            You are signed in as ${who.who}. You can disconnect it at any time on <a href="${CONNECT_PATH}">Connected AI assistants</a>.
           </p>`,
       formTarget(r.redirectUri),
     );
@@ -169,7 +187,7 @@ export function connectRoutes(deps: ConnectDeps) {
 
   async function authorize(request: Request, signIn: AgentSignIn, url: URL): Promise<Response> {
     if (url.pathname.length + url.search.length > MAX_AUTHORIZE_URL)
-      return problem(request, 400, "The agent's request is too long for this site to read.");
+      return problem(request, 400, "The assistant's request is too long for this site to read. Start again from the assistant.");
     // Before anything is read: only a signed-in person makes this site look at an agent's address.
     const who = await deps.person(request);
     if ("response" in who) return who.response;
@@ -187,10 +205,10 @@ export function connectRoutes(deps: ConnectDeps) {
     const f = new URLSearchParams(new TextDecoder().decode(raw));
     const checked = checkFormToken(request, f.get("csrf"), { allowedOrigins: deps.allowedOrigins });
     if (!checked.ok)
-      return problem(request, 403, "This page was open too long, or the answer did not come from it. Start again from the agent.");
+      return problem(request, 403, "This page was open too long, or the answer did not come from it. Start again from the assistant.");
     const names = [...f.keys()].filter((k) => k !== repeated);
     if (names.some((k) => k !== "csrf" && !keys.includes(k)) || new Set(names).size !== names.length || keys.some((k) => !f.has(k)))
-      return problem(request, 400, "That form was not this page's. Start again from the agent.");
+      return problem(request, 400, "That form was not this page's. Start again from the assistant.");
     return f;
   }
 
@@ -216,8 +234,11 @@ export function connectRoutes(deps: ConnectDeps) {
     }
   }
 
-  const day = (iso: string) => iso.slice(0, 10);
-  /** Connected agents: the address to give one, and those connected now. */
+  const day = (iso: string) =>
+    html`<time datetime="${iso}"
+      >${new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}</time
+    >`;
+  /** Connected AI assistants: the address to give one, and those connected now. */
   async function agents(request: Request, signIn: AgentSignIn, ended: boolean): Promise<Response> {
     const who = await deps.person(request);
     if ("response" in who) return who.response;
@@ -231,34 +252,48 @@ export function connectRoutes(deps: ConnectDeps) {
     return show(
       request,
       200,
-      "Connected agents",
+      "Connected AI assistants",
       (token) =>
         html`${ended ? html`<p role="status"><strong>Disconnected. It can no longer see this site.</strong></p>` : none}
-          <div class="box">
-            <p>To connect an AI agent, give it this address. It sends you back here to say what it may do.</p>
-            <p><code>${signIn.resource}</code></p>
-          </div>
-          <h2>Connected now</h2>
-          ${list.connections.length === 0 ? html`<p>No agent is connected.</p>` : none}
+          <p>
+            An AI assistant you connect can look at this site and suggest changes. Nothing it suggests goes live until a person here
+            approves it.
+          </p>
+          <h2 class="part">Connected now</h2>
+          ${
+            list.connections.length === 0
+              ? html`<p>No AI assistant is connected. When you connect one, you see here what it may do, and you can disconnect it.</p>`
+              : none
+          }
           <ul>
             ${list.connections.map(
               (c) =>
                 html`<li class="box">
-                  <p>
-                    <strong>${c.name}</strong><br />
-                    <span class="note"
-                      >Connected on ${day(c.createdAt)}${list.everyone ? ` by ${c.person.id}` : ""}. Ends on ${day(c.expiresAt)}.</span
-                    >
+                  <h2 id="c-${c.id}">${c.name}</h2>
+                  <p class="note">
+                    Connected on ${day(c.createdAt)}${list.everyone ? ` by ${c.person.id}` : ""}. Ends by itself on ${day(c.expiresAt)}, or
+                    sooner if it is not used.
                   </p>
-                  <p>${ORDER.filter((s) => c.scopes.includes(s)).map((s) => html`${SAYS[s] ?? s}.<br />`)}</p>
+                  <p>It can:</p>
+                  <ul class="may">
+                    ${ORDER.filter((s) => c.scopes.includes(s)).map((s) => html`<li>${SAYS[s] ?? s}</li>`)}
+                  </ul>
                   <form method="post" action="${CONNECT_PATH}">
                     <input type="hidden" name="csrf" value="${token}" />
-                    <button type="submit" name="disconnect" value="${c.id}">Disconnect</button>
+                    <button class="end" type="submit" name="disconnect" value="${c.id}" aria-describedby="c-${c.id}">Disconnect</button>
                   </form>
                 </li>`,
             )}
           </ul>
-          <p class="note"><a href="/_enid/approvals">What waits for your approval</a></p>`,
+          <h2 class="part">Connect an AI assistant</h2>
+          <div class="box">
+            <ol>
+              <li>Copy your site's address for assistants: <code>${signIn.resource}</code></li>
+              <li>In your assistant, add a new connection (it may say “connector” or “MCP server”) and paste the address there.</li>
+              <li>It brings you back here. You choose what it may do, and press Allow.</li>
+            </ol>
+          </div>
+          <p><a href="/_enid/approvals">See the changes that wait for your approval</a></p>`,
     );
   }
 
@@ -299,7 +334,7 @@ export function connectRoutes(deps: ConnectDeps) {
       if (path === "") return agents(request, signIn, url.searchParams.get("ended") === "1");
       if (path === "authorize") return authorize(request, signIn, url);
       if (path === "metadata") return oauth(200, signIn.metadata());
-      return oauth(404, { error: "There is nothing here. The connected agents are at /_enid/connect." });
+      return oauth(404, { error: "There is nothing here. The connected AI assistants are at /_enid/connect." });
     },
 
     /** POST /_enid/connect, and to authorize (a person's answer), token, register and revoke (the agent). */

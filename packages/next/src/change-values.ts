@@ -18,6 +18,8 @@
  */
 import { withoutContacts, type Json, type JsonObject, type NodeType } from "@enidjs/core";
 import { isRichText, type ChangedParts, type NodeChange, type PartChange, type Place, type ValueChange } from "./change-parts";
+import { labelOf } from "./editor-forms";
+import { partName } from "./editor-words";
 import { Html, html } from "./html";
 import { textEdits } from "./text-diff";
 
@@ -237,6 +239,9 @@ export function shownText(text: string, options: TextOptions = {}): Html {
   return range(m, 0, m.chars.length);
 }
 
+/** Whether a text has a character that cannot be seen, or that passes for another. */
+export const hasOddCharacters = (text: string): boolean => mark(text).says.some((s) => s !== undefined);
+
 const showAll = (n: number, rest: string, all: Html) =>
   html`<details>
     <summary>Show all ${n.toLocaleString("en")} characters (${rest})</summary>
@@ -325,9 +330,48 @@ const asText = (v: Json | undefined, name: string, options: TextOptions): string
       ? richLines((v as JsonObject).content as Json[], options).join("\n")
       : null;
 
+/** A string's or a rich text's words as they are, to look for something in them (never to show), or null for any other value. */
+export const plainText = (v: Json): string | null =>
+  typeof v === "string"
+    ? v
+    : isRichText(v)
+      ? ((function words(x: Json): string {
+          if (Array.isArray(x)) return x.map(words).join("");
+          if (typeof x !== "object" || x === null) return "";
+          return `${typeof x.text === "string" ? x.text : ""}${words((x.content ?? x.items ?? []) as Json)}${x.type === "text" ? "" : "\n"}`;
+        })(v) as string)
+      : null;
+
+/** One string or rich text, all of it, as HTML; `name` is the setting it is under. */
+export function shownValue(v: Json, name: string, options: TextOptions = {}): Html {
+  const m = mark(asText(v, name, options) ?? "");
+  return range(m, 0, m.chars.length);
+}
+
+/** Characters of a piece of a long text, and how many of them the next piece has too. */
+const PIECE = 240;
+const SHARED = 80;
+/**
+ * The places in a string or rich text where something is found, as HTML, for a list that must stay
+ * short enough to read: a short text whole, and of a long one each piece the thing is in.
+ */
+export function shownPlaces(v: Json, name: string, found: (text: string) => boolean, options: TextOptions = {}): Html[] {
+  const m = mark(asText(v, name, options) ?? "");
+  const n = m.chars.length;
+  if (n <= PIECE + SHARED) return [range(m, 0, n)];
+  const out: Html[] = [];
+  for (let from = 0; from < n; from += PIECE - SHARED) {
+    const to = Math.min(n, from + PIECE);
+    if (found(m.chars.slice(from, to).join(""))) out.push(html`${from ? "…" : ""}${range(m, from, to)}${to < n ? "…" : ""}`);
+    if (to === n) break;
+  }
+  // Found only across a longer stretch than a piece: its start, and how much more there is.
+  return out.length ? out : [html`${range(m, 0, PIECE)}… (${n.toLocaleString("en")} characters in all)`];
+}
+
 /** What a text is that its characters do not say: digits held as text, or where an address goes. */
-function aside(v: Json | undefined): Html {
-  if (typeof v !== "string") return html``;
+function aside(v: Json | undefined, name: string): Html {
+  if (typeof v !== "string" || hidesSecret(v, name)) return html``;
   if (/^(?:-?\d+(?:\.\d+)?(?:e[+-]?\d+)?|true|false|null)$/i.test(v)) return html` <span class="aside">(as text)</span>`;
   if (!/^\s*(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(v)) return html``;
   try {
@@ -341,7 +385,7 @@ function value(v: Json, name: string, options: TextOptions): Html {
   if (v === null) return html`<span class="aside">(null)</span>`;
   if (v === "") return html`<span class="aside">(empty text)</span>`;
   const text = asText(v, name, options);
-  if (text !== null) return html`${alone(text)}${aside(v)}`;
+  if (text !== null) return html`${alone(text)}${aside(v, name)}`;
   if (typeof v !== "object") return html`${String(v)}`;
   const entries = Array.isArray(v) ? v.map((x, i): [string, Json] => [`${i + 1}`, x]) : Object.entries(v);
   if (!entries.length) return html`<span class="aside">${Array.isArray(v) ? "(empty list)" : "(empty)"}</span>`;
@@ -362,7 +406,7 @@ function values(c: ValueChange, options: TextOptions): Html {
   if (c.what === "changed" && a && b) {
     const [was, now] = pair(a, b);
     const same = a === b ? html`<dd class="aside">What differs is in the part that is hidden.</dd>` : html``;
-    return html`${side("Before", html`${was}${aside(c.before)}`)}${side("After", html`${now}${aside(c.after)}`)}${same}`;
+    return html`${side("Before", html`${was}${aside(c.before, name)}`)}${side("After", html`${now}${aside(c.after, name)}`)}${same}`;
   }
   return html`${c.before === undefined ? "" : side(c.what === "removed" ? "Was" : "Before", value(c.before, name, options))}${
     c.after === undefined ? "" : side(c.what === "changed" ? "After" : "New", value(c.after, name, options))
@@ -386,6 +430,22 @@ function sizeOf(v: Json | undefined): { lines: number; chars: number } {
 /* ---------- the whole change ---------- */
 
 const TYPE_WORDS: Partial<Record<NodeType, string>> = { tool: "Calculator", asset: "File", component: "Composite" };
+/** The same for someone who has never seen the site's code. */
+const PLAIN_TYPES: Partial<Record<NodeType, string>> = {
+  ...TYPE_WORDS,
+  route: "Web address",
+  collection: "What visitors send you",
+  component: "Kind of section",
+  theme: "Colours and fonts",
+  asset: "Photo or file",
+};
+/** Settings of a page that the site editor has no box for, or calls by where they are. */
+const PLAIN_NAMES: Readonly<Record<string, string>> = {
+  seo: "In search results",
+  noindex: "Search engines are asked not to show this page",
+  canonical: "The address search engines should show instead",
+};
+const plainName = (k: string) => (Object.hasOwn(PLAIN_NAMES, k) ? (PLAIN_NAMES[k] as string) : labelOf(k));
 const typeWord = (t: NodeType | null) => (t === null ? "Part" : (TYPE_WORDS[t] ?? `${t[0]?.toUpperCase()}${t.slice(1)}`));
 
 export interface ChangesHtml {
@@ -405,9 +465,17 @@ export interface ChangesHtml {
  */
 export function renderChanges(
   changed: ChangedParts,
-  options: TextOptions & { limits: { readonly lines: number; readonly chars: number }; page?: number },
+  options: TextOptions & {
+    limits: { readonly lines: number; readonly chars: number };
+    page?: number;
+    /**
+     * Name pages, sections and settings in the site editor's words, for the site's owner; the pages by
+     * their titles. Values are the same, and a component that is not Enid's own is named exactly too.
+     */
+    plain?: ReadonlyMap<string, { title?: string }>;
+  },
 ): ChangesHtml {
-  const { limits } = options;
+  const { limits, plain } = options;
   // Which page each value is on, or 0 for one the list leaves out. A section that only moves, or holds
   // nothing, and a node with no parts, take a line of their own.
   const pageOf = new Map<ValueChange | PartChange | NodeChange, number>();
@@ -440,8 +508,19 @@ export function renderChanges(
     html`${p.after === null ? "first" : html`after <code>${text(p.after)}</code>`} in
     ${text(p.slot)}${p.parent ? html` of ${text(p.parent.component)} <code>${text(p.parent.id)}</code>` : ""}`;
 
+  const nodeName = (n: NodeChange) => {
+    if (!plain || n.type === null) return html`${typeWord(n.type)} <code>${text(n.id)}</code>`;
+    const title = n.type === "page" ? plain.get(n.id)?.title : undefined;
+    return html`${PLAIN_TYPES[n.type] ?? typeWord(n.type)}
+      <b class="name">${text(title?.trim() ? title.slice(0, 120) : n.id.replace(/^[a-z]+:/, ""))}</b>`;
+  };
+  const sectionName = ({ component, id }: { component: string; id: string }) =>
+    plain
+      ? html`${text(partName(component, null))}${component.includes(".") ? html` <code>${text(component)}</code>` : ""}`
+      : html`Section ${text(component)} <code>${text(id)}</code>`;
+
   const one = (c: ValueChange): Html => {
-    const name = c.at.length ? html`${c.at.map((k, i) => html`${i ? " › " : ""}${text(k)}`)}` : html`everything`;
+    const name = c.at.length ? html`${c.at.map((k, i) => html`${i ? " › " : ""}${text(plain ? plainName(k) : k)}`)}` : html`everything`;
     const where = c.follows === undefined ? "" : c.follows === null ? " first" : html` after ${text(c.follows)}`;
     return html`<dt>${name} <span class="what">${c.what}${where}</span></dt>
       ${values(c, options)}`;
@@ -455,14 +534,14 @@ export function renderChanges(
       p.what === "changed" && p.from && p.to
         ? html`${p.values.length ? "changed and moved" : "moved"} from ${place(p.from)} to ${place(p.to)}`
         : html`${p.what}${p.what === "added" && p.to ? html` ${place(p.to)}` : ""}${p.what === "removed" && p.from ? html` (it was ${place(p.from)})` : ""}`;
-    return html`<p class="part">Section ${text(p.section.component)} <code>${text(p.section.id)}</code> <span class="what">${did}</span></p>
+    return html`<p class="part">${sectionName(p.section)} <span class="what">${did}</span></p>
       ${body}`;
   };
   const node = (n: NodeChange): Html => {
     const body = n.parts.map(part).filter((h) => h.value !== "");
     if (!body.length && !here(n)) return html``;
     return html`<div class="node">
-      <h4>${typeWord(n.type)} <code>${text(n.id)}</code> <span class="what">${n.what}</span></h4>
+      <h4>${nodeName(n)} <span class="what">${n.what}</span></h4>
       ${body}
     </div>`;
   };
@@ -490,9 +569,9 @@ export function renderChanges(
         unnamed++;
         return [];
       }
-      return [html`<li>Section ${text(p.section.component)} <code>${text(p.section.id)}</code> ${p.what}: ${said}</li>`];
+      return [html`<li>${sectionName(p.section)} ${p.what}: ${said}</li>`];
     });
-    return [html`<li>${typeWord(n.type)} <code>${text(n.id)}</code> ${n.what}: ${all.said}${inside.length ? html`<ul>${inside}</ul>` : ""}</li>`]; // prettier-ignore
+    return [html`<li>${nodeName(n)} ${n.what}: ${all.said}${inside.length ? html`<ul>${inside}</ul>` : ""}</li>`]; // prettier-ignore
   });
 
   const hidden = changed.nodes.some(
