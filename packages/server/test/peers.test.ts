@@ -53,6 +53,7 @@ function world(connected: readonly string[] = [HOTEL]) {
     keys: [hotelKey.jwk] as unknown[],
   };
   const store: ExchangeStore = {
+    acceptedExchanges: async () => 0,
     async recordExchange(_project, e) {
       if (exchanges.some((x) => x.peer === e.peer && x.nonce === e.nonce)) return false;
       exchanges.push(e);

@@ -25,6 +25,7 @@ import {
   type ActionDef,
   type ActionMetricsStore,
   type ActorRef,
+  type ConnectedSites,
   type LinkCover,
   type PolicyDecision,
   type ChangeSetStatus,
@@ -35,9 +36,11 @@ import {
   type PolicyContextProvider,
   type ProjectControl,
   type RecordAccessRule,
+  type SharedConsent,
 } from "@enidjs/core";
 import { ChangeSetError, PolicyDeniedError, type ProposeResult } from "./changesets";
 import { frozenAware } from "./policy";
+import type { SiteCaller } from "./site-calls";
 
 export class ActionError extends Error {
   override name = "ActionError";
@@ -161,6 +164,8 @@ export interface CallOptions {
    * service sets it. An "app" caller without it is refused: a name is not a proof.
    */
   verifiedSite?: true;
+  /** The record of consent that came with that site's call (M4-10). Only the connection service sets it. */
+  consent?: SharedConsent;
 }
 
 /**
@@ -243,7 +248,15 @@ export interface ActionRunnerDeps {
    * For a call by another site (M4-9): whether its connection covers this action now, read from
    * storage on each call (the connection service's cover). Without it, every such call is refused.
    */
-  linkCover?: (peer: string, actionId: string) => Promise<LinkCover>;
+  linkCover?: (peer: string, actionId: string, consentRef?: string) => Promise<LinkCover>;
+  /** Asks connected sites, for ctx.sites (M4-10): the connection service's sites. */
+  sites?: (caller: SiteCaller) => ConnectedSites;
+  /**
+   * Actions of the framework's own that read from outside (backend.read) and whose input cannot carry
+   * free text (M4-10): a run that read untrusted content may still call them, as it may a connector's
+   * operation of that kind (T-48). Their input schema is checked here, never taken on trust.
+   */
+  typedReads?: ReadonlySet<string>;
   changeSets?: {
     propose(input: unknown, by: ActorRef): Promise<ProposeResult>;
     /** A dry run's check (M4-3): without it, a dry run's propose is refused rather than stored. */
@@ -314,6 +327,8 @@ export function actionRunner(deps: ActionRunnerDeps) {
       throw new Error(`Action "${a.id}" must declare its input with z.object({...}), so unknown fields are rejected.`);
     const contract = actionContractProblems(a);
     if (contract.length) throw new Error(contract.join(" "));
+    if (deps.typedReads?.has(a.id) && (a.requires !== "backend.read" || admitsFreeText(z.toJSONSchema(a.input, { io: "input" }))))
+      throw new Error(`Action "${a.id}" is not a typed read: it must require backend.read, and its input must hold no free text.`);
     byId.set(a.id, a);
   }
   const now = deps.now ?? (() => new Date());
@@ -345,7 +360,10 @@ export function actionRunner(deps: ActionRunnerDeps) {
     }
 
     // Another site (M4-9) is decided on its connection, read now, never on what a host grants an "app".
-    const cover = actor.type === "app" && options.verifiedSite && deps.linkCover ? await deps.linkCover(actor.id, actionId) : undefined;
+    const cover =
+      actor.type === "app" && options.verifiedSite && deps.linkCover
+        ? await deps.linkCover(actor.id, actionId, options.consent?.ref)
+        : undefined;
     const ctx = cover
       ? { actor: { type: "app" as const, id: actor.id, tier: "linked" as const }, granted: [action.requires], tainted: true }
       : await policy.policyContext(deps.projectId, actor, NO_CLASSIFICATION);
@@ -358,12 +376,16 @@ export function actionRunner(deps: ActionRunnerDeps) {
         ? decide({
             ...ctx,
             capability: action.requires,
+            ...(deps.typedReads?.has(actionId) ? { connectorFreeText: false } : {}),
             ...(rule ? { granted: rule === "own" ? [...ctx.granted, action.requires] : ctx.granted, recordAccess: rule } : {}),
             // Only a verified call has a connection, whatever a host's own policy context says.
             linkAccess: "none",
           })
         : { decision: "deny" as const, reason: "unknown_actor" };
     const inputHash = await sha256(canonical(parsed.data));
+    // A person's details from another site leave no trace in the audit log, not even a hash that a
+    // guess could be checked against: the log is kept when the record is long deleted (T-15).
+    const auditHash = actor.type === "app" && action.dataClasses?.includes("personal") ? await sha256(idempotencyKey) : inputHash;
     const audit = (decision: AuditEvent["decision"], reason: string) =>
       deps.audit({
         at: now().toISOString(),
@@ -373,7 +395,7 @@ export function actionRunner(deps: ActionRunnerDeps) {
         target: actionId,
         decision,
         reason,
-        inputHash,
+        inputHash: auditHash,
         // The call's own key: its decision is found for it exactly, even when it is decided twice.
         callKey: idempotencyKey,
       });
@@ -446,6 +468,26 @@ export function actionRunner(deps: ActionRunnerDeps) {
           idempotencyKey,
           tainted: ctx?.tainted ?? false,
           ...(options.dryRun ? { dryRun: true } : {}),
+          // Consent opens a referral and nothing else, so no other action is told of one.
+          ...(cover?.access === "referral" && options.consent ? { consent: options.consent } : {}),
+          // As this site. Another site's call gets none of it: a connection is not passed on.
+          ...(deps.sites && actor.type !== "app"
+            ? {
+                sites: deps.sites({
+                  actor: ctx?.actor ?? { type: actor.type, id: actor.id },
+                  tainted: () => (ctx?.tainted ?? false) || readTainted,
+                  ...(onTaint
+                    ? {
+                        readTainted: async () => {
+                          readTainted = true;
+                          await onTaint();
+                        },
+                      }
+                    : {}),
+                  ...(options.dryRun ? { dryRun: true } : {}),
+                }),
+              }
+            : {}),
           ...(onTaint
             ? {
                 readTainted: async () => {
@@ -511,7 +553,12 @@ export function actionRunner(deps: ActionRunnerDeps) {
     }
     // An ActionError is the action refusing its caller (4xx); a 5xx it chose is its own failure.
     await record(result.ok || result.status < 500);
-    await deps.idempotency.complete(scope, idempotencyKey, { requestHash: inputHash, result, ...(readTainted ? { tainted: true } : {}) });
+    // A referral that was not stored is tried again with the same key, once this site is set up or the
+    // time is free again: that answer is not kept. One that was stored is found again by its key.
+    if (cover?.access === "referral" && !(result.ok && (result.output as { received?: unknown }).received === true))
+      await deps.idempotency.release(scope, idempotencyKey);
+    else
+      await deps.idempotency.complete(scope, idempotencyKey, { requestHash: inputHash, result, ...(readTainted ? { tainted: true } : {}) });
     await audit("allow", result.ok ? "ok" : `error:${result.status}`);
     return result;
   }

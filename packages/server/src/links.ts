@@ -22,7 +22,9 @@ import {
   LinkEnd,
   LinkOffer,
   LinkRequest,
+  SharedConsent,
   decide,
+  isReferral,
   isSiteDomain,
   latestExpiry,
   linkCovers,
@@ -37,6 +39,7 @@ import {
   type ActorRef,
   type AuditEvent,
   type Classification,
+  type ConnectedSites,
   type DataClass,
   type ExchangeStore,
   type Id,
@@ -45,6 +48,7 @@ import {
   type LinkedAction,
   type PolicyContextProvider,
   type ProjectControl,
+  type RecordStore,
   type SiteLink,
   type SiteLinkStore,
   type VerifiedRequest,
@@ -56,6 +60,8 @@ import { APP_CALLER, EgressError, egressGuard, type EgressCaller, type EgressGua
 import type { Judgement, SignedRequests } from "./peers";
 import { tokenGuard } from "./policy";
 import { sha256Hex, signRequest, type ReceivedRequest, type SiteSigner } from "./signatures";
+import type { KeyProvider } from "./keys";
+import { connectedSites, type Posted, type SiteCaller } from "./site-calls";
 import { SiteKeyError } from "./site-keys";
 
 /** Most bytes one signed message may carry: a request with 50 offers of the longest description fits. */
@@ -78,6 +84,17 @@ type AnyAction = ActionDef<any, any>;
 const CONNECT: Classification = { rung: 0, riskClass: "security", destructive: false, routing: false, touched: [] };
 /** Looking, declining, and ending give nothing away and must be quick: no recent sign-in. */
 const QUICK: Classification = { rung: 0, riskClass: "content", destructive: false, routing: false, touched: [] };
+/** What stops a request before any of it leaves. */
+const NOT_SENT: ReadonlySet<string> = new Set([
+  "denied",
+  "invalid_request",
+  "destination_not_allowed",
+  "address_blocked",
+  "dns_failed",
+  "circuit_open",
+  "secret",
+  "budget_stopped",
+]);
 const SYSTEM = { type: "system", id: "system:links" } as const;
 const CALLER: EgressCaller = Object.freeze({ ...APP_CALLER, actor: Object.freeze({ ...SYSTEM }) as Actor });
 /** Who approved, when the owner's setting did (sameOrganization). */
@@ -85,7 +102,13 @@ const BY_POLICY = "policy:same_organization";
 
 const Hello = z.object({ v: z.literal(1) }).strict();
 const SiteCall = z
-  .object({ v: z.literal(1), key: z.string().regex(/^[A-Za-z0-9_.:-]{16,128}$/), input: z.record(z.string(), z.unknown()) })
+  .object({
+    v: z.literal(1),
+    key: z.string().regex(/^[A-Za-z0-9_.:-]{16,128}$/),
+    input: z.record(z.string(), z.unknown()),
+    /** With a referral only: the record that the person agreed (M4-10). */
+    consent: SharedConsent.optional(),
+  })
   .strict();
 /** Why a site did not take a message, as sites tell each other. The words are each site's own. */
 const Code = z.enum([
@@ -148,6 +171,10 @@ export interface LinkServiceDeps {
   sign: SiteSigner;
   network: Pick<EgressGuardDeps, "resolve" | "transport" | "refuseHosts">;
   control: Pick<ProjectControl, "isFrozen">;
+  /** The app's records: where the consent that goes with a referral is read (M4-10). Without them, none is sent. */
+  records?: Pick<RecordStore, "getRecord">;
+  /** The records key, to see that the details sent are the ones in that record. */
+  keys?: KeyProvider;
   policy: PolicyContextProvider;
   audit: (event: AuditEvent) => Promise<void>;
   /** "approve": a request signed with the key of another project of this organization is approved by itself. */
@@ -277,7 +304,19 @@ export function linkService(deps: LinkServiceDeps) {
   }
 
   async function send(peer: string, message: "offer" | "request" | "approved" | "ended", body: Record<string, unknown>): Promise<Sent> {
-    const url = `https://${peer}/_enid/links/${message}`;
+    const { status, body: answer } = await post(peer, message, body, { action: `links/${message}` });
+    if (status === null) return { ok: false, why: `${peer} could not be reached. Check the address, or try again later.` };
+    return status === 200 ? { ok: true, body: answer } : { ok: false, why: problem(peer, status, answer) };
+  }
+
+  /** The one way out: signed, through the egress guard to that one site, and recorded. */
+  async function post(
+    peer: string,
+    path: string,
+    body: Record<string, unknown>,
+    about: { action: string; linkId?: string; consentRef?: string },
+  ): Promise<Posted> {
+    const url = `https://${peer}/_enid/links/${path}`;
     const bytes = encoder.encode(JSON.stringify(body));
     let signed;
     try {
@@ -299,6 +338,7 @@ export function linkService(deps: LinkServiceDeps) {
     }).fetchFor(CALLER);
     let status: number | null = null;
     let answer: unknown;
+    let left = true;
     try {
       const res = await fetch({
         url,
@@ -313,18 +353,18 @@ export function linkService(deps: LinkServiceDeps) {
       answer = parseJson(res.body);
     } catch (e) {
       if (!(e instanceof EgressError)) throw e;
+      left = !NOT_SENT.has(e.code);
     }
     await deps.exchanges.recordExchange(projectId, {
       direction: "outbound",
       peer,
-      action: `links/${message}`,
+      ...about,
       nonce: signed.nonce,
       requestHash: signed.requestHash,
       status: status === 200 ? "accepted" : status !== null && status < 500 ? "denied" : "failed",
-      reason: status === null ? "not_reached" : `status_${status}`,
+      reason: status === null ? (left && about.linkId ? "no_answer" : "not_reached") : `status_${status}`,
     });
-    if (status === null) return { ok: false, why: `${peer} could not be reached. Check the address, or try again later.` };
-    return status === 200 ? { ok: true, body: answer } : { ok: false, why: problem(peer, status, answer) };
+    return { status, body: answer, left: status !== null || left };
   }
 
   const untold = (l: SiteLink, state = linkState(l, now())): "request" | "approved" | "ended" | null => {
@@ -486,12 +526,18 @@ export function linkService(deps: LinkServiceDeps) {
     return { status: 200, body: { v: 1, status: "ended" } };
   }
 
-  const cover = async (peer: string, actionId: string): Promise<LinkCover> =>
-    linkCovers(await store.siteLink(projectId, peer), { peer, action: offered.get(actionId), now: now() });
+  const cover = async (peer: string, actionId: string, consentRef?: string): Promise<LinkCover> =>
+    linkCovers(await store.siteLink(projectId, peer), {
+      peer,
+      action: offered.get(actionId),
+      now: now(),
+      ...(consentRef ? { consentRef } : {}),
+    });
+  const referrals = [...offered.values()].filter((a) => isReferral(a)).map((a) => a.id);
 
   async function called(request: ReceivedRequest, actionId: string, runner: ActionRunner): Promise<SiteAnswer> {
-    const t = await take(request, actionId, SiteCall, async (from) => {
-      const c = await cover(from.peer, actionId);
+    const t = await take(request, actionId, SiteCall, async (from, asked) => {
+      const c = await cover(from.peer, actionId, asked.consent?.ref);
       const d = decideSiteCall({
         peer: from.peer,
         // An action that is not offered is refused by its cover; the capability only fills the question.
@@ -499,11 +545,20 @@ export function linkService(deps: LinkServiceDeps) {
         cover: c,
         frozen: await deps.control.isFrozen(projectId),
       });
-      return { allow: d.decision === "allow", reason: d.reason, ...(c.linkId ? { linkId: c.linkId } : {}) };
+      const about = { ...(c.linkId ? { linkId: c.linkId } : {}) };
+      if (c.access !== "referral" || d.decision !== "allow") return { allow: d.decision === "allow", reason: d.reason, ...about };
+      // Referrals fill the owner's list and wake deliveries, so one site sends only so many a day.
+      const day = new Date(now().getTime() - 86_400_000);
+      const taken = await deps.exchanges.acceptedExchanges(projectId, from.peer, referrals, day);
+      if (taken >= LINK_LIMITS.referralsPerDay) return { allow: false, reason: "too_many_referrals", ...about };
+      return { allow: true, reason: d.reason, ...about, ...(asked.consent ? { consentRef: asked.consent.ref } : {}) };
     });
     if (!t.ok) return t.answer;
     // Decided again by the runner, on the connection as it is then.
-    const r = await runner.call(actionId, t.value.input, { type: "app", id: t.from.peer }, t.value.key, { verifiedSite: true });
+    const r = await runner.call(actionId, t.value.input, { type: "app", id: t.from.peer }, t.value.key, {
+      verifiedSite: true,
+      ...(t.value.consent ? { consent: t.value.consent } : {}),
+    });
     return r.ok
       ? { status: 200, body: { v: 1, output: r.output as unknown, replayed: r.replayed } }
       : { status: r.status, body: { error: r.error, code: r.status === 403 ? "denied" : "malformed" } };
@@ -553,6 +608,23 @@ export function linkService(deps: LinkServiceDeps) {
   return {
     /** Whether an action can be called by a site, on its connection as it is now. For the action runner. */
     cover,
+
+    /** Asks the sites this one is connected with, on someone's behalf (M4-10). */
+    sites: (caller: SiteCaller): ConnectedSites =>
+      connectedSites(
+        {
+          projectId,
+          home,
+          store,
+          ...(deps.records ? { records: deps.records } : {}),
+          ...(deps.keys ? { keys: deps.keys } : {}),
+          frozen: () => deps.control.isFrozen(projectId),
+          audit: deps.audit,
+          now,
+          post,
+        },
+        caller,
+      ),
 
     /** Whether this site knows that one: connected with it, or asked it. For the look-up of its keys, and how much it may send. */
     async knows(peer: string): Promise<boolean> {
@@ -770,6 +842,9 @@ export function memoryExchanges(clock: () => Date = () => new Date()): ExchangeS
   // A signature is good for at most five minutes, and a minute for clocks that differ; twice that is kept.
   const KEEP_MS = 12 * 60_000;
   const seen = new Map<string, number>();
+  /** When requests were accepted, by site and action, for a day. */
+  const accepted = new Map<string, number[]>();
+  const DAY = 86_400_000;
   return {
     async recordExchange(projectId, e) {
       const at = clock().getTime();
@@ -780,7 +855,13 @@ export function memoryExchanges(clock: () => Date = () => new Date()): ExchangeS
       const key = JSON.stringify([projectId, e.peer, e.nonce]);
       if (seen.has(key)) return false;
       seen.set(key, at);
+      if (e.direction === "inbound" && e.status === "accepted") {
+        const k = JSON.stringify([projectId, e.peer, e.action]);
+        accepted.set(k, [...(accepted.get(k) ?? []).filter((t) => at - t < DAY), at]);
+      }
       return true;
     },
+    acceptedExchanges: async (projectId, peer, actions, since) =>
+      actions.reduce((n, a) => n + (accepted.get(JSON.stringify([projectId, peer, a])) ?? []).filter((t) => t > since.getTime()).length, 0),
   };
 }
