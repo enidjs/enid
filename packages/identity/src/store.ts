@@ -101,6 +101,8 @@ export interface IdentityStore {
   findAccountByEmail(email: string): Promise<Account | null>;
   /** How many enabled accounts hold this role (to keep an owner). */
   countRole(role: StaffRole): Promise<number>;
+  /** The enabled owner accounts with no address, which only the owner secret makes, newest first. */
+  listOwnersBySecret(): Promise<Account[]>;
   /** Sets disabled_at once; false if it was already disabled or does not exist. */
   disableAccount(id: string): Promise<boolean>;
 

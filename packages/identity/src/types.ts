@@ -57,14 +57,17 @@ export interface Passkey {
 }
 
 /**
- * How a session was signed in. Only "passkey" can count as a recent sign-in (step-up, plan P7).
+ * How a session was signed in. Only a passkey ceremony can count as a recent sign-in (step-up, plan
+ * P7): "passkey" here, or "host_passkey" at the service that hosts this site.
  * - passkey: a WebAuthn ceremony with user verification;
  * - email: an email link (sign-in or sign-up);
  * - email_recovery: an email recovery link, after its delay (P8);
- * - recovery_code: a one-time recovery code.
+ * - recovery_code: a one-time recovery code;
+ * - host: the owner, signed in at the service that hosts this site, which vouched for them;
+ * - host_passkey: the same, just after a passkey ceremony there.
  */
-export type SessionMethod = "passkey" | "email" | "email_recovery" | "recovery_code";
-export const SESSION_METHODS: readonly SessionMethod[] = ["passkey", "email", "email_recovery", "recovery_code"];
+export type SessionMethod = "passkey" | "email" | "email_recovery" | "recovery_code" | "host" | "host_passkey";
+export const SESSION_METHODS: readonly SessionMethod[] = ["passkey", "email", "email_recovery", "recovery_code", "host", "host_passkey"];
 
 export interface SessionRecord {
   id: string;
@@ -88,15 +91,17 @@ export interface SessionRecord {
  * - sign_in: a link to an existing account;
  * - sign_up: a visitor's first sign-in; the account is made when the link is used (the address is proven);
  * - recovery: email recovery of an account, usable only after notBefore (P8);
- * - enroll: a new staff account's first passkey (an owner invite by secret, or a staff invite).
+ * - enroll: a new staff account's first passkey (an owner invite by secret, or a staff invite);
+ * - host, host_passkey: the owner arriving from the service that hosts this site. Never sent by
+ *   email: that service sends the person's browser straight here with it.
  */
-export type EmailPurpose = "sign_in" | "sign_up" | "recovery" | "enroll";
-export const EMAIL_PURPOSES: readonly EmailPurpose[] = ["sign_in", "sign_up", "recovery", "enroll"];
+export type EmailPurpose = "sign_in" | "sign_up" | "recovery" | "enroll" | "host" | "host_passkey";
+export const EMAIL_PURPOSES: readonly EmailPurpose[] = ["sign_in", "sign_up", "recovery", "enroll", "host", "host_passkey"];
 
 export interface EmailToken {
   id: string;
   purpose: EmailPurpose;
-  /** The address the link was sent to (normalized), or null for an owner enrollment by secret. */
+  /** The address the link was sent to (normalized), or null for one the owner secret made. */
   email: string | null;
   /** The account it signs in to, or null for sign_up and enroll (made when used). */
   accountId: string | null;

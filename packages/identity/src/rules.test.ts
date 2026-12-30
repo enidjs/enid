@@ -113,7 +113,9 @@ test("step-up: only a passkey sign-in, only within ten minutes, never from the f
   assert.equal(isSteppedUp(session(), at(10 * MIN)), true);
   assert.equal(isSteppedUp(session(), at(10 * MIN + 1)), false);
   assert.equal(isSteppedUp(session({ authenticatedAt: iso(MIN) }), at(0)), false, "a ceremony after now");
-  for (const method of ["email", "email_recovery", "recovery_code"] as const)
+  assert.equal(isSteppedUp(session({ method: "host_passkey" }), at(10 * MIN)), true, "a ceremony at the hosting service");
+  assert.equal(isSteppedUp(session({ method: "host_passkey" }), at(10 * MIN + 1)), false);
+  for (const method of ["email", "email_recovery", "recovery_code", "host"] as const)
     assert.equal(isSteppedUp(session({ method }), at(MIN)), false, `${method} is never step-up`);
   assert.equal(isSteppedUp(session({ revokedAt: iso(1) }), at(MIN)), false, "revoked");
   assert.equal(isSteppedUp(session({ expiresAt: iso(MIN) }), at(MIN)), false, "expired");
@@ -125,6 +127,11 @@ test("adding a passkey: step-up, the first one, a recent recovery, or a visitor'
   const add = (s: SessionRecord, passkeys = one, account = staff, now = at(MIN)) => mayAddPasskey({ account, session: s, passkeys, now });
   assert.deepEqual(add(session()), { ok: true, via: "step_up" });
   assert.deepEqual(add(session({ method: "email" }), none), { ok: true, via: "first_passkey" });
+  // The hosting service's word may rest on an email alone, so it never makes a passkey, not even the first.
+  assert.deepEqual(add(session({ method: "host" }), none), { ok: false, reason: "step_up_required" });
+  assert.deepEqual(add(session({ method: "host" })), { ok: false, reason: "step_up_required" });
+  assert.deepEqual(add(session({ method: "host_passkey" })), { ok: true, via: "step_up" }, "a ceremony there counts");
+  assert.deepEqual(add(session({ method: "host_passkey" }), one, staff, at(11 * MIN)), { ok: false, reason: "step_up_required" });
   assert.deepEqual(add(session({ method: "email" })), { ok: false, reason: "step_up_required" }, "staff email sign-in waits for recovery");
   assert.deepEqual(add(session(), one, staff, at(11 * MIN)), { ok: false, reason: "step_up_required" }, "an old passkey sign-in");
   for (const method of ["recovery_code", "email_recovery"] as const) {

@@ -190,6 +190,17 @@ await fails(
   [A, pA, owner, hex(4)],
   /check/,
 );
+const hostSession = (method: string, n: number, kind: string, accountId: string, life: string) =>
+  db.query(
+    `insert into auth_sessions (org_id, project_id, account_id, kind, method, token_hash, expires_at)
+     values ($1, $2, $3, $4, $5, $6, now() + interval '${life}') returning id`,
+    [A, pA, accountId, kind, method, hex(n)],
+  );
+for (const [i, method] of ["host", "host_passkey"].entries()) {
+  await hostSession(method, 10 + i, "staff", owner, "12 hours");
+  await assert.rejects(hostSession(method, 20 + i, "staff", owner, "13 hours"), /auth_sessions_host/, `${method}: too long`);
+  await assert.rejects(hostSession(method, 30 + i, "visitor", member, "1 hour"), /auth_sessions_host/, `${method}: a visitor`);
+}
 await db.query(`update auth_sessions set last_seen_at = now() + interval '1 minute' where id = $1`, [s1]);
 await fails(`update auth_sessions set last_seen_at = now() where id = $1`, [s1], /moves forward/);
 await fails(`update auth_sessions set last_seen_at = now() + interval '1 day' where id = $1`, [s1], /moves forward/);
@@ -229,6 +240,17 @@ for (const [purpose, accountId, email, role] of [
   ["recovery", owner, "olive@example.com", "admin"],
 ] as const)
   await assert.rejects(token(purpose, 50, accountId, email, role), /auth_email_tokens_shape/, `${purpose} of the wrong shape`);
+for (const [i, purpose] of ["host", "host_passkey"].entries()) {
+  await token(purpose, 5000 + i, owner, null, null, "1 minute");
+  await assert.rejects(token(purpose, 5010 + i, owner, null, null, "6 minutes"), /auth_email_tokens_shape/, `${purpose}: too long`);
+  await assert.rejects(token(purpose, 5020 + i, null, null, null, "1 minute"), /auth_email_tokens_shape/, `${purpose}: no account`);
+  await assert.rejects(token(purpose, 5030 + i, null, null, "owner", "1 minute"), /auth_email_tokens_shape/, `${purpose}: a role`);
+  await assert.rejects(
+    token(purpose, 5040 + i, owner, "olive@example.com", null, "1 minute"),
+    /auth_email_tokens_shape/,
+    `${purpose}: an address`,
+  );
+}
 await assert.rejects(token("enroll", 51, null, null, "owner", "73 hours"), /auth_email_tokens_lifetime/);
 await assert.rejects(
   token("sign_in", 52, member, "vic@example.com", null, "1 minute", "120"),

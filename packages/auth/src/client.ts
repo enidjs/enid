@@ -146,6 +146,11 @@ export const CLIENT_JS = String.raw`"use strict";
     if (!token) say("This link is not complete, so it cannot sign you in. Open it from the email again, or ask for a new one.", "error");
     else post("email/verify", { token: token, next: next }).then(function (r) { if (r.status === 200) go(r.body.next); else fail(r); });
   }
+  if (page === "host") {
+    var hostToken = takeFragmentToken();
+    if (!hostToken) say("This way in is not complete, so it cannot sign you in. Open the site again, with the link below.", "error");
+    else post("host/verify", { token: hostToken, next: next }).then(function (r) { if (r.status === 200) go(r.body.next); else fail(r); }, function () { fail(); });
+  }
   if (page === "enroll") {
     var enrollToken = takeFragmentToken();
     if (!enrollToken) say("This link is not complete, so you cannot make a passkey yet. Open your whole invitation link again. If that does not work, ask for a new one.", "error");
@@ -222,7 +227,9 @@ main{max-width:760px;margin:0 auto;padding:32px 16px}h1{font-size:26px;line-heig
 p{margin:0 0 12px;overflow-wrap:anywhere}.lead{margin:0 0 20px}section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:0 0 16px}
 section>:last-child,form>:last-child{margin-bottom:0}a{color:var(--accent)}
 button{font:inherit;min-height:44px;padding:8px 18px;border:1px solid var(--edge);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
-button.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}button.danger{color:var(--danger);border-color:var(--danger)}
+a.button{display:inline-flex;align-items:center;min-height:44px;padding:8px 18px;border:1px solid var(--edge);border-radius:8px;text-decoration:none}
+details{margin:0 0 16px}summary{cursor:pointer;min-height:44px;padding:10px 0}details>:nth-child(2){margin-top:8px}
+button.primary,a.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}button.danger{color:var(--danger);border-color:var(--danger)}
 input[type=email],input[type=text]{display:block;width:100%;max-width:360px;min-height:44px;margin:0 0 12px;padding:8px 12px;font:inherit;color:inherit;background:var(--card);border:1px solid var(--edge);border-radius:8px}
 label{display:block;margin:0 0 4px}label.check{display:flex;gap:10px;align-items:flex-start;min-height:44px;padding:8px 0;margin:0 0 8px;cursor:pointer}label.check input{flex:none;width:20px;height:20px;margin:2px 0 0}
 :focus-visible{outline:3px solid #f9a825;outline-offset:2px}

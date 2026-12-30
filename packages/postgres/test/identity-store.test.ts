@@ -56,9 +56,17 @@ await test("accounts: made, found by address in any case, counted by role, disab
   assert.equal(await store.countRole("owner"), 1);
   const temp = await store.createAccount({ kind: "staff", role: "owner", email: null, displayName: "" });
   assert.equal(await store.countRole("owner"), 2);
+  assert.deepEqual(
+    (await store.listOwnersBySecret()).map((a) => a.id),
+    [temp.id],
+    "the owner with no address, never the one invited by email",
+  );
+  assert.deepEqual(await other.listOwnersBySecret(), [], "another project's");
+  assert.deepEqual(await wrongOrg.listOwnersBySecret(), [], "another organization's");
   assert.equal(await store.disableAccount(temp.id), true);
   assert.equal(await store.disableAccount(temp.id), false, "once");
   assert.equal(await store.countRole("owner"), 1, "a disabled owner does not count");
+  assert.deepEqual(await store.listOwnersBySecret(), []);
   assert.equal(await store.getAccount("not-a-uuid"), null);
   const chosen = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
   assert.equal(
@@ -273,6 +281,16 @@ await test("recovery codes: a new batch revokes the unused old ones together; ea
   assert.equal(await store.useRecoveryCode(fresh[0] as string), null);
   assert.equal(await other.useRecoveryCode(fresh[1] as string), null, "another project");
   assert.equal(await store.countRecoveryCodes(owner.id), 2);
+});
+
+await test("a session that came from the host proved nothing here: its last ceremony is never recent", async () => {
+  const at = async (method: "host" | "host_passkey" | "passkey") => {
+    const s = await store.createSession({ accountId: owner.id, kind: "staff", method, hash: hash(), ttlMs: HOUR, userAgent: "" });
+    return Date.parse(s.createdAt) - Date.parse(s.authenticatedAt);
+  };
+  assert.equal(await at("host"), 24 * HOUR, "a release from before `host` reads only the time, and must not take it for a passkey");
+  assert.equal(await at("host_passkey"), 0);
+  assert.equal(await at("passkey"), 0);
 });
 
 await test("challenges: used once, by purpose, within five minutes", async () => {

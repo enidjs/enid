@@ -12,6 +12,9 @@
  *   email request, link, or code gets the same status and body whatever the reason; the email
  *   request's work (lookup, token, mail) runs after the response.
  * - Every sign-in issues a new session and revokes the one the browser held (no fixation).
+ * - A hosting service the app names (config.host) may vouch for the owner, with the owner secret: it
+ *   gets a one-time link, a minute long, that signs the owner's browser in here. It says whether it
+ *   did a passkey ceremony just now. Without one the session is never step-up and can add no passkey.
  * - Secrets are shown once and stored hashed; none is audited, and neither is an email address.
  */
 import { z } from "zod";
@@ -34,6 +37,7 @@ import {
   SESSION_LIFETIMES,
   UNIFORM,
   emailKey,
+  isCeremony,
   isEmailToken,
   isSessionToken,
   isSteppedUp,
@@ -85,6 +89,13 @@ export interface Mailer {
   send(message: { to: string; subject: string; text: string }): Promise<void>;
 }
 
+export interface HostSignIn {
+  /** What the owner knows it as, e.g. "Example Hosting". Text, at most 40 characters. */
+  name: string;
+  /** e.g. "https://hosting.example/open/my-site": https, no query and no fragment. */
+  url: string;
+}
+
 export interface EnidAuthConfig {
   projectId: Id;
   store: IdentityStore;
@@ -102,6 +113,12 @@ export interface EnidAuthConfig {
   staffEmailSignIn?: boolean;
   /** ENID_OWNER_SECRET: turns on POST /_enid/auth/owner/invite (the first owner's enrollment link). */
   ownerSecret?: string;
+  /**
+   * The service that hosts this site and signs its owner in: its name, and its address for this site,
+   * where the owner's browser goes to sign in and comes back from. With the owner secret it turns on
+   * POST /_enid/auth/owner/sign-in, and the sign-in pages offer it first.
+   */
+  host?: HostSignIn;
   allowedOrigins?: readonly string[];
   /**
    * Ends what an account let outside agents do, when it signs out everywhere or is recovered: a
@@ -144,6 +161,7 @@ const Bodies = {
   emailVerify: z.object({ token: z.string().max(100), next: Next }).strict(),
   recovery: z.object({ code: z.string().max(64), next: Next }).strict(),
   sessionRevoke: z.union([z.object({ id: z.string().max(64) }).strict(), z.object({ all: z.literal(true) }).strict()]),
+  ownerSignIn: z.object({ passkey: z.boolean(), next: Next }).strict(),
   passkeyRename: z.object({ id: z.string().max(64), label: z.string().max(200) }).strict(),
   passkeyRemove: z.object({ id: z.string().max(64) }).strict(),
   invite: z.object({ email: z.string().max(320), role: z.enum(["owner", "admin", "editor", "viewer"]) }).strict(),
@@ -159,6 +177,24 @@ class Refused extends Error {
   }
 }
 
+/** The hosting service's name and address, or an error that says what is wrong with them. */
+export function checkedHost(h: HostSignIn): HostSignIn {
+  const name = plainText(h.name, 40);
+  if (!name) throw new Error("The hosting service's name must be plain text of 1 to 40 characters.");
+  let u: URL | null = null;
+  try {
+    u = new URL(h.url);
+  } catch {
+    /* refused below */
+  }
+  const local = u?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname);
+  if (!u || u.href !== h.url || (u.protocol !== "https:" && !local) || u.username || u.password || /[?#]/.test(h.url))
+    throw new Error(
+      `The hosting service's sign-in address must be https with no query or fragment, e.g. "https://hosting.example/open/my-site"; got ${JSON.stringify(h.url.slice(0, 200))}.`,
+    );
+  return { name, url: h.url };
+}
+
 export function enidAuth(config: EnidAuthConfig): EnidAuth {
   const { store, rp, projectId } = config;
   if (!/^https:\/\/[^/]+$|^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(config.siteUrl))
@@ -168,6 +204,8 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
   const ownerSecret = config.ownerSecret?.trim() || undefined;
   if (ownerSecret !== undefined && ownerSecret.length < MIN_OWNER_SECRET)
     throw new Error("ENID_OWNER_SECRET is shorter than 32 characters. Use openssl rand -base64 32.");
+  const host = config.host ? checkedHost(config.host) : undefined;
+  if (host && ownerSecret === undefined) throw new Error("Signing in through a hosting service needs ENID_OWNER_SECRET as well.");
   const visitorGrants = [...(config.visitors?.grants ?? [])];
   const defer = config.defer ?? ((work: Promise<unknown>) => void work.catch(() => undefined));
   const clock = config.now ? { now: config.now } : {};
@@ -263,6 +301,8 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     emailLink: door("auth.email_link"),
     enroll: door("auth.enroll"),
     owner: door("auth.owner_invite"),
+    host: door("auth.host_sign_in"),
+    hostLink: door("auth.host_link"),
   };
 
   const at = () => new Date().toISOString();
@@ -310,7 +350,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       if (previous) await store.revokeSession(previous.id);
     }
     const token = newSessionToken();
-    const ttlMs = SESSION_LIFETIMES[account.kind].absoluteMs;
+    const ttlMs = method === "host" || method === "host_passkey" ? LIFETIMES.hostSessionMs : SESSION_LIFETIMES[account.kind].absoluteMs;
     const session = await store.createSession({
       accountId: account.id,
       kind: account.kind,
@@ -428,7 +468,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
         actor: actorOf(c.account),
         sessionId: c.session.id,
         // Only a passkey ceremony is a recent sign-in (P7); hosts' isSteppedUp() reads this.
-        ...(c.session.method === "passkey" ? { authenticatedAt: c.session.authenticatedAt } : {}),
+        ...(isCeremony(c.session.method) ? { authenticatedAt: c.session.authenticatedAt } : {}),
       };
     },
     stepUpUrl(request) {
@@ -869,20 +909,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
         throw new Refused(404, {
           error: "Owner enrollment is off. It needs ENID_OWNER_SECRET (32 or more characters) on a site that uses Enid Auth.",
         });
-      // Per address first; then wrong secrets and the right one have separate allowances across all
-      // addresses, so a flood of wrong secrets from many addresses never locks the owner out.
-      // Refusals are unauthenticated and audit_log is append-only: the first ten wrong secrets a
-      // minute get a row each; a rate-limited attempt gets none; the rest are one summary row.
-      await doors.owner.attempt();
-      doors.owner.admit([limits.ownerAddress, address]);
-      const presented = request.headers.get("x-enid-owner-secret") ?? "";
-      const [a, e] = await Promise.all([sha256(presented), sha256(ownerSecret)]);
-      if (!presented || !equalBytes(a, e)) {
-        doors.owner.admit([limits.ownerFailures, "*"]);
-        await doors.owner.deny("bad_secret");
-        throw new Refused(401, { error: "Send the owner secret in the X-Enid-Owner-Secret header (the site's ENID_OWNER_SECRET)." });
-      }
-      doors.owner.admit([limits.ownerAll, "*"]);
+      await holdsOwnerSecret(request, address, doors.owner, ownerSecret);
       const token = newEmailToken();
       const t = await store.createEmailToken({
         purpose: "enroll",
@@ -895,6 +922,54 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       });
       await audit("auth.owner_invite", "allow", "owner", { type: "user", id: "owner" }, t.id);
       return json(201, { url: link("/_enid/sign-in/enroll", token), expiresAt: t.expiresAt });
+    },
+
+    /* the owner, vouched for by the service that hosts this site (T-65) */
+    async "owner/sign-in"(request, address) {
+      if (!ownerSecret || !host) throw hostOff();
+      await holdsOwnerSecret(request, address, doors.host, ownerSecret);
+      const b = await body(request, Bodies.ownerSignIn);
+      const account = await hostedOwner();
+      const token = newEmailToken();
+      const t = await store.createEmailToken({
+        purpose: b.passkey ? "host_passkey" : "host",
+        email: null,
+        accountId: account.id,
+        role: null,
+        hash: await hashSecret(token),
+        delayMs: 0,
+        ttlMs: LIFETIMES.hostLinkMs,
+      });
+      await audit("auth.host_sign_in", "allow", b.passkey ? "link:passkey" : "link", who(account), t.id);
+      return json(201, {
+        url: link(`/_enid/sign-in/host?next=${encodeURIComponent(safeNext(b.next))}`, token),
+        expiresAt: t.expiresAt,
+      });
+    },
+
+    async "host/verify"(request, address) {
+      if (!host) throw hostOff();
+      await doors.hostLink.attempt();
+      doors.hostLink.admit([limits.linkAddress, address], [limits.linkAll, "*"]);
+      const b = await body(request, Bodies.emailVerify);
+      const unusable = async (reason: string) => {
+        await doors.hostLink.deny(reason);
+        return json(400, {
+          error: `This way in has expired or was used already. Go back to ${host.name} and open the site again.`,
+          reason: "link",
+        });
+      };
+      if (!isEmailToken(b.token)) return unusable("format");
+      const t = await store.consumeEmailToken(await hashSecret(b.token), ["host", "host_passkey"]);
+      if (!t) return unusable("unusable");
+      const account = t.accountId ? await store.getAccount(t.accountId) : null;
+      if (!account || account.disabledAt !== null || account.kind !== "staff" || account.role !== "owner") return unusable("account");
+      const method = t.purpose === "host_passkey" ? "host_passkey" : "host";
+      // As a passkey sign-in here does, a ceremony there cancels a pending email recovery (P8).
+      const cancelled = method === "host_passkey" ? await store.revokeEmailTokens(account.id, "recovery") : 0;
+      const { setCookie } = await begin(request, account, method);
+      await audit("auth.sign_in", "allow", `${method}${cancelled ? ":recovery_cancelled" : ""}`, who(account), account.id);
+      return json(200, { ok: true, next: safeNext(b.next) }, { "Set-Cookie": setCookie });
     },
 
     /* a staff invite, by an owner or admin with step-up, through decide() */
@@ -938,6 +1013,49 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
       return json(201, { ok: true, expiresAt: t.expiresAt });
     },
   };
+
+  const hostOff = () => new Refused(404, { error: "This site does not sign its owner in through a hosting service.", reason: "host_off" });
+
+  /**
+   * Refuses unless the request carries the owner secret. Per address first; then wrong secrets and
+   * the right one have separate allowances across all addresses, so a flood of wrong secrets from
+   * many addresses never locks the owner out. Refusals are unauthenticated and audit_log is
+   * append-only: the first ten wrong secrets a minute get a row each; a rate-limited attempt gets
+   * none; the rest are one summary row.
+   */
+  async function holdsOwnerSecret(request: Request, address: string, at: ReturnType<typeof door>, secret: string) {
+    await at.attempt();
+    at.admit([limits.ownerAddress, address]);
+    const presented = request.headers.get("x-enid-owner-secret") ?? "";
+    const [a, e] = await Promise.all([sha256(presented), sha256(secret)]);
+    if (!presented || !equalBytes(a, e)) {
+      at.admit([limits.ownerFailures, "*"]);
+      await at.deny("bad_secret");
+      throw new Refused(401, { error: "Send the owner secret in the X-Enid-Owner-Secret header (the site's ENID_OWNER_SECRET)." });
+    }
+    at.admit([limits.ownerAll, "*"]);
+  }
+
+  /**
+   * The owner a hosting service signs in: the newest owner account the secret made, or a new
+   * one. So a site's one owner keeps their account, with its passkeys and the assistants they
+   * connected; where the secret made several, the one made last is the one that is signed in.
+   */
+  async function hostedOwner(): Promise<Account> {
+    const [newest] = await store.listOwnersBySecret();
+    if (newest) return newest;
+    // One id for the project, so two first visits at once make one account.
+    const h = await hashSecret(`enid-host-owner:${projectId}`);
+    const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-8${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
+    try {
+      return await store.createAccount({ id, kind: "staff", role: "owner", email: null, displayName: "" });
+    } catch (e) {
+      const made = await store.getAccount(id);
+      if (made && made.disabledAt === null) return made;
+      if (made) throw new Refused(403, { error: "The owner's account on this site is turned off.", reason: "disabled" });
+      throw e;
+    }
+  }
 
   /** An enroll link that can still be used, or a refusal. */
   async function usableEnrollToken(token: string) {
@@ -1006,7 +1124,7 @@ export function enidAuth(config: EnidAuthConfig): EnidAuth {
     async handle(request, context) {
       const url = new URL(request.url);
       if (request.method === "GET" || request.method === "HEAD") {
-        const page = pageFor(request, { siteName: rp.name, email: Boolean(config.mailer) });
+        const page = pageFor(request, { siteName: rp.name, email: Boolean(config.mailer), ...(host ? { host } : {}) });
         if (page) return page;
       }
       if (!url.pathname.startsWith(PREFIX)) return null;

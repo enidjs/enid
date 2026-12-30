@@ -27,6 +27,13 @@ case "${1:-start}" in
       echo "ENID_SITE_NAME is over 60 characters. It goes in every page's title: use a shorter name." >&2
       exit 1
     fi
+    case "${ENID_HOST_SIGN_IN_NAME:+name}${ENID_HOST_SIGN_IN_URL:+url}" in
+      "" | nameurl) ;;
+      *)
+        echo "Set both ENID_HOST_SIGN_IN_NAME and ENID_HOST_SIGN_IN_URL, or neither." >&2
+        exit 1
+        ;;
+    esac
     if [ -z "${ENID_ANTHROPIC_API_KEY:-}" ]; then
       echo "AI is off: this site has no model key (ENID_ANTHROPIC_API_KEY), so its agents do not run. Owners still edit through the CLI and approvals."
     fi
