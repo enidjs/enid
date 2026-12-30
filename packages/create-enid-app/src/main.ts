@@ -82,7 +82,7 @@ export async function createApp(dir: string, options: CreateOptions = {}): Promi
   const app = template === "app";
   /** Every template but minimal runs in production with docker compose up and PostgreSQL. */
   const production = template !== "minimal";
-  const version = options.enidVersion ?? "^0.4.0";
+  const version = options.enidVersion ?? "^0.5.0";
   const files: Record<string, string> = {
     "package.json": `${JSON.stringify(
       {

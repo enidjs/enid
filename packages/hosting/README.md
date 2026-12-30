@@ -106,7 +106,7 @@ const builder = flyBuilder({
   baseImage: "library/node@sha256:...",
   runtime,
   cache: "/var/cache/enid-build",
-  enidVersions: ["0.4.1"],
+  enidVersions: ["0.5.0"],
 });
 const built = await builder.build({ site: "riverside", source: "/tmp/riverside.tar.gz" });
 if (!built.ok) throw new Error(built.message); // The owner's to fix: show it with built.log.
