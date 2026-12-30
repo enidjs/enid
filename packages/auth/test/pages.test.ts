@@ -67,6 +67,38 @@ await test("the XSS corpus through every shown value (the site's name and next) 
   }
 });
 
+await test("a hosted site offers its hosting service first, as a plain link, and keeps its own ways in", async () => {
+  const host = { name: "Example Hosting", url: "https://hosting.example/open/my-site" };
+  const s = site({ host });
+  const next = encodeURIComponent("/_enid/approvals?x=1");
+  const plain = await (await get(s, `/_enid/sign-in?next=${next}`)).text();
+  assert.ok(plain.includes(`<a class="button primary" href="${host.url}?next=${next}">Continue with Example Hosting</a>`), plain);
+  assert.ok(plain.includes('id="passkey"') && plain.includes('id="code-form"') && plain.includes("Other ways to sign in"));
+  const stepUp = await (await get(s, `/_enid/sign-in?step-up=1&next=${next}`)).text();
+  assert.ok(stepUp.includes(`href="${host.url}?next=${next}&amp;confirm=1">Confirm with Example Hosting</a>`));
+  assert.ok(stepUp.includes('id="passkey"') && !stepUp.includes('id="code-form"') && !stepUp.includes('id="email-form"'));
+  const landing = await get(s, `/_enid/sign-in/host?next=${next}`);
+  assert.equal(landing.headers.get("content-security-policy"), PAGE_CSP);
+  assert.equal(landing.headers.get("referrer-policy"), "no-referrer");
+  assert.match(await landing.text(), /data-page="host"/);
+  const elsewhere = await (await get(s, `/_enid/sign-in?next=${encodeURIComponent("//evil.example")}`)).text();
+  assert.ok(elsewhere.includes(`${host.url}?next=%2F"`) && !elsewhere.includes("evil.example"));
+  const shape = (html: string) => ["<", ">", '"', "'"].map((c) => html.split(c).length - 1).join(",");
+  for (const path of ["/_enid/sign-in", "/_enid/sign-in?step-up=1", "/_enid/sign-in/host", "/_enid/account"]) {
+    const words = shape(await (await get(site({ host: { ...host, name: "Plain" } }), path)).text());
+    for (const payload of STRINGS) {
+      const name = payload.slice(0, 40).trim();
+      let hostile;
+      try {
+        hostile = site({ host: { ...host, name } });
+      } catch {
+        continue; // refused as a name
+      }
+      assert.equal(shape(await (await get(hostile, path)).text()), words, `${JSON.stringify(name)} on ${path}`);
+    }
+  }
+});
+
 await test("next is a same-site path or /", async () => {
   const s = site();
   for (const [next, want] of [

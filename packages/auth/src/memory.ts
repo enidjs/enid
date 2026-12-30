@@ -108,6 +108,11 @@ export function memoryIdentityStore(options: { now?: () => number; state?: Memor
     getAccount: async (id) => copy(accounts.get(id)),
     findAccountByEmail: async (email) => copy([...accounts.values()].find((a) => a.email?.toLowerCase() === email.toLowerCase())),
     countRole: async (role) => [...accounts.values()].filter((a) => a.role === role && a.disabledAt === null).length,
+    listOwnersBySecret: async () =>
+      [...accounts.values()]
+        .filter((a) => a.role === "owner" && a.email === null && a.disabledAt === null)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id))
+        .map((a) => structuredClone(a)),
     async disableAccount(id) {
       const a = accounts.get(id);
       if (!a || a.disabledAt) return false;
@@ -167,7 +172,8 @@ export function memoryIdentityStore(options: { now?: () => number; state?: Memor
         kind: s.kind,
         method: s.method,
         createdAt: now,
-        authenticatedAt: now,
+        // As the database: a `host` session proved nothing here, for a release that reads only the time.
+        authenticatedAt: s.method === "host" ? iso(clock() - 86_400_000) : now,
         lastSeenAt: now,
         expiresAt: iso(clock() + ttl(s.ttlMs, MAX_SESSION_MS)),
         revokedAt: null,

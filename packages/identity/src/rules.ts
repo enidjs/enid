@@ -31,6 +31,10 @@ export const LIFETIMES = {
   emailLinkMs: 15 * MINUTE,
   /** An owner's enrollment link, minted with the owner secret (P11). */
   ownerEnrollMs: HOUR,
+  /** The owner's way in from the service that hosts this site: their browser goes straight there. */
+  hostLinkMs: MINUTE,
+  /** How long a session from the hosting service lives: coming back takes one press. */
+  hostSessionMs: 12 * HOUR,
   /** A staff invite, sent by email. */
   inviteMs: 72 * HOUR,
   /** Email recovery of an account with a passkey waits this long (P8)... */
@@ -81,12 +85,17 @@ export function sessionState(s: SessionRecord, now: Date): SessionState {
   return "active";
 }
 
+/** The sign-in methods that are a passkey ceremony: here, or at the hosting service moments before. */
+const CEREMONIES: ReadonlySet<SessionMethod> = new Set<SessionMethod>(["passkey", "host_passkey"]);
+export const isCeremony = (method: SessionMethod): boolean => CEREMONIES.has(method);
+
 /**
- * Step-up (P6, P7): an active passkey session whose ceremony was within STEP_UP_WINDOW_MS. An email
- * link or a recovery code never counts, and a sign-in time in the future never counts.
+ * Step-up (P6, P7): an active session from a passkey ceremony within STEP_UP_WINDOW_MS. An email
+ * link, a recovery code, or the hosting service's word without a ceremony ("host") never counts,
+ * and a sign-in time in the future never counts.
  */
 export function isSteppedUp(s: SessionRecord, now: Date): boolean {
-  if (s.method !== "passkey" || sessionState(s, now) !== "active") return false;
+  if (!isCeremony(s.method) || sessionState(s, now) !== "active") return false;
   const at = time(s.authenticatedAt);
   return Number.isFinite(at) && at <= now.getTime() && now.getTime() - at <= STEP_UP_WINDOW_MS;
 }
@@ -120,6 +129,8 @@ function signedIn(account: Account, session: SessionRecord, now: Date): SettingD
  * - after a recovery sign-in (a recovery code, or an email recovery link after its delay);
  * - for a visitor, after an email sign-in: email is already a visitor's way in, so it adds no power.
  * A staff email sign-in to an account that has a passkey may not: that is what the recovery delay is for.
+ * A sign-in from the hosting service without a ceremony never may, not even the first: it may rest on
+ * an email alone, and a passkey made here would turn that into step-up.
  */
 export function mayAddPasskey(input: {
   account: Account;
@@ -131,6 +142,7 @@ export function mayAddPasskey(input: {
   const refused = signedIn(account, session, now);
   if (refused) return refused;
   if (isSteppedUp(session, now)) return { ok: true, via: "step_up" };
+  if (session.method === "host") return { ok: false, reason: "step_up_required" };
   const at = time(session.authenticatedAt);
   const fresh = at <= now.getTime() && now.getTime() - at <= LIFETIMES.freshSignInMs;
   if (!fresh) return { ok: false, reason: "step_up_required" };

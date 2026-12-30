@@ -193,6 +193,14 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
       );
       return Number(row?.n ?? 0);
     },
+    listOwnersBySecret: () =>
+      all(
+        `select ${ACCOUNT} from auth_accounts
+          where project_id = $1 and role = 'owner' and email is null and disabled_at is null
+          order by auth_accounts.created_at desc, auth_accounts.id desc limit 100`,
+        [project],
+        toAccount,
+      ),
     async disableAccount(id) {
       if (!UUID.test(id)) return false;
       return (
@@ -282,10 +290,13 @@ export function postgresIdentityStore(storage: Storage, orgId: string, projectId
     /* ---------- sessions ---------- */
 
     async createSession(s) {
+      // A `host` session proved nothing here, so its last ceremony is never recent. The rules read the
+      // method; this holds too for a release from before it, which reads only the time.
       return must(
         await first(
-          `insert into auth_sessions (org_id, project_id, account_id, kind, method, token_hash, expires_at, user_agent)
-           values ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7::double precision / 1000), $8) returning ${SESSION}`,
+          `insert into auth_sessions (org_id, project_id, account_id, kind, method, token_hash, expires_at, user_agent, authenticated_at)
+           values ($1, $2, $3, $4, $5, $6, now() + make_interval(secs => $7::double precision / 1000), $8,
+                   case when $5 = 'host' then now() - interval '1 day' else now() end) returning ${SESSION}`,
           [
             orgId,
             project,

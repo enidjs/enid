@@ -42,18 +42,19 @@ An ordinary token acts **as you**: an agent holding one with `publish` can publi
 
 A site with no sign-in of its own, such as the marketing starter under `docker compose up`, signs people in with Enid Auth (passkeys) when it runs in production with no `auth` and `ENID_OWNER_SECRET` set (32 or more characters, e.g. `openssl rand -base64 32`). A host that passes its own `auth` never gets either. See [Sign-in](auth.md) for passkeys, sessions, step-up, and recovery.
 
-The owner secret does two things, each sent in `X-Enid-Owner-Secret`:
+The owner secret does three things, each sent in `X-Enid-Owner-Secret`:
 
 - `enid owner invite` (`POST /_enid/auth/owner/invite`) gets a one-time link, valid for an hour, that makes an owner's passkey.
 - `enid owner token` (`POST /_enid/api/owner/token`) mints a short-lived owner token for the CLI, the operator API, and MCP, acting as the principal `owner`, with the owner role's grants.
+- On a site that names [the service that hosts it](auth.md#a-service-that-hosts-sites), that service gets the owner's one-time way in (`POST /_enid/auth/owner/sign-in`), valid for a minute.
 
-For both:
+For all of them:
 
 - The secret is compared in constant time. Ten attempts a minute per address are allowed, then `429`.
-- Attempts are audited (`owner.token`, `auth.owner_invite`), never with the secret. Every success is audited. Refusals come from anyone and the audit log only grows, so their rows are bounded: the first ten wrong secrets a minute get a row each, a `429` gets none, and a minute that refused more gets one row, `refusals_not_audited <count> since <time>`, written when the minute ends (or by the next attempt, if that comes first). A flood of any size writes at most 11 refusal rows a minute per server process. Enid Auth's other doors (passkey sign-in, recovery codes, email links, enrollment) are bounded the same way, each on its own.
-- A token is never a recent sign-in, so what needs step-up (unfreezing, setting budgets) needs a passkey sign-in at `/_enid/sign-in`.
+- Attempts are audited (`owner.token`, `auth.owner_invite`, `auth.host_sign_in`), never with the secret. Every success is audited. Refusals come from anyone and the audit log only grows, so their rows are bounded: the first ten wrong secrets a minute get a row each, a `429` gets none, and a minute that refused more gets one row, `refusals_not_audited <count> since <time>`, written when the minute ends (or by the next attempt, if that comes first). A flood of any size writes at most 11 refusal rows a minute per server process. Enid Auth's other doors (passkey sign-in, recovery codes, email links, enrollment) are bounded the same way, each on its own.
+- A token is never a recent sign-in, so what needs step-up (unfreezing, setting budgets) needs a passkey sign-in at `/_enid/sign-in`, or at the service that hosts the site.
 - The per-address limit is counted first, and a request refused for its address is counted nowhere else. Then wrong secrets have their own limit across all addresses (30 a minute), apart from the right secret's, so no flood of wrong guesses, from any number of addresses, locks the owner out.
-- Whoever holds the secret can mint owner tokens and owner passkeys. Keep it like a password: in the server's environment only, never in git, a URL, or a log.
+- Whoever holds the secret can mint owner tokens and owner passkeys, and on a hosted site sign in as the owner. Keep it like a password: in the server's environment only, never in git, a URL, or a log.
 
 ## Visitor addresses
 

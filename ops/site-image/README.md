@@ -36,7 +36,7 @@ The hosting driver ([`packages/hosting/src/server-driver.ts`](../../packages/hos
 
 | Job | Does | Reads |
 |---|---|---|
-| `start` | `next start` on port 3000. Refuses to start, naming what is missing, unless every value it needs is set. | `ENID_DATABASE_URL`, `ENID_ORG_ID`, `ENID_PROJECT_ID`, `ENID_RESOURCE`, `ENID_OWNER_SECRET`, `ENID_RECORDS_KEY`. Optional: `ENID_TICK_SECRET`, `ENID_PREVIEW_SECRET`, `ENID_ANTHROPIC_API_KEY`, `ENID_STARTER`, `ENID_SITE_NAME`. Set by the image: `ENID_TRUSTED_PROXIES=1` |
+| `start` | `next start` on port 3000. Refuses to start, naming what is missing, unless every value it needs is set. | `ENID_DATABASE_URL`, `ENID_ORG_ID`, `ENID_PROJECT_ID`, `ENID_RESOURCE`, `ENID_OWNER_SECRET`, `ENID_RECORDS_KEY`. Optional: `ENID_TICK_SECRET`, `ENID_PREVIEW_SECRET`, `ENID_ANTHROPIC_API_KEY`, `ENID_STARTER`, `ENID_SITE_NAME`, `ENID_HOST_SIGN_IN_NAME` with `ENID_HOST_SIGN_IN_URL`. Set by the image: `ENID_TRUSTED_PROXIES=1` |
 | `tick` | Posts the site's `/_enid/tick` now and every 60 seconds, from one process. It logs `tick: accepted` once, after the first tick that works. A refused or failed tick is logged, and the loop goes on. The secret is never logged. | `ENID_TICK_SECRET`, `ENID_TICK_URL` |
 
 Some of these behave in ways worth knowing:
@@ -49,6 +49,7 @@ Some of these behave in ways worth knowing:
 
   Keep it set afterwards: with those three it also says what a connected site may ask for (`links`), read at every start. Nothing is shared until the owner approves a connection.
 - **`ENID_SITE_NAME`:** the site's name, up to 60 characters. Page titles end with it, and a new site's first pages use it in place of the starter's sample name. Changing it later changes the titles only: the pages are the owner's by then. Without it, a site has its starter's sample name, and `blank` has none.
+- **`ENID_HOST_SIGN_IN_NAME` and `ENID_HOST_SIGN_IN_URL`:** the owner signs in where the site is hosted, and arrives signed in ([Sign-in](../../packages/next/docs/auth.md#a-service-that-hosts-sites)). Set both or neither. The address is for this one site, `https`, with no query. It needs migration 0034.
 - **`ENID_TRUSTED_PROXIES=1`:** the image is built to run behind the server's Caddy, which replaces `X-Forwarded-For` with the address it was reached from, so the rate limits read the last entry. Run it behind exactly one such proxy, or set the variable to the number of proxies in front.
 - **The database:** must already be set up, by the hosting driver's provisioning (`enid-postgres setup`). The image runs no migrations itself.
 

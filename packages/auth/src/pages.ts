@@ -1,6 +1,6 @@
 /**
  * Enid Auth's own pages (plan Task 5.1): /_enid/sign-in, /_enid/sign-in/email,
- * /_enid/sign-in/enroll, and /_enid/account. Security-critical (rule 12):
+ * /_enid/sign-in/host, /_enid/sign-in/enroll, and /_enid/account. Security-critical (rule 12):
  * - built only from html`` templates, whose interpolations are escaped unless already Html;
  * - no inline script: the one script is CLIENT_JS at /_enid/auth/client.js, and the CSP allows
  *   only it (script-src 'self'), no framing, no plugins, and connections to this site only;
@@ -43,7 +43,13 @@ const HEADERS = {
 export interface PageOptions {
   siteName: string;
   email: boolean;
+  /** The service that hosts this site and signs its owner in (checked by enidAuth): offered first. */
+  host?: { name: string; url: string };
 }
+
+/** The hosting service's address for coming back to `next`; `confirm` asks it for a passkey. */
+const hostHref = (host: { url: string }, next: string, confirm: boolean): string =>
+  `${host.url}?next=${encodeURIComponent(next)}${confirm ? "&confirm=1" : ""}`;
 
 function layout(request: Request, page: string, title: string, next: string, body: Html): Response {
   const doc = html`<!doctype html>
@@ -95,6 +101,26 @@ const invitation = html`<p>
 /** Confirming takes a passkey and nothing else, so this page says where one comes from and how to get back in without it. */
 function confirmIdentity(request: Request, next: string, o: PageOptions): Response {
   const otherWays = `/_enid/sign-in?next=${encodeURIComponent(next)}`;
+  if (o.host)
+    return layout(
+      request,
+      "sign-in",
+      `Sign in to ${o.siteName}`,
+      next,
+      html`<h1>Confirm it is you</h1>
+        <p class="lead">
+          This change matters more than most, so ${o.host.name} asks for your fingerprint, face or PIN. Then you come straight back.
+        </p>
+        ${notice}
+        <section>
+          <p><a class="button primary" href="${hostHref(o.host, next, true)}">Confirm with ${o.host.name}</a></p>
+        </section>
+        <details>
+          <summary>Did you make a passkey for ${o.siteName} itself?</summary>
+          <p>You can use that one instead.</p>
+          <p><button type="button" id="passkey">Sign in with a passkey</button></p>
+        </details>`,
+    );
   return layout(
     request,
     "sign-in",
@@ -121,48 +147,84 @@ function confirmIdentity(request: Request, next: string, o: PageOptions): Respon
 function signIn(request: Request, url: URL, o: PageOptions): Response {
   const next = safeNext(url.searchParams.get("next"));
   if (url.searchParams.get("step-up") === "1") return confirmIdentity(request, next, o);
+  if (o.host)
+    return layout(
+      request,
+      "sign-in",
+      `Sign in to ${o.siteName}`,
+      next,
+      html`<h1>Sign in to ${o.siteName}</h1>
+        <p class="lead">Is this your site? Sign in with ${o.host.name}, and you come straight back here.</p>
+        ${notice}
+        <section>
+          <p><a class="button primary" href="${hostHref(o.host, next, false)}">Continue with ${o.host.name}</a></p>
+        </section>
+        <details>
+          <summary>Other ways to sign in</summary>
+          ${waysIn(o)}
+        </details>`,
+    );
   return layout(
     request,
     "sign-in",
     `Sign in to ${o.siteName}`,
     next,
     html`<h1>Sign in to ${o.siteName}</h1>
+      ${notice} ${waysIn(o)}`,
+  );
+}
+
+/** The ways in this site has of its own. */
+function waysIn(o: PageOptions): Html {
+  return html`<section>
+      <h2>With your passkey</h2>
+      <p>Unlock your device as you always do: with your face, fingerprint or PIN. A passkey on your phone or a security key works too.</p>
+      <p><button type="button" id="passkey" class="primary">Sign in with a passkey</button></p>
+    </section>
+    ${
+      o.email
+        ? html`<section>
+            <h2>Or get a link by email</h2>
+            <form id="email-form">
+              <label for="email">Email address</label>
+              <input type="email" id="email" autocomplete="email" required maxlength="254" />
+              <label class="check"
+                ><input type="checkbox" id="lost" /><span
+                  >I lost my passkey <span class="muted">(if you help run this site, the link starts to work after 24 hours)</span></span
+                ></label
+              >
+              <p><button type="submit">Email me a link</button></p>
+            </form>
+          </section>`
+        : html``
+    }
+    <section>
+      <h2>Or use a recovery code</h2>
+      <form id="code-form">
+        <p>One of the codes you saved when you made your passkey. Each works once.</p>
+        <label for="code">Recovery code</label>
+        <input type="text" id="code" autocomplete="one-time-code" required maxlength="64" spellcheck="false" />
+        <p><button type="submit">Sign in with the code</button></p>
+      </form>
+    </section>
+    <section>
+      <h2>No passkey?</h2>
+      ${invitation}
+    </section>`;
+}
+
+/** Where the hosting service sends the owner's browser: its script signs in and goes on. */
+function hostLink(request: Request, url: URL, host: { name: string; url: string }, o: PageOptions): Response {
+  const next = safeNext(url.searchParams.get("next"));
+  return layout(
+    request,
+    "host",
+    `Opening ${o.siteName}`,
+    next,
+    html`<h1>Opening ${o.siteName}</h1>
+      <p class="lead">This takes a moment. The next page opens by itself.</p>
       ${notice}
-      <section>
-        <h2>With your passkey</h2>
-        <p>Unlock your device as you always do: with your face, fingerprint or PIN. A passkey on your phone or a security key works too.</p>
-        <p><button type="button" id="passkey" class="primary">Sign in with a passkey</button></p>
-      </section>
-      ${
-        o.email
-          ? html`<section>
-              <h2>Or get a link by email</h2>
-              <form id="email-form">
-                <label for="email">Email address</label>
-                <input type="email" id="email" autocomplete="email" required maxlength="254" />
-                <label class="check"
-                  ><input type="checkbox" id="lost" /><span
-                    >I lost my passkey <span class="muted">(if you help run this site, the link starts to work after 24 hours)</span></span
-                  ></label
-                >
-                <p><button type="submit">Email me a link</button></p>
-              </form>
-            </section>`
-          : html``
-      }
-      <section>
-        <h2>Or use a recovery code</h2>
-        <form id="code-form">
-          <p>One of the codes you saved when you made your passkey. Each works once.</p>
-          <label for="code">Recovery code</label>
-          <input type="text" id="code" autocomplete="one-time-code" required maxlength="64" spellcheck="false" />
-          <p><button type="submit">Sign in with the code</button></p>
-        </form>
-      </section>
-      <section>
-        <h2>No passkey?</h2>
-        ${invitation}
-      </section>`,
+      <p>Nothing happens? <a href="${hostHref(host, next, false)}">Open it again from ${host.name}</a>.</p>`,
   );
 }
 
@@ -209,6 +271,7 @@ function account(request: Request, o: PageOptions): Response {
       ${notice}
       <section>
         <h2>Your passkeys</h2>
+        ${o.host ? html`<p>You sign in with ${o.host.name}, so you do not need a passkey here. You can still make one, as another way in.</p>` : html``}
         <p>A passkey signs you in with your face, fingerprint or PIN. Add one on each phone or computer you use.</p>
         <ul id="passkeys" class="rows"></ul>
         <label for="passkey-label">Name for a new passkey (optional)</label>
@@ -246,6 +309,7 @@ export function pageFor(request: Request, o: PageOptions): Response | null {
     });
   if (p === "/_enid/sign-in") return signIn(request, url, o);
   if (p === "/_enid/sign-in/email") return emailLink(request, url, o);
+  if (p === "/_enid/sign-in/host" && o.host) return hostLink(request, url, o.host, o);
   if (p === "/_enid/sign-in/enroll") return enroll(request, o);
   if (p === "/_enid/account") return account(request, o);
   return null;

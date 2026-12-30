@@ -468,4 +468,77 @@ await test("a host's own adapter keeps Enid Auth's paths off", async () => {
   assert.equal(p.status, 404);
 });
 
+/* ---------- a hosted site: its owner signs in where it is hosted (T-65) ---------- */
+const HOSTED = { ENID_HOST_SIGN_IN_NAME: "Example Hosting", ENID_HOST_SIGN_IN_URL: "https://hosting.example/open/my-site" };
+const hostedApp = async (extra: Record<string, string>) => {
+  const records = memoryIdentityStore({ now: () => t });
+  const storage = Object.assign(await devStore(), { identity: () => records });
+  const before = { ...process.env };
+  Object.assign(process.env, {
+    NODE_ENV: "production",
+    ENID_OWNER_SECRET: SECRET,
+    ENID_RESOURCE: ORIGIN,
+    ENID_TRUSTED_PROXIES: "1",
+    ...extra,
+  });
+  try {
+    const made = createEnidApp({ projectId: "p", storage, inline: false });
+    await made.ready;
+    return made;
+  } finally {
+    process.env = before;
+  }
+};
+
+await test("a hosted site: the owner arrives signed in, does ordinary work, and confirms where it is hosted for the rest", async () => {
+  const hosted = await hostedApp(HOSTED);
+  const cookies = new Map<string, string>([["__Host-enid-csrf", CSRF]]);
+  const line = () => [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
+  const call = async (method: "GET" | "POST", path: string, body?: unknown, extra: Record<string, string> = {}) => {
+    const r = await hosted[method](
+      new Request(`${ORIGIN}/_enid/${path}`, {
+        method,
+        headers: { ...headers(extra), cookie: line() },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+      params(path.split("?")[0] as string),
+    );
+    for (const c of r.headers.getSetCookie()) {
+      const pair = (c.split(";")[0] as string).split("=");
+      if (/Max-Age=0\b/.test(c)) cookies.delete(pair[0] as string);
+      else cookies.set(pair[0] as string, pair.slice(1).join("="));
+    }
+    return r;
+  };
+  assert.match(await (await call("GET", "sign-in?next=%2F_enid%2Fedit")).text(), /Continue with Example Hosting/);
+  const enter = async (passkey: boolean) => {
+    const made = await call("POST", "auth/owner/sign-in", { passkey, next: "/_enid/edit" }, { "x-enid-owner-secret": SECRET });
+    assert.equal(made.status, 201, await made.clone().text());
+    const url = new URL(((await made.json()) as { url: string }).url);
+    assert.equal(url.pathname, "/_enid/sign-in/host");
+    assert.equal((await call("GET", `sign-in/host${url.search}`)).status, 200);
+    const r = await call("POST", "auth/host/verify", { token: url.hash.slice(3), next: "/_enid/edit" });
+    assert.deepEqual([r.status, ((await r.json()) as { next: string }).next], [200, "/_enid/edit"]);
+  };
+  await enter(false);
+  assert.equal((await call("GET", "approvals")).status, 200);
+  assert.equal((await call("GET", "edit")).status, 200);
+  assert.equal((await call("POST", "api/freeze", { frozen: true })).status, 200);
+  const unfreeze = await call("POST", "api/freeze", { frozen: false }, { referer: `${ORIGIN}/_enid/approvals` });
+  assert.equal(unfreeze.status, 403);
+  const { stepUp } = (await unfreeze.json()) as { stepUp: string };
+  const confirm = await (await call("GET", stepUp.replace("/_enid/", ""))).text();
+  assert.ok(confirm.includes(`${HOSTED.ENID_HOST_SIGN_IN_URL}?next=%2F_enid%2Fapprovals&amp;confirm=1`), confirm);
+  await enter(true);
+  assert.equal((await call("POST", "api/freeze", { frozen: false })).status, 200);
+});
+
+await test("the two settings go together, and a wrong address stops the site with what to change", async () => {
+  await assert.rejects(hostedApp({ ENID_HOST_SIGN_IN_NAME: "Example" }), /both ENID_HOST_SIGN_IN_NAME and ENID_HOST_SIGN_IN_URL/);
+  await assert.rejects(
+    hostedApp({ ...HOSTED, ENID_HOST_SIGN_IN_URL: "http://hosting.example/open" }),
+    /must be https with no query or fragment/,
+  );
+});
+
 console.log(`\n${passed} tests passed`);

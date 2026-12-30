@@ -195,7 +195,7 @@ import { createEnidSite } from "./site";
 import { appLinks } from "./links";
 import { recordsSecrets } from "./records-secrets";
 import { appSiteKeys } from "./site-keys";
-import { enidAuth as makeEnidAuth, type EnidAuth, type Mailer } from "@enidjs/auth";
+import { checkedHost, enidAuth as makeEnidAuth, type EnidAuth, type HostSignIn, type Mailer } from "@enidjs/auth";
 import { afterResponse } from "./after-response";
 import { notifyAddresses, ownerMail } from "./needs-page";
 import type { IdentityStore } from "@enidjs/identity";
@@ -218,6 +218,13 @@ export interface EnidAppOptions {
    * Pass your own adapter to keep your app's sign-in; Enid Auth's routes are then off.
    */
   auth?: AuthAdapter & PolicyContextProvider;
+  /**
+   * For a service that hosts this site for its owner: its name, and the address where it signs the
+   * owner in and sends them back here. Enid Auth's pages then offer it first. It needs
+   * ENID_OWNER_SECRET, which that service holds. Default ENID_HOST_SIGN_IN_NAME and
+   * ENID_HOST_SIGN_IN_URL; with neither, the owner signs in here and nowhere else.
+   */
+  hostSignIn?: HostSignIn;
   /**
    * Enid Auth's mail (sign-in and sign-up links, recovery, invites): your code sends each message.
    * Without one, people sign in with passkeys and recovery codes only. It also sends the owner what
@@ -580,6 +587,15 @@ function terminalMailer(): Mailer {
   };
 }
 
+/** The hosting service that signs the owner in, from its two settings, or none. One alone is a mistake. */
+function hostSignInFrom(e: Record<string, string | undefined>): HostSignIn | undefined {
+  const name = e.ENID_HOST_SIGN_IN_NAME?.trim();
+  const url = e.ENID_HOST_SIGN_IN_URL?.trim();
+  if (!name && !url) return undefined;
+  if (!name || !url) throw new Error("Set both ENID_HOST_SIGN_IN_NAME and ENID_HOST_SIGN_IN_URL, or neither.");
+  return { name, url };
+}
+
 /** What reads an agent's own document while a person connects it: the site itself, with no secret and no grant. */
 const AGENT_DOCUMENT_READER: EgressCaller = Object.freeze({
   actor: Object.freeze({ type: "system" as const, id: "system:agent-sign-in" }),
@@ -721,6 +737,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
   // owner enrolls a passkey from a link the secret mints, and the secret still mints owner tokens
   // for the CLI and the control plane (M3-14).
   const ownerSecret = env().ENID_OWNER_SECRET?.trim() || undefined;
+  const hostGiven = options.hostSignIn ?? hostSignInFrom(env());
+  const hostSignIn = hostGiven && checkedHost(hostGiven);
   const ownerOnly = production && !options.auth && ownerSecret !== undefined;
   // Development with visitors (Track A3): the app's own customers sign up and sign in with Enid
   // Auth (an emailed link, then a passkey), and the people who run the site keep devAuth. Opt-in
@@ -951,6 +969,8 @@ export function createEnidApp(options: EnidAppOptions = {}) {
         ...(options.visitors ? { visitors: { signUp: options.visitors.signUp === true } } : {}),
         // No owner enrollment in development: the people who run the site use devAuth there.
         ...(ownerSecret && !devVisitors ? { ownerSecret } : {}),
+        // A hosted site's owner signs in where it is hosted (T-65). Both are set by that service, or neither.
+        ...(ownerSecret && !devVisitors && hostSignIn ? { host: hostSignIn } : {}),
         // Also with agentSignIn off: agents connected before, or by a minted token, end like the rest.
         endAgents: async (person) => {
           if (typeof ((await raw()) as Partial<AgentSignInStore>).endAgentsOf === "function") await agents.endAll(projectId, person);

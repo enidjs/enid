@@ -196,16 +196,29 @@ try {
   );
   assert.equal(longName.status, 1, longName.stdout + longName.stderr);
   assert.match(longName.stderr, /ENID_SITE_NAME is over 60 characters/);
+  const halfHost = docker(
+    "run",
+    "--rm",
+    ...envArgs({ ...siteEnv({ ENID_ORG_ID: randomUUID(), ENID_PROJECT_ID: randomUUID() }, 1), ENID_HOST_SIGN_IN_NAME: "Example" }),
+    image,
+    "start",
+  );
+  assert.equal(halfHost.status, 1, halfHost.stdout + halfHost.stderr);
+  assert.match(halfHost.stderr, /Set both ENID_HOST_SIGN_IN_NAME and ENID_HOST_SIGN_IN_URL, or neither/);
   const noTick = docker("run", "--rm", image, "tick");
   assert.notEqual(noTick.status, 0);
   assert.match(noTick.stderr, /ENID_TICK_SECRET/);
-  ok("start refuses with every missing value named, an unknown ENID_STARTER, and a name that is too long; tick refuses without its secret");
+  ok(
+    "start refuses with every missing value named, an unknown ENID_STARTER, a name that is too long, and half of a host sign-in; tick refuses without its secret",
+  );
 
   /* ---------- the marketing starter, as the driver runs it ---------- */
   const port = await freePort();
   const web = `enid-smoke-web-${tag}`;
   const marketing = setUp();
-  run(web, "web", siteEnv(marketing, port), port);
+  const hosted = { ENID_HOST_SIGN_IN_NAME: "Example Hosting", ENID_HOST_SIGN_IN_URL: "https://hosting.example/open/site" };
+  const webEnv = siteEnv(marketing, port, hosted);
+  run(web, "web", webEnv, port);
   const home = await waitForHome(web, port);
   assert.match(home, /Plumbing fixed right, the first time/, home.slice(0, 1000));
   assert.match(logs(web), /AI is off: this site has no model key/);
@@ -213,6 +226,37 @@ try {
   assert.equal(health.status, 200, await health.text());
   assert.equal(agentsOf(marketing), "agent:site-manager L1", "a new site has the agent its owner talks to, which only proposes");
   ok("start, read-only and unprivileged, serves the marketing starter with the Site Manager, and says AI is off without a model key");
+
+  // The owner's way in from the hosting service, as its control plane asks for it (T-65).
+  const signInPage = await (await fetch(`http://localhost:${port}/_enid/sign-in`)).text();
+  assert.match(signInPage, /Continue with Example Hosting/);
+  const csrf = randomBytes(32).toString("base64url");
+  const ask = (path, body, headers = {}) =>
+    fetch(`http://localhost:${port}/_enid/auth/${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: `http://localhost:${port}`,
+        "x-enid-csrf": csrf,
+        cookie: `__Host-enid-csrf=${csrf}`,
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    });
+  const made = await ask("owner/sign-in", { passkey: false, next: "/_enid/edit" }, { "x-enid-owner-secret": webEnv.ENID_OWNER_SECRET });
+  assert.equal(made.status, 201, await made.clone().text());
+  const token = (await made.json()).url.split("#t=")[1];
+  const entered = await ask("host/verify", { token, next: "/_enid/edit" });
+  assert.equal(entered.status, 200, await entered.clone().text());
+  const session = entered.headers
+    .getSetCookie()
+    .find((c) => c.startsWith("__Host-enid-session="))
+    ?.split(";")[0];
+  assert.ok(session, "a session cookie");
+  const editor = await fetch(`http://localhost:${port}/_enid/edit`, { headers: { cookie: session }, redirect: "manual" });
+  assert.equal(editor.status, 200, "the editor opens for the owner who came from the hosting service");
+  assert.equal((await ask("host/verify", { token })).status, 400, "once");
+  ok("a site told where its owner signs in lets them in from there, once, straight to the editor");
 
   /* ---------- blank ---------- */
   const blankPort = await freePort();
