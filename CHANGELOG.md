@@ -2,14 +2,26 @@
 
 Every package in `packages/` is released together, at one version.
 
-## Unreleased
+## 0.5.0
 
-1. Back up the database, then run migrations 0033 and 0034 **before** the new version starts (`enid-postgres setup` does it). They only add, and 0.4.1 goes on working after they have run.
-2. Nothing else to change. An identity store of your own (an adapter with its own `identity()`) needs one more method, `listOwnersBySecret()`.
+A service that hosts sites can sign their owners in, so an owner signs in once for all of them. And an owner turns on sharing with connected sites with buttons, where it took code before.
+
+There are two database migrations. An app on `^0.4.0` does not get this release by itself: see [Upgrading](#upgrading-to-050).
 
 - **A service that hosts sites can sign the owner in** ([Sign-in](packages/next/docs/auth.md#a-service-that-hosts-sites)). The owner signs in once, where their sites are hosted, and "edit" opens each site already signed in, with no passkey to make on each. What needs a recent passkey still does: the site sends the owner to the service to confirm. Off unless a site names its service (`ENID_HOST_SIGN_IN_NAME` and `ENID_HOST_SIGN_IN_URL`); a site you run yourself is as it was.
 - **An owner turns on sharing with buttons** ([Connect with another site](packages/next/docs/connected-sites.md#say-which-times-are-free-and-take-customers)). The Connected sites page has a switch for telling connected sites which times are free, and one for taking customers from them. Both are off to begin with, and need no code. `links.availability` and `links.referrals` still work; what the owner turned off stays off. Each switch is an ordinary change: approved, recorded, and undone like any other.
 - **A form can offer to send its visitor to a connected site too** ([Pass on a customer](packages/next/docs/connected-sites.md#pass-on-a-customer)). A switch on that site's card adds a box that names it. It is never ticked for the visitor and never required, and details go only to the site whose box they ticked.
+
+### Upgrading to 0.5.0
+
+1. In `package.json`, change every `@enidjs/*` range from `^0.4.0` to `^0.5.0`, and install.
+2. Back up the database, then run migrations 0033 and 0034 **before** the new version starts (`enid-postgres setup` does it). They only add, and 0.4.1 goes on working after they have run.
+3. Run `npx enid agents-md` once.
+
+Only if it applies to you:
+
+- An identity store of your own (an adapter with its own `identity()`) must add `listOwnersBySecret()`: the enabled owner accounts that the owner secret made, newest first.
+- **Going back to 0.4.1:** it does not know the sharing switches. Once one has been used, even if it is off again, 0.4.1 refuses that collection or form, and the form stops taking submissions. Before you go back, put back a version from before that change (`enid rollback <version>`).
 
 ## 0.4.1
 
