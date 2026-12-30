@@ -42,6 +42,14 @@ Authorization: Bearer <operator token>
 
 The response is `{"output": ...}`. The `Idempotency-Key` (16 to 128 of `A-Z a-z 0-9 _ . : -`) is required: repeating a request with the same key returns the first result (with `Idempotent-Replayed: true`) instead of running it twice.
 
+A key is remembered for 24 hours after its call completed, by the server process that ran it, and until that process restarts. After that, the same key runs the action again. While a call runs, a second one with its key gets `409`.
+
+The results kept take at most about 16 MB of memory. A very busy site can reach that before the 24 hours are up, and then forgets some results early:
+
+- Results of actions whose `requires` is a read (`graph.read`, `data.read`, `leads.read`, `records.own.read`, `analytics.read`, `backend.read`) go first, so an action that changes something must require a capability that is not a read.
+- Then the oldest results of the caller that holds the most, so a caller that sends many calls loses its own results before anyone else's. Everyone who is not signed in counts as one caller.
+- If one result alone is larger than that, a repeat of a read runs again, and a repeat of any other call gets `409`, which says that it already ran.
+
 On the operator MCP endpoint every action is a tool named `action.<id>`, e.g. `action.leads.refer`, whose arguments are the input.
 
 ## Changing the site from an action
@@ -62,4 +70,4 @@ run: async ({ input, ctx }) => {
 - A caller who may not make the change gets `403` from the action. A change that is not valid gets `400` with what to fix. Otherwise `propose` returns `{id, status, findings}`: `approved`, `awaiting_approval`, or `invalid`, as for any proposal.
 - Publishing is a separate decision: `enid publish <id>`, the publish route, or MCP. A run that read untrusted content is tainted, so its caller cannot publish what it proposed.
 - `ctx.propose` is there when the host gives the action runner its change-set service. `createEnidApp` always does. It works only while `run` runs.
-- A run that fails after it proposed keeps its `Idempotency-Key`: a retry with that key answers `500` with the change set's id instead of proposing again. The key is remembered by the server process that ran the call; a retry that reaches another process runs again, so check for the change set first when you run several.
+- A run that fails after it proposed keeps its `Idempotency-Key`: a retry with that key answers `500` with the change set's id instead of proposing again. The key is remembered [for a day, by the server process that ran the call](#calling-an-action); a retry after that, or one that reaches another process, runs again, so check for the change set first when you run several.

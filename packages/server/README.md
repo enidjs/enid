@@ -26,8 +26,10 @@ error frees the key so a retry can run, and its details never reach the caller.
 `Idempotency-Key` header, and at most 64 KB. A caller must be signed in unless the action is
 exposed to anonymous callers. `@enidjs/next` mounts it.
 
-`memoryIdempotencyStore()` keeps keys in memory, for tests and single-process development; a
-durable store is still to come.
+`memoryIdempotencyStore({ maxAgeMs, maxBytes })` keeps results in the memory of one process, for 24
+hours and up to about 16 MB unless you say otherwise. Short of room it forgets reads first, then the
+oldest results of the caller that holds the most, and never a call that is still running. A durable
+store is still to come.
 
 ## Change-set service
 

@@ -39,6 +39,7 @@ import {
   type SharedConsent,
 } from "@enidjs/core";
 import { ChangeSetError, PolicyDeniedError, type ProposeResult } from "./changesets";
+import { onlyReads } from "./idempotency";
 import { frozenAware } from "./policy";
 import type { SiteCaller } from "./site-calls";
 
@@ -189,38 +190,19 @@ export interface StoredResult {
   result: ActionResult;
   /** The call read tainted content: a replay reports it again, so the replayed result stays untrusted. */
   tainted?: boolean;
+  /** The call only read, so running it again changes nothing: a store short of room may forget it first. */
+  read?: true;
 }
 
 export type Claim = { state: "claimed" } | { state: "done"; stored: StoredResult } | { state: "in_progress" };
 
-/** Idempotency storage. The in-memory one is for tests and single-process development. */
+/** Idempotency storage. The in-memory one (./idempotency) remembers a call for a day at most, in one process. */
 export interface IdempotencyStore {
   /** Atomically claims scope+key, or reports the stored result or that a call is in progress. */
   claim(scope: string, key: string, requestHash: string): Promise<Claim>;
   complete(scope: string, key: string, stored: StoredResult): Promise<void>;
   /** Drops a claim whose call failed unexpectedly, so a retry can run. */
   release(scope: string, key: string): Promise<void>;
-}
-
-export function memoryIdempotencyStore(): IdempotencyStore {
-  const entries = new Map<string, { stored?: StoredResult }>();
-  const k = (scope: string, key: string) => `${scope}#${key}`;
-  return {
-    async claim(scope, key) {
-      const e = entries.get(k(scope, key));
-      if (!e) {
-        entries.set(k(scope, key), {});
-        return { state: "claimed" };
-      }
-      return e.stored ? { state: "done", stored: e.stored } : { state: "in_progress" };
-    },
-    async complete(scope, key, stored) {
-      entries.set(k(scope, key), { stored });
-    },
-    async release(scope, key) {
-      entries.delete(k(scope, key));
-    },
-  };
 }
 
 export interface ActionRunnerDeps {
@@ -558,7 +540,12 @@ export function actionRunner(deps: ActionRunnerDeps) {
     if (cover?.access === "referral" && !(result.ok && (result.output as { received?: unknown }).received === true))
       await deps.idempotency.release(scope, idempotencyKey);
     else
-      await deps.idempotency.complete(scope, idempotencyKey, { requestHash: inputHash, result, ...(readTainted ? { tainted: true } : {}) });
+      await deps.idempotency.complete(scope, idempotencyKey, {
+        requestHash: inputHash,
+        result,
+        ...(readTainted ? { tainted: true } : {}),
+        ...(onlyReads(action.requires) && proposed.length === 0 ? { read: true } : {}),
+      });
     await audit("allow", result.ok ? "ok" : `error:${result.status}`);
     return result;
   }
