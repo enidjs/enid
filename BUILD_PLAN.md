@@ -4,7 +4,7 @@
 
 How to build what `SPEC.md` describes, in order, with a test for every claim. Threat ids (T-xx) refer to `SECURITY-MODEL.md`.
 
-Version 2.3 (2026-12-14) adds Track B1, connectors, during the paid beta (§7). Version 2.2 merges the self-operation addendum (SPEC §19, decisions D17–D20) into the milestones that already cover each part: new work is in M3-9 to M3-12, M4-6, M4-12 to M4-15, M5-9, and the M6–M9 rows. The order is unchanged: M3 is finished first.
+Version 2.4 (2026-12-30) adds Track D, deals between sites (§7). Version 2.3 (2026-12-14) adds Track B1, connectors, during the paid beta (§7). Version 2.2 merges the self-operation addendum (SPEC §19, decisions D17–D20) into the milestones that already cover each part: new work is in M3-9 to M3-12, M4-6, M4-12 to M4-15, M5-9, and the M6–M9 rows. The order is unchanged: M3 is finished first.
 
 ---
 
@@ -260,6 +260,18 @@ An existing backend described by its OpenAPI document becomes typed, deny-by-def
 **Acceptance:** B1.1 to B1.6 in the proposal's §8: from an OpenAPI document to Claude's first approved write in under 15 minutes with no integration code; nothing callable without a grant; no write and no exfiltration from the injection corpus; the credential in no log, error, audit row or model input; a timed-out non-idempotent write `uncertain`; every command refuses an unknown word with the sentence it expected, and `enid explain` matches the stored grants.
 
 **Security gate:** T-47 to T-54 (added to `SECURITY-MODEL.md` in the pull request that builds them), and T-02, T-07, T-09, T-11, T-16, T-19, T-22, T-23 with connector actions in the matrix.
+
+### Track D — Deals between sites
+
+Two connected sites agree on work: one asks, the other answers with an offer, and both owners approve. Started on 2026-12-30 by the owner's decision, ahead of M9: a deal carries no payment and no outside code. The M9 gate for other developers' packages stays. The formats are open, on top of MCP and A2A, so an agent that is not an Enid site can use them too (D7).
+
+| Task | Work |
+|---|---|
+| D-1 | The formats and rules in core: request, offer, and the steps of a deal; the text each site signs; where a deal stands, computed from the signed steps; the docs page. Nothing sends or takes them |
+| D-2 | A deal between two connected sites: storage, signing with the site's key, `decide()` for each message, both owners' approval in plain words, one record on each side (security-critical: human review) |
+| D-3 | A deal from an owner's assistant over MCP: it asks and compares, and the owner approves on their own site |
+
+**Acceptance:** two sites with different owners finish a deal with no integration code and no model call; forged, changed, repeated, late and out-of-turn steps are refused and audited; ending the connection stops the next message; an assistant never says yes for its owner.
 
 ---
 

@@ -426,8 +426,9 @@ Each standard is implemented through its official SDK where one exists, behind E
 
 ### 11.5 Exchanges
 
-- **Typed path.** When both sides use a shared schema from the network vocabulary (lead, booking, availability, quote, listing, order, review), the call is typed, signed, and validated, with no model on either side.
+- **Typed path.** When both sides use a shared schema from the network vocabulary (lead, booking, availability, request, offer, deal, listing, order, review), the call is typed, signed, and validated, with no model on either side.
 - **Negotiated path.** When schemas differ, the caller maps its intent onto the peer's descriptions with a model. A successful mapping is saved by the workflow compiler as a tested adapter. First contact may cost inference; steady state does not.
+- **Deals.** Two sites agree on work in three shared formats: a request, an offer, and the steps of a deal (`packages/core/src/deals.ts`). A yes is a signature over the exact request and offer. Where a deal stands is computed from the signed steps. A person approves each yes; no payment is part of a deal. The formats exist; sending and taking them is BUILD_PLAN Track D.
 - Every inbound call is evaluated by the receiver's `decide()` as an `app` or `external-agent` actor.
 - Personal data crosses a link only if the link carries the `personal` data class and a consent record is attached to the exchange.
 - Peer descriptions and messages are untrusted content and taint the run that reads them.

@@ -40,3 +40,4 @@ export * from "./site-keys";
 export * from "./links";
 export * from "./network";
 export { plainLines } from "./plain-text";
+export * from "./deals";

@@ -2,6 +2,10 @@
 
 Every package in `packages/` is released together, at one version.
 
+## Unreleased
+
+- **The messages for a deal between two sites** ([Deals between sites](packages/next/docs/deals.md)): a request, an offer, and the signed steps of a deal, with the exact text each site signs. These are the formats only. No site sends or takes them yet, and nothing changes for an app.
+
 ## 0.5.0
 
 A service that hosts sites can sign their owners in, so an owner signs in once for all of them. And an owner turns on sharing with connected sites with buttons, where it took code before.
