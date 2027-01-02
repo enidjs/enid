@@ -32,7 +32,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "chrome-launcher": "1.2.3",
-    "lighthouse": "13.6.0",
+    "lighthouse": "13.9.1",
     "typescript": "^5.9.3"
   },
   "description": "The reference marketing site: the marketing starter demo on Enid (M3-14)."
